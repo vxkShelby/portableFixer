@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from portablefix.executor import POWERSHELL_PREFIX, ActionRunner, _clean_line, build_execution_plan
 from portablefix import executor as executor_module
+from portablefix.paths import system_tool
 
 
 def test_clean_line_strips_embedded_null_bytes():
@@ -101,12 +102,15 @@ def test_action_runner_emits_sentinel_code_on_read_error(qtbot):
 
     plan = build_execution_plan("Write-Output 'hi'", dry_run=False)
     runner = ActionRunner(plan)
+    killed = []
     with patch("portablefix.executor.subprocess.Popen", return_value=FakeProcess()):
-        with patch("portablefix.executor.os.read", side_effect=fake_read):
+        with patch("portablefix.executor.os.read", side_effect=fake_read),              patch("portablefix.executor.kill_process_tree", side_effect=killed.append):
             with qtbot.waitSignal(runner.finished_with_code, timeout=2000) as blocker:
                 runner.start()
     assert blocker.args == [-1]
     assert runner.captured_output == ["first line"]
+    # Research C5: the whole tree, not just powershell.exe.
+    assert len(killed) == 1
 
 
 def test_action_runner_splits_progress_on_bare_carriage_return(qtbot):
@@ -314,7 +318,7 @@ def test_cancel_kills_the_whole_process_tree(monkeypatch):
     run = executor_module.PlanRun(build_execution_plan("x", dry_run=False))
     run.process = _FakeProcess()
     run.cancel()
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4242"]]
+    assert calls == [[system_tool("taskkill"), "/F", "/T", "/PID", "4242"]]
     assert run.process.killed  # the plain kill stays as the fallback
     assert run.cancel_requested
 
@@ -325,7 +329,7 @@ def test_watchdog_timeout_kills_the_whole_process_tree(monkeypatch):
     run = executor_module.PlanRun(build_execution_plan("x", dry_run=False), inactivity_timeout_sec=0)
     run.process = _FakeProcess()
     run._watchdog()
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4242"]]
+    assert calls == [[system_tool("taskkill"), "/F", "/T", "/PID", "4242"]]
     assert run.process.killed
     assert run._timed_out
 
@@ -338,6 +342,47 @@ def test_kill_process_tree_still_kills_when_taskkill_is_unavailable(monkeypatch)
     process = _FakeProcess()
     executor_module.kill_process_tree(process)
     assert process.killed
+
+
+def _sleeper_plan(code: str = "import time; time.sleep(60)"):
+    import sys
+
+    return executor_module.ExecutionPlan("run", "sleeper", [sys.executable, "-c", code])
+
+
+def test_cancel_that_lands_before_the_process_is_stored_still_kills_it(monkeypatch):
+    # Research C5: cancel() between the state check and `self.process = ...`
+    # sees no process and kills nothing - the run itself must catch it.
+    run = executor_module.PlanRun(_sleeper_plan())
+    real_popen = subprocess.Popen
+    killed = []
+    real_kill = executor_module.kill_process_tree
+
+    def popen_then_cancel(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        if not run.cancel_requested:  # taskkill's own Popen comes through here too
+            run.cancel()  # self.process is still None here
+        return process
+
+    monkeypatch.setattr(executor_module.subprocess, "Popen", popen_then_cancel)
+    monkeypatch.setattr(executor_module, "kill_process_tree", lambda p, **kw: (killed.append(p.pid), real_kill(p)))
+    started = time.monotonic()
+    assert run.run() == executor_module.CANCELLED_EXIT_CODE
+    assert time.monotonic() - started < 30
+    assert killed == [run.process.pid]
+
+
+def test_a_crash_while_reading_output_kills_the_whole_tree(monkeypatch):
+    run = executor_module.PlanRun(_sleeper_plan("print('x', flush=True); import time; time.sleep(60)"))
+    killed = []
+    real_kill = executor_module.kill_process_tree
+    monkeypatch.setattr(executor_module, "kill_process_tree", lambda p, **kw: (killed.append(p.pid), real_kill(p)))
+
+    def emit(line):
+        raise RuntimeError("boom")
+
+    assert run.run(emit) == -1
+    assert killed == [run.process.pid]
 
 
 def _pid_alive(pid: int) -> bool:

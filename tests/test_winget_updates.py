@@ -7,6 +7,7 @@ import pytest
 
 from portablefix import executor, winget_updates
 from portablefix.executor import ProcessCanceller
+from portablefix.paths import system_tool
 from portablefix.winget_updates import (
     OutdatedPackage,
     WingetScanError,
@@ -19,6 +20,15 @@ from portablefix.winget_updates import (
     parse_winget_upgrade_table,
     update_package,
 )
+
+
+@pytest.fixture(autouse=True)
+def _winget_is_installed(request, monkeypatch):
+    # The update path no longer falls back to a bare "winget" (research S1),
+    # so the mocked-Popen tests must not depend on the runner having one.
+    if not request.node.name.startswith("test_find_winget_executable"):
+        monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
+
 
 _SAMPLE_TABLE = (
     "Name                    Id                                Version      Available    Source\n"
@@ -152,7 +162,7 @@ def test_run_winget_upgrade_kills_process_tree_on_timeout():
     assert ok is False
     assert output == "Update timed out."
     taskkill_args = mock_taskkill.call_args[0][0]
-    assert taskkill_args == ["taskkill", "/F", "/T", "/PID", "4242"]
+    assert taskkill_args == [system_tool("taskkill"), "/F", "/T", "/PID", "4242"]
     assert mock_taskkill.call_args[1]["timeout"] == 30
 
 
@@ -550,6 +560,24 @@ def test_find_winget_executable_none_when_absent(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     assert winget_updates.find_winget_executable() is None
+
+
+def test_find_winget_executable_ignores_a_winget_in_the_working_directory(monkeypatch, tmp_path):
+    # Research S1: which() tries the working directory (the stick's root)
+    # first and answers ".\\winget.exe" - that one must never run elevated.
+    monkeypatch.setattr(winget_updates.shutil, "which", lambda name: r".\winget.exe")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    assert winget_updates.find_winget_executable() is None
+
+
+def test_update_without_winget_never_starts_a_bare_winget(monkeypatch):
+    monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: None)
+    package = OutdatedPackage(name="App", id="Some.App", installed_version="1", available_version="2", source="winget")
+    with patch("portablefix.winget_updates.subprocess.Popen") as popen:
+        ok, _, code = update_package(package)
+    assert not ok and code is None
+    popen.assert_not_called()
 
 
 def test_update_uses_the_winget_the_scan_found(monkeypatch):

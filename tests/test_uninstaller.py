@@ -4,6 +4,7 @@ import winreg
 import pytest
 
 from portablefix import uninstaller
+from portablefix.paths import system_tool
 
 _TEST_BASE = r"SOFTWARE\PortableFixTestUninstall"
 _TEST_REG_PATHS = ((winreg.HKEY_CURRENT_USER, _TEST_BASE),)
@@ -239,7 +240,7 @@ def test_backup_registry_key_runs_reg_export_and_requires_the_file(monkeypatch, 
     assert uninstaller.backup_registry_key(winreg.HKEY_CURRENT_USER, rf"{_TEST_BASE}\App", dest) is True
 
     args, kwargs = calls[0]
-    assert args == ["reg", "export", rf"HKCU\{_TEST_BASE}\App", str(dest), "/y"]
+    assert args == [system_tool("reg"), "export", rf"HKCU\{_TEST_BASE}\App", str(dest), "/y"]
     assert kwargs["creationflags"] == uninstaller.subprocess.CREATE_NO_WINDOW
     assert kwargs["timeout"] > 0
 

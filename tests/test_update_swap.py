@@ -628,6 +628,31 @@ def test_write_swap_job_can_keep_the_script_and_job_in_the_stage(tmp_path, stage
     assert job.launch_log.parent == tmp_path / "logs"
 
 
+def _junction(link: Path, target: Path) -> None:
+    import _winapi
+
+    target.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_update_log_dir_refuses_a_junction_in_temp(tmp_path, monkeypatch):
+    # Research S9: %TEMP% is writable by the user's non-elevated processes;
+    # a planted junction must not redirect the elevated log writes/cleanup.
+    monkeypatch.setattr(update_swap.tempfile, "gettempdir", lambda: str(tmp_path))
+    assert update_swap.update_log_dir() == tmp_path / "PortableFixUpdate"
+    _junction(tmp_path / "PortableFixUpdate", tmp_path / "elsewhere")
+    assert update_swap.update_log_dir() is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_write_swap_job_refuses_a_log_dir_that_is_a_junction(tmp_path, staged):
+    _junction(tmp_path / "logs", tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        update_swap.write_swap_job(staged, tmp_path / "install", [1], tmp_path / "logs")
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="elevation is a Windows notion")
 def test_launch_swap_keeps_the_script_and_job_out_of_temp_when_elevated(tmp_path, staged, fake_popen, monkeypatch):
     # %TEMP% is writable by every non-elevated process of the same user: a

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from .executor import ProcessCanceller
+from .executor import ProcessCanceller, kill_process_tree
+from .paths import run_powershell
 
 _SCAN_TIMEOUT_SEC = 60
 # The PowerShell module is only a first try - it gets a slice of the scan
@@ -328,7 +329,10 @@ def _app_installer_version_key(path: str) -> tuple[int, ...]:
 
 def find_winget_executable() -> str | None:
     found = shutil.which("winget")
-    if found:
+    # which() looks in the working directory (the stick's root) first and
+    # then returns a relative path - a planted winget.exe there would run
+    # elevated. Only an absolute PATH hit counts.
+    if found and os.path.isabs(found):
         return found
     # An elevated session, a fresh profile or a service account often has
     # no WindowsApps folder on PATH although App Installer is installed
@@ -371,15 +375,8 @@ _MODULE_SCAN_SCRIPT = (
 
 
 def _scan_with_powershell_module(timeout_sec: float) -> list[OutdatedPackage] | None:
-    from .paths import powershell_executable
-
     try:
-        result = subprocess.run(
-            [powershell_executable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-Command", _MODULE_SCAN_SCRIPT],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
-            stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        result = run_powershell(_MODULE_SCAN_SCRIPT, timeout_sec)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -504,9 +501,14 @@ def _run_winget_upgrade(package_id: str, timeout_sec: int,
                         extra_args: list[str] | None = None,
                         canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
     # Same lookup as the scan: a winget the scan found outside PATH must
-    # not then fail to update with "file not found".
+    # not then fail to update with "file not found". No bare "winget"
+    # fallback: past PATH, CreateProcess would only find one planted in the
+    # working directory.
+    winget = find_winget_executable()
+    if not winget:
+        raise FileNotFoundError("winget was not found")
     args = [
-        find_winget_executable() or "winget", "upgrade", "--id", package_id, "--silent", "--include-unknown",
+        winget, "upgrade", "--id", package_id, "--silent", "--include-unknown",
         "--accept-package-agreements", "--accept-source-agreements",
         "--disable-interactivity",
     ]
@@ -528,10 +530,7 @@ def _run_winget_upgrade(package_id: str, timeout_sec: int,
         # itself - a plain process.kill() (what subprocess.run's own timeout
         # handling does) only kills winget.exe, leaving that child running
         # and possibly holding a file lock. taskkill /T reaps the whole tree.
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=30,
-        )
+        kill_process_tree(process, timeout=30)
         raise
     finally:
         if canceller is not None:

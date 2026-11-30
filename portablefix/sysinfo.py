@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from .executor import powershell_executable
+from .paths import run_powershell, system_tool
 
 
 @dataclass
@@ -118,15 +118,13 @@ def _get_ram_speed_and_disk_health() -> tuple[int | None, str | None]:
     # since every MainWindow construction (including in tests) pays this
     # subprocess cost once per launch.
     try:
-        result = subprocess.run(
-            [powershell_executable(), "-NoProfile", "-NonInteractive", "-Command",
-             _UTF8_PREFIX +
-             "(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1 -ExpandProperty Speed); "
-             "'---PF_SEP---'; "
-             # One "Name: Health" line per drive.
-             "(Get-PhysicalDisk | ForEach-Object { \"$($_.FriendlyName): $($_.HealthStatus)\" }) -join [char]10"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_PS_TIMEOUT_SEC,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+        result = run_powershell(
+            _UTF8_PREFIX +
+            "(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1 -ExpandProperty Speed); "
+            "'---PF_SEP---'; "
+            # One "Name: Health" line per drive.
+            "(Get-PhysicalDisk | ForEach-Object { \"$($_.FriendlyName): $($_.HealthStatus)\" }) -join [char]10",
+            _PS_TIMEOUT_SEC,
         )
         speed_part, _, health_part = result.stdout.partition("---PF_SEP---")
         speed_part, health_part = speed_part.strip(), health_part.strip()
@@ -400,7 +398,7 @@ def ping_once(host: str = "8.8.8.8", timeout_ms: int = 1000) -> float | None:
     # reply has no "TTL=" to anchor on (a hostname can resolve to either).
     try:
         result = subprocess.run(
-            ["ping", "-4", "-n", "1", "-w", str(timeout_ms), host],
+            [system_tool("ping"), "-4", "-n", "1", "-w", str(timeout_ms), host],
             capture_output=True, timeout=(timeout_ms / 1000) + 2,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -434,11 +432,7 @@ def check_vpn_status() -> str | None:
         "Write-Output $adapter"
     )
     try:
-        result = subprocess.run(
-            [powershell_executable(), "-NoProfile", "-NonInteractive", "-Command", _UTF8_PREFIX + script],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_PS_TIMEOUT_SEC,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        result = run_powershell(_UTF8_PREFIX + script, _PS_TIMEOUT_SEC)
         return result.stdout.strip()
     except (OSError, subprocess.TimeoutExpired, ValueError):
         # ValueError covers UnicodeDecodeError: VpnStatusRunner must emit.

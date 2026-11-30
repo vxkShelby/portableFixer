@@ -13,12 +13,12 @@ from .items import ITEMS_VARIABLE
 from .items import prelude as items_prelude
 from .ops import STATE_VARIABLE, ps_str
 
-# Lives in paths.py so the Qt-free updater core can use it; re-exported
-# here for the modules and tests that have always imported it from here.
-from .paths import powershell_executable  # noqa: F401
+# Live in paths.py so the Qt-free updater core can use them; re-exported
+# here for the modules and tests that have always imported them from here.
+from .paths import kill_process_tree, powershell_argv, powershell_executable  # noqa: F401
 from .target_user import TargetUser
 
-POWERSHELL_PREFIX = [powershell_executable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
+POWERSHELL_PREFIX = powershell_argv("-Command")
 
 # No output for this long means the command is hung (not just slow) -
 # real progress (DISM, chkdsk, scans) redraws a line every few seconds.
@@ -148,25 +148,6 @@ def parse_check_state(lines: list[str]) -> str:
         if text:
             return text if text in CHECK_STATES else "UNKNOWN"
     return "UNKNOWN"
-
-
-def kill_process_tree(process: subprocess.Popen) -> None:
-    """Ends powershell.exe AND everything it started (DISM, sfc, chkdsk, a
-    Defender scan, a scanner from M24...). Popen.kill() only ends the
-    PowerShell host: the children keep running, keep the stdout pipe open
-    and can collide with the next action. taskkill /T walks the tree while
-    the parent is still alive, so it runs first; kill() is the fallback."""
-    try:
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        process.kill()
-    except OSError:
-        pass
 
 
 class ProcessCanceller:
@@ -305,6 +286,10 @@ class PlanRun:
             emit("[PortableFix] PowerShell was not found on this system.")
             return POWERSHELL_NOT_FOUND_EXIT_CODE
         self.process = process
+        if self.cancel_requested:
+            # cancel() came between the state check and the line above, saw
+            # no process and killed nothing - end it here instead.
+            kill_process_tree(process)
         self._last_activity = time.monotonic()
         watchdog = threading.Thread(target=self._watchdog, daemon=True)
         watchdog.start()
@@ -342,7 +327,7 @@ class PlanRun:
             return process.returncode
         except Exception:
             self._watchdog_stop.set()
-            process.kill()
+            kill_process_tree(process)
             process.wait()
             return -1
 

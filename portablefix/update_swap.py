@@ -131,13 +131,21 @@ class LaunchResult:
     log_dir: Path | None = None
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def update_log_dir() -> Path | None:
     try:
-        return Path(tempfile.gettempdir()) / "PortableFixUpdate"
+        log_dir = Path(tempfile.gettempdir()) / "PortableFixUpdate"
     except OSError:
         # tempfile.gettempdir() raises FileNotFoundError when no candidate
         # temp directory is usable at all.
         return None
+    # %TEMP% is writable by every non-elevated process of the user: a
+    # junction planted here would send the elevated app's log writes and
+    # the 14-day log cleanup to wherever it points.
+    return None if _is_link(log_dir) else log_dir
 
 
 def update_status_path(install_dir: Path) -> Path:
@@ -753,6 +761,9 @@ def write_swap_job(
     # Created here, not by the script: the script does no path arithmetic
     # and must be able to write its log and status from the first line.
     log_dir.mkdir(parents=True, exist_ok=True)
+    if _is_link(log_dir):
+        # Planted after update_log_dir() looked.
+        raise OSError(f"{log_dir} is a link")
     (install_dir / "Data").mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
     base = f"swap_{pid}_{secrets.token_hex(4)}"
