@@ -10,8 +10,9 @@
 #                     tool's working folder; logs\ under it goes to the
 #                     client handoff ZIP
 #
-# Every run: find the tool in the cache or download it, copy it to a private
-# temp folder, check the COPY's Authenticode signature against the pinned
+# Every run: find the tool in the cache or download it, copy it to a fresh
+# folder under the hardened %ProgramData%\PortableFix (-WorkRoot), check
+# the COPY's Authenticode signature against the pinned
 # signer names below, run the copy, copy its log to logs\, print a PFJSON
 # finding (research G02) when the log says clearly what was found.
 #
@@ -77,13 +78,16 @@ function Test-PfScannerCached($key) {
     return $true
 }
 
-function Get-PfScannerCopy($key) {
-    # Sets $global:PfScannerExe to the verified copy to run, in a fresh temp
-    # folder, or exits. (A global, not a return value: everything a function
-    # writes would become part of what it returns.)
+function Get-PfScannerCopy($key, [string]$root) {
+    # Sets $global:PfScannerExe to the verified copy to run, in a fresh folder
+    # under $root, or exits. $root is %ProgramData%\PortableFix, which the
+    # central prelude (portablefix/backup_acl.py) locks to SYSTEM/Administrators
+    # - not the user's %TEMP%, where a same-user process could swap the file
+    # between the signature check and the start. (A global, not a return
+    # value: everything a function writes would become part of what it returns.)
     $tool = $PfScannerTools[$key]
     $cached = Join-Path $__pfScannerCache $tool.File
-    $work = Join-Path $env:TEMP ('PortableFix-' + $key + '-' + [guid]::NewGuid().ToString('N'))
+    $work = Join-Path $root ('scanner-' + $key + '-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $work -EA Stop | Out-Null
     $copy = Join-Path $work $tool.File
     $fromCache = Test-PfScannerCached $key
@@ -215,8 +219,8 @@ function Show-PfScannerPlan([string]$Key, [ValidateSet('scan', 'clean')][string]
     if ($Mode -eq 'clean') { Write-Output 'This REMOVES what the tool detects (quarantined where the tool supports it).' } else { Write-Output 'Scan only - nothing is removed.' }
 }
 
-function Invoke-PfScanner([string]$Key, [ValidateSet('scan', 'clean')][string]$Mode) {
-    if (-not $__pfScannerCache -or -not $__pfJobDir) {
+function Invoke-PfScanner([string]$Key, [ValidateSet('scan', 'clean')][string]$Mode, [string]$WorkRoot) {
+    if (-not $__pfScannerCache -or -not $__pfJobDir -or -not $WorkRoot) {
         Write-Output 'PortableFix did not pass the scanner folders to this command - nothing was run.'; exit 3
     }
     $tool = $PfScannerTools[$Key]
@@ -225,7 +229,7 @@ function Invoke-PfScanner([string]$Key, [ValidateSet('scan', 'clean')][string]$M
     }
     New-Item -ItemType Directory -Force -Path $__pfJobDir -EA Stop | Out-Null
     $logs = Join-Path $__pfJobDir 'logs'
-    Get-PfScannerCopy $Key
+    Get-PfScannerCopy $Key $WorkRoot
     $exe = $global:PfScannerExe
     $code = 0
     $text = ''
