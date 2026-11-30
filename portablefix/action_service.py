@@ -255,7 +255,12 @@ def undo_outcome(
         ))
     if action.undo_command:
         if exit_code != 0:
-            return UndoOutcome()
+            # A failed, cancelled or timed-out run may have changed part of
+            # the system, and its undo step is not known to be safe on a
+            # partial change - so it is listed, with its exit code, not added.
+            return UndoOutcome(irreversible=_irreversible_text(
+                action, language, exit_code, "failed, so its undo step was not added",
+            ))
         return UndoOutcome(steps=[_user_prelude(action.undo_command, target_user) + action.undo_command])
     if action.risk != RiskLevel.SAFE:
         return UndoOutcome(irreversible=_irreversible_text(action, language, exit_code))

@@ -1455,6 +1455,8 @@ def test_failed_action_with_undo_command_not_added_to_undo_script(qtbot, tmp_pat
     qtbot.waitUntil(lambda: reports_dir.exists(), timeout=10000)
     undo_content = (tmp_path / "Backups" / "run_undo_fail" / "undo.ps1").read_text(encoding="utf-8")
     assert "should-not-appear" not in undo_content
+    # Review C3: the failure is listed, with its exit code, not dropped.
+    assert "(failing_step) - failed, so its undo step was not added - exit 1" in undo_content
 
 
 def test_dry_run_action_with_undo_command_never_creates_backups_dir(qtbot, tmp_path, monkeypatch):
