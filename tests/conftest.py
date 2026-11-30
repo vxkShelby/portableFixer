@@ -120,7 +120,7 @@ def make_window(qtbot, tmp_path):
 def _trust_the_test_signing_key(monkeypatch):
     """The release key's private half is a CI secret; tests sign with
     tests/signing_keys.TEST_SEED and the app trusts that key instead."""
-    monkeypatch.setattr(signing, "PUBLIC_KEY", TEST_PUBLIC_KEY)
+    monkeypatch.setattr(signing, "PUBLIC_KEYS", (TEST_PUBLIC_KEY,))
 
 
 @pytest.fixture(autouse=True)

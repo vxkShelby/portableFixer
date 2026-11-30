@@ -1,5 +1,5 @@
 """The test stand-in for the release key: tests/conftest.py makes the app
-trust it in place of the real one (portablefix/signing.PUBLIC_KEY)."""
+trust it in place of the real one (portablefix/signing.PUBLIC_KEYS)."""
 from nacl.signing import SigningKey
 
 from portablefix import signing
