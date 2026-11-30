@@ -364,7 +364,7 @@ def test_domain_is_masked_with_its_netbios_prefix_but_workgroup_stays():
     out = redact_text(text)
     assert "contoso" not in out.lower()
     assert f"Domain              : {DOMAIN}" in out
-    assert f"UserName            : {DOMAIN}\\jnovak" in out
+    assert f"UserName            : {DOMAIN}\\{USER}" in out
     assert "DomainRole          : 1" in out
     assert redact_text("Domain : WORKGROUP\nProfile : Public") == f"Domain : WORKGROUP\nProfile : {SSID}"
     assert redact_text("Domain : WORKGROUP\nC:\\Users\\Public\\x") == "Domain : WORKGROUP\nC:\\Users\\Public\\x"
@@ -385,8 +385,8 @@ def test_a_short_kept_value_does_not_make_redaction_quadratic():
     (r"HKU\S-1-5-21-1234567890-987654321-55555\Software", rf"HKU\S-1-5-21-{SID}\Software"),
     # The well-known SIDs name no one.
     ("S-1-5-18 and S-1-5-32-544", "S-1-5-18 and S-1-5-32-544"),
-    (r"\\PC01\c$\Users\jano\Desktop", rf"\\PC01\c$\Users\{USER}\Desktop"),
-    (r'{"p": "\\\\PC01\\c$\\Users\\jano\\x"}', rf'{{"p": "\\\\PC01\\c$\\Users\\{USER}\\x"}}'),
+    (r"\\PC01\c$\Users\jano\Desktop", rf"\\{PC}\c$\Users\{USER}\Desktop"),
+    (r'{"p": "\\\\PC01\\c$\\Users\\jano\\x"}', rf'{{"p": "\\\\{PC}\\c$\\Users\\{USER}\\x"}}'),
 ])
 def test_emails_sids_and_admin_share_paths_are_masked(text, expected):
     assert redact_text(text) == expected
@@ -485,7 +485,7 @@ def test_a_plain_word_hostname_does_not_hit_longer_words_or_hyphenated_names():
 
 @pytest.mark.parametrize("host", ["", "A", "PC", "  ", None, 5])
 def test_short_or_empty_hostnames_are_ignored(host):
-    text = r"PC pc A \\PC\share"
+    text = r"PC pc A, PC\share"
     assert redact_text(text, hosts=[host]) == text
 
 
@@ -497,7 +497,8 @@ def test_hostname_wins_over_keep_and_the_key_rule():
 
 def test_hostname_masking_is_idempotent_and_off_without_hosts():
     text = r"\\JAN-LAPTOP\share JAN-LAPTOP.lan"
-    assert redact_text(text) == text
+    # A UNC server is masked anyway (review S7); the bare name only with hosts.
+    assert redact_text(text) == rf"\\{PC}\share JAN-LAPTOP.lan"
     once = redact_text(text, hosts=["JAN-LAPTOP"])
     assert redact_text(once, hosts=["JAN-LAPTOP"]) == once
 
@@ -578,3 +579,80 @@ def test_redact_data_masks_the_reinstall_secrets_inside_action_output():
     report = {"results": [{"output": "Key Content : pw123\nOA3xOriginalProductKey : VK7JG-NPHTM-C97JM-9MPGT-3V66T"}]}
     out = redact_data(report)
     assert out["results"][0]["output"] == f"Key Content : {KEY}\nOA3xOriginalProductKey : {KEY}"
+
+
+# --- review S7: gaps found by running redact_text ----------------------------
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    # Printer port names (m14): "_" is no longer a word edge for an address.
+    ("PortName : IP_192.168.1.50", f"PortName : IP_{IP}"),
+    ("Name : 192.168.1.50_1", f"Name : {IP}_1"),
+    # UNC servers, also JSON-escaped; an IPv4 server is an <ip>.
+    (r"Path: \\FILESRV01\share\docs", rf"Path: \\{PC}\share\docs"),
+    (r"Root : \\nas-01.contoso.local\backup", rf"Root : \\{PC}\backup"),
+    (r'{"p": "\\\\FILESRV01\\share"}', rf'{{"p": "\\\\{PC}\\share"}}'),
+    (r"Server : \\FILESRV01", rf"Server : \\{PC}"),
+    (r"\\192.168.1.20\scans", rf"\\{IP}\scans"),
+    # Entra ID SIDs: no RID to keep.
+    ("SID : S-1-12-1-1234567890-1234567890-1234567890-1234567890", f"SID : S-1-12-1-{SID}"),
+    # DOMAIN\user as a labelled value, AzureAD\Name anywhere.
+    (r"Owner : CONTOSO\jnovak", rf"Owner : CONTOSO\{USER}"),
+    (r'"UserName": "CONTOSO\\jnovak"', rf'"UserName": "CONTOSO\\{USER}"'),
+    (r"Run As User: CONTOSO\Jan Novak", rf"Run As User: CONTOSO\{USER}"),
+    (r"signed in as AzureAD\JanNovak today", rf"signed in as AzureAD\{USER} today"),
+    # Machine identifiers and the Slovak/Czech serial and Wi-Fi key labels.
+    ("Service Tag: 7XK2L33", f"Service Tag: {SERIAL}"),
+    ("UUID : 4C4C4544-0042-3510-8048-B7C04F4B3233", f"UUID : {SERIAL}"),
+    ("MachineGuid : 1b2c3d4e-1111-2222-3333-444455556666", f"MachineGuid : {SERIAL}"),
+    ("IMEI: 356938035643809", f"IMEI: {SERIAL}"),
+    ("Sériové číslo: PF2ABCDE", f"Sériové číslo: {SERIAL}"),
+    ("Výrobní číslo : PF2ABCDE", f"Výrobní číslo : {SERIAL}"),
+    ("Kľúčový obsah          : tajneheslo123", f"Kľúčový obsah          : {KEY}"),
+    ("Obsah klíče : tajneheslo123", f"Obsah klíče : {KEY}"),
+    # ipconfig's dotted labels, English, Slovak and Czech.
+    ("Connection-specific DNS Suffix  . : contoso.local", f"Connection-specific DNS Suffix  . : {DOMAIN}"),
+    ("Primary Dns Suffix  . . . . . . . : corp.contoso.com", f"Primary Dns Suffix  . . . . . . . : {DOMAIN}"),
+    ("Prípona DNS pre konkrétne pripojenie . . : contoso.local",
+     f"Prípona DNS pre konkrétne pripojenie . . : {DOMAIN}"),
+    ("Primárna prípona DNS . . . : contoso.local", f"Primárna prípona DNS . . . : {DOMAIN}"),
+    ("Přípona DNS podle připojení . . . : contoso.local", f"Přípona DNS podle připojení . . . : {DOMAIN}"),
+    ("Seznam přípon pro hledání DNS . : contoso.local", f"Seznam přípon pro hledání DNS . : {DOMAIN}"),
+])
+def test_review_s7_gaps_are_masked(text, expected):
+    out = redact_text(text)
+    assert out == expected
+    assert redact_text(out) == out
+
+
+@pytest.mark.parametrize("text", [
+    # Device paths, the loopback share and an escaped local path are no UNC servers.
+    r"Get-ChildItem \\?\C:\Windows and \\.\pipe\x and \\localhost\c$ and \\wsl.localhost\Ubuntu",
+    r'{"p": "C:\\Windows\\System32"}',
+    # Built-in accounts and groups name no one; neither do registry and paths.
+    r"NT AUTHORITY\SYSTEM  BUILTIN\Administrators  NT SERVICE\TrustedInstaller  Window Manager\DWM-1",
+    r"Owner : BUILTIN\Administrators",
+    r"Owner : NT AUTHORITY\SYSTEM",
+    r"User : PC\Administrator",
+    r"Name : HKLM\Software",
+    r"HKLM\SOFTWARE\Microsoft HKCU\Software C:\Windows\System32 Microsoft\Windows",
+    # Unlabelled DOMAIN\user is not told from a path.
+    r"copied Microsoft\Windows to backup",
+    # Well-known SIDs, versions and ordinary underscores.
+    "S-1-5-18 S-1-5-32-544 S-1-12-1",
+    "FileVersion : 6.3.9600.1 file_1.2.3.4.5 KB_10.0.19041.1",
+    "Serial port COM1 ready",
+])
+def test_review_s7_does_not_over_redact(text):
+    assert redact_text(text) == text
+
+
+def test_the_surname_of_a_full_profile_name_is_masked_on_its_own():
+    out = redact_text("Novak signed in; Jan said hi; Novakova; Test-Path ok", mask=["Jan Novak", "John Test"])
+    # The surname alone goes; the short first name and short words stay.
+    assert out == f"{USER} signed in; Jan said hi; Novakova; Test-Path ok"
+
+
+def test_a_labelled_domain_account_is_masked_elsewhere_too():
+    out = redact_text("Owner : CONTOSO\\jnovak\nlast logon by jnovak")
+    assert out == f"Owner : CONTOSO\\{USER}\nlast logon by {USER}"

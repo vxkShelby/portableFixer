@@ -62,7 +62,8 @@ _USER_PATH = re.compile(
 
 # Four dotted numbers that are not part of a longer dotted run (10.0.26100.1
 # fails on 26100 anyway; 1.2.3.4.5 is a version, not an address).
-_IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
+# "_" is an edge: printer ports are named IP_192.168.1.50 and 192.168.1.50_1.
+_IPV4 = re.compile(r"(?<![^\W_])(?<!\.)(?:\d{1,3}\.){3}\d{1,3}(?![^\W_]|\.\d)")
 # A four-part version that fits in octets ("Version=2.0.0.0",
 # "FileVersion : 6.3.9600.1") is named as one right before it.
 _VERSION_LABEL = re.compile(r"(?:version|\bver\.?|\bbuild)\"?[ \t]*[:=]?[ \t]*\"?$", re.IGNORECASE)
@@ -92,8 +93,11 @@ _KEY = re.compile(r"(?<![\w-])[A-Z0-9]{5}(?:-[A-Z0-9]{5})+(?![\w-])")
 # SerialNumberID and "Serial Number". Only the value is masked.
 # The value is greedy up to its last non-blank character, never a lazy scan
 # with a whitespace lookahead - that is quadratic on a long run of spaces.
+# Also other machine identifiers (Dell "Service Tag", the SMBIOS UUID,
+# MachineGuid, a modem's IMEI) and the Slovak/Czech serial-number labels.
 _SERIAL = re.compile(
-    r"(?P<key>\b(?:[A-Za-z]*SerialNumber\w*|Serial Number|Serial)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<key>\b(?:[A-Za-z]*SerialNumber\w*|Serial Number|Serial|Service Tag|UUID|MachineGuid|IMEI"
+    r"|IdentifyingNumber|Sériové číslo|Výrobné číslo|Výrobní číslo)\"?[ \t]*[:=][ \t]*\"?)"
     r"(?P<value>[^\s\",;](?:[^\r\n\",;]*[^\s\",;])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
     re.IGNORECASE,
 )
@@ -116,7 +120,13 @@ _SSID = re.compile(
 # Get-DnsClient / ipconfig and the user's domain. WORKGROUP names no one.
 _DOMAIN = re.compile(
     r"(?P<key>\b(?:Domain|DnsDomain|UserDomain|PrimaryDnsSuffix|ConnectionSpecificSuffix"
-    r"|Connection-specific DNS Suffix|DNS Suffix Search List)\"?[ \t]*[:=][ \t]*\"?)"
+    r"|Connection-specific DNS Suffix|DNS Suffix Search List|Primary Dns Suffix"
+    # ipconfig in Slovak / Czech: "Prípona DNS pre konkrétne pripojenie",
+    # "Primárna prípona DNS", "Zoznam prípon na vyhľadávanie DNS", "Přípona
+    # DNS podle připojení", "Seznam přípon pro hledání DNS".
+    r"|P[rř][íi]pona DNS[^\r\n:.]*|(?:Zoznam|Seznam) p[rř][íi]pon[^\r\n:.]*)"
+    # ipconfig pads its labels with ". . . :".
+    r"\"?[ \t.]*[:=][ \t]*\"?)"
     r"(?P<value>[^\s\",;](?:[^\r\n\",;]*[^\s\",;])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
     re.IGNORECASE,
 )
@@ -125,8 +135,41 @@ _WORKGROUP = "workgroup"
 # Event-log output, Microsoft-account names and the intake free text.
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # The machine-unique part of an account SID (target_user.sid, HKU paths).
-# The RID stays - it tells accounts apart.
-_SID = re.compile(r"\bS-1-5-21(?:-\d+){3}(?P<rid>-\d+)?\b")
+# The RID stays - it tells accounts apart. An Entra ID (AzureAD) account's
+# S-1-12-1-... is all derived from its object ID: no RID to keep.
+_SID = re.compile(r"\bS-1-(?P<auth>5-21|12-1)(?:-\d+){3}(?P<rid>-\d+)?\b")
+
+# The server of a UNC path (\\FILESRV01\share, a JSON-escaped \\\\FILESRV01\\),
+# where a path value starts - not \\?\ or \\.\ device paths, and not the
+# "\\" of an escaped C:\\Windows. An IPv4 server is left to _IPV4.
+_UNC_HOST = re.compile(
+    r"(?<![^\s\"'=(,\[])(?P<lead>\\{2}|\\{4})(?P<host>[A-Za-z0-9][\w.-]*)(?=\\|[\s\"',;)\]]|$)"
+)
+_LOCAL_UNC_HOSTS = {"localhost", "wsl.localhost", "tsclient"}
+
+# An account as DOMAIN\user: always for AzureAD, otherwise only as the whole
+# value of a labelled field (whoami /all, Get-LocalGroupMember, a task's
+# "Run As User", Owner) - unlabelled, it cannot be told from a path like
+# Microsoft\Windows. Built-in groups and accounts are left readable.
+_AZUREAD_USER = re.compile(r"(?<![\w\\])(?P<domain>AzureAD)(?P<sep>\\{1,2})(?P<user>[\w.@-]+)", re.IGNORECASE)
+_DOMAIN_USER = re.compile(
+    r"(?P<key>\b(?:[A-Za-z]*User(?:Name|Id)?|Owner|[A-Za-z]*Account(?:Name)?|Principal|Identity(?:Reference)?"
+    r"|Run As User|RunAsUser|Author|Caption|Name)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<domain><pc>|[A-Za-z0-9][\w.-]*)(?P<sep>\\{1,2})"
+    r"(?P<user>[^\s\\\",;<>](?:[^\r\n\\\",;<>]*[^\s\\\",;<>])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
+    re.IGNORECASE,
+)
+_BUILTIN_DOMAINS = {"builtin", "nt-autorität", "vordefiniert", "hklm", "hkcu", "hku", "hkcr", "hkcc", "registry"}
+
+
+def _account_parts(match: re.Match) -> tuple[str, str] | None:
+    """(domain, user) of a DOMAIN\\user match worth masking, else None."""
+    domain, user = match.group("domain"), match.group("user")
+    if domain.lower() in _BUILTIN_DOMAINS or domain.lower().startswith("hkey_"):
+        return None
+    if user.strip().lower() in _GENERIC_ACCOUNTS:
+        return None
+    return domain, user
 
 # BitLocker key-protector IDs: the "Recovery key ID: <guid>[, <guid>]" line of
 # m23 and a KeyProtectorId property. Matching the label (not any GUID) keeps
@@ -144,7 +187,8 @@ _KEY_ID = re.compile(
 # 5x5 key shape is already caught by _KEY). Everything up to the end of the
 # line (XML: up to the closing tag) is the value, a passphrase may hold spaces.
 _SECRET_LABEL = re.compile(
-    r"(?P<key>(?:\b(?:Key Content|KeyMaterial|OA3xOriginalProductKey|RecoveryPassword)\"?[ \t]*[:=][ \t]*\"?"
+    r"(?P<key>(?:\b(?:Key Content|Kľúčový obsah|Obsah klíče|KeyMaterial|OA3xOriginalProductKey|RecoveryPassword)"
+    r"\"?[ \t]*[:=][ \t]*\"?"
     r"|<keyMaterial>))(?P<value>[^\s<][^\r\n<]*)",
     re.IGNORECASE,
 )
@@ -337,9 +381,29 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
             return match.group(0)
         return match.group("key") + DOMAIN
 
+    def unc_host(match: re.Match) -> str:
+        host = match.group("host")
+        if host.lower() in _LOCAL_UNC_HOSTS or _IPV4.fullmatch(host):
+            return match.group(0)
+        return match.group("lead") + PC
+
+    def account(match: re.Match) -> str:
+        # The domain part is left to the collected domains (masker.apply).
+        if _account_parts(match) is None:
+            return match.group(0)
+        return match.string[match.start():match.start("user")] + USER
+
+    def sid(match: re.Match) -> str:
+        if match.group("auth") == "12-1":
+            return f"S-1-12-1-{SID}"
+        return f"S-1-5-21-{SID}{match.group('rid') or ''}"
+
+    text = _sub(_UNC_HOST, text, (), unc_host)
     text = _sub(_USER_PATH, text, (), user)
+    text = _sub(_AZUREAD_USER, text, (), account)
+    text = _sub(_DOMAIN_USER, text, (), account)
     text = _sub(_EMAIL, text, kept, lambda m: EMAIL)
-    text = _sub(_SID, text, kept, lambda m: f"S-1-5-21-{SID}{m.group('rid') or ''}")
+    text = _sub(_SID, text, kept, sid)
     text = _sub(_KEY_ID, text, kept, lambda m: m.group("key") + KEY_ID)
     text = _sub(_SSID, text, kept, lambda m: m.group("key") + SSID)
     text = _sub(_DOMAIN, text, kept, domain)
@@ -409,11 +473,22 @@ class _Collected:
         for match in _USER_PATH.finditer(text):
             if match.group("name") is not None:
                 self.add_names((match.group("name"),))
+        # The account of a DOMAIN\user value, printed elsewhere on its own.
+        for pattern in (_AZUREAD_USER, _DOMAIN_USER):
+            for match in pattern.finditer(text):
+                parts = _account_parts(match)
+                if parts is not None:
+                    self.add_names((parts[1],))
 
     def add_names(self, names: Iterable[str]) -> None:
         for name in names:
             if isinstance(name, str) and _worth_collecting_name(name):
                 self.names.add(name.strip().lower())
+                # A full name ("Jan Novak"): its longer words on their own
+                # too - the surname is printed without the first name.
+                for word in name.split()[1:]:
+                    if word.isalpha() and len(word) >= _MIN_COLLECTED_WORD_LENGTH and _worth_collecting_name(word):
+                        self.names.add(word.lower())
 
     def add_hosts(self, hosts: Iterable[str]) -> None:
         # A computer name shorter than this ("PC") is ordinary text.
