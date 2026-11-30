@@ -115,6 +115,8 @@ class UpdatesMixin:
         self.update_button.setEnabled(False)
         self.update_dismiss_button.setEnabled(False)
         self.progress_bar.setFormat("%p%")  # bytes, not an action count
+        # Screen readers announce the bar by name - say which step it tracks.
+        self.progress_bar.setAccessibleName(self._t(_UPDATE_PHASE_KEYS[phase]))
         self.progress_bar.setMaximum(0)
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
@@ -123,6 +125,7 @@ class UpdatesMixin:
         self._update_in_progress = False
         self._update_phase = None
         self.progress_bar.setVisible(False)
+        self.progress_bar.setAccessibleName("")
         self.update_button.setEnabled(True)
         self.update_dismiss_button.setEnabled(True)
         # A language toggle mid-update rebuilt the dashboard with Analyze

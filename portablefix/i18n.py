@@ -688,6 +688,10 @@ _STRINGS = {
         "winget_update_summary_cancelled": "Zrušených: {cancelled} (balík, ktorý práve bežal, a čakajúce balíky sa neaktualizovali; ten, ktorý bežal, mohol byť čiastočne nainštalovaný).",
         "restore_point_elapsed": "Vytváram bod obnovenia… {seconds} s (limit {limit} s)",
         "restore_point_failed_hint": "Bod obnovenia sa nepodarilo vytvoriť. Windows obmedzuje body obnovenia (štandardne jeden za 24 hodín) alebo môže byť vypnutá Ochrana systému; vytváranie sa mohlo aj zaseknúť a vypršal limit.",
+        # --- UX polish: single-instance message, update panel a11y names ---
+        "already_running": "PortableFix už beží (skontroluj panel úloh alebo oblasť oznámení).",
+        "update_button_a11y": "Aktualizovať PortableFix",
+        "update_dismiss_a11y": "Zavrieť oznámenie o aktualizácii",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1378,6 +1382,10 @@ _STRINGS = {
         "winget_update_summary_cancelled": "Cancelled: {cancelled} (the package that was running and the queued ones were not updated; the running one may be partly installed).",
         "restore_point_elapsed": "Creating the restore point... {seconds} s (limit {limit} s)",
         "restore_point_failed_hint": "The restore point could not be created. Windows limits restore points (one per 24 hours by default) or System Protection may be off; the creation may also have hung and timed out.",
+        # --- UX polish: single-instance message, update panel a11y names ---
+        "already_running": "PortableFix is already running (check the taskbar or the notification area).",
+        "update_button_a11y": "Update PortableFix",
+        "update_dismiss_a11y": "Dismiss the update notice",
     },
 }
 

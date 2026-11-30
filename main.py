@@ -295,9 +295,7 @@ def main() -> int:
         # A relaunch that still finds an instance after the retry lost to a
         # manual start - that instance is what the user sees; no box.
         if not args.is_relaunch:
-            _message_box(
-                "PortableFix uz bezi (skontroluj taskbar/tray).\nPortableFix is already running (check taskbar/tray)."
-            )
+            _message_box(i18n.translate("already_running", "sk") + "\n" + i18n.translate("already_running", "en"))
         return 0
     crash_log_dir = None
     try:

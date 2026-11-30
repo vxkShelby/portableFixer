@@ -148,6 +148,8 @@ class LayoutMixin:
         update_banner_layout.addWidget(self.update_button)
         self.update_dismiss_button = QPushButton(self._t("update_dismiss"))
         self.update_dismiss_button.setObjectName("selectionBtn")
+        self.update_button.setAccessibleName(self._t("update_button_a11y"))
+        self.update_dismiss_button.setAccessibleName(self._t("update_dismiss_a11y"))
         self.update_dismiss_button.clicked.connect(lambda _checked=False: self._on_update_dismiss_clicked())
         update_banner_layout.addWidget(self.update_dismiss_button)
         self.update_banner.setVisible(False)
@@ -349,7 +351,7 @@ class LayoutMixin:
                 )
                 row.addWidget(all_btn)
                 safe_btn = self._make_selection_button(
-                    self._t("select_safe_only"),
+                    self._t("select_risk_only").format(risk=self._risk_text(RiskLevel.SAFE)),
                     lambda: self._apply_selection(self._category_action_ids[c], RiskLevel.SAFE.value),
                 )
                 row.addWidget(safe_btn)
@@ -599,6 +601,7 @@ class LayoutMixin:
                 # still running would otherwise look finished.
                 done, total = self._update_progress
                 self.progress_bar.setFormat("%p%")
+                self.progress_bar.setAccessibleName(self.update_banner_label.text())
                 self.progress_bar.setMaximum(total)
                 self.progress_bar.setValue(done)
                 self.progress_bar.setVisible(True)

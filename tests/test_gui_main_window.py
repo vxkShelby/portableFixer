@@ -273,6 +273,12 @@ def test_glyph_only_controls_have_accessible_names_and_the_language_button_says_
     assert window.console_popout_button.accessibleName() == window._t("console_popout")
     assert window.console_fullscreen_button.accessibleName() == window._t("console_fullscreen_toggle")
     assert window._action_detail_toggles["hello"].accessibleName() == "Show details: Greeting"
+    assert window.update_button.accessibleName() == "Update PortableFix"
+    assert window.update_dismiss_button.accessibleName() == "Dismiss the update notice"
+    window._begin_update_step("download")
+    assert window.progress_bar.accessibleName() == window._t("update_downloading")
+    window._end_update_step()
+    assert window.progress_bar.accessibleName() == ""
     assert window.language_button.text() == "EN"
     assert "Slovenčina" in window.language_button.toolTip() and "Ctrl+L" in window.language_button.toolTip()
     assert QKeySequence("Ctrl+L") in [s.key() for s in window._extra_shortcuts]
