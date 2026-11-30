@@ -1,0 +1,23 @@
+# Review T4: pinned dependencies get a PR when a new version is out, instead
+# of aging silently. Every PR runs tests.yml (build-smoke installs the hashed
+# requirements-build.lock, so a requirements*.txt bump that the lock does not
+# follow fails there; regenerate the lock as its header says).
+# Actions are pinned by commit SHA; Dependabot keeps the SHA and the tag comment.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
