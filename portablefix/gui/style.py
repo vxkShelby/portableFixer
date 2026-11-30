@@ -28,13 +28,14 @@ PALETTES = {
         "inset": "#06080c",
         "text": "#d6e2f0",
         "line_strong": "#232d3a",
+        "control_border": "#5f6b80",
         "warn": "#ffb020",
         "ok": "#39ff88",
         "line": "#1c2530",
         "muted": "#7c8799",
         "bg": "#0b0e14",
         "surface": "#10141c",
-        "disabled": "#4b5568",
+        "disabled": "#5c667b",
         "control": "#141a24",
         "control_hover": "#1a212d",
         "accent_text": "#8ff2ff",
@@ -70,13 +71,14 @@ PALETTES = {
         "inset": "#ffffff",
         "text": "#1b2433",
         "line_strong": "#c3ccd9",
+        "control_border": "#7d899c",
         "warn": "#8f5200",
         "ok": "#0a7338",
         "line": "#d5dbe5",
         "muted": "#55627a",
         "bg": "#f3f5f9",
         "surface": "#ffffff",
-        "disabled": "#9aa5b6",
+        "disabled": "#7c879a",
         "control": "#eef1f6",
         "control_hover": "#e1e7ef",
         "accent_text": "#00566c",
@@ -217,7 +219,7 @@ QCheckBox::indicator {
     width: 16px;
     height: 16px;
     border-radius: 4px;
-    border: 2px solid $line_strong;
+    border: 2px solid $control_border;
     background: $inset;
 }
 QCheckBox::indicator:hover {
@@ -251,7 +253,7 @@ QLabel#riskBadge[risk="ADMIN"] { background: transparent; border: 1px solid $war
 
 QPushButton {
     background-color: $control;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
     border-radius: 10px;
     padding: 7px 16px;
 }
@@ -297,7 +299,7 @@ QPushButton#cancelButton:hover {
 QPushButton#cancelButton:disabled {
     background-color: $surface;
     color: $disabled;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
 }
 
 QPushButton#selectionBtn, QToolButton#selectionBtn {
@@ -428,7 +430,7 @@ QPlainTextEdit#actionDetailCommand {
 
 QLineEdit#searchBox {
     background-color: $inset;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
     border-radius: 10px;
     padding: 5px 10px;
     color: $text;
@@ -542,7 +544,7 @@ QLabel#countPill[state="idle"] {
 
 QPushButton#panelBtn {
     background-color: $control;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
     border-radius: 10px;
     padding: 7px 12px;
     color: $text_soft;
@@ -596,7 +598,7 @@ QLabel#wingetBanner[state="ok"] {
 
 QComboBox {
     background-color: $inset;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
     border-radius: 10px;
     padding: 4px 10px;
     color: $text;
@@ -612,7 +614,7 @@ QComboBox:disabled {
 }
 QComboBox QAbstractItemView {
     background-color: $surface;
-    border: 1px solid $line_strong;
+    border: 1px solid $control_border;
     selection-background-color: rgba($accent_rgb, 45);
     selection-color: $accent_text;
     outline: none;
