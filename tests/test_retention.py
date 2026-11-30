@@ -7,6 +7,7 @@ import subprocess
 import sys
 from argparse import Namespace
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -116,6 +117,57 @@ def test_a_data_folder_that_is_a_junction_is_not_scanned(tmp_path):
     (elsewhere / OLD).mkdir(parents=True)
     _junction(state / "Backups", elsewhere)
     assert retention.find_artefacts(state, now=NOW) == []
+
+
+def _outside(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / OLD).mkdir(parents=True)
+    (outside / OLD / "precious.txt").write_text("keep", encoding="utf-8")
+    return outside
+
+
+@pytest.mark.parametrize("swap", ["entry", "root", "ancestor"])
+def test_purge_refuses_a_junction_swapped_in_after_the_listing(tmp_path, swap):
+    state = tmp_path / "state"
+    (state / "Backups" / OLD).mkdir(parents=True)
+    outside = _outside(tmp_path)
+    found = retention.find_artefacts(state, now=NOW)
+    assert len(found) == 1
+    if swap == "entry":
+        (state / "Backups" / OLD).rmdir()
+        _junction(state / "Backups" / OLD, outside / OLD)
+    elif swap == "root":
+        (state / "Backups" / OLD).rmdir()
+        (state / "Backups").rmdir()
+        _junction(state / "Backups", outside)
+    else:  # a folder above the data root: same names, someone else's files
+        (state / "Backups" / OLD).rmdir()
+        (state / "Backups").rmdir()
+        state.rmdir()
+        (outside / "Backups").mkdir()
+        (outside / OLD).rename(outside / "Backups" / OLD)
+        _junction(state, outside)
+    deleted, failed = retention.purge(found)
+    assert deleted == [] and len(failed) == 1
+    assert list(outside.rglob("precious.txt"))
+
+
+def test_remove_stops_when_a_folder_is_swapped_between_lstat_and_listing(tmp_path, monkeypatch):
+    target = tmp_path / "state" / "Backups" / OLD
+    target.mkdir(parents=True)
+    outside = _outside(tmp_path)
+    real_scandir = os.scandir
+
+    def swapping_scandir(path):
+        if Path(path) == target and not os.path.islink(target) and target.is_dir():
+            target.rmdir()
+            _junction(target, outside / OLD)
+        return real_scandir(path)
+
+    monkeypatch.setattr(retention.os, "scandir", swapping_scandir)
+    with pytest.raises(OSError):
+        retention._remove(target)
+    assert (outside / OLD / "precious.txt").exists()
 
 
 def test_purge_refuses_an_entry_outside_its_data_folder(stick, tmp_path):

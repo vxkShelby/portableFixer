@@ -43,6 +43,14 @@ class Artefact:
     when: datetime  # timezone-aware
     hostname: str  # "" when no report names the PC
     size: int
+    # What lstat saw at listing time - (st_dev, st_ino) of the root and the
+    # entry, and the root's real path - so purge() notices a swap since.
+    identity: tuple = ()
+
+
+def _identity(artefact: Artefact) -> tuple:
+    root, entry = os.lstat(artefact.root), os.lstat(artefact.path)
+    return (root.st_dev, root.st_ino, entry.st_dev, entry.st_ino, os.path.realpath(artefact.root))
 
 
 def _is_link(st: os.stat_result) -> bool:
@@ -147,6 +155,10 @@ def find_artefacts(state_dir: Path, stick_root: Path | None = None, *, older_tha
         found = [a for a in found if a.hostname.casefold() == pc.strip().casefold()]
     for artefact in found:
         artefact.size = _size(artefact.path)
+        try:
+            artefact.identity = _identity(artefact)
+        except OSError:
+            pass  # gone already; purge() refuses an artefact without one
     return sorted(found, key=lambda a: (a.when, str(a.path)))
 
 
@@ -160,6 +172,12 @@ def _remove(path: Path) -> None:
     if _is_dir(st):
         with os.scandir(path) as entries:
             children = [Path(e.path) for e in entries]
+        # Swapped for a junction between the lstat and the listing: the
+        # children would be someone else's files - touch none of them.
+        # ponytail: a swap after this check is still a (tiny) race; closing it fully needs handle-relative deletes.
+        again = os.lstat(path)
+        if _is_link(again) or (again.st_dev, again.st_ino) != (st.st_dev, st.st_ino):
+            raise OSError(f"{path} changed while being deleted")
         for child in children:
             _remove(child)
         os.rmdir(path)
@@ -177,9 +195,14 @@ def purge(artefacts: list[Artefact]) -> tuple[list[Path], list[tuple[Path, str]]
     deleted, failed = [], []
     for artefact in artefacts:
         # Re-checked right before deleting: the data folder must still be a
-        # real folder (not swapped for a junction) holding this entry.
-        if artefact.path.parent != artefact.root or not _real_dir(artefact.root):
-            failed.append((artefact.path, "not inside a PortableFix data folder"))
+        # real folder (not a junction) holding this entry, and neither it,
+        # any folder above it, nor the entry was swapped since the listing.
+        try:
+            same = bool(artefact.identity) and _identity(artefact) == artefact.identity
+        except OSError:
+            same = False
+        if artefact.path.parent != artefact.root or not _real_dir(artefact.root) or not same:
+            failed.append((artefact.path, "not inside a PortableFix data folder, or changed since it was listed"))
             continue
         try:
             _remove(artefact.path)
