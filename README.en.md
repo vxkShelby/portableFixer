@@ -57,6 +57,7 @@ PowerShell.
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
 | M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection |
 | M25 | Diagnostics | Sleep and wake (read-only): what woke the PC last (`powercfg /lastwake`), wake timers, devices allowed to wake the PC, what keeps it awake (`/requests`), Modern Standby state and the Sleep Study report. powercfg's text is shown as Windows prints it; success is judged by the exit code |
+| M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically) |
 
 ## Technician features
 

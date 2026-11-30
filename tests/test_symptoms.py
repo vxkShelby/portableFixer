@@ -83,6 +83,9 @@ def test_every_shipped_diagnostic_is_safe_and_every_fix_exists(table, catalog):
     ("laptop wakes up by itself at night", "unwanted_wake"),
     ("nejde do spánku", "wont_sleep"),
     ("battery drains while asleep", "drains_asleep"),
+    ("chýba bootmgr", "wont_boot"),
+    ("no bootable device", "wont_boot"),
+    ("zmizli ikony", "explorer_thumbnails"),
 ])
 def test_client_complaints_find_their_symptom(table, complaint, expected):
     assert _top(table, complaint) == expected

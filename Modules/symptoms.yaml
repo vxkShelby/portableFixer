@@ -118,7 +118,7 @@ symptoms:
       - wifi not working
       - websites won't load
     diagnostics: [online_connectivity_ladder, net_adapter_status, net_ip_config_report, online_proxy_check, net_dns_cache_report]
-    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset]
+    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset, net_full_reset]
 
   - id: slow_internet
     title_sk: Pomalý internet
@@ -263,7 +263,7 @@ symptoms:
       - windows update fails
       - updates won't install
       - update error
-    diagnostics: [wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report]
+    diagnostics: [wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report, inplace_repair_readiness]
     fixes: [wu_reset_cache, wu_reregister_dlls, dism_restorehealth, wu_trigger_detection]
 
   - id: virus_suspected
@@ -499,7 +499,7 @@ symptoms:
     phrases_en:
       - missing dll
       - corrupted system files
-    diagnostics: [dism_checkhealth, sfc_verifyonly, dism_scanhealth]
+    diagnostics: [dism_checkhealth, sfc_verifyonly, dism_scanhealth, inplace_repair_readiness]
     fixes: [dism_restorehealth, sfc_scannow]
 
   - id: taskmgr_blocked
@@ -530,6 +530,22 @@ symptoms:
       - boots into safe mode
     diagnostics: [boot_safe_mode_status, boot_bcd_report]
     fixes: [boot_clear_safe_mode_flag]
+
+  - id: wont_boot
+    title_sk: Windows sa nespustí, chýba zavádzač
+    title_en: Windows won't boot, boot loader missing
+    why_sk: Zistí UEFI/BIOS a EFI partíciu a vypíše presné príkazy bcdboot - spúšťa ich technik, PortableFix nie.
+    why_en: Finds UEFI/BIOS and the EFI partition and prints the exact bcdboot commands - the technician runs them, PortableFix does not.
+    phrases_sk:
+      - windows sa nespustí
+      - chýba bootmgr
+      - nenašlo sa zavádzacie zariadenie
+    phrases_en:
+      - windows won't boot
+      - bootmgr is missing
+      - no bootable device
+    diagnostics: [boot_repair_guidance, boot_bcd_report, boot_winre_status, boot_bitlocker_status]
+    fixes: []
 
   - id: windows_not_activated
     title_sk: Windows nie je aktivovaný
@@ -696,7 +712,7 @@ symptoms:
       - thumbnails not showing
       - icons missing
     diagnostics: [reliability_history, sfc_verifyonly, broken_shortcuts_report]
-    fixes: [thumbnail_cache, sfc_scannow]
+    fixes: [thumbnail_cache, icon_cache_rebuild, sfc_scannow]
 
   - id: bitlocker_recovery
     title_sk: Pýta kľúč BitLocker pri štarte

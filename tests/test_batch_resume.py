@@ -258,7 +258,9 @@ def test_catalog_flags_exactly_the_actions_that_restart_or_need_a_restart_first(
     actions = [a for m in modules for a in m.actions]
     # Only Defender Offline restarts Windows by itself (Start-MpWDOScan).
     assert {a.id for a in actions if a.restarts_pc} == {"sec_defender_offline_scan"}
-    assert {a.id for a in actions if a.restart_before_next} == {"disk_full_scan_reboot", "wu_uninstall_last_update"}
+    assert {a.id for a in actions if a.restart_before_next} == {
+        "disk_full_scan_reboot", "wu_uninstall_last_update", "net_full_reset",
+    }
     for action in actions:
         if "Start-MpWDOScan" in action.command or "Restart-Computer" in action.command:
             assert action.restarts_pc, action.id
