@@ -9,7 +9,7 @@ name: Release build
 # published it (README.md, "Release proces").
 #
 # Three jobs, so that each holds only what it needs:
-#   build   - the only job with the signing key (one step) and the only one
+#   build   - the only job with the signing key (the two sign steps) and the only one
 #             that runs third-party code (pip, Inno Setup); uploads the four
 #             assets as a workflow artifact.
 #   attest  - build provenance for the zip and Setup.exe (id-token and
@@ -73,13 +73,14 @@ jobs:
       - name: Install build dependencies
         run: pip install --require-hashes -r requirements-build.lock
 
-      - name: Make sure Inno Setup is installed
+      # Always the pinned version, even over a copy the runner image already
+      # has; build.ps1 -Tag refuses any Inno Setup whose files do not match
+      # its pinned fingerprint ($pinnedIsccFingerprint).
+      - name: Install the pinned Inno Setup
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --version=6.7.1 -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          choco install innosetup --version=6.7.1 -y --no-progress --force --allow-downgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: The tag is new
         shell: pwsh
@@ -101,14 +102,50 @@ jobs:
           if ($tags -contains $env:TAG) { Write-Host "::error::release $env:TAG already exists"; exit 1 }
           exit 0
 
-      # The key is handed to build.ps1 (and so to scripts/sign_release.py)
-      # only through the environment; neither ever prints it.
-      - name: Build and sign
+      # build.ps1 runs in phases so the key is in the environment of the two
+      # sign_release.py steps only - never of PyInstaller, its hooks or
+      # Inno Setup (a phase refuses to run while the key is set). The sign
+      # steps first check that the signing code is the checked-out one
+      # (git status) and keep bytecode out of the repo's __pycache__, so a
+      # file the build left behind cannot run with the key. sign_release.py
+      # never prints the key.
+      - name: Build the app (no key)
         shell: powershell
         env:
-          PORTABLEFIX_RELEASE_SIGNING_KEY: ${{ secrets.PORTABLEFIX_RELEASE_SIGNING_KEY }}
           TAG: ${{ inputs.tag }}
-        run: .\scripts\build.ps1 -Tag $env:TAG
+        run: .\scripts\build.ps1 -Tag $env:TAG -Phase build
+
+      - name: Sign SHA256SUMS
+        shell: pwsh
+        env:
+          PORTABLEFIX_RELEASE_SIGNING_KEY: ${{ secrets.PORTABLEFIX_RELEASE_SIGNING_KEY }}
+        run: |
+          $dirty = git status --porcelain --untracked-files=all -- scripts portablefix
+          if ($LASTEXITCODE -ne 0 -or $dirty) { Write-Host "::error::scripts/ or portablefix/ changed during the build:`n$dirty"; exit 1 }
+          python -I -X "pycache_prefix=$env:RUNNER_TEMP\sign-pycache" scripts/sign_release.py Data/SHA256SUMS
+          exit $LASTEXITCODE
+
+      - name: Build the zip (no key)
+        shell: powershell
+        env:
+          TAG: ${{ inputs.tag }}
+        run: .\scripts\build.ps1 -Tag $env:TAG -Phase zip
+
+      - name: Sign the zip's .sha256
+        shell: pwsh
+        env:
+          PORTABLEFIX_RELEASE_SIGNING_KEY: ${{ secrets.PORTABLEFIX_RELEASE_SIGNING_KEY }}
+        run: |
+          $dirty = git status --porcelain --untracked-files=all -- scripts portablefix
+          if ($LASTEXITCODE -ne 0 -or $dirty) { Write-Host "::error::scripts/ or portablefix/ changed during the build:`n$dirty"; exit 1 }
+          python -I -X "pycache_prefix=$env:RUNNER_TEMP\sign-pycache" scripts/sign_release.py Output/PortableFix-Portable.zip.sha256
+          exit $LASTEXITCODE
+
+      - name: Verify the zip and build the installer (no key)
+        shell: powershell
+        env:
+          TAG: ${{ inputs.tag }}
+        run: .\scripts\build.ps1 -Tag $env:TAG -Phase installer
 
       # Informational, for people: not signed, not read by any client (the
       # updater trusts only the zip's signed .sha256). Same format as that

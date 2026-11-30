@@ -810,7 +810,12 @@ ordered pipeline that stops at the first failing step:
    signed.
 
 `-Python` picks the interpreter if `python` is not the one with
-`requirements-build.txt` installed.
+`requirements-build.txt` installed. The release workflow runs the pipeline
+in phases (`-Phase build`, `zip`, `installer`) with the two
+`sign_release.py` calls as separate steps between them, so the signing key
+is never in the environment of PyInstaller or Inno Setup; with `-Tag` (or
+`-RequirePinnedIscc`) only the pinned Inno Setup, checked by a fingerprint
+of its files, may build the installer.
 
 ## Manual steps before distribution
 

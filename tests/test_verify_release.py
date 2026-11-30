@@ -358,21 +358,24 @@ def test_workflows_pin_third_party_code_the_signing_job_runs(workflow):
             assert re.search(r"--version=\d+\.\d+\.\d+", line), line
 
 
-def test_the_signing_key_secret_reaches_only_the_build_jobs_signing_step():
+def test_the_signing_key_secret_reaches_only_the_two_sign_steps():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    # One reference to the secret in the whole file (comments aside) ...
+    # Two references to the secret in the whole file (comments aside) ...
     code = chr(10).join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert code.count("secrets.") == 1
-    assert code.count("secrets.PORTABLEFIX_RELEASE_SIGNING_KEY") == 1
+    assert code.count("secrets.") == 2
+    assert code.count("secrets.PORTABLEFIX_RELEASE_SIGNING_KEY") == 2
     jobs = _release_jobs()
-    # ... in the env of the one step that runs build.ps1, not the job's.
+    # ... each in the env of a step that runs sign_release.py and nothing of
+    # the build (review S4: never next to PyInstaller or Inno Setup).
     assert "secrets." not in str(jobs["build"].get("env", {}))
-    signing = _step(jobs["build"], "Build and sign")
-    assert "secrets.PORTABLEFIX_RELEASE_SIGNING_KEY" in str(signing["env"])
-    assert "build.ps1" in signing["run"]
+    signing = [_step(jobs["build"], "Sign SHA256SUMS"), _step(jobs["build"], "Sign the zip's .sha256")]
+    for step in signing:
+        assert "secrets.PORTABLEFIX_RELEASE_SIGNING_KEY" in str(step["env"])
+        assert "sign_release.py" in step["run"]
+        assert "build.ps1" not in step["run"] and "pip" not in step["run"]
     for name, job in jobs.items():
         for step in job["steps"]:
-            if step is not signing:
+            if not any(step is s for s in signing):
                 assert "secrets." not in str(step), (name, step.get("name"))
 
 
@@ -421,10 +424,31 @@ def test_the_build_keeps_every_release_guard():
     build = _release_jobs()["build"]
     assert build["if"] == "github.ref == 'refs/heads/main'"
     names = [step.get("name") for step in build["steps"]]
-    assert names.index("Tests passed for this commit") < names.index("Build and sign")
-    assert names.index("The tag is new") < names.index("Build and sign")
-    assert names.index("Build and sign") < names.index("Checksum the installer") < names.index("Keep the release assets")
+    assert names.index("Tests passed for this commit") < names.index("Build the app (no key)")
+    assert names.index("The tag is new") < names.index("Build the app (no key)")
+    assert names.index("Install the pinned Inno Setup") < names.index("Build the app (no key)")
+    order = ["Build the app (no key)", "Sign SHA256SUMS", "Build the zip (no key)", "Sign the zip's .sha256",
+             "Verify the zip and build the installer (no key)", "Checksum the installer", "Keep the release assets"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    for phase in ("build", "zip", "installer"):
+        assert f"-Phase {phase}" in str(build["steps"])
     assert "--draft" in _step(_release_jobs()["publish"], "Draft the release")["run"]
+
+
+def test_a_build_phase_refuses_to_run_with_the_signing_key_set():
+    # Review S4: the phases run PyInstaller and Inno Setup; the key belongs
+    # only to the sign_release.py steps between them.
+    from portablefix.signing import KEY_ENV_VAR
+
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-File", str(ROOT / "scripts" / "build.ps1"), "-Phase", "build"],
+        capture_output=True, text=True, timeout=120, env=dict(os.environ, **{KEY_ENV_VAR: "AAAA"}),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert KEY_ENV_VAR in output
+    assert "==> PyInstaller" not in output
 
 
 def test_a_release_build_refuses_to_start_without_the_signing_key():
