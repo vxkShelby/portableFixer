@@ -5,6 +5,7 @@
                     [--language sk|en]
     PortableFix.exe --export-preset <name> <file.json>
     PortableFix.exe --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD]
+    PortableFix.exe --purge-client-data [--older-than DAYS] [--pc NAME] [--yes]
     PortableFix.exe --help
 
 --visits lists every past run of every PC on the stick (from Reports/*.json):
@@ -13,6 +14,12 @@ Reports/visits.csv (';' separated, UTF-8 with BOM, opens in Excel) and
 Reports/visits.html, or only the file(s) named by --csv / --html; masked like
 the report when "Redact for the client" is on. It runs nothing, so it also
 works while the window is open.
+
+--purge-client-data lists what the stick keeps about client PCs (reports,
+audit logs, registry hive and other backups, the m18 user-file backups and
+plain-text Wi-Fi/OEM keys - see retention.py), optionally only runs older
+than DAYS and/or of computer NAME, with sizes. It deletes nothing unless
+--yes is given.
 
 DRY-RUN unless --live. A live run refuses up front when the preset holds an
 action above --accept-risk (none given: SAFE only), or a pre-flight blocker.
@@ -50,8 +57,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import (
-    action_service, diagnostics, health, hive_backup, intake, paths, preflight, report, restore_point, snapshot, undo,
-    visits,
+    action_service, diagnostics, health, hive_backup, intake, paths, preflight, report, restore_point, retention,
+    snapshot, undo, visits,
 )
 from . import items as items_mod
 from .audit_log import append_entry, make_entry
@@ -67,7 +74,7 @@ EXIT_UNSUPPORTED_OS = 3
 EXIT_REBOOT_PENDING = 4
 EXIT_FROM_TEMP = 5
 
-CLI_SWITCHES = ("--preset", "--export-preset", "--visits", "--help", "-h")
+CLI_SWITCHES = ("--preset", "--export-preset", "--visits", "--purge-client-data", "--help", "-h")
 # What --accept-risk allows; REQUIRES_REBOOT counts as MODERATE.
 _RISK_RANK = {RiskLevel.SAFE: 0, RiskLevel.MODERATE: 1, RiskLevel.REQUIRES_REBOOT: 1, RiskLevel.DESTRUCTIVE: 2}
 _MAX_PRESET_ACTIONS = 500
@@ -96,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--csv")
     parser.add_argument("--html")
     parser.add_argument("--since")
+    parser.add_argument("--purge-client-data", action="store_true")
+    parser.add_argument("--older-than", type=int, metavar="DAYS")
+    parser.add_argument("--pc")
+    parser.add_argument("--yes", action="store_true")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--out")
     parser.add_argument("--accept-risk", choices=("MODERATE", "DESTRUCTIVE"))
@@ -491,6 +502,27 @@ def export_visits(args, state_dir: Path, settings: Settings, out) -> int:
     return EXIT_OK
 
 
+def purge_client_data(args, state_dir: Path, stick_root: Path, out) -> int:
+    """--purge-client-data: list (and with --yes delete) client data, see retention.py.
+    `stick_root`: the root of the drive the app runs from (m18 writes there)."""
+    if args.older_than is not None and args.older_than < 0:
+        raise CliError("--older-than: DAYS must be 0 or more")
+    if retention.bitlocker_unprotected(state_dir):
+        out("[PortableFix] WARNING: this drive is not BitLocker-protected - client data on it is readable by anyone who has it.")
+    found = retention.find_artefacts(state_dir, stick_root, older_than_days=args.older_than, pc=args.pc)
+    for artefact in found:
+        out(f"[PortableFix]   {retention.describe(artefact)}")
+    total = retention.format_size(sum(a.size for a in found))
+    if not args.yes:
+        out(f"[PortableFix] DRY-RUN: {len(found)} item(s), {total} would be deleted - add --yes to delete them.")
+        return EXIT_OK
+    deleted, failed = retention.purge(found)
+    for path, error in failed:
+        out(f"[PortableFix] Not deleted: {path}: {error}")
+    out(f"[PortableFix] Deleted {len(deleted)} of {len(found)} item(s) ({total} listed).")
+    return EXIT_ERROR if failed else EXIT_OK
+
+
 def say(line: str) -> None:
     # A windowed (frozen) exe has no stdout unless the caller redirected it.
     if sys.stdout is not None:
@@ -538,6 +570,8 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
             return EXIT_OK
         if args.visits:
             return export_visits(args, state_dir, settings, out)
+        if args.purge_client_data:
+            return purge_client_data(args, state_dir, Path(Path(assets_dir).anchor or assets_dir), out)
         if not args.preset:
             raise CliError("--preset is required")
         preset = load_preset(args.preset, settings)

@@ -1,0 +1,180 @@
+"""Review S8/P1: client-data retention - listing by age and PC, dry-run, the
+CLI, and never deleting through a junction/symlink."""
+
+import json
+import os
+import subprocess
+import sys
+from argparse import Namespace
+from datetime import datetime, timezone
+
+import pytest
+
+from portablefix import cli, retention
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+OLD = "20260101T100000-aaaaaaaa"  # ~11 months before NOW
+NEW = "20261129T100000-bbbbbbbb"  # a day before NOW
+
+
+def _run(state, run_id, host):
+    reports = state / "Reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / f"{host}_{run_id}.json").write_text(
+        json.dumps({"run_id": run_id, "hostname": host, "actions": []}), encoding="utf-8")
+    (reports / f"{host}_{run_id}.html").write_text("<html>", encoding="utf-8")
+    (reports / f"pc_{run_id}_client.html").write_text("<html>", encoding="utf-8")
+    (state / "Logs").mkdir(exist_ok=True)
+    (state / "Logs" / f"{run_id}.jsonl").write_text("{}\n", encoding="utf-8")
+    hives = state / "Backups" / run_id / "hives-x"
+    hives.mkdir(parents=True)
+    (hives / "SOFTWARE.hiv").write_bytes(b"x" * 1000)
+
+
+@pytest.fixture
+def stick(tmp_path):
+    state = tmp_path / "PortableFix"
+    _run(state, OLD, "CLIENT-A")
+    _run(state, NEW, "CLIENT-B")
+    (state / "Reports" / "visits.csv").write_text("x", encoding="utf-8")  # not per run: left alone
+    (tmp_path / retention.STICK_BACKUPS / "CLIENT-A_20260101_100000" / "Files").mkdir(parents=True)
+    prep = tmp_path / retention.STICK_REINSTALL_PREP / "CLIENT-A"
+    (prep / "20260101_100000_WiFi").mkdir(parents=True)
+    (prep / "20260101_100000_WiFi" / "Wi-Fi-Home.xml").write_text("<keyMaterial>secret", encoding="utf-8")
+    (prep / "20260101_100001_OEM-ProductKey.txt").write_text("XXXXX", encoding="utf-8")
+    return tmp_path, state
+
+
+def _names(found):
+    return sorted(a.path.name for a in found)
+
+
+def test_lists_every_artefact_with_host_and_size(stick):
+    root, state = stick
+    found = retention.find_artefacts(state, root, now=NOW)
+    assert len(found) == 13  # 5 per run + stick backup + 2 reinstall-prep entries
+    assert "visits.csv" not in _names(found)
+    hosts = {a.path.name: a.hostname for a in found}
+    assert hosts[OLD] == "CLIENT-A" and hosts[f"{NEW}.jsonl"] == "CLIENT-B"
+    assert hosts["20260101_100000_WiFi"] == "CLIENT-A"
+    assert next(a for a in found if a.path.name == OLD).size == 1000
+    assert retention.describe(found[0])
+
+
+def test_age_and_pc_filters(stick):
+    root, state = stick
+    old = retention.find_artefacts(state, root, older_than_days=30, now=NOW)
+    assert all(a.hostname == "CLIENT-A" for a in old) and len(old) == 8
+    b = retention.find_artefacts(state, root, pc="client-b", now=NOW)
+    assert len(b) == 5 and all(NEW in a.path.name for a in b)
+    assert retention.find_artefacts(state, root, older_than_days=30, pc="CLIENT-B", now=NOW) == []
+    assert not any(NEW in a.path.name for a in retention.find_artefacts(state, root, keep_run_id=NEW))
+
+
+def test_purge_deletes_only_what_was_listed(stick):
+    root, state = stick
+    deleted, failed = retention.purge(retention.find_artefacts(state, root, pc="CLIENT-A", now=NOW))
+    assert failed == [] and len(deleted) == 8
+    left = retention.find_artefacts(state, root, now=NOW)
+    assert {a.hostname for a in left} == {"CLIENT-B"}
+    assert (state / "Reports" / "visits.csv").exists()
+    # The emptied <PC> folder (its name is client data too) goes with it.
+    assert not (root / retention.STICK_REINSTALL_PREP / "CLIENT-A").exists()
+
+
+def _junction(link, target):
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_never_deletes_through_a_junction(tmp_path):
+    state = tmp_path / "state"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious.txt").write_text("keep", encoding="utf-8")
+    run_dir = state / "Backups" / OLD
+    run_dir.mkdir(parents=True)
+    _junction(run_dir / "link", outside)
+    # The whole run folder a junction too.
+    _junction(state / "Backups" / NEW, outside)
+    found = retention.find_artefacts(state, now=NOW)
+    assert _names(found) == [OLD, NEW]
+    assert all(a.size == 0 for a in found)
+    deleted, failed = retention.purge(found)
+    assert failed == [] and len(deleted) == 2
+    assert not run_dir.exists() and not (state / "Backups" / NEW).exists()
+    assert (outside / "precious.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_a_data_folder_that_is_a_junction_is_not_scanned(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / OLD).mkdir(parents=True)
+    _junction(state / "Backups", elsewhere)
+    assert retention.find_artefacts(state, now=NOW) == []
+
+
+def test_purge_refuses_an_entry_outside_its_data_folder(stick, tmp_path):
+    root, state = stick
+    victim = tmp_path / "victim.txt"
+    victim.write_text("x", encoding="utf-8")
+    forged = retention.Artefact(victim, state / "Reports", NOW, "", 1)
+    deleted, failed = retention.purge([forged])
+    assert deleted == [] and failed and victim.exists()
+
+
+def test_bitlocker_reads_only_the_exit_code(tmp_path):
+    calls = []
+
+    def fake(code):
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, code)
+        return run
+
+    if sys.platform != "win32":
+        pytest.skip("manage-bde is Windows-only")
+    assert retention.bitlocker_unprotected("E:\\x", run=fake(1)) is True
+    assert retention.bitlocker_unprotected("E:\\x", run=fake(0)) is False
+    assert retention.bitlocker_unprotected("E:\\x", run=fake(3)) is None  # not elevated
+    assert calls[0][1:] == ["-status", "E:", "-ProtectionAsErrorLevel"]
+    assert retention.bitlocker_unprotected("\\\\server\\share\\x", run=fake(1)) is None
+
+
+def _args(**kw):
+    return Namespace(**{"older_than": None, "pc": None, "yes": False, **kw})
+
+
+def test_cli_dry_run_lists_and_deletes_nothing(stick, monkeypatch):
+    root, state = stick
+    monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: True)
+    lines = []
+    assert cli.purge_client_data(_args(pc="CLIENT-A"), state, root, lines.append) == cli.EXIT_OK
+    assert "not BitLocker-protected" in lines[0]
+    assert "DRY-RUN: 8 item(s)" in lines[-1]
+    assert (state / "Backups" / OLD).exists()
+
+
+def test_cli_yes_deletes(stick, monkeypatch):
+    root, state = stick
+    monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: None)
+    lines = []
+    assert cli.purge_client_data(_args(older_than=0, yes=True), state, root, lines.append) == cli.EXIT_OK
+    assert lines[-1].startswith("[PortableFix] Deleted 13 of 13")
+    assert retention.find_artefacts(state, root) == []
+
+
+def test_cli_switch_and_bad_days(tmp_path, monkeypatch):
+    monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: None)
+    assert cli.wants_cli(["x.exe", "--purge-client-data"])
+    lines = []
+    deps = cli.Deps(unsupported_os=lambda: False, running_from_temp=lambda app_dir: False, out=lines.append)
+    argv = ["x.exe", "--purge-client-data", "--out", str(tmp_path / "out")]
+    assert cli.run(argv + ["--older-than", "-1"], assets_dir=tmp_path, deps=deps) == cli.EXIT_ERROR
+    # Dry-run through the real entry point; a PC name no real stick holds.
+    assert cli.run(argv + ["--pc", "NO-SUCH-PC-RETENTION-TEST"], assets_dir=tmp_path, deps=deps) == cli.EXIT_OK
+    assert "DRY-RUN: 0 item(s)" in lines[-1]

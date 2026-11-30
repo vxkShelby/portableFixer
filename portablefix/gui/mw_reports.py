@@ -14,8 +14,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -23,7 +25,7 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from . import style
-from .. import handoff, intake, report, snapshot
+from .. import handoff, intake, report, retention, snapshot
 from .mw_common import _elapsed_text, _thread_running
 
 
@@ -445,6 +447,82 @@ class ReportsMixin:
         button = self._handoff_folder_button
         QDesktopServices.openUrl(QUrl.fromLocalFile(button.property("folder")))
         button.setVisible(False)
+
+    def _purge_client_data(self) -> None:
+        """Settings menu (review S8/P1): list the client data on the stick -
+        older than N days and/or of this PC (retention.py) - and delete it
+        after a confirmation. The window's own run is never listed."""
+        title = self._t("purge_title")
+        pc = socket.gethostname()
+        stick_root = Path(Path(self.assets_dir).anchor or self.assets_dir)
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setStyleSheet(style.stylesheet())
+        dialog.setMinimumWidth(640)
+        layout = QVBoxLayout(dialog)
+        intro = QLabel(self._t("purge_intro"))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        if retention.bitlocker_unprotected(self.state_dir):
+            warning = QLabel(self._t("purge_bitlocker_warning"))
+            warning.setObjectName("summaryHint")
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
+        filters = QHBoxLayout()
+        filters.addWidget(QLabel(self._t("purge_older_label")))
+        days = QSpinBox()
+        days.setRange(0, 3650)
+        days.setValue(30)
+        filters.addWidget(days)
+        this_pc = QCheckBox(self._t("purge_this_pc").format(pc=pc))
+        filters.addWidget(this_pc)
+        filters.addStretch(1)
+        layout.addLayout(filters)
+        listing = QPlainTextEdit()
+        listing.setReadOnly(True)
+        layout.addWidget(listing)
+        summary = QLabel()
+        layout.addWidget(summary)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        delete_button = QPushButton(self._t("purge_delete_button"))
+        close_button = QPushButton(self._t("purge_close"))
+        buttons.addWidget(delete_button)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        found: list[retention.Artefact] = []
+
+        def total() -> str:
+            return retention.format_size(sum(a.size for a in found))
+
+        def refresh() -> None:
+            found[:] = retention.find_artefacts(
+                self.state_dir, stick_root, older_than_days=days.value(),
+                pc=pc if this_pc.isChecked() else None, keep_run_id=self.run_id,
+            )
+            listing.setPlainText("\n".join(map(retention.describe, found)))
+            summary.setText(self._t("purge_summary").format(count=len(found), size=total()))
+            delete_button.setEnabled(bool(found))
+
+        def delete() -> None:
+            answer = QMessageBox.question(
+                dialog, title, self._t("purge_confirm").format(count=len(found), size=total()),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            deleted, failed = retention.purge(list(found))
+            for path, error in failed:
+                self._append_console(f"{path}: {error}")
+            self._append_console(self._t("purge_done").format(deleted=len(deleted), failed=len(failed)))
+            refresh()
+
+        days.valueChanged.connect(lambda _value: refresh())
+        this_pc.toggled.connect(lambda _checked: refresh())
+        delete_button.clicked.connect(delete)
+        close_button.clicked.connect(dialog.reject)
+        refresh()
+        dialog.exec()
 
     def _report_write_failure(self) -> None:
         """An audit/report write failed (USB full or pulled): the client

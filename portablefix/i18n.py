@@ -688,6 +688,18 @@ _STRINGS = {
         "winget_update_summary_cancelled": "Zrušených: {cancelled} (balík, ktorý práve bežal, a čakajúce balíky sa neaktualizovali; ten, ktorý bežal, mohol byť čiastočne nainštalovaný).",
         "restore_point_elapsed": "Vytváram bod obnovenia… {seconds} s (limit {limit} s)",
         "restore_point_failed_hint": "Bod obnovenia sa nepodarilo vytvoriť. Windows obmedzuje body obnovenia (štandardne jeden za 24 hodín) alebo môže byť vypnutá Ochrana systému; vytváranie sa mohlo aj zaseknúť a vypršal limit.",
+        # --- client-data retention (purge block) ---
+        "settings_menu_purge": "Vymazať údaje klientov…",
+        "purge_title": "Vymazať údaje klientov",
+        "purge_intro": "Reporty, audit logy, zálohy registrov a súborov, Wi-Fi heslá a OEM kľúče, ktoré PortableFix uložil o počítačoch klientov. Aktuálny beh sa nikdy nemaže.",
+        "purge_older_label": "Staršie ako (dní, 0 = všetko):",
+        "purge_this_pc": "Len tento počítač ({pc})",
+        "purge_summary": "Položiek: {count}, spolu {size}",
+        "purge_bitlocker_warning": "Tento disk nie je chránený nástrojom BitLocker - údaje klientov na ňom prečíta každý, kto ho má v rukách.",
+        "purge_delete_button": "Vymazať…",
+        "purge_close": "Zavrieť",
+        "purge_confirm": "Natrvalo vymazať {count} položiek ({size})? Nedá sa to vrátiť späť.",
+        "purge_done": "Údaje klientov: vymazaných {deleted}, nevymazaných {failed}.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1378,6 +1390,18 @@ _STRINGS = {
         "winget_update_summary_cancelled": "Cancelled: {cancelled} (the package that was running and the queued ones were not updated; the running one may be partly installed).",
         "restore_point_elapsed": "Creating the restore point... {seconds} s (limit {limit} s)",
         "restore_point_failed_hint": "The restore point could not be created. Windows limits restore points (one per 24 hours by default) or System Protection may be off; the creation may also have hung and timed out.",
+        # --- client-data retention (purge block) ---
+        "settings_menu_purge": "Purge client data…",
+        "purge_title": "Purge client data",
+        "purge_intro": "Reports, audit logs, registry and file backups, Wi-Fi passwords and OEM keys PortableFix saved about client PCs. The current run is never deleted.",
+        "purge_older_label": "Older than (days, 0 = all):",
+        "purge_this_pc": "Only this PC ({pc})",
+        "purge_summary": "{count} item(s), {size} in total",
+        "purge_bitlocker_warning": "This drive is not BitLocker-protected - anyone holding it can read the client data on it.",
+        "purge_delete_button": "Delete…",
+        "purge_close": "Close",
+        "purge_confirm": "Permanently delete {count} item(s) ({size})? This cannot be undone.",
+        "purge_done": "Client data: {deleted} deleted, {failed} not deleted.",
     },
 }
 
