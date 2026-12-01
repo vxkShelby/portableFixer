@@ -224,10 +224,6 @@ class Box:
         lg = _ps_quote(self.log)
         partitions = {"C": 0, "E": 1} if partitions is None else partitions
         part_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in partitions.items()) + " }"
-        if user_env is None:
-            # _populate redirects Documents into this OneDrive root.
-            user_env = {"OneDrive": str(self.tmp / "OneDrive")}
-
         def key_map(values):
             return "@{ " + "; ".join(f"{_ps_quote(k)} = {_ps_quote(v)}" for k, v in (values or {}).items()) + " }"
         rc_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in (robocopy_exit or {}).items()) + " }"
@@ -321,7 +317,7 @@ class Box:
 
 def _populate(box: Box) -> dict[str, bytes]:
     """A typical profile; returns the expected manifest (relative path -> bytes)."""
-    docs = box.tmp / "OneDrive" / "Dokumenty"
+    docs = box.profile / "OneDrive" / "Dokumenty"
     chrome = box.local / "Google" / "Chrome" / "User Data"
     firefox = box.roaming / "Mozilla" / "Firefox" / "Profiles" / "ab12.default-release"
     expected = {
@@ -347,7 +343,7 @@ def _populate(box: Box) -> dict[str, bytes]:
 
 
 def _usf(box: Box) -> dict:
-    return {"Personal": str(box.tmp / "OneDrive" / "Dokumenty")}
+    return {"Personal": str(box.profile / "OneDrive" / "Dokumenty")}
 
 
 def _manifest(backup: Path) -> dict[str, tuple[str, str]]:
@@ -379,7 +375,7 @@ def test_g14_backup_copies_every_source_and_writes_a_matching_manifest(tmp_path)
         assert (backup / "Files" / rel).read_bytes() == data
     assert not (backup / "Files" / "Documents" / "stale.txt").exists()
     # The source is never touched.
-    assert (tmp_path / "OneDrive" / "Dokumenty" / "faktúry" / "2026.pdf").read_bytes() == expected[
+    assert (box.profile / "OneDrive" / "Dokumenty" / "faktúry" / "2026.pdf").read_bytes() == expected[
         "Documents/faktúry/2026.pdf"]
     assert (box.profile / "Desktop" / "poznámky.txt").read_bytes() == b"desktop note"
     # The SHA-256 of the manifest itself lands in the report output.
@@ -505,14 +501,15 @@ def test_g14_backup_network_drive_without_a_partition_is_allowed(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_g14_backup_refuses_a_destination_inside_a_source_folder(tmp_path):
+def test_g14_backup_never_takes_the_portablefix_drive_as_a_source(tmp_path):
+    # A source outside the profile (here the stick itself, which would put
+    # the destination inside the source) is skipped before anything else.
     box = Box(tmp_path)
     _populate(box)
-    # E:\ is allowed as a source only as the client's OneDrive root.
-    result = box.run(_action(BACKUP_ID).command, usf={"Personal": "E:\\"}, user_env={"OneDrive": "E:\\"})
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "REFUSED: The destination lies inside the source folder E:" in result.stdout
-    assert box.calls("robocopy ") == []
+    result = box.run(_action(BACKUP_ID).command, usf={"Personal": "E:\\"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Skipped Documents = E:\\: outside the user's profile folder" in result.stdout
+    assert not any(c.startswith("robocopy E:") for c in box.calls("robocopy "))
 
 
 def test_g14_backup_with_nothing_to_back_up_refuses(tmp_path):
@@ -530,7 +527,7 @@ def test_g14_preview_estimates_without_copying_and_skips_linked_folders(tmp_path
     elsewhere = box.tmp / "elsewhere"
     for i in range(5):
         _write(elsewhere / f"big{i}.bin", b"z" * 1000)
-    (box.tmp / "OneDrive" / "Dokumenty" / "link").symlink_to(elsewhere, target_is_directory=True)
+    (box.profile / "OneDrive" / "Dokumenty" / "link").symlink_to(elsewhere, target_is_directory=True)
     result = box.run(_action(BACKUP_ID).preview_command, usf=_usf(box))
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Estimate: {len(expected)} file(s)" in result.stdout
@@ -829,6 +826,7 @@ def test_c1_restore_goes_to_the_clients_desktop(tmp_path, field):
     box = Box(tmp_path)
     backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000"
     _write(backup / "Documents" / "a.txt", b"a")
+    (box.profile / "Plocha").mkdir()
     script = (_action("backup_restore_latest").command if field == "restore"
               else _action("backup_user_folders").undo_command)
     result = box.run(script, usf={"Desktop": "%USERPROFILE%\\Plocha"})
@@ -881,14 +879,29 @@ def test_c1_backups_skip_folders_outside_the_profile_or_behind_a_junction(tmp_pa
     secret = _write(tmp_path / "other_user" / "secret.txt", b"not the client's")
     _junction(box.profile / "Obrazky", secret.parent)
     usf = {**QUICK_USF, "Desktop": str(secret.parent), "My Pictures": "%USERPROFILE%\\Obrazky"}
-    result = box.run(_action(aid).command, usf=usf)
+    # A OneDrive root in the client's (writable) Environment key widens nothing.
+    result = box.run(_action(aid).command, usf=usf, user_env={"OneDrive": str(secret.parent)})
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
-    assert "outside the user's profile and OneDrive folders" in out
+    assert "outside the user's profile folder" in out
     assert "behind a junction or link" in out
     assert not any(str(secret.parent) in c or "Obrazky" in c for c in box.calls("robocopy ")), box.calls("robocopy ")
     preview = box.run(_action(aid).preview_command, usf=usf)
-    assert preview.returncode == 0 and "outside the user's profile and OneDrive folders" in preview.stdout
+    assert preview.returncode == 0 and "outside the user's profile folder" in preview.stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+def test_c1_external_backup_skips_browser_bookmarks_behind_a_junction(tmp_path):
+    box = Box(tmp_path)
+    expected = _populate(box)
+    other = tmp_path / "other_user_chrome"
+    _write(other / "Bookmarks", b"someone else's")
+    _junction(box.local / "Google" / "Chrome" / "User Data" / "Profile 9", other)
+    result = box.run(_action(BACKUP_ID).command, usf=_usf(box))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Skipped Chrome bookmarks = " in result.stdout and "behind a junction or link" in result.stdout
+    assert not any("Profile 9" in c for c in box.calls("robocopy "))
+    assert set(_manifest(box.backups()[-1])) == set(expected)
 
 
 # --- N4: reinstall preparation ------------------------------------------------
