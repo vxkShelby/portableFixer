@@ -546,8 +546,8 @@ class _ValueSet:
 class _Masker:
     """The collected values of one document, prepared once for all its strings."""
 
-    def __init__(self, kinds: dict[str, str], names: set[str], domains: set[str] = frozenset(),
-                 hosts: set[str] = frozenset()) -> None:
+    def __init__(self, kinds: dict[str, str], names: Iterable[str], domains: Iterable[str] = (),
+                 hosts: Iterable[str] = ()) -> None:
         self._kinds = kinds
         self._values = _ValueSet(kinds, ignore_case=False)
         # Windows compares account and folder names case-insensitively.
@@ -563,7 +563,7 @@ class _Masker:
     def apply(self, text: str, kept: tuple[str, ...]) -> str:
         pattern = self._values.pattern_for(text)
         if pattern is not None:
-            def one(match: re.Match) -> str:
+            def one(match: re.Match[str]) -> str:
                 value = match.group(0)
                 return value if value.lower() in kept else self._kinds.get(value, value)
 
