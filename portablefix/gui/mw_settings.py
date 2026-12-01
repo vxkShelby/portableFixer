@@ -89,6 +89,8 @@ class SettingsMixin:
             lambda _checked=False: self._open_reports_folder())
         menu.addAction(self._t("settings_menu_visits")).triggered.connect(
             lambda _checked=False: self._export_visits_log())
+        menu.addAction(self._t("settings_menu_purge")).triggered.connect(
+            lambda _checked=False: self._purge_client_data())
         menu.addAction(self._t("settings_menu_about")).triggered.connect(
             lambda _checked=False: self._show_about())
 
