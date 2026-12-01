@@ -196,6 +196,18 @@ def test_undo_outcome_of_a_per_item_action_is_one_step_per_reported_item():
     assert plain.irreversible == "[MODERATE] Pick (pick) - items: a, b"
 
 
+def test_undo_outcome_of_a_failed_plain_action_with_undo_command_is_listed_not_dropped():
+    # Review C3: a failed, cancelled or timed-out run may have changed part of
+    # the system - undo.ps1 must say so, with the exit code.
+    action = _items_action(items_command=None, undo_command="Undo-It")
+    ok = action_service.undo_outcome(action, 0, language="en")
+    assert ok.steps == ["Undo-It"] and ok.irreversible == ""
+    for code in (1, -1, 258):
+        failed = action_service.undo_outcome(action, code, language="en")
+        assert failed.steps == []
+        assert failed.irreversible == f"[MODERATE] Pick (pick) - failed, so its undo step was not added - exit {code}"
+
+
 def test_prepare_plan_writes_the_items_file_under_backups(tmp_path):
     prepared = action_service.prepare_plan(
         _items_action(), dry_run=False, state_dir=tmp_path, run_id="r1", target_user=None, item_ids=["a", "b"],

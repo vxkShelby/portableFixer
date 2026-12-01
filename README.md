@@ -168,11 +168,14 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   (`report.html`, `report.json`, kópia `audit_log.jsonl`, README) nahradia
   mená používateľov v cestách (`C:\Users\<user>\`) aj mená profilov
   tohto PC a meno cieľového používateľa (aj `AzureAD\JanNovak`)
-  kdekoľvek inde (napr. `PC\Jan Novák`), IPv4/IPv6 a MAC
-  adresy, sériové čísla (BIOS, disky), časti licenčných kľúčov
+  kdekoľvek inde (napr. `PC\Jan Novák`), účet v označenej hodnote
+  `DOMÉNA\používateľ` (`Owner : CONTOSO\<user>`), server v UNC ceste
+  (`\\<pc>\share`), IPv4/IPv6 (aj v portoch tlačiarní ako `IP_<ip>`) a MAC
+  adresy, sériové čísla a ID stroja (BIOS, disky, Service Tag, UUID,
+  MachineGuid, IMEI), časti licenčných kľúčov
   (`XXXXX-XXXXX-…`, `PartialProductKey`), názvy Wi-Fi sietí (SSID, aj
   riadok `NetProfile.Name`), AD domény a DNS prípony (`Domain : …`,
-  WORKGROUP ostáva), e-mailové adresy, strojovú časť SID účtov a mená
+  WORKGROUP ostáva), e-mailové adresy, strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
   lokálnych účtov značkami ako `<ip>` či `<serial>`. Názov počítača a
   údaje zo Zákazky zostanú - pozor, názov počítača ako `JANKO-NTB` môže
   sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením

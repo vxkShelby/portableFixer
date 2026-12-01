@@ -160,12 +160,15 @@ PowerShell.
   package's text files (`report.html`, `report.json`, the `audit_log.jsonl`
   copy, README) replace user names in paths (`C:\Users\<user>\`) and
   this PC's profile names and the target user's account name (also
-  `AzureAD\JanNovak`) anywhere else (e.g. `PC\Jan Novak`),
-  IPv4/IPv6 and MAC addresses, serial numbers (BIOS, disks), product-key
+  `AzureAD\JanNovak`) anywhere else (e.g. `PC\Jan Novak`), the account
+  of a labelled `DOMAIN\user` value (`Owner : CONTOSO\<user>`), the
+  server of a UNC path (`\\<pc>\share`), IPv4/IPv6 (also in printer ports
+  such as `IP_<ip>`) and MAC addresses, serial numbers and machine IDs
+  (BIOS, disks, Service Tag, UUID, MachineGuid, IMEI), product-key
   fragments (`XXXXX-XXXXX-…`, `PartialProductKey`), Wi-Fi network
   names (SSID, also the `NetProfile.Name` line), AD domains and DNS
   suffixes (`Domain : …`, WORKGROUP stays), e-mail addresses, the
-  machine part of account SIDs and the local account names with markers
+  machine part of account SIDs (also Entra `S-1-12-1-…`) and the local account names with markers
   such as `<ip>` or `<serial>`. The computer name and the Job details
   stay - note that a computer name like `JANKO-NTB` can itself identify
   the owner. Versions with a part above 255
