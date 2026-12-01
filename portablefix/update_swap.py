@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import elevation, signing
-from .paths import powershell_executable
+from .paths import get_base_dir, powershell_executable
 from .sha256sums import _sha256_unless_stopped, parse_manifest_version, parse_sha256sums_text
 from .update_swap_script import SWAP_SCRIPT
 from .version import APP_VERSION, is_newer, parse_version
@@ -131,21 +131,21 @@ class LaunchResult:
     log_dir: Path | None = None
 
 
-def _is_link(path: Path) -> bool:
-    return path.is_symlink() or path.is_junction()
-
-
 def update_log_dir() -> Path | None:
+    if sys.platform == "win32" and elevation.is_admin():
+        # Never %TEMP% when elevated (research S9): every non-elevated
+        # process of the user can write there, so a junction (planted even
+        # after any check) would steer the elevated log writes and the
+        # 14-day log cleanup anywhere. The install root is no more writable
+        # than the exe that runs elevated from it (Program Files: admins
+        # only).
+        return get_base_dir() / "Logs" / "Update"
     try:
-        log_dir = Path(tempfile.gettempdir()) / "PortableFixUpdate"
+        return Path(tempfile.gettempdir()) / "PortableFixUpdate"
     except OSError:
         # tempfile.gettempdir() raises FileNotFoundError when no candidate
         # temp directory is usable at all.
         return None
-    # %TEMP% is writable by every non-elevated process of the user: a
-    # junction planted here would send the elevated app's log writes and
-    # the 14-day log cleanup to wherever it points.
-    return None if _is_link(log_dir) else log_dir
 
 
 def update_status_path(install_dir: Path) -> Path:
@@ -761,9 +761,6 @@ def write_swap_job(
     # Created here, not by the script: the script does no path arithmetic
     # and must be able to write its log and status from the first line.
     log_dir.mkdir(parents=True, exist_ok=True)
-    if _is_link(log_dir):
-        # Planted after update_log_dir() looked.
-        raise OSError(f"{log_dir} is a link")
     (install_dir / "Data").mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
     base = f"swap_{pid}_{secrets.token_hex(4)}"
