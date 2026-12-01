@@ -107,6 +107,22 @@ def test_palette_text_and_accent_colours_reach_wcag_aa_on_every_surface(theme):
 
 
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))
+def test_control_borders_and_disabled_text_reach_3_to_1(theme):
+    # WCAG 1.4.11: an unchecked checkbox / input / button outline needs 3:1
+    # against what it sits on ("control" is the button's own fill, so not
+    # an outside neighbour). Disabled text is exempt by WCAG but is kept at
+    # 3:1 so it stays legible on a dim panel. High Contrast mode has no
+    # palette - it applies no stylesheet at all (see stylesheet()).
+    palette = style.PALETTES[theme]
+    for surface in ("bg", "bg_end", "surface", "inset", "row_bg"):
+        assert _contrast(palette["control_border"], palette[surface]) >= 3.0, (theme, surface)
+    for surface in SURFACES:
+        assert _contrast(palette["disabled"], palette[surface]) >= 3.0, (theme, surface)
+    # ...and disabled still reads as disabled next to normal button text.
+    assert _contrast(palette["disabled"], palette["text_soft"]) >= 2.0, theme
+
+
+@pytest.mark.parametrize("theme", sorted(style.PALETTES))
 def test_palette_text_on_filled_badges_buttons_and_avatars_reaches_wcag_aa(theme):
     palette = style.PALETTES[theme]
     for token in FILL_TOKENS:

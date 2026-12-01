@@ -30,3 +30,69 @@ def test_plural_follows_slovak_forms():
     assert [plural(n, "a", "b", "c") for n in (0, 1, 2, 4, 5, 21)] == ["c", "a", "b", "b", "c", "c"]
     assert [count_noun("action", n, "sk") for n in (1, 3, 5)] == ["akcia", "akcie", "akcií"]
     assert [count_noun("action", n, "en") for n in (1, 3)] == ["action", "actions"]
+
+
+# --- keys built at run time -------------------------------------------------
+# translate() returns the key itself when it is missing, so a typo or a new
+# enum value would show e.g. "health_area_foo" in the UI. Every f-string key
+# family the code builds is enumerated from the same constants the code uses.
+
+import re
+from pathlib import Path
+
+
+def _generated_keys():
+    from portablefix import branding, intake, panel_safety, pfjson, preflight, uninstall_plan, updater, winget_updates
+    from portablefix.gui import style
+    from portablefix.gui.mw_dashboard import _HEALTH_STATE_ORDER
+    from portablefix.models import RiskLevel
+
+    def consts(module, prefix):
+        return [v for k, v in vars(module).items() if k.startswith(prefix) and isinstance(v, str)]
+
+    preflight_src = Path(preflight.__file__).read_text(encoding="utf-8")
+    preflight_codes = set(re.findall(r'Issue\("(\w+)"', preflight_src)) | {"disk_failing", "disk_warning"}
+    silent_kinds = set(consts(uninstall_plan, "KIND_")) - {
+        uninstall_plan.KIND_NONE, uninstall_plan.KIND_UNSAFE, uninstall_plan.KIND_INTERACTIVE,
+    }
+    families = {
+        "health_area_": pfjson.AREAS,
+        "health_state_": [*_HEALTH_STATE_ORDER, "unchecked"],
+        "preflight_": preflight_codes,
+        "preflight_reboot_": consts(preflight, "REBOOT_"),
+        "intake_flag_": intake.CONDITION_FLAGS,
+        "intake_backup_": intake.BACKUP_CHOICES,
+        "intake_password_": intake.PASSWORD_CHOICES,
+        "outtake_check_": intake.OUTTAKE_CHECKS,
+        "outtake_result_": intake.CHECK_RESULTS,
+        "branding_logo_": consts(branding, "LOGO_"),
+        "theme_": style.THEMES,
+        "uninstaller_kind_": silent_kinds,
+        "uninstaller_protected_": consts(panel_safety, "PROTECTED_"),
+        "uninstaller_outcome_": set(consts(uninstall_plan, "OUTCOME_")) - {uninstall_plan.OUTCOME_OK},
+        "update_reason_": consts(updater, "REASON_"),
+        "winget_fail_": set(winget_updates._UPDATE_FAILURE_REASONS.values()),
+        "risk_label_": [r.value for r in RiskLevel],
+        "noun_": [f"{n}_{f}" for n in ("action", "fix", "package", "core") for f in ("one", "few", "many")],
+    }
+    for prefix, values in families.items():
+        assert values, prefix  # an empty family would make the check vacuous
+        for value in values:
+            yield prefix + value
+
+
+def test_every_runtime_built_key_exists_in_both_languages():
+    missing = sorted({key for key in _generated_keys() for lang in ("sk", "en") if key not in _STRINGS[lang]})
+    assert missing == []
+
+
+def test_every_literal_key_passed_to_translate_exists():
+    root = Path(__file__).resolve().parent.parent / "portablefix"
+    pattern = re.compile(r"""(?:\b_t|\btranslate|\b_tn)\(\s*["']([a-z][a-z0-9_]*[a-z0-9])["']""")
+    missing = sorted(
+        f"{path.name}: {key}"
+        for path in root.rglob("*.py")
+        for key in pattern.findall(path.read_text(encoding="utf-8"))
+        if key not in _STRINGS["sk"]
+    )
+    assert missing == []
