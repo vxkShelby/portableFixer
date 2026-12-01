@@ -78,7 +78,12 @@ Type: filesandordirs; Name: "{app}\App.failed"
 Type: filesandordirs; Name: "{app}\Modules.failed"
 Type: filesandordirs; Name: "{app}\Vendor.failed"
 
+; App, Modules and Vendor whole: an in-app update replaces them with files
+; this installer never installed, which Inno Setup would otherwise leave.
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\App"
+Type: filesandordirs; Name: "{app}\Modules"
+Type: filesandordirs; Name: "{app}\Vendor"
 Type: filesandordirs; Name: "{app}\_update_stage"
 Type: filesandordirs; Name: "{app}\App.old"
 Type: filesandordirs; Name: "{app}\Modules.old"

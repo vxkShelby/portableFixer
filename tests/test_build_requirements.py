@@ -33,7 +33,7 @@ def test_the_lock_covers_every_pin_of_the_build_requirements():
     pins = {
         name: version
         for name, version in check_env.read_pins().items()
-        if name not in ("pytest", "pytest-qt", "pytest-timeout")  # dev only
+        if name not in ("pytest", "pytest-qt", "pytest-timeout", "ruff")  # dev only
     }
     assert pins
     stale = {name: (version, entries.get(name, ("missing",))[0]) for name, version in pins.items() if entries.get(name, ("",))[0] != version}

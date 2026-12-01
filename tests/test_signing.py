@@ -50,10 +50,25 @@ def test_unsigned_tampered_or_foreign_signatures_fail():
     assert signing.verified_body(other) is None
 
 
+def test_any_trusted_key_verifies_and_only_those(monkeypatch):
+    # Rotation (S5): a backup key listed after the current one is accepted
+    # too; an empty tuple trusts nothing (fail closed).
+    from nacl.signing import SigningKey
+
+    backup_seed = b"\x07" * 32
+    by_backup = signing.sign(b"aa  x\n", backup_seed)
+    assert signing.verified_body(by_backup) is None
+    monkeypatch.setattr(signing, "PUBLIC_KEYS", signing.PUBLIC_KEYS + (bytes(SigningKey(backup_seed).verify_key),))
+    assert signing.verified_body(by_backup) == b"aa  x\n"
+    assert signing.verified_body(signing.sign(b"aa  x\n", TEST_SEED)) == b"aa  x\n"
+    monkeypatch.setattr(signing, "PUBLIC_KEYS", ())
+    assert signing.verified_body(by_backup) is None
+
+
 def test_release_public_key_is_the_real_one():
     # A fresh process: in this one the conftest swapped in the test key.
     out = subprocess.run(
-        [sys.executable, "-c", "import base64; from portablefix import signing; print(base64.b64encode(signing.PUBLIC_KEY).decode())"],
+        [sys.executable, "-c", "import base64; from portablefix import signing; print(*(base64.b64encode(k).decode() for k in signing.PUBLIC_KEYS))"],
         capture_output=True, text=True, cwd=REPO_ROOT, check=True,
     ).stdout.strip()
     assert out == "O9lzLtsl2uQhIDcnXDNAZT2KJvRtLeoM1gFfkqozDTU="

@@ -811,7 +811,12 @@ ordered pipeline that stops at the first failing step:
    signed.
 
 `-Python` picks the interpreter if `python` is not the one with
-`requirements-build.txt` installed.
+`requirements-build.txt` installed. The release workflow runs the pipeline
+in phases (`-Phase build`, `zip`, `installer`) with the two
+`sign_release.py` calls as separate steps between them, so the signing key
+is never in the environment of PyInstaller or Inno Setup; with `-Tag` (or
+`-RequirePinnedIscc`) only the pinned Inno Setup, checked by a fingerprint
+of its files, may build the installer.
 
 ## Manual steps before distribution
 
@@ -900,6 +905,29 @@ Always on a copy, never straight from the repository: the update replaces
 the old ones for good - in the repository, uncommitted edits included. The
 app refuses to run it from a folder that contains `.git`. Without
 `PORTABLEFIX_DEV_UPDATE=1` the app ignores these arguments.
+
+### Release signing keys
+
+`portablefix/signing.py` holds `PUBLIC_KEYS`, a tuple: a manifest signed by
+any key in it is accepted, anything else is refused (fail closed). The first
+entry is the current key (private half: the Actions secret
+`PORTABLEFIX_RELEASE_SIGNING_KEY`). The tuple has room for an offline backup
+key so that a leaked or lost secret does not strand every install:
+
+1. **Prepare (once, before it is needed).** On an offline machine generate
+   a second ed25519 seed, keep it offline only (never in the repository,
+   never in an Actions secret), and add its public half as the second entry
+   of `PUBLIC_KEYS` in an ordinary release. Every install that updates past
+   that release trusts both keys; older installs trust only the current one.
+2. **Rotate (current key leaked or lost).** Set the Actions secret to the
+   backup seed and release a version whose `PUBLIC_KEYS` drops the old key
+   and lists the backup key first plus a freshly generated offline backup
+   second. `sign_release.py` refuses a seed whose key is not in
+   `PUBLIC_KEYS`, so the build cannot ship a release no client accepts.
+   Update `test_release_public_key_is_the_real_one` in the same commit.
+3. Installs that never received the release from step 1 cannot verify the
+   rotated release; they have to be updated by hand once (see "When an
+   update fails").
 
 ## Development
 

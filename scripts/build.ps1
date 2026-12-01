@@ -15,6 +15,17 @@
 #    9. ISCC -> Output\PortableFix-Setup.exe
 #   10. optional: sign PortableFix-Setup.exe
 #
+# -Phase runs one part of that pipeline so the release key never sits in the
+# environment of PyInstaller, its hooks or Inno Setup (review S4):
+#   build      steps 1-5 without the signature  (no key in the environment)
+#   (caller)   sign_release.py Data\SHA256SUMS    (key, nothing else runs)
+#   zip        steps 6-7 without the signature  (no key)
+#   (caller)   sign_release.py Output\PortableFix-Portable.zip.sha256 (key)
+#   installer  steps 8-10                       (no key)
+# A phase refuses to run while the key is set; -Phase all (the default) is
+# the whole pipeline in one process, signing included, as before.
+# .github/workflows/release.yml runs the phases.
+#
 # Release build (from a PowerShell prompt in the repo root):
 #   .\scripts\build.ps1 -Tag v1.12.0
 # With signing - the script block gets the file to sign:
@@ -30,12 +41,22 @@
 param(
     [string]$Tag = "",
     [scriptblock]$SignCommand = $null,
-    [string]$Python = "python"
+    [string]$Python = "python",
+    [ValidateSet("all", "build", "zip", "installer")]
+    [string]$Phase = "all",
+    # Refuse an Inno Setup other than the pinned one (always on with -Tag).
+    [switch]$RequirePinnedIscc
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $distStage = "$root\App"
 $zipPath = "$root\Output\PortableFix-Portable.zip"
+# The Inno Setup a release is built with: choco install innosetup
+# --version=$pinnedInnoVersion (release.yml, tests.yml build-smoke). The
+# fingerprint covers every file of that install but its own uninstaller
+# (Get-IsccFingerprint); it changes only with the pin.
+$pinnedInnoVersion = "6.7.1"
+$pinnedIsccFingerprint = "0821e9ba6f61d5e47698ce7ae8e81a51137f93dab4273cb60d63d12644fe810c"
 
 function Invoke-Step([string]$Name, [scriptblock]$Command) {
     Write-Host "==> $Name"
@@ -46,6 +67,20 @@ function Invoke-Step([string]$Name, [scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) {
         throw "$Name failed with exit code $LASTEXITCODE"
     }
+}
+
+# SHA256 over the sorted "relative path  SHA256" lines of every file in
+# ISCC.exe's folder but unins*: the compiler, its DLLs, the Setup.e32 and
+# SetupLdr stubs built into every installer, and the language files.
+function Get-IsccFingerprint([string]$IsccPath) {
+    $dir = Split-Path -Parent $IsccPath
+    [string[]]$lines = @(Get-ChildItem -LiteralPath $dir -Recurse -File |
+        Where-Object { $_.Name -notlike "unins*" } |
+        ForEach-Object { "{0}  {1}" -f $_.FullName.Substring($dir.Length + 1).ToLowerInvariant(), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return (-join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") })) } finally { $sha.Dispose() }
 }
 
 function Invoke-Signing([string]$File) {
@@ -111,16 +146,31 @@ if ($strayFiles.Count -gt 0) {
 # Checked before anything is built: an unsigned release is refused by every
 # client (updater.download_update, update_swap.stage_update).
 # IsNullOrWhiteSpace: a secret that is only blanks is no key.
-$signRelease = -not [string]::IsNullOrWhiteSpace($env:PORTABLEFIX_RELEASE_SIGNING_KEY)
-if ($Tag -and -not $signRelease) {
-    throw "PORTABLEFIX_RELEASE_SIGNING_KEY is not set - a release build must be signed (run it through .github/workflows/release.yml)"
+$keySet = -not [string]::IsNullOrWhiteSpace($env:PORTABLEFIX_RELEASE_SIGNING_KEY)
+if ($Phase -ne "all") {
+    if ($keySet) {
+        throw "-Phase $Phase must run without PORTABLEFIX_RELEASE_SIGNING_KEY in the environment - only scripts/sign_release.py gets the key"
+    }
+    # The caller signs between the phases; a -Tag build must come out signed.
+    $signRelease = $false
+    $expectSigned = [bool]$Tag
+} else {
+    $signRelease = $keySet
+    $expectSigned = $keySet
+    if ($Tag -and -not $signRelease) {
+        throw "PORTABLEFIX_RELEASE_SIGNING_KEY is not set - a release build must be signed (run it through .github/workflows/release.yml)"
+    }
+    if (-not $signRelease) {
+        Write-Warning "PORTABLEFIX_RELEASE_SIGNING_KEY not set: an unsigned development build that no updater will install."
+    }
 }
-if (-not $signRelease) {
-    Write-Warning "PORTABLEFIX_RELEASE_SIGNING_KEY not set: an unsigned development build that no updater will install."
-}
+$runBuild = $Phase -in "all", "build"
+$runZip = $Phase -in "all", "zip"
+$runInstaller = $Phase -in "all", "installer"
 
 # 2. The pinned PyInstaller: its bootloader is part of what the frozen
 # update test (tests.yml, frozen-update-e2e) proved to work.
+if ($runBuild) {
 $pinLine = @(Get-Content -LiteralPath "$root\requirements-build.txt" | Where-Object { $_ -match '^\s*pyinstaller\s*==' })
 if ($pinLine.Count -ne 1) {
     throw "requirements-build.txt must pin pyinstaller==<version> exactly once"
@@ -139,27 +189,30 @@ if ($LASTEXITCODE -ne 0) {
 if ($installed -ne $pinned) {
     throw "PyInstaller $installed is installed, but requirements-build.txt pins $pinned - pip install -r requirements-build.txt"
 }
-
-$isccPath = (Get-Command ISCC.exe -EA SilentlyContinue).Source
-if (-not $isccPath) {
-    foreach ($candidate in @(
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-    )) {
-        if (Test-Path $candidate) { $isccPath = $candidate; break }
-    }
 }
-if ((-not $isccPath) -and $Tag) {
+
+# The install folder first: on PATH there may be only a Chocolatey shim,
+# whose folder is not Inno Setup's and fails the fingerprint check.
+$isccPath = $null
+foreach ($candidate in @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+)) {
+    if (Test-Path $candidate) { $isccPath = $candidate; break }
+}
+if (-not $isccPath) { $isccPath = (Get-Command ISCC.exe -EA SilentlyContinue).Source }
+if ((-not $isccPath) -and ($Tag -or $RequirePinnedIscc) -and ($runBuild -or $runInstaller)) {
     # Checked before anything is built: a release is published with its
     # installer, and a stale Setup.exe left in Output\ by an earlier build
     # must not be uploaded in its place.
     throw "Inno Setup (ISCC.exe) not found - a release build needs it. Install it from https://jrsoftware.org/isinfo.php"
 }
-if ($Tag -and (Test-Path -LiteralPath "$root\Output")) {
+if ($runBuild -and $Tag -and (Test-Path -LiteralPath "$root\Output")) {
     # Nothing from an earlier build may be uploaded next to this one's assets.
     Remove-Item -Path "$root\Output\*" -Recurse -Force
 }
 
+if ($runBuild) {
 # The exe's Properties > Details (also what AV reputation looks at).
 $verParts = @(($appVersion -split '[^0-9]+') | Where-Object { $_ } | Select-Object -First 4)
 while ($verParts.Count -lt 4) { $verParts += "0" }
@@ -227,6 +280,9 @@ Invoke-Step "SHA256SUMS" { & $Python "$root\scripts\generate_sha256sums.py" "$ro
 if ($signRelease) {
     Invoke-Step "Sign SHA256SUMS" { & $Python "$root\scripts\sign_release.py" "$root\Data\SHA256SUMS" }
 }
+}
+
+if ($runZip) {
 Invoke-Step "Verify the built tree" { & $Python "$root\scripts\verify_release.py" --tree "$root" }
 
 # 7-8. The .sha256 is signed too: it covers the whole zip, including
@@ -234,18 +290,31 @@ Invoke-Step "Verify the built tree" { & $Python "$root\scripts\verify_release.py
 Invoke-Step "Release zip" { & "$root\scripts\build_release_zip.ps1" }
 if ($signRelease) {
     Invoke-Step "Sign the zip's .sha256" { & $Python "$root\scripts\sign_release.py" "$zipPath.sha256" }
+}
+}
+
+if ($runInstaller) {
+if ($expectSigned) {
     Invoke-Step "Verify the release zip" { & $Python "$root\scripts\verify_release.py" --zip "$zipPath" }
 } else {
     Write-Warning "Unsigned development build: verify_release.py --zip skipped (clients would refuse this zip)."
 }
 
-# 9-10.
+# 9-10. ISCC compiles the installer that ships; for a release only the
+# pinned, unmodified Inno Setup may (review S4).
 if ($isccPath) {
+    $fingerprint = Get-IsccFingerprint $isccPath
+    if ($fingerprint -ne $pinnedIsccFingerprint) {
+        $message = "$isccPath is not the pinned Inno Setup $pinnedInnoVersion (fingerprint $fingerprint) - choco install innosetup --version=$pinnedInnoVersion --force --allow-downgrade"
+        if ($Tag -or $RequirePinnedIscc) { throw $message }
+        Write-Warning $message
+    }
     Invoke-Step "Inno Setup" { & $isccPath "/DMyAppVersion=$appVersion" "$root\installer\PortableFix.iss" }
     Invoke-Signing "$root\Output\PortableFix-Setup.exe"
     Write-Host "Installer written to $root\Output\PortableFix-Setup.exe"
 } else {
     Write-Host "Inno Setup (ISCC.exe) not found - skipped building PortableFix-Setup.exe. Install it from https://jrsoftware.org/isinfo.php to also produce the installer."
+}
 }
 
 Write-Host "Build of $appVersion complete. Run PortableFix.cmd from $root to launch."

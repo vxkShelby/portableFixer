@@ -20,11 +20,17 @@ import binascii
 from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey, VerifyKey
 
-# The release key's public half. Its private half exists only as the GitHub
-# Actions secret PORTABLEFIX_RELEASE_SIGNING_KEY (.github/workflows/release.yml).
+# The public halves of the release keys; a signature by any one of them is
+# accepted. The first is the current key, whose private half exists only as
+# the GitHub Actions secret PORTABLEFIX_RELEASE_SIGNING_KEY
+# (.github/workflows/release.yml). An offline backup key's public half may be
+# added after it, so a leaked or lost current key can be replaced without
+# stranding installs (rotation: README.en.md, "Release signing keys").
 # Tests swap this for a test key (tests/conftest.py) - never an env var or a
 # file here: anything the app reads from disk could be planted next to it.
-PUBLIC_KEY = base64.b64decode("O9lzLtsl2uQhIDcnXDNAZT2KJvRtLeoM1gFfkqozDTU=")
+PUBLIC_KEYS: tuple[bytes, ...] = (
+    base64.b64decode("O9lzLtsl2uQhIDcnXDNAZT2KJvRtLeoM1gFfkqozDTU="),
+)
 
 SIG_PREFIX = b"ed25519:"
 KEY_ENV_VAR = "PORTABLEFIX_RELEASE_SIGNING_KEY"
@@ -43,17 +49,23 @@ def _split(data: bytes) -> tuple[bytes, bytes] | None:
 def verified_body(data: bytes) -> bytes | None:
     """The signed part of data - only what the signature covers, never the
     signature line or anything after it - or None when data carries no
-    signature or one that does not verify with PUBLIC_KEY. Callers must use
-    the returned bytes, not data, once this succeeds."""
+    signature or one that verifies with none of PUBLIC_KEYS. Callers must
+    use the returned bytes, not data, once this succeeds."""
     parts = _split(data)
     if parts is None:
         return None
     body, sig_b64 = parts
     try:
-        VerifyKey(PUBLIC_KEY).verify(body, base64.b64decode(sig_b64, validate=True))
-    except (BadSignatureError, ValueError, binascii.Error):
+        signature = base64.b64decode(sig_b64, validate=True)
+    except (ValueError, binascii.Error):
         return None
-    return body
+    for key in PUBLIC_KEYS:
+        try:
+            VerifyKey(key).verify(body, signature)
+        except (BadSignatureError, ValueError):
+            continue
+        return body
+    return None
 
 
 def sign(data: bytes, seed: bytes) -> bytes:
