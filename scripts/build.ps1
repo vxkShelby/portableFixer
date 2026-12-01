@@ -56,7 +56,7 @@ $zipPath = "$root\Output\PortableFix-Portable.zip"
 # fingerprint covers every file of that install but its own uninstaller
 # (Get-IsccFingerprint); it changes only with the pin.
 $pinnedInnoVersion = "6.7.1"
-$pinnedIsccFingerprint = "TBD"
+$pinnedIsccFingerprint = "0821e9ba6f61d5e47698ce7ae8e81a51137f93dab4273cb60d63d12644fe810c"
 
 function Invoke-Step([string]$Name, [scriptblock]$Command) {
     Write-Host "==> $Name"
