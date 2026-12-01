@@ -5,6 +5,7 @@ import zipfile
 import pytest
 
 from portablefix import handoff
+from portablefix.paths import system_tool
 
 HOST = "PC-KLIENT"
 RUN = "20260924T100000-abcd1234"
@@ -329,24 +330,26 @@ def test_diagnostics_all_reports_in_zip(tmp_path, fake_reports):
     assert files["diagnostics/msinfo32.nfo"] == b"data-msinfo32"
     assert progress == [(i, len(REPORT_NAMES), n) for i, n in enumerate(REPORT_NAMES, start=1)]
     # msinfo32 last (slowest); powercfg /energy never (too slow).
-    assert fake_reports.calls[-1][:2] == ["msinfo32", "/nfo"]
+    assert fake_reports.calls[-1][:2] == [system_tool("msinfo32"), "/nfo"]
     assert not any("/energy" in call for call in fake_reports.calls)
 
 
 def test_diagnostics_commands_are_locale_free(tmp_path, fake_reports):
     handoff.collect_diagnostics(tmp_path / "work")
-    by_name = {os.path.basename(c[0]).lower(): c for c in fake_reports.calls}
-    assert by_name["systeminfo"] == ["systeminfo", "/fo", "csv"]
-    assert by_name["driverquery"] == ["driverquery", "/v", "/fo", "csv"]
-    assert by_name["ipconfig"] == ["ipconfig", "/all"]
-    assert by_name["powercfg"][:3] == ["powercfg", "/batteryreport", "/output"]
-    assert by_name["dxdiag"][:2] == ["dxdiag", "/t"]
-    assert by_name["winget.exe"][1] == "export"
+    by_name = {os.path.basename(c[0]).lower().removesuffix(".exe"): c for c in fake_reports.calls}
+    # System tools by absolute path: a bare name is also looked up in the
+    # working directory (the stick's root) - research S1.
+    assert by_name["systeminfo"] == [system_tool("systeminfo"), "/fo", "csv"]
+    assert by_name["driverquery"] == [system_tool("driverquery"), "/v", "/fo", "csv"]
+    assert by_name["ipconfig"] == [system_tool("ipconfig"), "/all"]
+    assert by_name["powercfg"][:3] == [system_tool("powercfg"), "/batteryreport", "/output"]
+    assert by_name["dxdiag"][:2] == [system_tool("dxdiag"), "/t"]
+    assert by_name["winget"][1] == "export"
     # Everything except Loaded Modules - the category that makes msinfo32
     # take minutes.
     assert by_name["msinfo32"][1] == "/nfo"
     assert by_name["msinfo32"][-2:] == ["/categories", "+all-loadedmodules"]
-    events = [c for c in fake_reports.calls if c[0] == "wevtutil"]
+    events = [c for c in fake_reports.calls if c[0] == system_tool("wevtutil")]
     assert [c[2] for c in events] == ["System", "Application"]
     for call in events:
         assert call[1] == "epl"
@@ -398,7 +401,7 @@ def test_desktop_without_battery_and_missing_winget_are_skipped(tmp_path, fake_r
     assert results["battery-report.html"].status == handoff.STATUS_SKIPPED
     assert results["battery-report.html"].detail == "no battery"
     assert results["winget-export.json"].status == handoff.STATUS_SKIPPED
-    assert not any(c[0] == "powercfg" or "winget" in c[0] for c in fake_reports.calls)
+    assert not any(c[0] == system_tool("powercfg") or "winget" in c[0] for c in fake_reports.calls)
 
 
 def test_unknown_battery_state_still_tries_the_report(tmp_path, fake_reports, monkeypatch):

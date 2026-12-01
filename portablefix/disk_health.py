@@ -119,7 +119,7 @@ def catalog_command(modules_dir: Path | None = None) -> str | None:
 
 
 def _run_powershell(command: str, timeout: float) -> str | None:
-    from .paths import powershell_executable
+    from .paths import powershell_argv
 
     # Popen + communicate instead of subprocess.run: on a timeout, run()
     # kills PowerShell and then (on Windows) waits for the pipes with no
@@ -128,8 +128,7 @@ def _run_powershell(command: str, timeout: float) -> str | None:
     # waiting for it) forever. Here the drain after kill() is capped too.
     try:
         process = subprocess.Popen(
-            [powershell_executable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command],
+            powershell_argv("-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

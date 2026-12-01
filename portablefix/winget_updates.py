@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -12,7 +13,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from .executor import ProcessCanceller
+from . import elevation
+from .executor import ProcessCanceller, kill_process_tree
+from .paths import run_powershell
 
 _SCAN_TIMEOUT_SEC = 60
 # The PowerShell module is only a first try - it gets a slice of the scan
@@ -327,21 +330,51 @@ def _app_installer_version_key(path: str) -> tuple[int, ...]:
 
 
 def find_winget_executable() -> str | None:
+    # Elevated, only the App Installer package itself (research S1): PATH
+    # entries, the per-user alias and anything below them can be written by
+    # the user's non-elevated processes.
+    if sys.platform == "win32" and elevation.is_admin():
+        # Program Files from HKLM (admin-only), not the inheritable env var.
+        program_files = _registry_program_files()
+        return _packaged_winget(program_files) if program_files else None
     found = shutil.which("winget")
-    if found:
+    # which() looks in the working directory (the stick's root) first and
+    # then returns a relative path - a planted winget.exe there would run
+    # elevated. Only an absolute PATH hit counts.
+    if found and os.path.isabs(found):
         return found
-    # An elevated session, a fresh profile or a service account often has
-    # no WindowsApps folder on PATH although App Installer is installed
-    # (UniGetUI fixed the same miss in 2026.3.0). The per-user alias is a
-    # reparse point that os.path.exists() may not follow - lexists does.
+    # A fresh profile or a service account often has no WindowsApps folder
+    # on PATH although App Installer is installed (UniGetUI fixed the same
+    # miss in 2026.3.0). The per-user alias is a reparse point that
+    # os.path.exists() may not follow - lexists does.
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         alias = os.path.join(local_app_data, "Microsoft", "WindowsApps", "winget.exe")
         if os.path.lexists(alias):
             return alias
+    return _packaged_winget()
+
+
+def _registry_program_files() -> str | None:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
+    except (ImportError, OSError):
+        return None
+    # Stored as REG_SZ, but never expand anything the user's environment holds.
+    return value if isinstance(value, str) and "%" not in value else None
+
+
+def _packaged_winget(program_files: str | None = None) -> str | None:
     # The package folder itself is readable only as an administrator; glob
     # simply finds nothing otherwise.
-    program_files = os.environ.get("ProgramFiles")
+    if program_files is None:
+        program_files = os.environ.get("ProgramFiles")
     if program_files:
         pattern = os.path.join(
             program_files, "WindowsApps", "Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe", "winget.exe",
@@ -371,15 +404,8 @@ _MODULE_SCAN_SCRIPT = (
 
 
 def _scan_with_powershell_module(timeout_sec: float) -> list[OutdatedPackage] | None:
-    from .paths import powershell_executable
-
     try:
-        result = subprocess.run(
-            [powershell_executable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-Command", _MODULE_SCAN_SCRIPT],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
-            stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        result = run_powershell(_MODULE_SCAN_SCRIPT, timeout_sec)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -504,9 +530,14 @@ def _run_winget_upgrade(package_id: str, timeout_sec: int,
                         extra_args: list[str] | None = None,
                         canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
     # Same lookup as the scan: a winget the scan found outside PATH must
-    # not then fail to update with "file not found".
+    # not then fail to update with "file not found". No bare "winget"
+    # fallback: past PATH, CreateProcess would only find one planted in the
+    # working directory.
+    winget = find_winget_executable()
+    if not winget:
+        raise FileNotFoundError("winget was not found")
     args = [
-        find_winget_executable() or "winget", "upgrade", "--id", package_id, "--silent", "--include-unknown",
+        winget, "upgrade", "--id", package_id, "--silent", "--include-unknown",
         "--accept-package-agreements", "--accept-source-agreements",
         "--disable-interactivity",
     ]
@@ -528,10 +559,7 @@ def _run_winget_upgrade(package_id: str, timeout_sec: int,
         # itself - a plain process.kill() (what subprocess.run's own timeout
         # handling does) only kills winget.exe, leaving that child running
         # and possibly holding a file lock. taskkill /T reaps the whole tree.
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=30,
-        )
+        kill_process_tree(process, timeout=30)
         raise
     finally:
         if canceller is not None:

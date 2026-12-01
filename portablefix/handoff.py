@@ -44,6 +44,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import history, redaction, report
 from .audit_log import audit_log_path
+from .paths import system_tool
 
 # Fixed arc names, independent of hostname/run_id, so the README can refer
 # to them literally and the archive layout is the same for every client.
@@ -365,6 +366,10 @@ def collect_diagnostics(
                 results.append(DiagnosticResult(spec.arcname, STATUS_SKIPPED, "winget not found"))
                 continue
             argv[0] = winget
+        else:
+            # By absolute path: a bare name would also be looked up in the
+            # working directory (the stick's root) - and this runs elevated.
+            argv[0] = system_tool(argv[0])
         target = work_dir / spec.arcname
         argv = [str(target) if arg == _OUT else arg for arg in argv]
         try:

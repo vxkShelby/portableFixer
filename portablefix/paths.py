@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -189,3 +190,52 @@ def powershell_executable() -> str:
         if os.path.isfile(candidate):
             return candidate
     return "powershell"
+
+
+def system_tool(name: str) -> str:
+    """Absolute path of a Windows tool in System32 ("ping" -> the full path
+    of System32's ping.exe). Never a bare name: CreateProcess
+    searches the exe's folder and the working directory (the stick's root)
+    before System32, so a planted ping.exe there would run elevated. A tool
+    missing from System32 fails to start (OSError) instead of being looked
+    up anywhere else."""
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    if not os.path.splitext(name)[1]:
+        name += ".exe"
+    return os.path.join(system_root, "System32", name)
+
+
+def powershell_argv(*args: str) -> list[str]:
+    """The one set of flags every PowerShell this app starts gets; pass
+    "-Command", script or "-File", path."""
+    return [powershell_executable(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *args]
+
+
+def run_powershell(script: str, timeout: float) -> subprocess.CompletedProcess:
+    """Runs a short inline script hidden, with no stdin, and returns its
+    output decoded as UTF-8 (the script sets [Console]::OutputEncoding).
+    Raises OSError / subprocess.TimeoutExpired like subprocess.run."""
+    return subprocess.run(
+        powershell_argv("-Command", script),
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def kill_process_tree(process: subprocess.Popen, timeout: float = 15) -> None:
+    """Ends the process AND everything it started (DISM, sfc, chkdsk, a
+    Defender scan, an installer winget launched...). Popen.kill() only ends
+    the parent: the children keep running, keep the stdout pipe open and
+    can collide with the next action. taskkill /T walks the tree while the
+    parent is still alive, so it runs first; kill() is the fallback."""
+    try:
+        subprocess.run(
+            [system_tool("taskkill"), "/F", "/T", "/PID", str(process.pid)],
+            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        process.kill()
+    except OSError:
+        pass

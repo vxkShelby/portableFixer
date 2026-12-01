@@ -332,3 +332,33 @@ def test_onefile_build_does_not_bundle_modules_or_data():
     scrubbers = {"update_swap.py", "update_swap_script.py", "paths.py"}
     assert [p for p in sources if p.name not in scrubbers and "_MEIPASS" in p.read_text(encoding="utf-8")] == []
     assert (root / "portablefix" / "paths.py").read_text(encoding="utf-8").count("_MEIPASS") == 1
+
+
+def test_system_tool_is_always_an_absolute_system32_path(tmp_path, monkeypatch):
+    # Research S1: a bare name is looked up in the working directory (the
+    # stick's root) before System32 - even when the tool is missing there.
+    from portablefix.paths import system_tool
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    assert system_tool("ping") == str(tmp_path / "System32" / "ping.exe")
+    assert system_tool("taskkill.exe") == str(tmp_path / "System32" / "taskkill.exe")
+
+
+def test_every_powershell_gets_the_same_flags(monkeypatch):
+    from portablefix import paths
+
+    monkeypatch.setattr(paths, "powershell_executable", lambda: "ps.exe")
+    assert paths.powershell_argv("-Command", "x") == [
+        "ps.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "x",
+    ]
+
+
+def test_no_bare_name_system_tool_launches_in_the_package():
+    # Research S1: every argv[0] literal in a subprocess call must be a
+    # resolved path, never a bare "ping"/"reg"/"taskkill"/... string.
+    import re
+
+    root = Path(__file__).resolve().parent.parent / "portablefix"
+    pattern = re.compile(r"subprocess\.(?:Popen|run|check_output|call)\(\s*\[\s*[\"']")
+    hits = [p.name for p in root.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8"))]
+    assert hits == []

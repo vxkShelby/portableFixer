@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from portablefix import sysinfo
+from portablefix.paths import system_tool
 
 
 def test_cpu_load_sampler_first_call_returns_none_then_a_percentage():
@@ -247,7 +248,7 @@ def test_ping_once_parses_localized_ping_output(name, codepage, expected):
     # Raw bytes: decoding the OEM code page as text could garble or raise.
     assert not kwargs.get("text") and "encoding" not in kwargs
     # IPv4 only - an IPv6 reply line carries no "TTL=" to anchor on.
-    assert args[0][:2] == ["ping", "-4"]
+    assert args[0][:2] == [system_tool("ping"), "-4"]
 
 
 def test_ping_once_returns_none_on_timeout():
@@ -361,11 +362,13 @@ def test_sysinfo_powershell_calls_use_the_absolute_powershell_path(monkeypatch):
         return MagicMock(stdout="")
 
     exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-    monkeypatch.setattr(sysinfo, "powershell_executable", lambda: exe)
+    monkeypatch.setattr("portablefix.paths.powershell_executable", lambda: exe)
     with patch("portablefix.sysinfo.subprocess.run", side_effect=fake_run):
         sysinfo._get_ram_speed_and_disk_health()
         sysinfo.check_vpn_status()
     assert [argv[0] for argv in calls] == [exe, exe]
+    # Same flags as every other PowerShell the app starts (research A2).
+    assert all(argv[1:6] == ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"] for argv in calls)
 
 
 def test_frozen_app_does_not_load_a_vendor_dll_the_signed_manifest_does_not_back(tmp_path, monkeypatch, fresh_hardware_monitor):

@@ -19,6 +19,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from .paths import system_tool
+
 # The two machine hives that decide whether Windows boots and what is
 # installed. NTUSER.DAT is left out: it is locked by the logged-on user's
 # session and is not what a DESTRUCTIVE system action breaks.
@@ -31,15 +33,8 @@ HIVE_FILE_SUFFIX = ".hiv"
 
 
 def reg_executable() -> str:
-    # Absolute path when it is where Windows always puts it - a broken PATH
-    # is exactly the kind of machine this tool is pointed at (same reasoning
-    # as paths.powershell_executable).
-    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
-    if system_root:
-        candidate = os.path.join(system_root, "System32", "reg.exe")
-        if os.path.isfile(candidate):
-            return candidate
-    return "reg"
+    # Always System32's reg.exe, never a PATH/working-directory lookup.
+    return system_tool("reg")
 
 
 def backup_dir(base_dir: Path, run_id: str, now: datetime | None = None) -> Path:

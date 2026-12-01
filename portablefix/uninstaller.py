@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 from PySide6.QtCore import QThread, Signal
 
 from . import uninstall_plan
+from .paths import system_tool
 
 _UNINSTALL_REG_PATHS = (
     (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -230,7 +231,7 @@ def backup_registry_key(hive: int, path: str, dest_file: Path, timeout_sec: int 
         # Output is left undecoded: reg.exe prints in the OEM code page, and
         # only the exit code and the written file matter here.
         result = subprocess.run(
-            ["reg", "export", f"{root}\\{path}", str(dest), "/y"],
+            [system_tool("reg"), "export", f"{root}\\{path}", str(dest), "/y"],
             capture_output=True, timeout=timeout_sec,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )

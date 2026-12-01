@@ -7,6 +7,7 @@ import pytest
 
 from portablefix import executor, winget_updates
 from portablefix.executor import ProcessCanceller
+from portablefix.paths import system_tool
 from portablefix.winget_updates import (
     OutdatedPackage,
     WingetScanError,
@@ -19,6 +20,17 @@ from portablefix.winget_updates import (
     parse_winget_upgrade_table,
     update_package,
 )
+
+
+@pytest.fixture(autouse=True)
+def _winget_is_installed(request, monkeypatch):
+    # The update path no longer falls back to a bare "winget" (research S1),
+    # so the mocked-Popen tests must not depend on the runner having one.
+    # Not elevated unless a test says so (CI runners are administrators).
+    monkeypatch.setattr(winget_updates.elevation, "is_admin", lambda: False)
+    if not request.node.name.startswith("test_find_winget_executable"):
+        monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
+
 
 _SAMPLE_TABLE = (
     "Name                    Id                                Version      Available    Source\n"
@@ -152,7 +164,7 @@ def test_run_winget_upgrade_kills_process_tree_on_timeout():
     assert ok is False
     assert output == "Update timed out."
     taskkill_args = mock_taskkill.call_args[0][0]
-    assert taskkill_args == ["taskkill", "/F", "/T", "/PID", "4242"]
+    assert taskkill_args == [system_tool("taskkill"), "/F", "/T", "/PID", "4242"]
     assert mock_taskkill.call_args[1]["timeout"] == 30
 
 
@@ -550,6 +562,73 @@ def test_find_winget_executable_none_when_absent(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     assert winget_updates.find_winget_executable() is None
+
+
+def test_find_winget_executable_ignores_a_winget_in_the_working_directory(monkeypatch, tmp_path):
+    # Research S1: which() tries the working directory (the stick's root)
+    # first and answers ".\\winget.exe" - that one must never run elevated.
+    monkeypatch.setattr(winget_updates.shutil, "which", lambda name: r".\winget.exe")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    assert winget_updates.find_winget_executable() is None
+
+
+def _elevated_layout(monkeypatch, tmp_path):
+    monkeypatch.setattr(winget_updates.sys, "platform", "win32")
+    monkeypatch.setattr(winget_updates.elevation, "is_admin", lambda: True)
+    # Both user-writable: a PATH entry (even one named like Program Files)
+    # and the per-user alias.
+    monkeypatch.setattr(winget_updates.shutil, "which", lambda name: str(tmp_path / "PF" / "Tools" / "winget.exe"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    alias = tmp_path / "user" / "Microsoft" / "WindowsApps" / "winget.exe"
+    alias.parent.mkdir(parents=True)
+    alias.write_bytes(b"")
+    # Program Files comes from HKLM; %ProgramFiles% is inherited from the
+    # user's environment and points at a planted "package".
+    monkeypatch.setattr(winget_updates, "_registry_program_files", lambda: str(tmp_path / "PF"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "planted"))
+    decoy = tmp_path / "planted" / "WindowsApps" / "Microsoft.DesktopAppInstaller_9.9.9.9_x64__8wekyb3d8bbwe"
+    decoy.mkdir(parents=True)
+    (decoy / "winget.exe").write_bytes(b"")
+
+
+def test_find_winget_executable_elevated_uses_only_the_newest_app_installer_package(monkeypatch, tmp_path):
+    _elevated_layout(monkeypatch, tmp_path)
+    for version in ("1.9.25200.0", "1.25.340.0"):
+        folder = tmp_path / "PF" / "WindowsApps" / f"Microsoft.DesktopAppInstaller_{version}_x64__8wekyb3d8bbwe"
+        folder.mkdir(parents=True)
+        (folder / "winget.exe").write_bytes(b"")
+    assert "1.25.340.0" in winget_updates.find_winget_executable()
+
+
+def test_find_winget_executable_elevated_never_trusts_path_or_the_user_alias(monkeypatch, tmp_path):
+    # Research S1: both are writable by the user's non-elevated processes.
+    _elevated_layout(monkeypatch, tmp_path)
+    assert winget_updates.find_winget_executable() is None
+
+
+def test_find_winget_executable_elevated_without_the_registry_value_is_none(monkeypatch, tmp_path):
+    # No falling back to %ProgramFiles% from the environment.
+    _elevated_layout(monkeypatch, tmp_path)
+    monkeypatch.setattr(winget_updates, "_registry_program_files", lambda: None)
+    assert winget_updates.find_winget_executable() is None
+
+
+def test_registry_program_files_is_the_real_program_files(monkeypatch):
+    if winget_updates.sys.platform != "win32":
+        pytest.skip("Windows registry")
+    monkeypatch.setenv("ProgramFiles", r"C:\planted")
+    value = winget_updates._registry_program_files()
+    assert value and os.path.isdir(value) and value != r"C:\planted"
+
+
+def test_update_without_winget_never_starts_a_bare_winget(monkeypatch):
+    monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: None)
+    package = OutdatedPackage(name="App", id="Some.App", installed_version="1", available_version="2", source="winget")
+    with patch("portablefix.winget_updates.subprocess.Popen") as popen:
+        ok, _, code = update_package(package)
+    assert not ok and code is None
+    popen.assert_not_called()
 
 
 def test_update_uses_the_winget_the_scan_found(monkeypatch):
