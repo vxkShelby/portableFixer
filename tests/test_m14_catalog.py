@@ -543,15 +543,9 @@ def test_backup_printbrm_writes_the_export_into_the_locked_down_folder(tmp_path)
     tool, args = starts[0][len("Start-Process "):].split(" | ")
     assert tool.endswith("PrintBrm.exe")
     assert args.startswith('-B -F "') and args.endswith('.printerExport"')
-    # both the PortableFix root and the backup folder get the admin/SYSTEM/
-    # current-user ACL before anything is written into them
-    icacls = [c for c in calls if c.startswith("icacls ")]
-    assert len(icacls) == 2
-    for call in icacls:
-        assert "/inheritance:r" in call
-        assert "*S-1-5-32-544:(OI)(CI)F" in call and "*S-1-5-18:(OI)(CI)F" in call
-    assert icacls[1].split(" ")[1].endswith("printer_backups")
-    assert calls.index(icacls[1]) < calls.index(starts[0])
+    # The folder is secured by the central prelude (backup_acl.HARDEN_PS);
+    # no per-action icacls re-grants the invoking user.
+    assert not [c for c in calls if c.startswith("icacls ")]
     assert re.search(r"Printer backup saved to: .+\.printerExport \(1 KB\)", result.stdout)
     assert 'PrintBrm.exe -R -F "' in result.stdout
     assert "never restores it automatically" in result.stdout

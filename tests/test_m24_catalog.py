@@ -82,6 +82,16 @@ def test_prepare_plan_passes_the_folders_to_the_command(tmp_path):
     script = prepared.plan.argv[-1]
     assert "$__pfScannerCache = " in script and "$__pfJobDir = " in script
     assert script.index("$__pfScannersLib = ") < script.index(". $__pfScannersLib;")
+    # The tool is verified and run from -WorkRoot %ProgramData%\PortableFix,
+    # so the central ACL prelude must lock that folder first.
+    from portablefix.backup_acl import HARDEN_PS
+    assert '-WorkRoot "$env:ProgramData\\PortableFix"' in _action("adwcleaner_scan").command
+    assert script.index(HARDEN_PS) < script.index(". $__pfScannersLib;")
+
+
+def test_scanner_without_a_work_root_runs_nothing(tmp_path):
+    result, calls, _ = _run(tmp_path, ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode scan")
+    assert result.returncode == 3 and calls == []
 
 
 # --- scanners.ps1 against stubs ----------------------------------------------
@@ -168,6 +178,7 @@ def _run(tmp_path, command, *, signature="Valid", signer="Malwarebytes Inc", cac
     env_values = {
         "PF_CALLS": str(calls), "PF_TOOL_LOG": str(log_file), "PF_TOOL_EXIT": str(tool_exit),
         "TEMP": str(temp), "PROCESSOR_ARCHITECTURE": arch, "PROCESSOR_ARCHITEW6432": "",
+        "ProgramData": str(tmp_path / "ProgramData"),
     }
     setup = [f"$env:{k} = {_q(v)}" for k, v in env_values.items()] + [
         f"$__pfScannersLib = {_q(str(LIB_PATH))}", f"$__pfScannerCache = {_q(str(cache))}", f"$__pfJobDir = {_q(str(job))}", f"$__pfMsertLog = {_q(str(sysroot / 'debug' / 'msert.log'))}",
@@ -200,15 +211,19 @@ def test_adwcleaner_scan_downloads_verifies_runs_and_reports_ok(tmp_path):
     assert names == ["Invoke-WebRequest", "Get-AuthenticodeSignature", "Start-Process"]
     start = _named(calls, "Start-Process")[0]
     assert "/eula /scan /noreboot /path" in start and "/clean" not in start
-    # The verified temp copy runs, not the cache file.
-    assert "ScannerCache" not in start.split("FilePath=")[1].split(" ")[0]
+    # The verified copy runs from the hardened ProgramData folder - not the
+    # cache file, not the user's %TEMP% (swappable between check and start).
+    exe = start.split("FilePath=")[1].split(" ")[0]
+    assert exe.startswith(str(tmp_path / "ProgramData" / "PortableFix" / "scanner-adwcleaner-")), exe
+    assert "ScannerCache" not in exe
     assert (tmp_path / "ScannerCache" / "adwcleaner.exe").exists()
     assert (job / "logs" / "AdwCleaner[S00].txt").exists()
     assert _findings(result.stdout) == [{
         "id": "security.scanner.adwcleaner", "severity": "ok", "area": "security",
         "msg_sk": "Malwarebytes AdwCleaner nič nenašiel.", "msg_en": "Malwarebytes AdwCleaner found nothing.", "fix": [],
     }]
-    assert not list((tmp_path / "temp").iterdir()), "the temp copy must be removed"
+    assert not list((tmp_path / "temp").iterdir())
+    assert not list((tmp_path / "ProgramData" / "PortableFix").iterdir()), "the run copy must be removed"
 
 
 def test_adwcleaner_detections_are_attention_with_the_clean_action_as_fix(tmp_path):

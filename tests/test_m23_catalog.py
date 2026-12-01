@@ -601,11 +601,9 @@ def test_pua_enable_backs_up_previous_value_and_undo_restores_it(tmp_path, initi
     assert _called(calls, "Set-MpPreference") == ["Set-MpPreference PUAProtection=Enabled"]
     assert json.loads(_pua_backup(tmp_path).read_text(encoding="utf-8-sig"))["PUAProtection"] == initial
     assert _pua_state(tmp_path) == 1
-    # The backup folder is locked down before anything is written to it.
-    icacls = _called(calls, "icacls")
-    assert len(icacls) == 1
-    for part in ("/inheritance:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"):
-        assert part in icacls[0]
+    # The backup folder is secured by the central prelude (backup_acl.HARDEN_PS);
+    # no per-action icacls re-grants the invoking user.
+    assert _called(calls, "icacls") == []
 
     undo, undo_calls = _run_pua(tmp_path, command=_action(PUA_ID).undo_command)
     assert undo.returncode == 0, undo.stdout + undo.stderr

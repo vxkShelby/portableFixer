@@ -2,14 +2,17 @@
 run that references it (portablefix/backup_acl.py) - a standard user must not
 be able to pre-plant a backup that an elevated undo later imports."""
 import os
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from portablefix import undo
 from portablefix.backup_acl import HARDEN_PS, references_backup_dir
 from portablefix.executor import POWERSHELL_PREFIX, build_execution_plan
+from portablefix.module_engine import load_module
 
 IMPORT = r"netsh advfirewall import $env:ProgramData\PortableFix\firewall_backup.wfw"
 
@@ -119,3 +122,45 @@ def test_hardening_fails_closed_or_locks_the_folder(tmp_path):
     rules = [ln for ln in lines if ln.startswith("RULE=")]
     assert {r.split()[0] for r in rules} == {"RULE=S-1-5-18", "RULE=S-1-5-32-544"}, msg
     assert all(r.endswith("inherited=False") for r in rules), msg
+
+
+# --- the catalogs ---------------------------------------------------------------
+
+_ADMIN_SIDS = {"S-1-5-32-544", "S-1-5-18"}
+_GRANT = re.compile(r'(?i)/grant(?::r)?\s+"?\*?([^:"\s]+):')
+# ponytail: backup_user_folders is fixed by the target-user work item (m18);
+# drop it from here once that lands.
+_PENDING = {("m18_user_backup", "backup_user_folders")}
+
+
+def _catalog_scripts():
+    for path in sorted((Path(__file__).resolve().parent.parent / "Modules").glob("*/actions.yaml")):
+        for action in load_module(path).actions:
+            for field in ("command", "undo_command", "preview_command", "check_command", "items_command"):
+                text = getattr(action, field, None)
+                if text and references_backup_dir(text):
+                    yield path.parent.name, action.id, field, text
+
+
+def test_no_catalog_command_grants_a_non_admin_sid_on_the_backup_folder():
+    # HARDEN_PS leaves SYSTEM and Administrators only. A per-action icacls
+    # that grants the invoking user Full Control reopens the folder: under
+    # same-user UAC a non-elevated process could then edit a backup that an
+    # elevated undo imports.
+    seen = 0
+    for module, action_id, field, text in _catalog_scripts():
+        if (module, action_id) in _PENDING:
+            continue
+        seen += 1
+        where = f"{module}/{action_id}.{field}"
+        assert set(_GRANT.findall(text)) <= _ADMIN_SIDS, where
+        for api in ("AddAccessRule", "SetAccessRule", "Set-Acl", "$env:USERNAME"):
+            assert api not in text, (where, api)
+    assert seen > 20
+
+
+def test_every_catalog_run_that_touches_the_backup_folder_gets_the_prelude():
+    for module, action_id, field, text in _catalog_scripts():
+        if field in ("command", "undo_command"):
+            script = _script(build_execution_plan(text, dry_run=False))
+            assert script.startswith(HARDEN_PS), f"{module}/{action_id}.{field}"

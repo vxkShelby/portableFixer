@@ -149,6 +149,51 @@ def _calls(log: Path) -> list:
     return log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
 
 
+# --- pawnio_install ---------------------------------------------------------------
+
+def _run_pawnio(tmp_path, status="Valid", signer="namazso.eu"):
+    log = tmp_path / "calls.log"
+    lg = _ps_quote(str(log))
+    stubs = [
+        "function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) "
+        f"Add-Content -Path {lg} -Value ('download ' + $OutFile); [IO.File]::WriteAllBytes($OutFile, [byte[]](77, 90)) }}",
+        "function Get-AuthenticodeSignature { param($LiteralPath) "
+        "$c = [pscustomobject]@{}; $c | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value "
+        f"{{ param($t, $i) {_ps_quote(signer)} }}; [pscustomobject]@{{ Status = {_ps_quote(status)}; SignerCertificate = $c }} }}",
+        "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) "
+        f"Add-Content -Path {lg} -Value ('start ' + $FilePath); [pscustomobject]@{{ ExitCode = 0 }} }}",
+    ]
+    result = _run_ps(stubs, ["Invoke-WebRequest", "Get-AuthenticodeSignature", "Start-Process"],
+                     _action("pawnio_install").command, extra_env={"ProgramData": str(tmp_path / "PD")})
+    return result, _calls(log)
+
+
+def test_pawnio_install_verifies_and_runs_the_setup_from_the_hardened_folder(tmp_path):
+    # Not %TEMP%: a same-user process could swap the file between the
+    # signature check and the start. The ProgramData folder is locked to
+    # SYSTEM/Administrators by the central prelude.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
+    command = _action("pawnio_install").command
+    assert "$env:TEMP" not in command
+    assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS)
+    result, calls = _run_pawnio(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    setup = str(tmp_path / "PD" / "PortableFix" / "PawnIO_setup.exe")
+    assert calls == ["download " + setup, "start " + setup]
+    assert not Path(setup).exists()
+
+
+@pytest.mark.parametrize("status,signer", [("Valid", "evil-namazso.eu"), ("Valid", "namazso.eu.evil"),
+                                           ("NotSigned", "namazso.eu")])
+def test_pawnio_install_needs_a_valid_signature_by_exactly_namazso_eu(tmp_path, status, signer):
+    result, calls = _run_pawnio(tmp_path, status=status, signer=signer)
+    assert result.returncode == 1
+    assert "Signature verification failed" in result.stdout
+    assert not [c for c in calls if c.startswith("start ")]
+
+
 # --- battery_wear ---------------------------------------------------------------
 
 def _battery(design="60000", full="54000", cycles="312", battery_id="DELL 1VX1H", maker="SMP", relative="0"):

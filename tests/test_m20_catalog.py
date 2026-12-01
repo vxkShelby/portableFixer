@@ -63,22 +63,16 @@ def test_m20_catalog_every_action_has_both_language_labels_and_descriptions():
 
 def test_m20_catalog_export_installed_locks_down_its_output_folder():
     # winget_export_installed writes a package manifest under the shared
-    # ProgramData folder - it must restrict it to the current user, SYSTEM,
-    # and Administrators, same as the sibling export actions in m01/m10.
+    # ProgramData folder - the central prelude (backup_acl.HARDEN_PS) locks
+    # it to SYSTEM/Administrators; no per-action icacls re-grants the user.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "winget_export_installed")
     command = action.command
-    assert "icacls" in command
-    assert "S-1-5-32-544" in command
-    assert "S-1-5-18" in command
-    assert "$env:USERDOMAIN" in command
-    # The shared $env:ProgramData\PortableFix parent must also be locked
-    # down unconditionally (not just the per-run subfolder) - icacls is
-    # idempotent, so this must run every time, not only on first creation,
-    # or an already-existing unhardened root from an older install never
-    # gets fixed.
-    assert 'icacls $root /inheritance:r' in command
-    assert "Test-Path $root" not in command
+    assert "icacls" not in command and "$env:USERNAME" not in command
+    assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS)
 
 
 def test_m20_catalog_source_reset_exit_code_reflects_actual_result():

@@ -296,16 +296,18 @@ def test_m08_catalog_hardening_actions_save_prior_state_and_undo_reads_it_condit
 
 def test_m08_catalog_hardening_backups_live_in_the_locked_down_programdata_folder():
     # The backup decides whether undo weakens security, so a standard user
-    # must not be able to edit it between the run and the undo - same
-    # unconditional icacls lock-down as the m01/m10/m18/m20 exports.
+    # must not be able to edit it between the run and the undo: the central
+    # prelude (backup_acl.HARDEN_PS) locks the folder to SYSTEM/Administrators
+    # and no per-action icacls re-grants the invoking user.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     for action_id in BACKED_UP_HARDENING_IDS:
         command = by_id[action_id].command
-        assert "icacls $root /inheritance:r" in command, action_id
-        assert "S-1-5-32-544" in command, action_id
-        assert "S-1-5-18" in command, action_id
-        assert "Test-Path $root" not in command, action_id
+        assert "icacls" not in command and "$env:USERNAME" not in command, action_id
+        assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS), action_id
 
 
 def test_m08_catalog_hardening_backup_is_written_before_the_change():
