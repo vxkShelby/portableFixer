@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from portablefix import target_user
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 
@@ -83,21 +84,30 @@ def test_m18_catalog_every_action_has_both_language_labels_and_descriptions():
         assert action.description_en
 
 
-def test_m18_catalog_backup_folder_lockdown_grants_the_current_user_too():
-    # An Administrators+SYSTEM-only ACL breaks non-elevated writes/deletes on
-    # this same folder, since a nominally-admin but non-elevated user gets a
-    # filtered token where that group membership is deny-only for ACL checks.
-    module = load_module(CATALOG_PATH)
-    action = next(a for a in module.actions if a.id == "backup_user_folders")
-    assert "icacls" in action.command
-    assert "S-1-5-32-544" in action.command
-    assert "S-1-5-18" in action.command
-    assert "$env:USERDOMAIN" in action.command
-    # Must be unconditional (icacls is idempotent) so an already-existing
-    # unhardened root from an older install gets fixed too, not just a
-    # freshly created one.
-    assert 'icacls $root /inheritance:r' in action.command
-    assert "Test-Path $root" not in action.command
+def test_m18_catalog_backup_folder_is_locked_by_the_executor_not_re_granted():
+    # The executor's HARDEN_PS locks %ProgramData%\PortableFix to SYSTEM and
+    # Administrators before the command runs; the command's own icacls used
+    # to grant the elevated account Full Control on top of that.
+    from portablefix.backup_acl import references_backup_dir
+
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "backup_user_folders")
+    assert "icacls" not in action.command
+    assert "$env:USERNAME" not in action.command
+    assert references_backup_dir(action.command)
+
+
+def test_m18_backups_never_read_the_process_accounts_profile():
+    # Over-the-shoulder elevation / Administrator Protection: HKCU and
+    # $env:USERPROFILE are the technician's, never the client's (C1).
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for aid in ("backup_user_folders", "backup_restore_latest", "backup_user_data_external"):
+        action = by_id[aid]
+        for script in (action.command, action.preview_command, action.undo_command):
+            if script is None:
+                continue
+            for env in ("HKCU:", "$env:USERPROFILE", "$env:LOCALAPPDATA", "$env:APPDATA", "$env:USERNAME"):
+                assert env not in script, (aid, env)
+            assert "$__pfUserProfile" in script, aid
 
 
 def test_m18_catalog_restore_paths_check_robocopy_exit_code_too():
@@ -138,7 +148,16 @@ def test_m18_catalog_restore_and_external_backup_exclude_from_select_all():
 
 BACKUP_ID = "backup_user_data_external"
 VERIFY_ID = "backup_verify_external"
-USF_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"
+CLIENT_SID = "S-1-5-21-4444-5555-6666-1002"
+CLIENT_HIVE = target_user.hive_path(CLIENT_SID)
+USF_KEY = CLIENT_HIVE + "\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"
+
+
+def _client(profile) -> target_user.TargetUser:
+    return target_user.TargetUser(
+        status=target_user.DIFFERENT, process_sid="S-1-5-21-4444-5555-6666-1001", process_user="PC\\technik",
+        target_sid=CLIENT_SID, target_user="PC\\klient", session_id=1, profile=str(profile),
+    )
 STUB_GUARD_EXIT = 97
 
 
@@ -173,11 +192,16 @@ class Box:
     def __init__(self, tmp_path: Path):
         self.tmp = tmp_path
         self.drive = tmp_path / "E"
+        # The client's profile (from the prelude) - and the technician's, which
+        # $env:USERPROFILE & co. point at and nothing may read (C1).
         self.profile = tmp_path / "profile"
-        self.local = tmp_path / "local"
-        self.roaming = tmp_path / "roaming"
-        for p in (self.drive, self.profile, self.local, self.roaming):
-            p.mkdir()
+        self.local = self.profile / "AppData" / "Local"
+        self.roaming = self.profile / "AppData" / "Roaming"
+        self.technician = tmp_path / "technik"
+        for p in (self.drive, self.profile, self.local, self.roaming, self.technician):
+            p.mkdir(parents=True)
+        for name in ("Desktop", "Documents", "Downloads", "AppData/Local/Google/Chrome/User Data/Default"):
+            _write(self.technician / name / "Bookmarks", b"technician's own file")
         self.log = tmp_path / "calls.log"
         self.log.write_text("", encoding="utf-8")
 
@@ -190,23 +214,34 @@ class Box:
 
     def run(self, command: str, *, system_drive="C:", partitions=None, free_space=500 * 1024**3,
             usf=None, robocopy_exit=None, location="E:\\", computer="PC1", extra_stubs=(), extra_names=(),
-            env=None):
+            env=None, user_env=None, prelude=True):
         """partitions: drive letter -> disk number (a missing letter makes
         Get-Partition throw, as for a network drive). usf: registry value ->
-        path (None = key absent). robocopy_exit: target folder name -> exit
-        code (default 1, "files copied", which must count as success)."""
+        raw path (None = key absent). user_env: the client's Environment
+        key. robocopy_exit: target folder name -> exit code (default 1,
+        "files copied", which must count as success). prelude: the client's
+        hive and profile, as TargetUser.prelude() hands them over."""
         lg = _ps_quote(self.log)
         partitions = {"C": 0, "E": 1} if partitions is None else partitions
         part_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in partitions.items()) + " }"
-        usf_obj = "$null" if usf is None else (
-            "[pscustomobject]@{ " + "; ".join(f"{_ps_quote(k)} = {_ps_quote(v)}" for k, v in usf.items()) + " }"
-        )
+        def key_map(values):
+            return "@{ " + "; ".join(f"{_ps_quote(k)} = {_ps_quote(v)}" for k, v in (values or {}).items()) + " }"
         rc_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in (robocopy_exit or {}).items()) + " }"
         free = "$null" if free_space is None else f"[pscustomobject]@{{ DeviceID = 'E:'; FreeSpace = [uint64]{free_space} }}"
         stubs = [
             "function icacls { Add-Content -LiteralPath " + lg + " -Value ('icacls ' + (@($args) -join '|')) }",
-            "function Get-ItemProperty { [CmdletBinding()] param([string] $Path) "
-            f"if ($Path -eq {_ps_quote(USF_KEY)}) {{ {usf_obj} }} else {{ throw 'Neočakávaný kľúč' }} }}",
+            # Registry keys of the client's hive: raw (unexpanded) values, as
+            # GetValue(..., 'DoNotExpandEnvironmentNames') returns them. Any
+            # other key (HKCU: above all) does not exist. Files: the real one.
+            "function Get-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, [switch] $Force) "
+            "$p = if ($LiteralPath) { [string]$LiteralPath } else { [string]$Path }; "
+            "if (-not ($p -like 'Registry::*' -or $p -like 'HK*:*')) { return (Microsoft.PowerShell.Management\\Get-Item -LiteralPath $p -Force:$Force) }; "
+            f"Add-Content -LiteralPath {lg} -Value ('regkey ' + $p); "
+            f"$keys = @{{ {_ps_quote(USF_KEY)} = {key_map(usf) if usf is not None else '$null'}; "
+            f"{_ps_quote(CLIENT_HIVE + chr(92) + 'Environment')} = {key_map(user_env)} }}; "
+            "$v = $keys[$p]; if ($null -eq $v) { return }; "
+            "$o = [pscustomobject]@{ V = $v }; "
+            "$o | Add-Member ScriptMethod GetValue { param($n, $d, $opt) if ($this.V.ContainsKey($n)) { $this.V[$n] } else { $d } }; $o }",
             "function Get-Partition { [CmdletBinding()] param([char] $DriveLetter) "
             f"$m = {part_map}; $k = [string]$DriveLetter; "
             "if ($m.ContainsKey($k)) { [pscustomobject]@{ DiskNumber = $m[$k] } } else { throw 'Nenájdené' } }",
@@ -237,7 +272,7 @@ class Box:
             "[pscustomobject]@{ Algorithm = 'SHA256'; Hash = ([BitConverter]::ToString($pfStubH) -replace '-', ''); "
             "Path = $LiteralPath } }",
         ]
-        names = ["Get-ItemProperty", "Get-Partition", "Get-CimInstance", "robocopy", "Get-FileHash", "icacls",
+        names = ["Get-Item", "Get-Partition", "Get-CimInstance", "robocopy", "Get-FileHash", "icacls",
                  *extra_names]
         # In Windows PowerShell 5.1 Get-FileHash is a function exported by the
         # autoloading Utility module: the first Utility cmdlet the script calls
@@ -256,11 +291,14 @@ class Box:
         # PowerShell cannot even start with a fake SystemRoot, so no test
         # hands it a doctored environment.
         env_vars = {
-            "SystemDrive": system_drive, "USERPROFILE": self.profile, "LOCALAPPDATA": self.local,
-            "APPDATA": self.roaming, "COMPUTERNAME": computer, "USERNAME": "klient",
+            "SystemDrive": system_drive, "USERPROFILE": self.technician,
+            "LOCALAPPDATA": self.technician / "AppData" / "Local", "APPDATA": self.technician / "AppData" / "Roaming",
+            "COMPUTERNAME": computer, "USERNAME": "technik",
             "ProgramData": self.tmp / "ProgramData", **(env or {}),
         }
         env_lines = [f"$env:{k} = {_ps_quote(v)}" for k, v in env_vars.items()]
+        if prelude:
+            env_lines.append(_client(self.profile).prelude().rstrip("; "))
         setup = [
             f"New-PSDrive -Name E -PSProvider FileSystem -Root {_ps_quote(self.drive)} -Scope Global | Out-Null",
             f"Set-Location {_ps_quote(location)}",
@@ -747,6 +785,56 @@ def test_f5_quick_backup_preview_resolves_redirected_folders_too(tmp_path):
     assert box.calls("robocopy") == []
 
 
+# --- C1: backups follow the signed-in user, not the elevated account --------
+
+
+@pytest.mark.parametrize("aid", ["backup_user_folders", BACKUP_ID])
+def test_c1_backups_copy_the_clients_profile_never_the_technicians(tmp_path, aid):
+    box = Box(tmp_path)
+    _populate(box)
+    _quick_setup(box)
+    result = box.run(_action(aid).command, usf=QUICK_USF)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Profile: {box.profile}" in result.stdout
+    sources = [c.split("|")[0] for c in box.calls("robocopy ")]
+    assert sources and all(s[len("robocopy "):].startswith(str(box.profile)) for s in sources), sources
+    assert not any(str(box.technician) in c for c in box.calls("robocopy ")), box.calls("robocopy ")
+    # The User Shell Folders of the client's hive, never HKCU.
+    assert box.calls("regkey ") and all(c.startswith("regkey " + CLIENT_HIVE) for c in box.calls("regkey "))
+
+
+@pytest.mark.parametrize("aid", ["backup_user_folders", BACKUP_ID])
+@pytest.mark.parametrize("field", ["command", "preview_command"])
+def test_c1_backups_refuse_when_the_clients_profile_is_unknown(tmp_path, aid, field):
+    box = Box(tmp_path)
+    _populate(box)
+    result = box.run(getattr(_action(aid), field), usf=QUICK_USF, prelude=False)
+    if field == "command":
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "REFUSED: the signed-in user's profile folder could not be determined" in result.stdout
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Would refuse: the signed-in user's profile folder could not be determined" in result.stdout
+    assert box.calls("robocopy") == [] and box.backups() == []
+    assert not (tmp_path / "ProgramData" / "PortableFix").exists()
+
+
+@pytest.mark.parametrize("field", ["restore", "undo"])
+def test_c1_restore_goes_to_the_clients_desktop(tmp_path, field):
+    box = Box(tmp_path)
+    backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000"
+    _write(backup / "Documents" / "a.txt", b"a")
+    script = (_action("backup_restore_latest").command if field == "restore"
+              else _action("backup_user_folders").undo_command)
+    result = box.run(script, usf={"Desktop": "%USERPROFILE%\\Plocha"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    [call] = box.calls("robocopy ")
+    assert call.split("|")[1] == str(box.profile / "Plocha" / "RESTORED_20260101_120000"), call
+    refused = box.run(script, prelude=False)
+    assert refused.returncode == 1 and "nothing was restored" in refused.stdout
+    assert len(box.calls("robocopy ")) == 1
+
+
 # --- N4: reinstall preparation ------------------------------------------------
 
 SECRET_WIFI = "S3cretWifiPassphrase!"
@@ -892,8 +980,11 @@ def test_n4_onedrive_state_reports_redirection_and_online_only_files(tmp_path):
     _write(box.profile / "Pictures" / "a.jpg", b"jpg")
     cloud = _write(box.profile / "OneDrive" / "Documents" / "video.mp4", b"x")
     _set_offline(cloud)
+    # The client's OneDrive root comes from their own Environment key; the
+    # technician's process variable must not count.
     result = box.run(_action("backup_onedrive_state").command, usf=QUICK_USF,
-                     env={"OneDrive": str(box.profile / "OneDrive")})
+                     user_env={"OneDrive": str(box.profile / "OneDrive")}, env={"OneDrive": str(box.technician)})
+    assert f"Profile read: {box.profile}" in result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
     out = result.stdout
     assert f"Documents = {box.profile / 'OneDrive' / 'Documents'} : inside OneDrive, 3 file(s), 1 online-only" in out

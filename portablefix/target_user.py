@@ -15,7 +15,7 @@ decision logic runs on Linux.
 
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TypeGuard
 
 # What the comparison concluded - also the audit/report vocabulary.
@@ -68,6 +68,10 @@ class TargetUser:
     # admin account (policy on + process is not the desktop user). Heuristic:
     # an over-the-shoulder admin with the policy on looks the same.
     admin_protection: bool = False
+    # The target's profile folder (ProfileList\<sid>\ProfileImagePath), ""
+    # when it could not be read. Never $env:USERPROFILE: that is the
+    # process account's, the technician's over the shoulder.
+    profile: str = ""
 
     @property
     def differs(self) -> bool:
@@ -85,6 +89,9 @@ class TargetUser:
             # Unknown: the commands fall back to HKCU: themselves.
             return ""
         prelude = f"$__pfUserHive = '{hive_path(self.target_sid)}'; $__pfUserSid = '{self.target_sid}'; "
+        if self.profile:
+            # A path may hold a quote: doubled, it stays inside the literal.
+            prelude += "$__pfUserProfile = '" + self.profile.replace("'", "''") + "'; "
         return prelude + "$__pfUserAdminProt = $true; " if self.admin_protection else prelude
 
     def audit_fields(self) -> dict:
@@ -192,12 +199,24 @@ def detect(api=None) -> TargetUser:
             ]
             session_user = api.session_user(session_id)
             session_user_sid = api.account_sid(session_user) if session_user else None
-        return resolve(
+        target = resolve(
             process_sid, api.account_name(process_sid) or process_sid, session_id,
             explorer_sids, session_user_sid, api.account_name, _admin_approval_type(api),
         )
     except Exception:
         return TargetUser()
+    return replace(target, profile=_profile_path(api, target.target_sid))
+
+
+def _profile_path(api, sid) -> str:
+    """A failed read only means "profile unknown" - backups then refuse."""
+    if not is_valid_sid(sid):
+        return ""
+    try:
+        path = api.profile_path(sid)
+    except Exception:
+        return ""
+    return path if isinstance(path, str) and path and "\x00" not in path else ""
 
 
 class Win32Api:
@@ -325,6 +344,21 @@ class Win32Api:
         except OSError:
             return None
         return value if kind == winreg.REG_DWORD else None
+
+    def profile_path(self, sid: str) -> str:
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + sid,
+            ) as key:
+                value, kind = winreg.QueryValueEx(key, "ProfileImagePath")
+        except OSError:
+            return ""
+        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str):
+            return ""
+        # %SystemDrive% only in practice - the same for every account.
+        return winreg.ExpandEnvironmentStrings(value) if kind == winreg.REG_EXPAND_SZ else value
 
     def process_session_id(self) -> int | None:
         session = self._wt.DWORD(0)

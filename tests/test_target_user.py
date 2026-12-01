@@ -408,3 +408,50 @@ def test_failing_or_missing_policy_read_does_not_break_detection():
     result = target_user.detect(NoPolicy(processes=[_explorer(CLIENT)]))
     assert result.status == target_user.DIFFERENT
     assert not result.admin_protection
+
+
+# --- C1: the target user's profile folder -----------------------------------
+
+
+class ProfileApi(FakeApi):
+    def __init__(self, profiles, **kwargs):
+        super().__init__(**kwargs)
+        self._profiles = profiles
+        self.profiles_asked = []
+
+    def profile_path(self, sid):
+        self.profiles_asked.append(sid)
+        value = self._profiles[sid]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def test_detect_reads_the_target_users_profile_not_the_process_accounts():
+    api = ProfileApi({CLIENT: "C:\\Users\\klient", TECH: "C:\\Users\\technik"}, processes=[_explorer(CLIENT)])
+    result = target_user.detect(api)
+    assert api.profiles_asked == [CLIENT]
+    assert result.profile == "C:\\Users\\klient"
+    assert result.prelude() == (
+        f"$__pfUserHive = 'Registry::HKEY_USERS\\{CLIENT}'; $__pfUserSid = '{CLIENT}'; "
+        "$__pfUserProfile = 'C:\\Users\\klient'; "
+    )
+
+
+@pytest.mark.parametrize("value", ["", None, OSError("registry"), "C:\\x\x00y", 5])
+def test_unreadable_profile_leaves_it_out_of_the_prelude(value):
+    result = target_user.detect(ProfileApi({CLIENT: value}, processes=[_explorer(CLIENT)]))
+    assert result.status == target_user.DIFFERENT
+    assert result.profile == ""
+    assert "__pfUserProfile" not in result.prelude()
+
+
+def test_profile_path_with_a_quote_stays_inside_its_literal():
+    tu = TargetUser(status=target_user.SAME, process_sid=TECH, target_sid=TECH, profile="C:\\Users\\O'Brien $x")
+    assert "$__pfUserProfile = 'C:\\Users\\O''Brien $x'; " in tu.prelude()
+
+
+def test_a_fake_api_without_profile_lookup_still_detects():
+    # Older fakes (and a failing real call) only lose the profile.
+    result = target_user.detect(FakeApi(processes=[_explorer(CLIENT)]))
+    assert result.status == target_user.DIFFERENT and result.profile == ""
