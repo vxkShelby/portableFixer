@@ -573,21 +573,21 @@ def test_find_winget_executable_ignores_a_winget_in_the_working_directory(monkey
     assert winget_updates.find_winget_executable() is None
 
 
-def _elevated_layout(monkeypatch, tmp_path, which=None):
+def _elevated_layout(monkeypatch, tmp_path):
     monkeypatch.setattr(winget_updates.sys, "platform", "win32")
     monkeypatch.setattr(winget_updates.elevation, "is_admin", lambda: True)
-    monkeypatch.setattr(winget_updates.shutil, "which", lambda name: which)
-    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    # Both user-writable: a PATH entry (even one named like Program Files)
+    # and the per-user alias.
+    monkeypatch.setattr(winget_updates.shutil, "which", lambda name: str(tmp_path / "PF" / "Tools" / "winget.exe"))
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "PF"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
     alias = tmp_path / "user" / "Microsoft" / "WindowsApps" / "winget.exe"
     alias.parent.mkdir(parents=True)
-    alias.write_bytes(b"")  # a plain file anyone could have put there
-    return alias
+    alias.write_bytes(b"")
 
 
-def test_find_winget_executable_elevated_prefers_the_newest_app_installer_package(monkeypatch, tmp_path):
-    _elevated_layout(monkeypatch, tmp_path, which=str(tmp_path / "user" / "bin" / "winget.exe"))
+def test_find_winget_executable_elevated_uses_only_the_newest_app_installer_package(monkeypatch, tmp_path):
+    _elevated_layout(monkeypatch, tmp_path)
     for version in ("1.9.25200.0", "1.25.340.0"):
         folder = tmp_path / "PF" / "WindowsApps" / f"Microsoft.DesktopAppInstaller_{version}_x64__8wekyb3d8bbwe"
         folder.mkdir(parents=True)
@@ -595,23 +595,10 @@ def test_find_winget_executable_elevated_prefers_the_newest_app_installer_packag
     assert "1.25.340.0" in winget_updates.find_winget_executable()
 
 
-def test_find_winget_executable_elevated_rejects_user_writable_hits(monkeypatch, tmp_path):
-    # Research S1: a PATH entry in the profile and a plain-file "alias" are
-    # both writable by the user's non-elevated processes.
-    _elevated_layout(monkeypatch, tmp_path, which=str(tmp_path / "user" / "bin" / "winget.exe"))
+def test_find_winget_executable_elevated_never_trusts_path_or_the_user_alias(monkeypatch, tmp_path):
+    # Research S1: both are writable by the user's non-elevated processes.
+    _elevated_layout(monkeypatch, tmp_path)
     assert winget_updates.find_winget_executable() is None
-
-
-def test_find_winget_executable_elevated_accepts_path_under_program_files(monkeypatch, tmp_path):
-    exe = str(tmp_path / "PF" / "Tools" / "winget.exe")
-    _elevated_layout(monkeypatch, tmp_path, which=exe)
-    assert winget_updates.find_winget_executable() == exe
-
-
-def test_find_winget_executable_elevated_accepts_the_alias_only_as_a_reparse_point(monkeypatch, tmp_path):
-    alias = _elevated_layout(monkeypatch, tmp_path)
-    monkeypatch.setattr(winget_updates, "_is_reparse_point", lambda path: path == str(alias))
-    assert winget_updates.find_winget_executable() == str(alias)
 
 
 def test_update_without_winget_never_starts_a_bare_winget(monkeypatch):

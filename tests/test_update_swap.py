@@ -630,15 +630,59 @@ def test_write_swap_job_can_keep_the_script_and_job_in_the_stage(tmp_path, stage
 
 def test_update_log_dir_is_never_temp_when_elevated(tmp_path, monkeypatch):
     # Research S9: %TEMP% is writable by the user's non-elevated processes,
-    # which could plant a junction there at any time - elevated logs go to
-    # the install root instead (Program Files: admin-only).
+    # which could plant a junction there at any time.
     monkeypatch.setattr(update_swap.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
-    monkeypatch.setattr(update_swap, "get_base_dir", lambda: tmp_path / "install")
+    monkeypatch.setenv("ProgramData", str(tmp_path / "pd"))
     monkeypatch.setattr(update_swap.sys, "platform", "win32")
     monkeypatch.setattr(update_swap.elevation, "is_admin", lambda: True)
-    assert update_swap.update_log_dir() == tmp_path / "install" / "Logs" / "Update"
+    assert update_swap.update_log_dir() == tmp_path / "pd" / "PortableFix" / "UpdateLogs"
     monkeypatch.setattr(update_swap.elevation, "is_admin", lambda: False)
     assert update_swap.update_log_dir() == tmp_path / "temp" / "PortableFixUpdate"
+
+
+def _junction(link: Path, target: Path) -> None:
+    import _winapi
+
+    target.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_is_unredirected_dir_refuses_a_link_anywhere_up_to_the_root(tmp_path):
+    (tmp_path / "root" / "a" / "b").mkdir(parents=True)
+    assert update_swap.is_unredirected_dir(tmp_path / "root" / "a" / "b", tmp_path / "root")
+    _junction(tmp_path / "root" / "link", tmp_path / "elsewhere")
+    (tmp_path / "elsewhere" / "b").mkdir()
+    assert not update_swap.is_unredirected_dir(tmp_path / "root" / "link", tmp_path / "root")
+    assert not update_swap.is_unredirected_dir(tmp_path / "root" / "link" / "b", tmp_path / "root")
+
+
+def test_elevated_log_dir_uses_the_hardened_program_data_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(update_swap.sys, "platform", "win32")
+    monkeypatch.setattr(update_swap.elevation, "is_admin", lambda: True)
+    monkeypatch.setenv("ProgramData", str(tmp_path / "pd"))
+    (tmp_path / "pd" / "PortableFix").mkdir(parents=True)
+    stage = tmp_path / "install" / "_update_stage"
+    stage.mkdir(parents=True)
+    monkeypatch.setattr(update_swap, "_harden_program_data", lambda: True)
+    assert update_swap.elevated_log_dir(stage, tmp_path / "install") == tmp_path / "pd" / "PortableFix" / "UpdateLogs"
+    # Not admin-only (hardening failed): the stage this process created.
+    monkeypatch.setattr(update_swap, "_harden_program_data", lambda: False)
+    assert update_swap.elevated_log_dir(stage, tmp_path / "install") == stage
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_elevated_log_dir_refuses_redirected_folders(tmp_path, monkeypatch):
+    monkeypatch.setattr(update_swap.sys, "platform", "win32")
+    monkeypatch.setattr(update_swap.elevation, "is_admin", lambda: True)
+    monkeypatch.setenv("ProgramData", str(tmp_path / "pd"))
+    (tmp_path / "pd" / "PortableFix").mkdir(parents=True)
+    _junction(tmp_path / "pd" / "PortableFix" / "UpdateLogs", tmp_path / "elsewhere")
+    monkeypatch.setattr(update_swap, "_harden_program_data", lambda: True)
+    (tmp_path / "install").mkdir()
+    stage = tmp_path / "install" / "_update_stage"
+    _junction(stage, tmp_path / "elsewhere2")
+    assert update_swap.elevated_log_dir(stage, tmp_path / "install") is None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="elevation is a Windows notion")

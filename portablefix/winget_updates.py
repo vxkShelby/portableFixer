@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -330,45 +329,28 @@ def _app_installer_version_key(path: str) -> tuple[int, ...]:
     return tuple(int(p) for p in parts[1].split(".") if p.isdigit())
 
 
-def _is_reparse_point(path: str) -> bool:
-    try:
-        return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-    except (OSError, AttributeError):
-        return False
-
-
-def _under_admin_only_root(path: str) -> bool:
-    norm = os.path.normcase(os.path.abspath(path))
-    roots = (os.environ.get("SystemRoot"), os.environ.get("ProgramFiles"))
-    return any(r and norm.startswith(os.path.normcase(os.path.abspath(r)).rstrip(os.sep) + os.sep) for r in roots)
-
-
 def find_winget_executable() -> str | None:
-    # Elevated, everything the user can write is out (research S1): first
-    # the App Installer package itself, a PATH hit only under the Windows
-    # or Program Files folder, and the per-user alias only as the
-    # AppExecLink reparse point Windows creates - never a plain file.
-    elevated = sys.platform == "win32" and elevation.is_admin()
-    if elevated:
-        packaged = _packaged_winget()
-        if packaged:
-            return packaged
+    # Elevated, only the App Installer package itself (research S1): PATH
+    # entries, the per-user alias and anything below them can be written by
+    # the user's non-elevated processes.
+    if sys.platform == "win32" and elevation.is_admin():
+        return _packaged_winget()
     found = shutil.which("winget")
     # which() looks in the working directory (the stick's root) first and
     # then returns a relative path - a planted winget.exe there would run
     # elevated. Only an absolute PATH hit counts.
-    if found and os.path.isabs(found) and (not elevated or _under_admin_only_root(found)):
+    if found and os.path.isabs(found):
         return found
-    # An elevated session, a fresh profile or a service account often has
-    # no WindowsApps folder on PATH although App Installer is installed
-    # (UniGetUI fixed the same miss in 2026.3.0). The per-user alias is a
-    # reparse point that os.path.exists() may not follow - lexists does.
+    # A fresh profile or a service account often has no WindowsApps folder
+    # on PATH although App Installer is installed (UniGetUI fixed the same
+    # miss in 2026.3.0). The per-user alias is a reparse point that
+    # os.path.exists() may not follow - lexists does.
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         alias = os.path.join(local_app_data, "Microsoft", "WindowsApps", "winget.exe")
-        if os.path.lexists(alias) and (not elevated or _is_reparse_point(alias)):
+        if os.path.lexists(alias):
             return alias
-    return None if elevated else _packaged_winget()
+    return _packaged_winget()
 
 
 def _packaged_winget() -> str | None:
