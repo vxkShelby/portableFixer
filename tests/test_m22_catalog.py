@@ -150,3 +150,17 @@ def test_m22_catalog_shortcut_hijack_report_excludes_pwa_app_flags():
     assert "--app" in action.command
     assert "$args" not in action.command
     assert "$linkArgs" in action.command
+
+
+def test_profile_reports_read_the_signed_in_users_profile_and_say_so():
+    # C2 (m22 and m16's OST/PST report): over the shoulder, $env:USERPROFILE
+    # and the AppData variables are the technician's - the prelude's
+    # $__pfUserProfile wins, and the output names whose profile was read.
+    m16 = load_module(CATALOG_PATH.parent.parent / "m16_office_repair" / "actions.yaml")
+    actions = {a.id: a for a in [*load_module(CATALOG_PATH).actions, *m16.actions]}
+    for aid in ("duplicate_files_report", "broken_shortcuts_report", "shortcut_hijack_report", "office_ost_pst_report"):
+        command = actions[aid].command
+        head, body = command.split("Write-Output ('Profile read: ' + $pfProf); ", 1)
+        assert "if ($__pfUserProfile) { $pfProf = $__pfUserProfile" in head, aid
+        for env in ("$env:USERPROFILE", "$env:LOCALAPPDATA", "$env:APPDATA"):
+            assert env not in body, (aid, env)

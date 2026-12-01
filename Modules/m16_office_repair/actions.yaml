@@ -21,7 +21,7 @@ actions:
     label_sk: "Veľkosť OST/PST súborov"
     label_en: "OST/PST file size report"
     risk: SAFE
-    command: "Write-Output '--- OST files ---'; Get-ChildItem \"$env:LOCALAPPDATA\\Microsoft\\Outlook\" -Filter *.ost -Recurse -EA SilentlyContinue | Select-Object Name,@{N='SizeGB';E={[math]::Round($_.Length/1GB,2)}},LastWriteTime | Format-Table -AutoSize; Write-Output '--- PST files ---'; Get-ChildItem \"$env:USERPROFILE\\Documents\\Outlook Files\",\"$env:LOCALAPPDATA\\Microsoft\\Outlook\" -Filter *.pst -Recurse -EA SilentlyContinue | Select-Object Name,@{N='SizeGB';E={[math]::Round($_.Length/1GB,2)}} | Format-Table -AutoSize"
+    command: "$pfProf = $env:USERPROFILE; $pfLocal = $env:LOCALAPPDATA; $pfRoam = $env:APPDATA; if ($__pfUserProfile) { $pfProf = $__pfUserProfile; $pfLocal = Join-Path $pfProf 'AppData\\Local'; $pfRoam = Join-Path $pfProf 'AppData\\Roaming' }; Write-Output ('Profile read: ' + $pfProf); Write-Output '--- OST files ---'; Get-ChildItem \"$pfLocal\\Microsoft\\Outlook\" -Filter *.ost -Recurse -EA SilentlyContinue | Select-Object Name,@{N='SizeGB';E={[math]::Round($_.Length/1GB,2)}},LastWriteTime | Format-Table -AutoSize; Write-Output '--- PST files ---'; Get-ChildItem \"$pfProf\\Documents\\Outlook Files\",\"$pfLocal\\Microsoft\\Outlook\" -Filter *.pst -Recurse -EA SilentlyContinue | Select-Object Name,@{N='SizeGB';E={[math]::Round($_.Length/1GB,2)}} | Format-Table -AutoSize"
     description_sk: "Zobrazí veľkosť OST/PST súborov Outlooku - príliš veľký súbor je častou (a ľahko zistiteľnou) príčinou spomalenia. Nič nemení."
     description_en: "Shows the size of Outlook OST/PST files - an oversized file is a frequent, easily-spotted cause of slowness. Changes nothing."
 
