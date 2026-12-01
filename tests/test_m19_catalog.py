@@ -95,7 +95,7 @@ def test_m19_catalog_powershell_v2_undo_restores_the_saved_prior_state():
     # aborts the run instead of leaving undo to act on a stale file.
     assert "Set-Content -Path $bk -Encoding UTF8 -EA Stop" in action.command
     assert action.command.index("Set-Content -Path $bk") < action.command.index("Disable-WindowsOptionalFeature")
-    assert "icacls $root /inheritance:r" in action.command
+    assert "icacls" not in action.command  # secured by the central prelude (backup_acl.HARDEN_PS)
     assert "if (Test-Path $bk)" in action.undo_command
     assert "if ([string]$b.State -eq 'Enabled')" in action.undo_command
     undo = action.undo_command

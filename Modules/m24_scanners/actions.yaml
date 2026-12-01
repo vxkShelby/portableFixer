@@ -17,7 +17,7 @@ actions:
     risk: MODERATE
     changes_system: false  # scan only; the tool writes nothing outside the job folder
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode scan"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key adwcleaner -Mode scan"
     inactivity_timeout_sec: 600
     hard_cap_sec: 3600
@@ -30,7 +30,7 @@ actions:
     risk: MODERATE
     changes_system: false  # /N = detect only
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode scan"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key msert -Mode scan"
     inactivity_timeout_sec: 600
     hard_cap_sec: 14400
@@ -43,7 +43,7 @@ actions:
     risk: MODERATE
     changes_system: false  # PortableFix never tells KVRT to neutralize in this action
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode scan"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key kvrt -Mode scan"
     inactivity_timeout_sec: 600
     hard_cap_sec: 14400
@@ -56,7 +56,7 @@ actions:
     label_en: "AdwCleaner - remove detections"
     risk: DESTRUCTIVE
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode clean"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key adwcleaner -Mode clean"
     inactivity_timeout_sec: 600
     hard_cap_sec: 3600
@@ -68,7 +68,7 @@ actions:
     label_en: "Microsoft Safety Scanner - remove detections"
     risk: DESTRUCTIVE
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode clean"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key msert -Mode clean"
     inactivity_timeout_sec: 600
     hard_cap_sec: 14400
@@ -80,7 +80,7 @@ actions:
     label_en: "Kaspersky KVRT - neutralize detections"
     risk: DESTRUCTIVE
     exclude_from_select_all: true
-    command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode clean"
+    command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key kvrt -Mode clean"
     inactivity_timeout_sec: 600
     hard_cap_sec: 14400

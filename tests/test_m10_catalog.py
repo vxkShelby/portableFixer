@@ -102,15 +102,13 @@ def test_m10_catalog_restore_backup_uses_export_backup_folder_naming():
 def test_m10_catalog_driver_backup_locks_down_its_output_folder():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "drv_export_backup")
-    assert "icacls" in action.command
-    assert "S-1-5-32-544" in action.command
-    assert "S-1-5-18" in action.command
-    assert "$env:USERDOMAIN" in action.command
-    # Must be unconditional (icacls is idempotent) so an already-existing
-    # unhardened root from an older install gets fixed too, not just a
-    # freshly created one.
-    assert 'icacls $root /inheritance:r' in action.command
-    assert "Test-Path $root" not in action.command
+    # The central prelude (backup_acl.HARDEN_PS) locks the folder to
+    # SYSTEM/Administrators; no per-action icacls re-grants the invoking user.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
+    assert "icacls" not in action.command and "$env:USERNAME" not in action.command
+    assert build_execution_plan(action.command, dry_run=False).argv[-1].startswith(HARDEN_PS)
 
 
 def test_m10_catalog_driver_backup_exit_code_reflects_actual_result():

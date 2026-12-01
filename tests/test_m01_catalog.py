@@ -68,24 +68,19 @@ def test_m01_catalog_full_system_snapshot_has_an_inactivity_timeout():
 
 def test_m01_catalog_diagnostic_exports_lock_down_their_output_folder():
     # battery_health_report and eventlog_full_export write potentially
-    # sensitive data (event logs, battery telemetry) under a shared
-    # ProgramData folder - they must restrict it to the current user,
-    # SYSTEM, and Administrators so other local accounts can't read it.
+    # sensitive data (event logs, battery telemetry) under
+    # %ProgramData%\PortableFix. The central prelude (backup_acl.HARDEN_PS)
+    # locks it to SYSTEM/Administrators on every run; a per-action icacls
+    # that re-granted the invoking user Full Control reopened it.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     for action_id in ("battery_health_report", "eventlog_full_export"):
         command = by_id[action_id].command
-        assert "icacls" in command, action_id
-        assert "S-1-5-32-544" in command, action_id
-        assert "S-1-5-18" in command, action_id
-        assert "$env:USERDOMAIN" in command, action_id
-        # The shared $env:ProgramData\PortableFix parent must also be
-        # locked down unconditionally (not just each action's own per-run
-        # subfolder) - icacls is idempotent, so this must run every time,
-        # not only on first creation, or an already-existing unhardened
-        # root from an older install never gets fixed.
-        assert 'icacls $root /inheritance:r' in command, action_id
-        assert "Test-Path $root" not in command, action_id
+        assert "icacls" not in command and "$env:USERNAME" not in command, action_id
+        assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS), action_id
 
 
 def test_m01_catalog_eventlog_export_exit_code_reflects_actual_result():

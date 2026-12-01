@@ -348,13 +348,18 @@ def test_m09_storage_sense_report_and_preview_are_read_only():
 
 
 def test_m09_storage_sense_enable_locks_down_the_backup_folder_before_writing():
-    # Same unconditional icacls lock-down as m08/m10, so a standard user
-    # cannot plant a backup the elevated undo would replay.
+    # The central prelude (backup_acl.HARDEN_PS) locks the folder to
+    # SYSTEM/Administrators before the command runs, so a standard user
+    # cannot plant a backup the elevated undo would replay; no per-action
+    # icacls re-grants the invoking user.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
     command = _action("storage_sense_enable").command
-    assert "icacls $root /inheritance:r" in command
-    assert "S-1-5-32-544" in command and "S-1-5-18" in command
+    assert "icacls" not in command
+    assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS)
     assert "$bk = \"$root\\storage_sense_backup.json\"" in command
-    assert command.index("icacls") < command.index("Set-Content -LiteralPath $bk") < command.index("New-ItemProperty")
+    assert command.index("Set-Content -LiteralPath $bk") < command.index("New-ItemProperty")
 
 
 def test_m09_storage_sense_never_matches_text_and_leaves_downloads_off():
@@ -455,7 +460,7 @@ def test_storage_sense_enable_and_undo_round_trip_from_nothing(tmp_path):
     assert backup["Sid"] == TECH[1] and backup["User"] == TECH[0]
     assert backup["KeyExisted"] is False
     assert [(v["Name"], v["Existed"]) for v in backup["Values"]] == [(n, False) for n in WANT]
-    assert any(c.startswith("icacls ") for c in rig.calls())
+    assert not any(c.startswith("icacls ") for c in rig.calls())
 
     result = rig.run(action.undo_command)
     assert result.returncode == 0, result.stdout + result.stderr

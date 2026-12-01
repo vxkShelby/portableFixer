@@ -91,13 +91,13 @@ def test_m15_catalog_clear_safe_mode_flag_does_not_overwrite_backup_on_second_ru
 def test_m15_catalog_clear_safe_mode_flag_locks_down_its_backup_folder():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "boot_clear_safe_mode_flag")
-    assert "icacls" in action.command
-    assert "S-1-5-32-544" in action.command
-    assert "S-1-5-18" in action.command
-    assert "$env:USERDOMAIN" in action.command
-    # Must be unconditional (icacls is idempotent) so an already-existing
-    # unhardened root from an older install gets fixed too.
-    assert "Test-Path $root" not in action.command
+    # The central prelude (backup_acl.HARDEN_PS) locks the folder to
+    # SYSTEM/Administrators; no per-action icacls re-grants the invoking user.
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.executor import build_execution_plan
+
+    assert "icacls" not in action.command and "$env:USERNAME" not in action.command
+    assert build_execution_plan(action.command, dry_run=False).argv[-1].startswith(HARDEN_PS)
 
 
 # --- G07 / G18: Secure Boot 2023 certificates and WinRE readiness ----------
