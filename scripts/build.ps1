@@ -191,15 +191,16 @@ if ($installed -ne $pinned) {
 }
 }
 
-$isccPath = (Get-Command ISCC.exe -EA SilentlyContinue).Source
-if (-not $isccPath) {
-    foreach ($candidate in @(
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-    )) {
-        if (Test-Path $candidate) { $isccPath = $candidate; break }
-    }
+# The install folder first: on PATH there may be only a Chocolatey shim,
+# whose folder is not Inno Setup's and fails the fingerprint check.
+$isccPath = $null
+foreach ($candidate in @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+)) {
+    if (Test-Path $candidate) { $isccPath = $candidate; break }
 }
+if (-not $isccPath) { $isccPath = (Get-Command ISCC.exe -EA SilentlyContinue).Source }
 if ((-not $isccPath) -and ($Tag -or $RequirePinnedIscc) -and ($runBuild -or $runInstaller)) {
     # Checked before anything is built: a release is published with its
     # installer, and a stale Setup.exe left in Output\ by an earlier build
