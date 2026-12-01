@@ -224,6 +224,10 @@ class Box:
         lg = _ps_quote(self.log)
         partitions = {"C": 0, "E": 1} if partitions is None else partitions
         part_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in partitions.items()) + " }"
+        if user_env is None:
+            # _populate redirects Documents into this OneDrive root.
+            user_env = {"OneDrive": str(self.tmp / "OneDrive")}
+
         def key_map(values):
             return "@{ " + "; ".join(f"{_ps_quote(k)} = {_ps_quote(v)}" for k, v in (values or {}).items()) + " }"
         rc_map = "@{ " + "; ".join(f"{_ps_quote(k)} = {v}" for k, v in (robocopy_exit or {}).items()) + " }"
@@ -504,7 +508,8 @@ def test_g14_backup_network_drive_without_a_partition_is_allowed(tmp_path):
 def test_g14_backup_refuses_a_destination_inside_a_source_folder(tmp_path):
     box = Box(tmp_path)
     _populate(box)
-    result = box.run(_action(BACKUP_ID).command, usf={"Personal": "E:\\"})
+    # E:\ is allowed as a source only as the client's OneDrive root.
+    result = box.run(_action(BACKUP_ID).command, usf={"Personal": "E:\\"}, user_env={"OneDrive": "E:\\"})
     assert result.returncode == 1, result.stdout + result.stderr
     assert "REFUSED: The destination lies inside the source folder E:" in result.stdout
     assert box.calls("robocopy ") == []
@@ -833,6 +838,57 @@ def test_c1_restore_goes_to_the_clients_desktop(tmp_path, field):
     refused = box.run(script, prelude=False)
     assert refused.returncode == 1 and "nothing was restored" in refused.stdout
     assert len(box.calls("robocopy ")) == 1
+    # An earlier restore is never written into.
+    again = box.run(script, usf={"Desktop": "%USERPROFILE%\\Plocha"})
+    assert again.returncode == 1 and "already exists - nothing was restored" in again.stdout
+    assert len(box.calls("robocopy ")) == 1
+    assert "/XJ" in box.calls("robocopy ")[0].split("|")
+
+
+def _junction(link: Path, target: Path) -> None:
+    import _winapi
+
+    target.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("where", ["outside", "junction"])
+def test_c1_restore_refuses_a_desktop_the_client_pointed_elsewhere(tmp_path, where):
+    # The client controls their User Shell Folders; the restore writes with
+    # the admin token, so the destination must stay inside their profile.
+    box = Box(tmp_path)
+    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000" / "a.txt", b"a")
+    victim = tmp_path / "Windows" / "System32"
+    if where == "outside":
+        desktop = str(victim)
+        victim.mkdir(parents=True)
+    else:
+        _junction(box.profile / "Plocha", victim)
+        desktop = "%USERPROFILE%\\Plocha"
+    for script in (_action("backup_restore_latest").command, _action("backup_user_folders").undo_command):
+        result = box.run(script, usf={"Desktop": desktop})
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "REFUSED: the Desktop folder" in result.stdout and "nothing was restored" in result.stdout
+    assert box.calls("robocopy") == [] and list(victim.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("aid", ["backup_user_folders", BACKUP_ID])
+def test_c1_backups_skip_folders_outside_the_profile_or_behind_a_junction(tmp_path, aid):
+    box = Box(tmp_path)
+    _quick_setup(box)
+    secret = _write(tmp_path / "other_user" / "secret.txt", b"not the client's")
+    _junction(box.profile / "Obrazky", secret.parent)
+    usf = {**QUICK_USF, "Desktop": str(secret.parent), "My Pictures": "%USERPROFILE%\\Obrazky"}
+    result = box.run(_action(aid).command, usf=usf)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert "outside the user's profile and OneDrive folders" in out
+    assert "behind a junction or link" in out
+    assert not any(str(secret.parent) in c or "Obrazky" in c for c in box.calls("robocopy ")), box.calls("robocopy ")
+    preview = box.run(_action(aid).preview_command, usf=usf)
+    assert preview.returncode == 0 and "outside the user's profile and OneDrive folders" in preview.stdout
 
 
 # --- N4: reinstall preparation ------------------------------------------------

@@ -18,6 +18,8 @@ import sys
 from dataclasses import dataclass, replace
 from typing import TypeGuard
 
+from .ops import ps_str
+
 # What the comparison concluded - also the audit/report vocabulary.
 SAME = "same"  # the desktop user is the account PortableFix runs as
 DIFFERENT = "different"  # over-the-shoulder elevation: the client's hive is the target
@@ -90,8 +92,7 @@ class TargetUser:
             return ""
         prelude = f"$__pfUserHive = '{hive_path(self.target_sid)}'; $__pfUserSid = '{self.target_sid}'; "
         if self.profile:
-            # A path may hold a quote: doubled, it stays inside the literal.
-            prelude += "$__pfUserProfile = '" + self.profile.replace("'", "''") + "'; "
+            prelude += f"$__pfUserProfile = {ps_str(self.profile)}; "
         return prelude + "$__pfUserAdminProt = $true; " if self.admin_protection else prelude
 
     def audit_fields(self) -> dict:
@@ -216,7 +217,9 @@ def _profile_path(api, sid) -> str:
         path = api.profile_path(sid)
     except Exception:
         return ""
-    return path if isinstance(path, str) and path and "\x00" not in path else ""
+    if not isinstance(path, str) or not path or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return ""
+    return path
 
 
 class Win32Api:

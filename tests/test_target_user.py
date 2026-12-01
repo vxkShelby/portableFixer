@@ -438,7 +438,7 @@ def test_detect_reads_the_target_users_profile_not_the_process_accounts():
     )
 
 
-@pytest.mark.parametrize("value", ["", None, OSError("registry"), "C:\\x\x00y", 5])
+@pytest.mark.parametrize("value", ["", None, OSError("registry"), "C:\\x\x00y", "C:\\x\ty", "C:\\x\x7fy", 5])
 def test_unreadable_profile_leaves_it_out_of_the_prelude(value):
     result = target_user.detect(ProfileApi({CLIENT: value}, processes=[_explorer(CLIENT)]))
     assert result.status == target_user.DIFFERENT
@@ -449,6 +449,9 @@ def test_unreadable_profile_leaves_it_out_of_the_prelude(value):
 def test_profile_path_with_a_quote_stays_inside_its_literal():
     tu = TargetUser(status=target_user.SAME, process_sid=TECH, target_sid=TECH, profile="C:\\Users\\O'Brien $x")
     assert "$__pfUserProfile = 'C:\\Users\\O''Brien $x'; " in tu.prelude()
+    # A typographic quote ends a PowerShell string too: base64 instead.
+    curly = TargetUser(status=target_user.SAME, process_sid=TECH, target_sid=TECH, profile="C:\\Users\\O\u2019Brien")
+    assert "\u2019" not in curly.prelude() and "FromBase64String" in curly.prelude()
 
 
 def test_a_fake_api_without_profile_lookup_still_detects():
