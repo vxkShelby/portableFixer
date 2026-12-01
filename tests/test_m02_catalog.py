@@ -171,10 +171,10 @@ def test_windows_old_and_upgrade_leftovers_declare_long_timeouts_and_print_progr
 def test_stale_user_profiles_excludes_null_lastusetime_and_loaded_profiles():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "stale_user_profiles")
-    assert "-not $_.Loaded" in action.command
-    assert "$_.LastUseTime -ne $null" in action.command
-    assert "-not $_.Loaded" in action.preview_command
-    assert "$_.LastUseTime -ne $null" in action.preview_command
+    assert "-not $_.Loaded" in action.items_command
+    assert "$_.LastUseTime -ne $null" in action.items_command
+    # Re-checked right before removing: the list may be minutes old.
+    assert "$p.Loaded" in action.command and "$p.LastUseTime -eq $null" in action.command
 
 
 def test_m02_catalog_has_cleanup_category():
@@ -629,20 +629,68 @@ def test_cbs_logs_with_only_the_newest_log_removes_and_counts_nothing(tmp_path):
     assert "Removed 0 old CBS file(s), skipped/locked: 0" in result.stdout
 
 
-def test_stale_user_profiles_reports_removed_minus_errors(tmp_path):
-    stubs = [
+def _profile_stubs(tmp_path: Path) -> list:
+    import _winapi
+
+    # 1001 old, 1002 locked, 1003 signed in again since the list was made,
+    # 1004 a junction pointing into another profile, 1005 never picked.
+    target = tmp_path / "someone_else"
+    target.mkdir()
+    (target / "precious.txt").write_text("x", encoding="utf-8")
+    junction = tmp_path / "junction_profile"
+    _winapi.CreateJunction(str(target), str(junction))
+    old = "[datetime]::new(2020, 1, 1)"
+    rows = [
+        ("1001", "C:\\Users\\old", "$false", old), ("1002", "C:\\Users\\locked", "$false", old),
+        ("1003", "C:\\Users\\back", "$true", old), ("1004", str(junction), "$false", old),
+        ("1005", "C:\\Users\\unpicked", "$false", old), ("1006", "C:\\Users\\recent", "$false", "(Get-Date)"),
+    ]
+    profiles = ", ".join(
+        f"[pscustomobject]@{{ SID = 'S-1-5-21-1-{sid}'; LocalPath = {_ps_quote(path)}; Special = $false; "
+        f"Loaded = {loaded}; LastUseTime = {used} }}"
+        for sid, path, loaded, used in rows
+    )
+    return [
         "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position=0)] [string] $ClassName) "
-        "@([pscustomobject]@{ LocalPath = 'C:\\Users\\old'; Special = $false; Loaded = $false; LastUseTime = [datetime]::new(2020, 1, 1) }, "
-        "[pscustomobject]@{ LocalPath = 'C:\\Users\\locked'; Special = $false; Loaded = $false; LastUseTime = [datetime]::new(2020, 1, 1) }) }",
+        f"@({profiles}) }}",
         "function Remove-CimInstance { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)] $InputObject) "
         "process { Add-Content -Path $global:PfLog -Value ('remove ' + $InputObject.LocalPath); "
         "if ($InputObject.LocalPath -like '*locked*') { Write-Error 'in use' } } }",
     ]
-    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles").command
-    result, calls = _run_m02(tmp_path, stubs, ["Get-CimInstance", "Remove-CimInstance"], command)
+
+
+@pytest.mark.skipif(_os.name != "nt", reason="needs an NTFS junction")
+def test_stale_user_profiles_lists_candidates_one_per_item(tmp_path):
+    from portablefix.items import parse_items
+
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, _ = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance"], action.items_command)
     assert result.returncode == 0, result.stdout + result.stderr
+    items = parse_items(result.stdout.splitlines())
+    # Signed-in and recently used profiles are never offered.
+    by_id = {i.id: i for i in items}
+    assert sorted(by_id) == ["S-1-5-21-1-1001", "S-1-5-21-1-1002", "S-1-5-21-1-1004", "S-1-5-21-1-1005"]
+    old = by_id["S-1-5-21-1-1001"]
+    assert old.label == "C:\\Users\\old" and "2020-01-01" in old.detail
+    assert all(i.risk_hint == "DESTRUCTIVE" for i in items)
+
+
+@pytest.mark.skipif(_os.name != "nt", reason="needs an NTFS junction")
+def test_stale_user_profiles_removes_only_the_picked_profiles_and_names_each(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    picked = "$__pfItems = [string[]]@('S-1-5-21-1-1001', 'S-1-5-21-1-1002', 'S-1-5-21-1-1003', 'S-1-5-21-1-1004', 'S-1-5-21-1-9999'); "
+    result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                             picked + action.command)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
     assert calls == ["remove C:\\Users\\old", "remove C:\\Users\\locked"]
-    assert "Removed profiles: 1, errors: 1" in result.stdout
+    assert "Removed profile: C:\\Users\\old" in out
+    assert "Failed to remove C:\\Users\\locked" in out
+    assert "Skipped C:\\Users\\back: special, signed in or used in the last 180 days" in out
+    assert "the profile folder is a junction or link" in out
+    assert "Skipped S-1-5-21-1-9999: the profile no longer exists" in out
+    assert "Removed profiles: 1, errors: 1" in out
+    assert (tmp_path / "someone_else" / "precious.txt").exists()
 
 
 def test_gpu_driver_leftovers_count_a_folder_as_removed_only_when_it_is_gone():
@@ -1130,6 +1178,37 @@ def test_downloads_aging_report_counts_only_old_files_and_deletes_nothing(tmp_pa
     assert out.index("big_old.iso") < out.index("small_old.zip")  # largest first
     for p in old_files + [fresh]:
         assert p.exists(), p
+
+
+def test_downloads_aging_report_reads_the_signed_in_users_profile(tmp_path):
+    # C2: over the shoulder, $env:USERPROFILE is the technician's.
+    import time
+
+    client = tmp_path / "klient"
+    (client / "Downloads").mkdir(parents=True)
+    old = client / "Downloads" / "client_old.iso"
+    old.write_bytes(b"\0" * MIB)
+    _os.utime(old, (time.time() - 200 * 86400,) * 2)
+    script = (f"$env:USERPROFILE = {_ps_quote(str(tmp_path / 'technik'))}; "
+              f"$__pfUserProfile = {_ps_quote(str(client))}; " + _downloads_action().command)
+    result, _ = _run_browser_ps(tmp_path, script, tmp_path / "Local", None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Profile read: {client}" in result.stdout
+    assert "client_old.iso" in result.stdout
+
+
+def test_profile_reports_print_whose_profile_they_read():
+    # C2: every per-user report names the profile it read, and only falls
+    # back to the process account's when the prelude has none.
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for aid in ("largest_files_report", "downloads_aging_report", "hidden_large_data_report"):
+        command = by_id[aid].command
+        assert command.startswith("$pfProf = $env:USERPROFILE; "), aid
+        assert "if ($__pfUserProfile) { $pfProf = $__pfUserProfile" in command, aid
+        assert "Write-Output ('Profile read: ' + $pfProf)" in command, aid
+        body = command.split("Write-Output ('Profile read: ' + $pfProf); ", 1)[1]
+        for env in ("$env:USERPROFILE", "$env:LOCALAPPDATA", "$env:APPDATA"):
+            assert env not in body, (aid, env)
 
 
 # --- Windows 11 Administrator Protection: all six per-user actions refuse -----
