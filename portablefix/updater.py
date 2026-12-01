@@ -41,7 +41,6 @@ from .update_swap import (  # noqa: F401
     UpdateStageCancelled,
     UpdateStageError,
     _remove_tree,
-    is_unredirected_dir,
     launch_swap,
     stage_update,
     update_log_dir,
@@ -410,10 +409,6 @@ def cleanup_update_leftovers(
             temp_dir = None
     if log_dir is None:
         log_dir = update_log_dir()
-        # Elevated, the cleanup must not follow a link into another folder
-        # (research S9) - skipped until launch_swap has hardened it.
-        if log_dir is not None and elevation.is_admin() and not is_unredirected_dir(log_dir, log_dir.parent.parent):
-            log_dir = None
     candidates: list[Path] = []
     if temp_dir is not None:
         # A failed or abandoned download; a live one belongs to this very

@@ -579,11 +579,17 @@ def _elevated_layout(monkeypatch, tmp_path):
     # Both user-writable: a PATH entry (even one named like Program Files)
     # and the per-user alias.
     monkeypatch.setattr(winget_updates.shutil, "which", lambda name: str(tmp_path / "PF" / "Tools" / "winget.exe"))
-    monkeypatch.setenv("ProgramFiles", str(tmp_path / "PF"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
     alias = tmp_path / "user" / "Microsoft" / "WindowsApps" / "winget.exe"
     alias.parent.mkdir(parents=True)
     alias.write_bytes(b"")
+    # Program Files comes from HKLM; %ProgramFiles% is inherited from the
+    # user's environment and points at a planted "package".
+    monkeypatch.setattr(winget_updates, "_registry_program_files", lambda: str(tmp_path / "PF"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "planted"))
+    decoy = tmp_path / "planted" / "WindowsApps" / "Microsoft.DesktopAppInstaller_9.9.9.9_x64__8wekyb3d8bbwe"
+    decoy.mkdir(parents=True)
+    (decoy / "winget.exe").write_bytes(b"")
 
 
 def test_find_winget_executable_elevated_uses_only_the_newest_app_installer_package(monkeypatch, tmp_path):
@@ -599,6 +605,21 @@ def test_find_winget_executable_elevated_never_trusts_path_or_the_user_alias(mon
     # Research S1: both are writable by the user's non-elevated processes.
     _elevated_layout(monkeypatch, tmp_path)
     assert winget_updates.find_winget_executable() is None
+
+
+def test_find_winget_executable_elevated_without_the_registry_value_is_none(monkeypatch, tmp_path):
+    # No falling back to %ProgramFiles% from the environment.
+    _elevated_layout(monkeypatch, tmp_path)
+    monkeypatch.setattr(winget_updates, "_registry_program_files", lambda: None)
+    assert winget_updates.find_winget_executable() is None
+
+
+def test_registry_program_files_is_the_real_program_files(monkeypatch):
+    if winget_updates.sys.platform != "win32":
+        pytest.skip("Windows registry")
+    monkeypatch.setenv("ProgramFiles", r"C:\planted")
+    value = winget_updates._registry_program_files()
+    assert value and os.path.isdir(value) and value != r"C:\planted"
 
 
 def test_update_without_winget_never_starts_a_bare_winget(monkeypatch):

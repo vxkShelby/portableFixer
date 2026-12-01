@@ -334,7 +334,9 @@ def find_winget_executable() -> str | None:
     # entries, the per-user alias and anything below them can be written by
     # the user's non-elevated processes.
     if sys.platform == "win32" and elevation.is_admin():
-        return _packaged_winget()
+        # Program Files from HKLM (admin-only), not the inheritable env var.
+        program_files = _registry_program_files()
+        return _packaged_winget(program_files) if program_files else None
     found = shutil.which("winget")
     # which() looks in the working directory (the stick's root) first and
     # then returns a relative path - a planted winget.exe there would run
@@ -353,10 +355,26 @@ def find_winget_executable() -> str | None:
     return _packaged_winget()
 
 
-def _packaged_winget() -> str | None:
+def _registry_program_files() -> str | None:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
+    except (ImportError, OSError):
+        return None
+    # Stored as REG_SZ, but never expand anything the user's environment holds.
+    return value if isinstance(value, str) and "%" not in value else None
+
+
+def _packaged_winget(program_files: str | None = None) -> str | None:
     # The package folder itself is readable only as an administrator; glob
     # simply finds nothing otherwise.
-    program_files = os.environ.get("ProgramFiles")
+    if program_files is None:
+        program_files = os.environ.get("ProgramFiles")
     if program_files:
         pattern = os.path.join(
             program_files, "WindowsApps", "Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe", "winget.exe",

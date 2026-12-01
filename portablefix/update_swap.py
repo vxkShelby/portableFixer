@@ -27,8 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import elevation, signing
-from .backup_acl import HARDEN_PS
-from .paths import powershell_argv, powershell_executable
+from .paths import powershell_executable
 from .sha256sums import _sha256_unless_stopped, parse_manifest_version, parse_sha256sums_text
 from .update_swap_script import SWAP_SCRIPT
 from .version import APP_VERSION, is_newer, parse_version
@@ -133,64 +132,12 @@ class LaunchResult:
 
 
 def update_log_dir() -> Path | None:
-    if sys.platform == "win32" and elevation.is_admin():
-        # Never %TEMP% when elevated (research S9): every non-elevated
-        # process of the user can write there, so a junction (planted even
-        # after any check) would steer the elevated log writes and the
-        # 14-day log cleanup anywhere. %ProgramData%\PortableFix is made
-        # Administrators/SYSTEM-only (backup_acl) before launch_swap uses it.
-        program_data = os.environ.get("ProgramData")
-        return Path(program_data) / "PortableFix" / "UpdateLogs" if program_data else None
     try:
         return Path(tempfile.gettempdir()) / "PortableFixUpdate"
     except OSError:
         # tempfile.gettempdir() raises FileNotFoundError when no candidate
         # temp directory is usable at all.
         return None
-
-
-def is_unredirected_dir(path: Path, root: Path) -> bool:
-    """True when no folder from `path` up to `root` is a symlink/junction
-    and the OS resolves `path` to itself."""
-    try:
-        path = Path(os.path.abspath(path))
-        root = Path(os.path.abspath(root))
-        for part in (path, *path.parents):
-            if part.is_symlink() or part.is_junction():
-                return False
-            if part == root:
-                break
-        return os.path.normcase(os.path.realpath(path)) == os.path.normcase(str(path))
-    except (OSError, ValueError):
-        return False
-
-
-def _harden_program_data() -> bool:
-    try:
-        result = subprocess.run(
-            powershell_argv("-Command", HARDEN_PS), stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
-
-
-def elevated_log_dir(stage_dir: Path, install_dir: Path) -> Path | None:
-    r"""An admin-only folder for the elevated updater's logs: the hardened
-    %ProgramData%\PortableFix\UpdateLogs, else the stage this process created
-    itself, else None. Checked again after mkdir - a link planted before the
-    hardening is set aside by it, and none can be planted after."""
-    log_dir = update_log_dir()
-    if log_dir is not None and _harden_program_data():
-        try:
-            log_dir.mkdir(exist_ok=True)
-        except OSError:
-            pass
-        else:
-            if is_unredirected_dir(log_dir, log_dir.parent.parent):
-                return log_dir
-    return stage_dir if is_unredirected_dir(stage_dir, install_dir) else None
 
 
 def update_status_path(install_dir: Path) -> Path:
@@ -949,9 +896,8 @@ def launch_swap(
     parent_pid = onefile_parent_pid()
     if pids is None:
         pids = [own_pid] + ([parent_pid] if parent_pid else [])
-    elevated = sys.platform == "win32" and elevation.is_admin()
     if log_dir is None:
-        log_dir = elevated_log_dir(staged.stage_dir, install_dir) if elevated else update_log_dir()
+        log_dir = update_log_dir()
     diagnostics_path = log_dir / f"launch_{own_pid}.txt" if log_dir is not None else None
     diag: dict = {
         "app_version": APP_VERSION,
@@ -989,7 +935,7 @@ def launch_swap(
     # Non-elevated nothing is gained, and the ASCII %TEMP% path stays the
     # safer -File argument for PowerShell 5.1 (see short_path).
     options = dict(job_options or {})
-    if elevated:
+    if sys.platform == "win32" and elevation.is_admin():
         options.setdefault("script_dir", staged.stage_dir)
     try:
         job = write_swap_job(staged, install_dir, pids, log_dir, **options)
