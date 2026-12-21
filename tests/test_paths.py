@@ -1,6 +1,10 @@
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+import pytest
 
 from portablefix.paths import (
     compute_temp_protected_child,
@@ -337,11 +341,76 @@ def test_onefile_build_does_not_bundle_modules_or_data():
 def test_system_tool_is_always_an_absolute_system32_path(tmp_path, monkeypatch):
     # Research S1: a bare name is looked up in the working directory (the
     # stick's root) before System32 - even when the tool is missing there.
+    from portablefix import paths
     from portablefix.paths import system_tool
 
-    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(paths, "_system32_dir", lambda: str(tmp_path / "System32"))
     assert system_tool("ping") == str(tmp_path / "System32" / "ping.exe")
     assert system_tool("taskkill.exe") == str(tmp_path / "System32" / "taskkill.exe")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetSystemDirectoryW")
+def test_system32_ignores_a_spoofed_systemroot(tmp_path, monkeypatch):
+    # Research K10: a per-user HKCU\Environment windir/SystemRoot must not
+    # move the tools this app runs elevated.
+    from portablefix import paths
+
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("WINDIR", str(tmp_path))
+    assert paths.system_tool("reg").lower().endswith(r"\system32\reg.exe")
+    assert not paths.system_tool("reg").startswith(str(tmp_path))
+
+
+def _py(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def _kill_pid(pid: int) -> None:
+    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pipe inheritance")
+def test_run_bounded_returns_when_the_process_ends_although_a_child_keeps_the_pipe(tmp_path):
+    # Research K3/K5: an uninstaller that relaunches itself from %TEMP% and
+    # exits; the copy inherited stdout. subprocess.run waited for the pipe.
+    from portablefix.paths import run_bounded
+
+    pid_file = tmp_path / "orphan.pid"
+    code = (
+        "import subprocess, sys; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdout=sys.stdout); "
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid))"
+    )
+    started = time.monotonic()
+    try:
+        result = run_bounded(_py(code), timeout=60, capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert result.returncode == 0
+        # Well short of the orphan's 120 s (slack for a loaded machine).
+        assert time.monotonic() - started < 60
+    finally:
+        if pid_file.exists():
+            _kill_pid(int(pid_file.read_text()))
+
+
+def test_run_bounded_timeout_kills_and_raises():
+    from portablefix.paths import run_bounded
+
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_bounded(_py("import time; time.sleep(60)"), timeout=1, capture_output=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert time.monotonic() - started < 30
+
+
+def test_run_bounded_returns_output_like_run():
+    from portablefix.paths import run_bounded
+
+    result = run_bounded(_py("import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"),
+                         timeout=60, capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (result.returncode, result.stdout.strip(), result.stderr.strip()) == (3, "out", "err")
 
 
 def test_every_powershell_gets_the_same_flags(monkeypatch):

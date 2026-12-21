@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from .paths import run_bounded
+
 KIND_MSI = "msi"
 KIND_INNO = "inno"
 KIND_NSIS = "nsis"
@@ -450,7 +452,7 @@ def interpret_exit_code(plan: UninstallPlan, returncode: int) -> tuple[bool, str
 
 def execute_plan(plan: UninstallPlan, timeout_sec: int | None, run=None) -> UninstallResult:
     """Run the plan's command line without a shell; None waits forever."""
-    run = run or subprocess.run
+    run = run or run_bounded
     if plan.kind == KIND_UNSAFE:
         return UninstallResult(False, OUTCOME_MESSAGES[OUTCOME_UNSAFE_COMMAND], None, OUTCOME_UNSAFE_COMMAND)
     if not plan.argv:

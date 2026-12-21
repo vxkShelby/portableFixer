@@ -44,7 +44,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import history, redaction, report
 from .audit_log import audit_log_path
-from .paths import system_tool
+from .paths import kill_process_tree, system_tool
 
 # Fixed arc names, independent of hostname/run_id, so the README can refer
 # to them literally and the archive layout is the same for every client.
@@ -326,7 +326,8 @@ def _run_report(argv: list[str], timeout_sec: float, stdout_path: Path | None,
                 pass
             stopped = should_stop()
             if stopped or time.monotonic() >= deadline:
-                proc.kill()
+                # The tree: msinfo32/dxdiag hand work to children (K3).
+                kill_process_tree(proc)
                 try:
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
