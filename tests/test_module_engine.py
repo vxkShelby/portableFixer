@@ -353,6 +353,13 @@ def test_load_module_rejects_malformed_structure(tmp_path, content):
         "    inactivity_timeout_sec: \"600\"\n",
         "    hard_cap_sec: true\n",
         "    hard_cap_sec: -5\n",
+        # Research K14: 0 killed the action at the first watchdog tick; a
+        # list loaded fine and raised TypeError at run time.
+        "    inactivity_timeout_sec: 0\n",
+        "    hard_cap_sec: 0\n",
+        "    preview_command: [a, b]\n",
+        "    undo_command: [a, b]\n",
+        "    cleanup_command: [a, b]\n",
     ],
 )
 def test_load_module_rejects_invalid_field_types(tmp_path, extra):
@@ -521,3 +528,17 @@ def test_from_source_a_changed_module_still_loads(tmp_path):
     )
     modules, errors = load_catalog(tmp_path)
     assert [m.module_id for m in modules] == ["m01_diag"] and errors == []
+
+
+def test_load_module_rejects_a_non_text_label(tmp_path):
+    yaml_path = tmp_path / "actions.yaml"
+    yaml_path.write_text(VALID_YAML.replace('label_en: "Action 1"', "label_en: [Action, 1]"), encoding="utf-8")
+    with pytest.raises(ModuleLoadError):
+        load_module(yaml_path)
+
+
+def test_load_module_reads_cleanup_command(tmp_path):
+    # Research M2: what to remove after the command was killed.
+    yaml_path = tmp_path / "actions.yaml"
+    yaml_path.write_text(VALID_YAML + "    cleanup_command: \"Remove-Item x\"\n", encoding="utf-8")
+    assert load_module(yaml_path).actions[0].cleanup_command == "Remove-Item x"

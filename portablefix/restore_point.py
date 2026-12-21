@@ -5,12 +5,7 @@ import threading
 from PySide6.QtCore import QThread, Signal
 
 from .executor import POWERSHELL_PREFIX, ProcessCanceller, kill_process_tree
-
-
-def _ps_quote(value: str) -> str:
-    # Single-quoted PowerShell strings never interpolate $variables or
-    # subexpressions, unlike the double-quoted string this previously used.
-    return "'" + value.replace("'", "''") + "'"
+from .ops import ps_str
 
 
 try:
@@ -50,9 +45,12 @@ def build_restore_point_command(description: str) -> str:
     # its own try/catch: failing to *look it up* must never turn a created
     # restore point into a failure.
     return (
-        f"$key = {_ps_quote(SYSTEM_RESTORE_KEY)}; "
-        f"$name = {_ps_quote(FREQUENCY_VALUE)}; "
-        f"$desc = {_ps_quote(description)}; "
+        # UTF-8 first: the failure text is localized and was decoded from the
+        # OEM code page as garbage (research K9).
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        f"$key = {ps_str(SYSTEM_RESTORE_KEY)}; "
+        f"$name = {ps_str(FREQUENCY_VALUE)}; "
+        f"$desc = {ps_str(description)}; "
         "$old = (Get-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue).$name; "
         'Enable-ComputerRestore -Drive "$env:SystemDrive\\" -ErrorAction SilentlyContinue; '
         "try { "
@@ -68,7 +66,7 @@ def build_restore_point_command(description: str) -> str:
         "$rp = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq $desc } "
         "| Sort-Object SequenceNumber | Select-Object -Last 1; "
         "if ($null -ne $rp -and $null -ne $rp.SequenceNumber) { "
-        f"Write-Output ({_ps_quote(RESULT_MARKER)} + "
+        f"Write-Output ({ps_str(RESULT_MARKER)} + "
         "(@{ sequence = [long]$rp.SequenceNumber; created = [string]$rp.CreationTime; "
         "description = [string]$rp.Description } | ConvertTo-Json -Compress)) "
         "} "

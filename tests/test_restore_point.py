@@ -139,6 +139,17 @@ def test_create_restore_point_single_quotes_do_not_interpolate_dollar_sign(monke
     assert "'PortableFix run$1'" in command
 
 
+def test_restore_point_command_survives_a_typographic_apostrophe():
+    # Research K8: PowerShell ends a '...' string at ’ too - ps_str base64s it.
+    command = build_restore_point_command("D’Arcy’s PC")
+    assert "’" not in command and "FromBase64String" in command
+
+
+def test_restore_point_command_sets_utf8_before_anything_can_fail():
+    # Research K9: the localized failure text arrived in the OEM code page.
+    assert build_restore_point_command("x").startswith("[Console]::OutputEncoding=[Text.Encoding]::UTF8; ")
+
+
 def test_restore_point_command_uses_system_drive_not_hard_coded_c():
     # Windows isn't always installed on C: - protection must follow the OS drive.
     command = build_restore_point_command("x")

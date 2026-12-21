@@ -162,7 +162,7 @@ def prepare_plan(
         ops_state = ops.state_file_path(state_dir, run_id, action.id)
     plan = build_execution_plan(
         action.command, dry_run, temp_protect=temp_protect, ops_state=ops_state, target_user=target_user,
-        items_file=items_file, variables=variables,
+        items_file=items_file, variables=variables, cleanup_command=action.cleanup_command,
     )
     return PreparedRun(plan, ops_state, items_file)
 

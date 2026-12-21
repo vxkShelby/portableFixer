@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from portablefix.executor import POWERSHELL_PREFIX, ActionRunner, _clean_line, build_execution_plan
 from portablefix import executor as executor_module
+from portablefix import paths as paths_module
 from portablefix.paths import system_tool
 
 
@@ -88,6 +89,9 @@ def test_action_runner_emits_sentinel_code_on_read_error(qtbot):
         def wait(self):
             return self.returncode
 
+        def poll(self):
+            return None  # the output's EOF ends the run
+
         def kill(self):
             pass
 
@@ -125,6 +129,9 @@ def test_action_runner_splits_progress_on_bare_carriage_return(qtbot):
         def wait(self):
             return self.returncode
 
+        def poll(self):
+            return None  # the output's EOF ends the run
+
         def kill(self):
             pass
 
@@ -160,6 +167,9 @@ def test_action_runner_keeps_real_line_when_crlf_splits_across_chunks(qtbot):
 
         def wait(self):
             return self.returncode
+
+        def poll(self):
+            return None  # the output's EOF ends the run
 
         def kill(self):
             pass
@@ -276,7 +286,7 @@ def test_powershell_executable_prefers_the_absolute_system_path(tmp_path, monkey
     exe = tmp_path / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
-    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(paths_module, "_system32_dir", lambda: str(tmp_path / "System32"))
 
     assert powershell_executable() == str(exe)
 
@@ -284,8 +294,7 @@ def test_powershell_executable_prefers_the_absolute_system_path(tmp_path, monkey
 def test_powershell_executable_falls_back_to_path_lookup(tmp_path, monkeypatch):
     from portablefix.executor import powershell_executable
 
-    monkeypatch.setenv("SystemRoot", str(tmp_path))  # no powershell.exe under it
-    monkeypatch.delenv("WINDIR", raising=False)
+    monkeypatch.setattr(paths_module, "_system32_dir", lambda: str(tmp_path))  # no powershell.exe under it
 
     assert powershell_executable() == "powershell"
 
@@ -424,3 +433,83 @@ def test_cancel_ends_a_child_started_by_the_command():
         if child is not None and _pid_alive(child):
             subprocess.run(["taskkill", "/F", "/PID", str(child)], capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def test_temp_protect_with_a_typographic_apostrophe_reaches_the_command_intact():
+    # Research K8: PowerShell also ends a '...' string at ’ - a profile like
+    # C:\Users\D’Arcy made the whole command a parse error.
+    path = Path("C:/Users/D’Arcy/PortableFix")
+    run = executor_module.PlanRun(build_execution_plan("Write-Output $__pfProtect", dry_run=False, temp_protect=path))
+    assert run.run() == 0
+    assert run.captured_output == [str(path)]
+
+
+def test_utf16_output_from_sfc_is_decoded_and_its_verdict_kept(monkeypatch):
+    # Research M3: sfc.exe writes UTF-16LE with "\r\r\n" line ends; all of it
+    # used to count as progress redraws and never reached the report.
+    reads = [
+        "Prefix line\n".encode("utf-8"),
+        "Overenie 5 % dokončené.\r".encode("utf-16-le"),
+        "Overenie 100 % dokončené.\r\r\n".encode("utf-16-le"),
+        "Ochrana prostriedkov nenašla porušenia.\r\r\n".encode("utf-16-le"),
+        "Защита ресурсов Windows не обнаружила нарушений.\r\r\n".encode("utf-16-le"),
+        "After\n".encode("utf-8"),
+        b"",
+    ]
+    monkeypatch.setattr(executor_module.os, "read", lambda fd, size: reads.pop(0))
+    segments = list(executor_module._iter_output_segments(0))
+    assert segments == [
+        ("Prefix line", True),
+        ("Overenie 5 % dokončené.", False),
+        ("Overenie 100 % dokončené.", True),
+        ("Ochrana prostriedkov nenašla porušenia.", True),
+        ("Защита ресурсов Windows не обнаружила нарушений.", True),
+        ("After", True),
+    ]
+
+
+def test_run_ends_when_the_process_ends_although_a_child_keeps_the_pipe(tmp_path):
+    # Research K5: a process the command started outlives it holding the
+    # inherited stdout - reading to EOF hung the batch for good.
+    import sys
+
+    pid_file = tmp_path / "orphan.pid"
+    code = (
+        "import subprocess, sys; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdout=sys.stdout); "
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid)); print('done', flush=True)"
+    )
+    run = executor_module.PlanRun(executor_module.ExecutionPlan("run", "orphan", [sys.executable, "-c", code]))
+    started = time.monotonic()
+    try:
+        assert run.run() == 0
+        # Well short of the orphan's 120 s (slack for a loaded machine).
+        assert time.monotonic() - started < 60
+        assert run.captured_output == ["done"]
+    finally:
+        if pid_file.exists():
+            subprocess.run(["taskkill", "/F", "/PID", pid_file.read_text()], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def test_a_killed_command_gets_its_cleanup_command(tmp_path, monkeypatch):
+    # Research M2: taskkill /F skips the command's own finally, so a killed
+    # cipher /w left C:\EFSTMPWP filling the drive.
+    import sys
+
+    marker = tmp_path / "cleaned"
+    plan = executor_module.ExecutionPlan(
+        "run", "sleeper", [sys.executable, "-c", "import time; time.sleep(60)"],
+        cleanup_argv=[sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+    )
+    monkeypatch.setattr(executor_module, "WATCHDOG_POLL_SEC", 0.1)
+    lines = []
+    assert executor_module.PlanRun(plan, inactivity_timeout_sec=0).run(lines.append) == executor_module.TIMEOUT_EXIT_CODE
+    assert marker.exists()
+    assert any("Cleanup after termination finished" in line for line in lines)
+
+
+def test_build_execution_plan_carries_the_cleanup_command():
+    plan = build_execution_plan("x", dry_run=False, cleanup_command="Remove-Item y")
+    assert plan.cleanup_argv == POWERSHELL_PREFIX + ["[Console]::OutputEncoding=[Text.Encoding]::UTF8; Remove-Item y"]
+    assert build_execution_plan("x", dry_run=True, cleanup_command="Remove-Item y").cleanup_argv is None
