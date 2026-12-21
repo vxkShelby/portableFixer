@@ -192,7 +192,7 @@ def test_console_starts_folded_and_a_batch_unfolds_it(qtbot, tmp_path):
     assert window._main_splitter.sizes()[1] > window.console_collapse_button.sizeHint().height() + 20
     # The batch ends with the selection cleared: Run goes back to neutral.
     qtbot.waitUntil(lambda: not window._batch_start_blocked(), timeout=15000)
-    assert window.run_button.text() == "Run preview" and not window.run_button.isEnabled()
+    assert window.run_button.text() == "Run selected (DRY-RUN)" and not window.run_button.isEnabled()
 
 
 def test_a_language_toggle_keeps_the_console_as_the_technician_left_it(qtbot, tmp_path):
@@ -219,7 +219,7 @@ def test_presets_and_my_presets_share_one_row_next_to_the_select_menu(qtbot, tmp
 
 def test_run_button_names_the_count_and_mode_and_is_neutral_at_zero(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path, dry_run=True)
-    assert window.run_button.text() == "Run preview" and not window.run_button.isEnabled()
+    assert window.run_button.text() == "Run selected (DRY-RUN)" and not window.run_button.isEnabled()
 
     window._action_checkboxes["hello"].setChecked(True)
     assert window.run_button.text() == "Run 1 selected (DRY-RUN)" and window.run_button.isEnabled()

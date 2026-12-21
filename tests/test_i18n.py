@@ -96,3 +96,16 @@ def test_every_literal_key_passed_to_translate_exists():
         if key not in _STRINGS["sk"]
     )
     assert missing == []
+
+
+def test_slovak_copy_uses_formal_address_and_one_name_for_dry_run():
+    # Review G14: the UI addresses the technician formally ("Skontrolujte"),
+    # calls the mode DRY-RUN everywhere and has no "appka"/"bod obnovy".
+    informal = re.compile(
+        r"\b(skontroluj|skús|spusti|klikni|použi|vyber|reštartuj|stiahni|stiahneš|uvoľni|pošli|nahlás|nedávaj"
+        r"|rozbaľ|ponechaj|vypni|upravuješ|nezopakuješ|nenainštaluješ|appk\w*|bod obnovy|len náhľad)\b",
+        re.IGNORECASE,
+    )
+    found = sorted(f"{key}: {m.group(0)}" for key, text in _STRINGS["sk"].items() for m in informal.finditer(text))
+    assert found == []
+    assert _STRINGS["sk"]["preset_privacy_debloat"] != _STRINGS["en"]["preset_privacy_debloat"]

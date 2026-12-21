@@ -709,12 +709,12 @@ def test_language_toggle_flips_language_and_labels(qtbot, tmp_path):
     qtbot.addWidget(window)
 
     assert window.settings.language == "sk"
-    assert window.run_button.text() == "Spustiť náhľad"  # dry-run is the default
+    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"  # dry-run is the default
 
     _toggle_language(qtbot, window)
 
     assert window.settings.language == "en"
-    assert window.run_button.text() == "Run preview"
+    assert window.run_button.text() == "Run selected (DRY-RUN)"
     assert window.language_button.text() == "EN"
 
 
@@ -8184,8 +8184,8 @@ def test_run_button_is_amber_while_dry_run_is_on(qtbot, tmp_path):
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=True), is_admin=True, run_id="run_tint_btn")
     qtbot.addWidget(window)
     assert window.run_button.property("dryrun") == "true"
-    assert "Preview mode" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
-    assert window.run_button.text() == "Run preview"
+    assert "DRY-RUN is on" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
+    assert window.run_button.text() == "Run selected (DRY-RUN)"
 
     window.dry_run_checkbox.setChecked(False)
     assert window.run_button.property("dryrun") == "false"
@@ -8613,8 +8613,9 @@ def test_run_button_names_the_mode_in_both_languages(qtbot, tmp_path):
         is_admin=True, run_id="run_mode_names",
     )
     qtbot.addWidget(window)
-    assert window.run_button.text() == "Spustiť náhľad"
-    assert "DRY-RUN" not in window.dry_run_checkbox.text()
+    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"
+    # One name for the mode (review G14), still explained in plain words.
+    assert window.dry_run_checkbox.text() == "DRY-RUN (nič nezmení)"
     window.dry_run_checkbox.setChecked(False)
     assert window.run_button.text() == "Spustiť vybrané"
     assert window.run_button.toolTip().endswith("(F5)")
