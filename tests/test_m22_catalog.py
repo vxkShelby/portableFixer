@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 from portablefix.models import ModuleCategory, RiskLevel
@@ -173,7 +174,8 @@ def test_profile_reports_read_the_signed_in_users_profile_and_say_so():
 # reports the media type. %SystemDrive% points into tmp_path, so the
 # EFSTMPWP cleanup works on a real but disposable folder.
 
-def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=False, leftover=True):
+def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=False, leftover=True,
+              owner="S-1-5-32-544", setup=None):
     from report_rig import ps_quote, run_ps
 
     drive = tmp_path / "drive"
@@ -181,6 +183,8 @@ def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=Fals
     if leftover:
         (drive / "EFSTMPWP").mkdir()
         (drive / "EFSTMPWP" / "fill.tmp").write_bytes(b"\0" * 16)
+    if setup:
+        setup(drive)
     temp = tmp_path / "temp"
     temp.mkdir()
     log = tmp_path / "calls.log"
@@ -203,12 +207,18 @@ def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=Fals
         f"$RedirectStandardOutput) Add-Content -LiteralPath {ps_quote(str(log))} -Value ('start ' + $FilePath + ' ' "
         "+ $ArgumentList); Set-Content -LiteralPath $RedirectStandardOutput -Value 'Zapisuje sa 0x00'; "
         f"{proc} }}",
+        # The owner is stubbed: the test user is not Administrators.
+        "function Get-Item { [CmdletBinding()] param([string] $LiteralPath, [switch] $Force) "
+        "$d = [IO.DirectoryInfo]::new($LiteralPath); if (-not $d.Exists) { return }; "
+        f"$o = [pscustomobject]@{{ Attributes = $d.Attributes; PSIsContainer = $true; Owner = {ps_quote(owner)} }}; "
+        "$o | Add-Member ScriptMethod GetAccessControl { $x = [pscustomobject]@{ S = $this.Owner }; "
+        "$x | Add-Member ScriptMethod GetOwner { [Security.Principal.SecurityIdentifier]::new($this.S) }; $x }; $o }",
         f"function Stop-Process {{ [CmdletBinding()] param($Id, [switch] $Force) "
         f"Add-Content -LiteralPath {ps_quote(str(log))} -Value 'stop' }}",
     ]
     action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "wipe_free_space")
     result = run_ps(action.command, stubs,
-                    ["Get-Partition", "Get-PhysicalDisk", "Get-Process", "Start-Process", "Stop-Process"])
+                    ["Get-Partition", "Get-PhysicalDisk", "Get-Process", "Start-Process", "Stop-Process", "Get-Item"])
     return result, log.read_text(encoding="utf-8-sig").splitlines(), drive
 
 
@@ -241,6 +251,29 @@ def test_wipe_refuses_while_another_cipher_runs_and_keeps_its_folder(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert calls == []
     assert (drive / "EFSTMPWP").exists()
+
+
+def test_wipe_leaves_a_work_folder_a_standard_user_owns(tmp_path):
+    result, _, drive = _run_wipe(tmp_path, owner="S-1-5-21-1-2-3-1001")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (drive / "EFSTMPWP" / "fill.tmp").exists()
+    assert "not a plain folder owned by SYSTEM or Administrators - left alone" in result.stdout
+
+
+def test_wipe_cleanup_never_follows_a_junction_inside_the_work_folder(tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("x", encoding="utf-8")
+
+    def plant(drive):
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(drive / "EFSTMPWP" / "link"), str(victim)],
+                       check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    result, _, drive = _run_wipe(tmp_path, setup=plant)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (victim / "keep.txt").exists()
+    assert not (drive / "EFSTMPWP" / "fill.tmp").exists()
+    assert "link not followed, left in place" in result.stdout
 
 
 # --- M9: per-user uninstall entries come from the signed-in user's hive -----
