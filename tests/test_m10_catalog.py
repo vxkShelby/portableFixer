@@ -59,7 +59,7 @@ WUA_STUBS = (
     "$r = [pscustomobject]@{ ResultCode = 2; RebootRequired = $true }; $r | Add-Member ScriptMethod GetUpdateResult { param($i) [pscustomobject]@{ ResultCode = 2 } }; $r }; "
     "$s = [pscustomobject]@{ Q = $q; D = $dl; I = $in }; $s | Add-Member ScriptMethod CreateUpdateSearcher { $this.Q }; "
     "$s | Add-Member ScriptMethod CreateUpdateDownloader { $this.D }; $s | Add-Member ScriptMethod CreateUpdateInstaller { $this.I }; $s }; "
-    "function Get-CimInstance { param([string] $ClassName) "
+    "function Get-CimInstance { [CmdletBinding()] param([string] $ClassName) "
     "if ($ClassName -eq 'Win32_PnPSignedDriver') { @([pscustomobject]@{ DeviceID = 'DEV1'; DriverVersion = '30.0.1'; DriverDate = '20250101000000.000000-000'; DeviceName = 'Intel Graphics' }, "
     "[pscustomobject]@{ DeviceID = 'DEV2'; DriverVersion = '23.5.0'; DriverDate = '20250601000000.000000-000'; DeviceName = 'Intel Wi-Fi' }) } "
     "else { @([pscustomobject]@{ DeviceID = 'DEV1'; HardwareID = @('PCI\\VEN_8086&DEV_46A6&SUBSYS_1'); CompatibleID = @('PCI\\VEN_8086&DEV_46A6') }, "

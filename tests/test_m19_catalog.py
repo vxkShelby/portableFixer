@@ -127,10 +127,10 @@ def test_m13_enable_feature_undo_follows_the_saved_prior_state(tmp_path, aid, fe
     log = tmp_path / "calls.log"
     prelude = (
         f"$env:ProgramData = '{tmp_path}'; "
-        f"function Get-WindowsOptionalFeature {{ param([switch]$Online, $FeatureName) [pscustomobject]@{{ State = '{prior}' }} }}; "
-        f"function Enable-WindowsOptionalFeature {{ param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart) "
+        f"function Get-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName) [pscustomobject]@{{ State = '{prior}' }} }}; "
+        f"function Enable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart) "
         f"Add-Content -Path '{log}' -Value ('ENABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
-        f"function Disable-WindowsOptionalFeature {{ param([switch]$Online, $FeatureName, [switch]$NoRestart) "
+        f"function Disable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$NoRestart) "
         f"Add-Content -Path '{log}' -Value ('DISABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
         "foreach ($n in 'Get-WindowsOptionalFeature', 'Enable-WindowsOptionalFeature', 'Disable-WindowsOptionalFeature') { "
         "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
