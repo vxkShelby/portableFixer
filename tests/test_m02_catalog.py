@@ -1343,3 +1343,9 @@ def test_system_drive_is_never_hard_coded(action_id):
     action = _m02(action_id)
     for text in (action.command, action.preview_command):
         assert "C:" not in text, action_id
+
+
+def test_component_store_resetbase_declares_long_timeouts():
+    action = _m02("component_store_resetbase")
+    assert action.inactivity_timeout_sec == 3600
+    assert action.hard_cap_sec == 7200

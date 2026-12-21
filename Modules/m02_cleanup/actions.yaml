@@ -118,6 +118,9 @@ actions:
     label_sk: "Úložisko komponentov - ResetBase"
     label_en: "Component store - ResetBase"
     risk: DESTRUCTIVE
+    # DISM /ResetBase can stay silent for a long time on a large store.
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 7200
     command: "Dism.exe /Online /Cleanup-Image /StartComponentCleanup /ResetBase; if ($LASTEXITCODE -eq 3010) { Write-Output 'Component store reset - restart required.'; exit 0 } else { exit $LASTEXITCODE }"
     preview_command: "Write-Output \"ResetBase permanently removes the ability to uninstall currently installed Windows updates. This cannot be undone.\"; Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore"
     description_sk: "Znemožní odinštalovanie aktuálne nainštalovaných aktualizácií. Nevratné."
