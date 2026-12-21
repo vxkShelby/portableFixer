@@ -123,6 +123,19 @@ def test_control_borders_and_disabled_text_reach_3_to_1(theme):
 
 
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))
+def test_focus_ring_reaches_3_to_1_against_what_it_replaces(theme):
+    # WCAG 2.4.13: the accent focus ring (checkboxes, tool buttons, sidebar)
+    # against the surfaces it sits on and the border it recolours.
+    # tests/test_gui_focus.py checks the rendered pixels.
+    palette = style.PALETTES[theme]
+    for neighbour in ("bg", "bg_end", "surface", "inset", "row_bg", "line", "line_strong", "dashed"):
+        assert _contrast(palette["accent"], palette[neighbour]) >= 3.0, (theme, neighbour)
+    sheet = style.build_stylesheet(theme)
+    for selector in ("QCheckBox:focus", "QToolButton#actionDetailToggle:focus", "QListWidget#categoryList:focus"):
+        assert selector + " {" in sheet
+
+
+@pytest.mark.parametrize("theme", sorted(style.PALETTES))
 def test_palette_text_on_filled_badges_buttons_and_avatars_reaches_wcag_aa(theme):
     palette = style.PALETTES[theme]
     for token in FILL_TOKENS:

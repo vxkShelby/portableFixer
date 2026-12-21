@@ -169,8 +169,10 @@ QListWidget#categoryList::item:selected {
     color: $accent_text;
     font-weight: bold;
 }
-QListWidget#categoryList::item:focus {
-    outline: 2px solid $accent;
+/* Keyboard focus: Qt draws no outline on list items, so the list's own
+   border carries it (the current item is the selected one). */
+QListWidget#categoryList:focus {
+    border: 1px solid $accent;
 }
 
 QScrollArea {
@@ -213,7 +215,14 @@ QLabel#cardHeading {
 
 QCheckBox {
     spacing: 8px;
-    padding: 4px 0;
+    /* The transparent border is the keyboard focus ring (QCheckBox:focus);
+       padding is 1px less so the row height stays the same. */
+    padding: 3px 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+}
+QCheckBox:focus {
+    border-color: $accent;
 }
 QCheckBox::indicator {
     width: 16px;
@@ -228,9 +237,6 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background-color: $accent;
     border-color: $accent;
-}
-QCheckBox::indicator:focus {
-    outline: 2px solid $accent;
 }
 
 QLabel#riskBadge {
@@ -393,11 +399,19 @@ QToolButton#actionDetailToggle:checked {
     color: $accent;
     border: 1px solid $accent;
 }
-/* QPushButton:focus doesn't match tool buttons - without this the
-   per-action "details" toggle showed no keyboard focus at all. */
+/* Keyboard focus on tool buttons: Qt draws no outline on them, and an id
+   rule above outranks a bare QToolButton:focus - so a 2px border, with 1px
+   less padding to keep the size (hover/checked are 1px). */
 QToolButton:focus {
-    outline: 2px solid $accent;
     border: 1px solid $accent;
+}
+QToolButton#actionDetailToggle:focus {
+    border: 2px solid $accent;
+    padding: 0px 5px;
+}
+QToolButton#selectionBtn:focus {
+    border: 2px solid $accent;
+    padding: 2px 9px;
 }
 /* Dashboard tiles are keyboard-focusable (Tab, then Enter/Space). */
 QFrame#actionCard[tile="true"]:focus {

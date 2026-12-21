@@ -2911,14 +2911,6 @@ def test_f5_shortcut_runs_selected_but_not_while_batch_already_active(qtbot, tmp
     assert "hello-from-gui-test" in window.console.toPlainText()
 
 
-def test_focus_qss_rules_present_for_keyboard_accessibility():
-    from portablefix.gui import style
-
-    assert "QPushButton:focus" in style.STYLE
-    assert "QListWidget#categoryList::item:focus" in style.STYLE
-    assert "QCheckBox::indicator:focus" in style.STYLE
-
-
 def test_high_contrast_mode_drops_custom_theme_on_window_and_dialogs(qtbot, tmp_path, monkeypatch):
     # research-accessibility.md Finding 3: every place that used to set
     # style.STYLE goes through style.stylesheet(), so High Contrast users
