@@ -5,6 +5,9 @@ Every run leaves, keyed by its run_id (a UTC timestamp + random suffix):
   Reports/<host>_<run_id>.{html,json}, pc_<run_id>_client.*, handoff zips
   Logs/<run_id>.jsonl, Logs/<run_id>_msi/
   Backups/<run_id>/ (registry hives, undo.ps1, item/state backups)
+plus files not tied to one run: Logs/crash.log, native_crash*.log, qt.log
+(dated by their mtime) and the
+derived Reports/visits.{csv,html} (every client; listed with any purge).
 and the m18 actions write to the root of the drive the app runs from:
   PortableFix_Backups/<PC>_<yyyyMMdd_HHmmss>/ (user files)
   PortableFix_ReinstallPrep/<PC>/<yyyyMMdd_HHmmss>_* (plain-text Wi-Fi keys, OEM key)
@@ -15,6 +18,7 @@ removed as the link itself, and a data folder that is itself a reparse point
 is not scanned at all. Qt-free: the CLI, the window and the tests share it.
 """
 
+import json
 import os
 import re
 import stat
@@ -24,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .history import CLIENT_SUFFIX
+from .paths import system_tool
 from .visits import _read_visit
 
 STATE_FOLDERS = ("Reports", "Logs", "Backups")
@@ -34,6 +39,10 @@ _STICK_BACKUP = re.compile(r"^(?P<host>.+)_(?P<ts>\d{8}_\d{6})$")
 _PREP_ENTRY = re.compile(r"^(?P<ts>\d{8}_\d{6})_")
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _DIRECTORY = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+# Not per run: crash logs dated by mtime; visits.* summarise every run, so
+# they go with any purge (`--visits` rebuilds them from what is left).
+_UNDATED_LOGS = ("crash.log", "native_crash.log", "native_crash.prev.log", "qt.log")
+_VISITS = ("visits.csv", "visits.html")
 
 
 @dataclass
@@ -109,7 +118,37 @@ def _run_hosts(reports: Path) -> dict[str, str]:
         host = visit.hostname if visit and visit.hostname else path.stem.removesuffix(f"_{run_id}")
         if host and host != path.stem:
             hosts[run_id] = host
+    # A run without a report: every audit line carries the hostname.
+    for path in _children(reports.parent / "Logs"):
+        match = _RUN_ID.fullmatch(path.stem)
+        if not match or path.suffix != ".jsonl" or match.group(0) in hosts or not _plain_file(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                host = json.loads(f.readline()).get("hostname")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(host, str) and host:
+            hosts[match.group(0)] = host
     return hosts
+
+
+def _plain_file(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return not _is_dir(st) and not _is_link(st)
+
+
+def _mtime_artefacts(root: Path, names: tuple) -> list[Artefact]:
+    found = []
+    for name in names:
+        path = root / name
+        # Empty: nothing to delete (and this session's native_crash.log is held open).
+        if _plain_file(path) and os.lstat(path).st_size:
+            found.append(Artefact(path, root, datetime.fromtimestamp(os.lstat(path).st_mtime, timezone.utc), "", 0))
+    return found
 
 
 def _local(stamp: str) -> datetime | None:
@@ -134,6 +173,7 @@ def find_artefacts(state_dir: Path, stick_root: Path | None = None, *, older_tha
                 continue
             when = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
             found.append(Artefact(path, root, when, hosts.get(match.group(0), ""), 0))
+    found += _mtime_artefacts(state_dir / "Logs", _UNDATED_LOGS)
     if stick_root is not None:
         stick_root = Path(stick_root)
         root = stick_root / STICK_BACKUPS
@@ -153,6 +193,8 @@ def find_artefacts(state_dir: Path, stick_root: Path | None = None, *, older_tha
         found = [a for a in found if a.when < cutoff]
     if pc:
         found = [a for a in found if a.hostname.casefold() == pc.strip().casefold()]
+    if found:
+        found += _mtime_artefacts(state_dir / "Reports", _VISITS)
     for artefact in found:
         artefact.size = _size(artefact.path)
         try:
@@ -180,7 +222,17 @@ def _remove(path: Path) -> None:
             raise OSError(f"{path} changed while being deleted")
         for child in children:
             _remove(child)
-        os.rmdir(path)
+        try:
+            os.rmdir(path)
+        except PermissionError:
+            # Read-only folder (Windows known folders, kept by robocopy in the
+            # m18 backups). Re-checked first so a junction swapped in is never
+            # touched; Python 3.12's chmod on Windows does not follow links.
+            again = os.lstat(path)
+            if _is_link(again) or (again.st_dev, again.st_ino) != (st.st_dev, st.st_ino):
+                raise
+            os.chmod(path, stat.S_IWRITE)
+            os.rmdir(path)
         return
     try:
         os.unlink(path)
@@ -230,18 +282,13 @@ def describe(artefact: Artefact) -> str:
     return f"{when}  {format_size(artefact.size):>9}  {artefact.hostname or '?'}  {artefact.path}"
 
 
-def manage_bde_executable() -> str:
-    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
-    return os.path.join(system_root, "System32", "manage-bde.exe")
-
-
 def bitlocker_unprotected(path: Path, run=subprocess.run) -> bool | None:
     """True when the volume holding `path` is not BitLocker-protected, False
     when it is, None when that cannot be told (not elevated, no manage-bde,
     no drive letter). -ProtectionAsErrorLevel answers in the exit code (0
     protected, 1 not), so the localized text is never parsed."""
     drive = Path(path).drive
-    exe = manage_bde_executable()
+    exe = system_tool("manage-bde")
     if not re.fullmatch(r"[A-Za-z]:", drive) or not os.path.isfile(exe):
         return None
     try:

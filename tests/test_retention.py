@@ -37,7 +37,7 @@ def stick(tmp_path):
     state = tmp_path / "PortableFix"
     _run(state, OLD, "CLIENT-A")
     _run(state, NEW, "CLIENT-B")
-    (state / "Reports" / "visits.csv").write_text("x", encoding="utf-8")  # not per run: left alone
+    (state / "Reports" / "visits.csv").write_text("x", encoding="utf-8")  # every client: goes with any purge
     (tmp_path / retention.STICK_BACKUPS / "CLIENT-A_20260101_100000" / "Files").mkdir(parents=True)
     prep = tmp_path / retention.STICK_REINSTALL_PREP / "CLIENT-A"
     (prep / "20260101_100000_WiFi").mkdir(parents=True)
@@ -53,8 +53,8 @@ def _names(found):
 def test_lists_every_artefact_with_host_and_size(stick):
     root, state = stick
     found = retention.find_artefacts(state, root, now=NOW)
-    assert len(found) == 13  # 5 per run + stick backup + 2 reinstall-prep entries
-    assert "visits.csv" not in _names(found)
+    assert len(found) == 14  # 5 per run + stick backup + 2 reinstall-prep entries + visits.csv
+    assert "visits.csv" in _names(found)
     hosts = {a.path.name: a.hostname for a in found}
     assert hosts[OLD] == "CLIENT-A" and hosts[f"{NEW}.jsonl"] == "CLIENT-B"
     assert hosts["20260101_100000_WiFi"] == "CLIENT-A"
@@ -65,8 +65,9 @@ def test_lists_every_artefact_with_host_and_size(stick):
 def test_age_and_pc_filters(stick):
     root, state = stick
     old = retention.find_artefacts(state, root, older_than_days=30, now=NOW)
+    old = [a for a in old if a.path.name != "visits.csv"]
     assert all(a.hostname == "CLIENT-A" for a in old) and len(old) == 8
-    b = retention.find_artefacts(state, root, pc="client-b", now=NOW)
+    b = [a for a in retention.find_artefacts(state, root, pc="client-b", now=NOW) if a.path.name != "visits.csv"]
     assert len(b) == 5 and all(NEW in a.path.name for a in b)
     assert retention.find_artefacts(state, root, older_than_days=30, pc="CLIENT-B", now=NOW) == []
     assert not any(NEW in a.path.name for a in retention.find_artefacts(state, root, keep_run_id=NEW))
@@ -75,10 +76,10 @@ def test_age_and_pc_filters(stick):
 def test_purge_deletes_only_what_was_listed(stick):
     root, state = stick
     deleted, failed = retention.purge(retention.find_artefacts(state, root, pc="CLIENT-A", now=NOW))
-    assert failed == [] and len(deleted) == 8
+    assert failed == [] and len(deleted) == 9
     left = retention.find_artefacts(state, root, now=NOW)
     assert {a.hostname for a in left} == {"CLIENT-B"}
-    assert (state / "Reports" / "visits.csv").exists()
+    assert not (state / "Reports" / "visits.csv").exists()  # K6: it names CLIENT-A too
     # The emptied <PC> folder (its name is client data too) goes with it.
     assert not (root / retention.STICK_REINSTALL_PREP / "CLIENT-A").exists()
 
@@ -207,7 +208,7 @@ def test_cli_dry_run_lists_and_deletes_nothing(stick, monkeypatch):
     lines = []
     assert cli.purge_client_data(_args(pc="CLIENT-A"), state, root, lines.append) == cli.EXIT_OK
     assert "not BitLocker-protected" in lines[0]
-    assert "DRY-RUN: 8 item(s)" in lines[-1]
+    assert "DRY-RUN: 9 item(s)" in lines[-1]
     assert (state / "Backups" / OLD).exists()
 
 
@@ -216,7 +217,7 @@ def test_cli_yes_deletes(stick, monkeypatch):
     monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: None)
     lines = []
     assert cli.purge_client_data(_args(older_than=0, yes=True), state, root, lines.append) == cli.EXIT_OK
-    assert lines[-1].startswith("[PortableFix] Deleted 13 of 13")
+    assert lines[-1].startswith("[PortableFix] Deleted 14 of 14")
     assert retention.find_artefacts(state, root) == []
 
 
@@ -230,3 +231,27 @@ def test_cli_switch_and_bad_days(tmp_path, monkeypatch):
     # Dry-run through the real entry point; a PC name no real stick holds.
     assert cli.run(argv + ["--pc", "NO-SUCH-PC-RETENTION-TEST"], assets_dir=tmp_path, deps=deps) == cli.EXIT_OK
     assert "DRY-RUN: 0 item(s)" in lines[-1]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="read-only folder attribute is Windows-only")
+def test_purge_removes_read_only_folders(tmp_path):
+    # K1: robocopy keeps the read-only attribute of Documents, Desktop, ...
+    backup = tmp_path / retention.STICK_BACKUPS / "CLIENT-A_20260101_100000"
+    for name in ("Documents", "Pictures"):
+        (backup / name).mkdir(parents=True)
+        (backup / name / "a.txt").write_text("x", encoding="utf-8")
+        os.chmod(backup / name, 0o444)
+    deleted, failed = retention.purge(retention.find_artefacts(tmp_path / "state", tmp_path, now=NOW))
+    assert failed == [] and deleted == [backup] and not backup.exists()
+
+
+def test_crash_log_and_report_less_runs_are_listed(tmp_path):
+    # K6: crash.log is dated by mtime; a run without a report is matched by
+    # the hostname in its audit log.
+    state = tmp_path / "state"
+    (state / "Logs").mkdir(parents=True)
+    (state / "Logs" / "crash.log").write_text("Traceback", encoding="utf-8")
+    (state / "Logs" / f"{OLD}.jsonl").write_text(json.dumps({"hostname": "CLIENT-C"}) + "\n", encoding="utf-8")
+    (state / "Backups" / OLD).mkdir(parents=True)
+    assert _names(retention.find_artefacts(state, now=NOW)) == [OLD, f"{OLD}.jsonl", "crash.log"]
+    assert _names(retention.find_artefacts(state, pc="client-c", now=NOW)) == [OLD, f"{OLD}.jsonl"]
