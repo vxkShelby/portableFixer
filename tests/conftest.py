@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 import traceback
 import types
@@ -254,6 +255,39 @@ def _no_real_sysinfo_probes(request, monkeypatch):
             "gpu_clock_mhz", "gpu_vram_used_gb", "gpu_vram_total_gb",
         )
     })
+
+
+@pytest.fixture(autouse=True)
+def _no_real_winget_scan(request, monkeypatch):
+    """An instant, empty winget scan for every Qt test (GUI review G4).
+
+    Each MainWindow starts a winget scan and closeEvent waits up to 65 s for
+    it: slow teardown, network-dependent, real winget processes on the
+    developer's PC, and an orphaned QThread when it outlives the wait. Tests
+    of the scan patch list_outdated_packages themselves, which overrides this.
+    """
+    if "qtbot" not in request.fixturenames:
+        return
+    from portablefix import winget_updates
+
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Wait for QThreads that outlived their test before the interpreter exits.
+
+    A QThread still running when Python tears down is Qt's qFatal
+    (0xC0000409) after the summary was printed (GUI review G3); naming the
+    class here points at the owner if the wait is not enough.
+    """
+    window_module = sys.modules.get("portablefix.gui.main_window")
+    threads = _LEAKED_THREADS + list(getattr(window_module, "_ORPHANED_RUNNERS", []))
+    for thread in threads:
+        try:
+            if not thread.wait(30_000):
+                print(f"\nconftest: {type(thread).__name__} still running at session end", file=sys.stderr, flush=True)
+        except RuntimeError:
+            pass  # already deleted, so no longer running
 
 
 @pytest.fixture(autouse=True)
