@@ -3011,8 +3011,10 @@ def test_custom_preset_rejects_empty_name_and_respects_overwrite_answer(qtbot, t
     qtbot.addWidget(window)
     assert window._save_custom_preset("   ", ["one"]) is False
     assert window._save_custom_preset("A", ["one"]) is True
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.No)
     assert window._save_custom_preset("A", ["two"]) is False
+    assert asked[0][-1] == QMessageBox.StandardButton.No  # overwriting is not the default (review G11)
     assert window.settings.custom_presets["A"] == ["one"]
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     assert window._save_custom_preset("A", ["two"]) is True
