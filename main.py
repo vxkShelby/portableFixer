@@ -269,6 +269,8 @@ def _main_cli() -> int:
     if not _acquire_single_instance_lock():
         cli.say("[PortableFix] PortableFix is already running.")
         return cli.EXIT_ERROR
+    # As the window does: a swap cut short can leave Modules\ as Modules.old.
+    updater.recover_interrupted_swap(get_base_dir())
     return cli.run(sys.argv)
 
 

@@ -370,3 +370,40 @@ def test_wants_cli_ignores_switches_that_do_not_start_a_headless_run():
 def test_the_parser_refuses_an_unknown_switch_as_a_cli_error():
     with pytest.raises(cli.CliError):
         cli.build_parser().parse_args(["--no-such-switch"])
+
+
+def test_out_dir_does_not_replace_the_apps_own_settings(app, tmp_path):
+    # K7: a saved preset (and redaction, branding) lives in the app's Data
+    # folder; --out only moves Reports, Logs and Backups.
+    from portablefix.settings import Settings, save_settings
+
+    save_settings(app, Settings(custom_presets={"shop": ["cli_read"]}))
+    code, lines, _ = _run(app, tmp_path, "--preset", "shop")
+    assert code == cli.EXIT_OK, lines
+    assert list((tmp_path / "out" / "Reports").glob("*.html"))
+
+
+def test_an_already_applied_reboot_action_is_not_a_pending_restart(app, tmp_path, monkeypatch):
+    # K11: skipped as already applied, nothing changed - no exit 4.
+    def skipped(self, emit=lambda line: None):
+        self.skipped_applied = True
+        return 0
+
+    monkeypatch.setattr(cli.PlanRun, "run", skipped)
+    code, lines, _ = _run(app, tmp_path, "--preset", _preset(tmp_path, ["cli_restart_first", "cli_read"]), "--live",
+                          "--accept-risk", "MODERATE")
+    assert code == cli.EXIT_OK, lines
+
+
+def test_ctrl_c_cancels_the_running_action(app, tmp_path, monkeypatch):
+    # K11: an interrupted CLI must not leave its PowerShell child running.
+    cancelled = []
+
+    def interrupted(self, emit=lambda line: None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.PlanRun, "run", interrupted)
+    monkeypatch.setattr(cli.PlanRun, "cancel", lambda self: cancelled.append(self))
+    code, lines, _ = _run(app, tmp_path, "--preset", _preset(tmp_path, ["cli_change"]), "--live",
+                          "--accept-risk", "MODERATE")
+    assert code == cli.EXIT_ERROR and len(cancelled) == 1 and lines[-1] == "[PortableFix] Interrupted."
