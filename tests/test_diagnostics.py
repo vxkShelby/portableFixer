@@ -153,3 +153,26 @@ def test_excepthook_survives_a_failing_notifier(tmp_path, monkeypatch):
     except ValueError as exc:
         sys.excepthook(type(exc), exc, exc.__traceback__)
     assert crash_log_path(tmp_path).is_file()
+
+
+def test_native_logging_keeps_the_last_crash_and_writes_qt_warnings(tmp_path):
+    # P-8: Qt warnings (and the qFatal before an abort) and native crashes
+    # reach Logs\ instead of vanishing in the --noconsole build.
+    import faulthandler
+
+    from PySide6.QtCore import qInstallMessageHandler, qWarning
+
+    from portablefix import diagnostics
+
+    (tmp_path / "Logs").mkdir()
+    diagnostics.native_crash_log_path(tmp_path).write_text("Windows fatal exception: access violation", encoding="utf-8")
+    try:
+        diagnostics.install_native_logging(tmp_path)
+        qWarning("QThread: Destroyed while thread is still running")
+    finally:
+        qInstallMessageHandler(None)
+        faulthandler.disable()
+        diagnostics._native_log.close()
+    assert "access violation" in (tmp_path / "Logs" / "native_crash.prev.log").read_text(encoding="utf-8")
+    assert diagnostics.native_crash_log_path(tmp_path).read_text(encoding="utf-8") == ""
+    assert "QtWarningMsg: QThread: Destroyed" in diagnostics.qt_log_path(tmp_path).read_text(encoding="utf-8")
