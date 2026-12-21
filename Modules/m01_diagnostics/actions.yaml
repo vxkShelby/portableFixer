@@ -70,9 +70,9 @@ actions:
     label_sk: "Posledné aktualizácie"
     label_en: "Recent updates"
     risk: SAFE
-    command: "$session = New-Object -ComObject Microsoft.Update.Session; $searcher = $session.CreateUpdateSearcher(); $count = $searcher.GetTotalHistoryCount(); $searcher.QueryHistory(0, [Math]::Min($count, 100)) | Where-Object { $_.Title -and $_.ResultCode -eq 2 } | Sort-Object Date -Descending | Select-Object -First 20 Date,Title | Format-Table -AutoSize -Wrap"
-    description_sk: "Posledných 20 úspešne nainštalovaných aktualizácií (vrátane kumulatívnych, nielen starších hotfixov)."
-    description_en: "Last 20 successfully installed updates (including cumulative updates, not just legacy hotfixes)."
+    command: "$session = New-Object -ComObject Microsoft.Update.Session; $searcher = $session.CreateUpdateSearcher(); $count = $searcher.GetTotalHistoryCount(); if ($count -le 0) { Write-Output 'No update history on this PC.'; exit 0 }; try { $searcher.QueryHistory(0, [Math]::Min($count, 100)) | Where-Object { $_.Title -and $_.ResultCode -eq 2 } | Sort-Object Date -Descending | Select-Object -First 20 Date,Title | Format-Table -AutoSize -Wrap } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; Write-Output ('Could not read the update history (HRESULT 0x' + ('{0:X8}' -f $e.HResult) + ').') }"
+    description_sk: "Posledných 20 úspešne nainštalovaných aktualizácií (vrátane kumulatívnych, nielen starších hotfixov). Prázdnu históriu alebo chybu pri čítaní histórie (HRESULT) len vypíše, akcia kvôli nim nezlyhá."
+    description_en: "Last 20 successfully installed updates (including cumulative updates, not just legacy hotfixes). An empty history or a failure reading it (HRESULT) is printed, not treated as an action failure."
 
   - id: defender_status
     label_sk: "Stav Windows Defenderu"

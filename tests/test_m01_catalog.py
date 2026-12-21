@@ -268,3 +268,30 @@ def test_m01_full_snapshot_reads_the_signed_in_users_run_key_and_startup_folder(
     assert "($uh + '\\Software\\Microsoft\\Windows\\CurrentVersion\\Run')" in command
     assert "$pfProf\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" in command
     assert "Write-Output ('User hive read: ' + $uh + '; profile read: ' + $pfProf)" in command
+
+
+# --- recent_hotfixes: an empty history is not an error (QueryHistory(0, 0) throws 0x80240007)
+
+def _hotfix_stub(count: int, throw: bool = False) -> str:
+    query = "throw [Runtime.InteropServices.COMException]::new('x', -2145124345)" if throw else "@()"
+    return (
+        "function New-Object { [CmdletBinding()] param($ComObject) $s = [pscustomobject]@{}; "
+        "$s | Add-Member ScriptMethod CreateUpdateSearcher { $o = [pscustomobject]@{}; "
+        f"$o | Add-Member ScriptMethod GetTotalHistoryCount {{ {count} }}; "
+        "$o | Add-Member ScriptMethod QueryHistory { param($a, $b) [Console]::Out.WriteLine('STUB QueryHistory ' + $a + ',' + $b); "
+        f"{query} }}; $o }}; $s }}"
+    )
+
+
+def test_m01_recent_hotfixes_with_no_history_never_queries():
+    result = run_ps(_action("recent_hotfixes").command, [_hotfix_stub(0)], names=("New-Object",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No update history on this PC." in result.stdout
+    assert "STUB QueryHistory" not in result.stdout
+
+
+def test_m01_recent_hotfixes_reports_a_query_failure_without_failing():
+    result = run_ps(_action("recent_hotfixes").command, [_hotfix_stub(5, throw=True)], names=("New-Object",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "STUB QueryHistory 0,5" in result.stdout
+    assert "HRESULT 0x80240007" in result.stdout
