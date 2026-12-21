@@ -260,7 +260,7 @@ def test_wipe_leaves_a_work_folder_a_standard_user_owns(tmp_path):
     assert "not a plain folder owned by SYSTEM or Administrators - left alone" in result.stdout
 
 
-def test_wipe_cleanup_never_follows_a_junction_inside_the_work_folder(tmp_path):
+def test_wipe_cleanup_deletes_only_plain_top_level_files(tmp_path):
     victim = tmp_path / "victim"
     victim.mkdir()
     (victim / "keep.txt").write_text("x", encoding="utf-8")
@@ -273,7 +273,9 @@ def test_wipe_cleanup_never_follows_a_junction_inside_the_work_folder(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (victim / "keep.txt").exists()
     assert not (drive / "EFSTMPWP" / "fill.tmp").exists()
-    assert "link not followed, left in place" in result.stdout
+    assert (drive / "EFSTMPWP" / "link").exists()  # never recursed into or removed
+    assert "not a plain file, left in place" in result.stdout
+    assert "could not remove all of" in result.stdout
 
 
 # --- M9: per-user uninstall entries come from the signed-in user's hive -----
