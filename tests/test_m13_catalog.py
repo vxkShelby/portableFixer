@@ -27,7 +27,7 @@ def test_m13_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert by_risk[RiskLevel.SAFE] == ["debloat_list_installed", "debloat_disable_feedback"]
+    assert by_risk[RiskLevel.SAFE] == ["debloat_list_installed"]
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "debloat_remove_promo_apps",
         "debloat_disable_telemetry",
@@ -48,6 +48,7 @@ def test_m13_catalog_risk_distribution():
         "debloat_disable_location",
         "debloat_disable_lockscreen_spotlight",
         "debloat_disable_tailored_experiences",
+        "debloat_disable_feedback",
     }
     assert by_risk[RiskLevel.DESTRUCTIVE] == ["debloat_remove_provisioned"]
 
@@ -87,7 +88,8 @@ def test_m13_removal_actions_never_touch_edge_onedrive_defender_or_store():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     for action_id in ("debloat_remove_promo_apps", "debloat_remove_provisioned"):
-        command = by_id[action_id].command.lower()
+        action = by_id[action_id]
+        command = "\n".join(t for t in (action.command, action.items_command, action.preview_command) if t).lower()
         for forbidden in ("edge", "onedrive", "defender", "windowsstore", "storepurchaseapp", "quickassist"):
             assert forbidden not in command, f"{action_id} touches {forbidden}"
 
@@ -572,6 +574,9 @@ def _run_appx_removal(action_id: str, target=None, fail_names=("Bad",)):
     and Bad); Remove-AppxPackage raises an error for `fail_names`. Each stub
     reports the -User it was given."""
     command = _m13_action(action_id).command
+    if action_id == "debloat_remove_promo_apps":
+        # A per-item action: the executor puts the picked ids in $__pfItems.
+        command = "$__pfItems = [string[]]@('Microsoft.549981C3F5F10'); " + command
     fail = ", ".join(f"'{n}'" for n in fail_names)
     stubs = [
         "function Get-AppxPackage { [CmdletBinding()] param($Name, $User) [Console]::Out.WriteLine('STUB Get-AppxPackage user=' + $User); "
@@ -622,7 +627,7 @@ def test_m13_appx_removal_targets_the_signed_in_user(action_id):
 def test_m13_catalog_parses_in_powershell(tmp_path):
     texts = []
     for action in load_module(CATALOG_PATH).actions:
-        for text in (action.command, action.undo_command, action.preview_command):
+        for text in (action.command, action.undo_command, action.preview_command, action.items_command, action.check_command):
             if text:
                 texts.append(base64.b64encode(text.encode("utf-8")).decode())
     # Through a file: inlined, the catalog outgrows the 32K command-line limit.
@@ -713,3 +718,100 @@ def test_m13_disable_copilot_check_is_unknown_for_a_signed_out_user():
 def test_m13_disable_location_warns_that_it_blinds_the_wifi_diagnostics(field):
     text = getattr(_m13_action("debloat_disable_location"), field)
     assert "netsh wlan" in text and "24H2" in text and "Wi-Fi" in text
+
+
+# --- M7: promo-app removal is a per-item pick with a preview ------------------
+
+
+def _run_promo(field: str, items=None, target=None):
+    """Runs a field of debloat_remove_promo_apps with Get-AppxPackage
+    answering one installed package per known name (and nothing for the
+    rest); Remove-AppxPackage only reports. `items` become $__pfItems."""
+    command = getattr(_m13_action("debloat_remove_promo_apps"), field)
+    if items is not None:
+        command = "$__pfItems = [string[]]@(" + ", ".join(f"'{i}'" for i in items) + "); " + command
+    stubs = [
+        "$global:__pfInstalled = @{ 'Microsoft.BingNews' = '4.1'; 'Microsoft.MicrosoftStickyNotes' = '6.0'; "
+        "'SpotifyAB.SpotifyMusic' = '1.2'; 'Contoso.Notes' = '9.9' }",
+        "function Get-AppxPackage { [CmdletBinding()] param($Name, $User) "
+        "foreach ($k in @($global:__pfInstalled.Keys)) { if ($k -like $Name) { [pscustomobject]@{ Name = $k; Version = $global:__pfInstalled[$k]; IsFramework = $false } } } }",
+        "function Remove-AppxPackage { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)] $Package, $User) "
+        "process { [Console]::Out.WriteLine('STUB Remove-AppxPackage ' + $Package.Name + ' user=' + $User) } }",
+        "foreach ($n in 'Get-AppxPackage', 'Remove-AppxPackage') { "
+        "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
+        f"{{ exit {STUB_GUARD_EXIT} }} }}",
+    ]
+    plan = build_execution_plan(command, dry_run=False, target_user=target, harden_backups=False)
+    result = subprocess.run(
+        [_pwsh_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+         "; ".join(stubs + [plan.argv[-1]])],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != STUB_GUARD_EXIT, "a cmdlet was not stubbed - refusing to run the real one"
+    return result, [line for line in result.stdout.splitlines() if line.startswith("STUB ")]
+
+
+def test_m13_promo_apps_is_a_per_item_action_with_a_preview():
+    action = _m13_action("debloat_remove_promo_apps")
+    assert action.items_command and action.preview_command
+    assert action.undo_command is None
+    for text in (action.items_command, action.preview_command):
+        assert "Remove-AppxPackage" not in text
+
+
+def test_m13_promo_apps_lists_installed_matches_with_a_data_hint():
+    from portablefix import items as items_mod
+
+    result, ran = _run_promo("items_command", target=_client())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ran == []
+    assert "AppX packages of the signed-in user " + CLIENT_SID in result.stdout
+    found = {i.id: i for i in items_mod.parse_items(result.stdout.splitlines())}
+    assert set(found) == {"Microsoft.BingNews", "Microsoft.MicrosoftStickyNotes", "SpotifyAB.SpotifyMusic"}
+    assert found["Microsoft.BingNews"].risk_hint == "SAFE"
+    assert found["Microsoft.MicrosoftStickyNotes"].risk_hint == "MODERATE"
+    assert found["SpotifyAB.SpotifyMusic"].risk_hint == "MODERATE"
+    assert "user's data" in found["Microsoft.MicrosoftStickyNotes"].detail
+
+
+def test_m13_promo_apps_removes_only_picked_listed_apps():
+    result, ran = _run_promo("command", items=["Microsoft.BingNews", "Contoso.Notes"], target=_client())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ran == ["STUB Remove-AppxPackage Microsoft.BingNews user=" + CLIENT_SID]
+    assert "Skipped Contoso.Notes: not on the removal list." in result.stdout
+    assert "Removed packages: 1, errors: 0" in result.stdout
+
+
+def test_m13_promo_apps_preview_names_what_would_go_and_removes_nothing():
+    result, ran = _run_promo("preview_command", items=["Microsoft.MicrosoftStickyNotes", "Microsoft.BingWeather"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ran == []
+    assert "Would remove: Microsoft.MicrosoftStickyNotes 6.0" in result.stdout
+    assert "Not installed, nothing to do: Microsoft.BingWeather" in result.stdout
+
+
+def test_m13_provisioning_removal_keeps_apps_that_hold_user_data():
+    command = _m13_action("debloat_remove_provisioned").command
+    for kept in ("StickyNotes", "windowscommunicationsapps", "OutlookForWindows", "ZuneMusic", "Spotify", "Xbox", "YourPhone"):
+        assert kept not in command, kept
+
+
+def test_m13_list_installed_reads_the_signed_in_users_packages():
+    command = _m13_action("debloat_list_installed").command
+    stubs = [
+        "function Get-AppxPackage { [CmdletBinding()] param($Name, $User) "
+        "[Console]::Out.WriteLine('STUB Get-AppxPackage user=' + $User) }",
+        "if ((Get-Command Get-AppxPackage | Select-Object -First 1).CommandType -ne 'Function') "
+        f"{{ exit {STUB_GUARD_EXIT} }}",
+    ]
+    plan = build_execution_plan(command, dry_run=False, target_user=_client(), harden_backups=False)
+    result = subprocess.run(
+        [_pwsh_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+         "; ".join(stubs + [plan.argv[-1]])],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "AppX packages of the signed-in user " + CLIENT_SID in result.stdout
+    assert "STUB Get-AppxPackage user=" + CLIENT_SID in result.stdout
