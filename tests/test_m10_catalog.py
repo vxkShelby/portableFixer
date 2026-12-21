@@ -1,9 +1,129 @@
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
+from portablefix import items
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m10_drivers" / "actions.yaml"
+
+
+def _powershell_or_skip() -> str:
+    exe = os.environ.get("PORTABLEFIX_TEST_PWSH") or shutil.which("powershell") or shutil.which("pwsh")
+    if not exe:
+        pytest.skip("no PowerShell available")
+    return exe
+
+
+def _action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def _run(script: str, stubs: str, names) -> subprocess.CompletedProcess:
+    guard = ("foreach ($n in " + ", ".join(f"'{n}'" for n in names) + ") { "
+             "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') { exit 97 } }; ")
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + stubs + guard + script],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != 97, "a system call was not stubbed - refusing to run the real one"
+    return result
+
+
+# Two offered drivers: a newer GPU driver and a Wi-Fi driver older than the installed one.
+GPU_ID = "11111111-2222-3333-4444-555555555555"
+WIFI_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+WUA_STUBS = (
+    "function Pf-Upd($id, $title, $date, $hw) { $u = [pscustomobject]@{ Title = $title; Identity = [pscustomobject]@{ UpdateID = $id }; "
+    "DriverVerDate = [DateTime]$date; DriverHardwareID = $hw; DriverProvider = 'Contoso'; DriverClass = 'Display'; EulaAccepted = $false }; "
+    "$u | Add-Member ScriptMethod AcceptEula { $global:CALLS += ('eula ' + $this.Title) }; $u }; "
+    f"$global:UPD = @((Pf-Upd '{GPU_ID}' 'Contoso - Display - 31.0.1' '2026-11-01' 'PCI\\VEN_8086&DEV_46A6'), "
+    f"(Pf-Upd '{WIFI_ID}' 'Contoso - Net - 22.1.0' '2024-01-01' 'PCI\\VEN_8086&DEV_51F0')); $global:CALLS = @(); "
+    "function New-Object { param([Parameter(Position=0)] [string] $TypeName, [string] $ComObject) "
+    "if ($TypeName) { return [object]::new() }; "
+    "if ($ComObject -eq 'Microsoft.Update.UpdateColl') { $c = [pscustomobject]@{ L = [System.Collections.ArrayList]::new() }; "
+    "$c | Add-Member ScriptProperty Count { $this.L.Count }; "
+    "$c | Add-Member ScriptMethod Add { param($x) $this.L.Add($x) }; $c | Add-Member ScriptMethod Item { param($i) $this.L[$i] }; return $c }; "
+    "$q = [pscustomobject]@{}; $q | Add-Member ScriptMethod BeginSearch { param($c, $cb, $st) $global:CALLS += 'beginsearch'; [pscustomobject]@{ IsCompleted = $true } }; "
+    "$q | Add-Member ScriptMethod EndSearch { param($j) [pscustomobject]@{ Updates = $global:UPD } }; "
+    "$q | Add-Member ScriptMethod Search { param($c) [pscustomobject]@{ Updates = $global:UPD } }; "
+    "$dl = [pscustomobject]@{ Updates = $null }; $dl | Add-Member ScriptMethod Download { $global:CALLS += ('download ' + $this.Updates.Count) }; "
+    "$in = [pscustomobject]@{ Updates = $null }; $in | Add-Member ScriptMethod Install { $global:CALLS += ('install ' + (@($this.Updates.L | ForEach-Object { $_.Title }) -join '|')); "
+    "$r = [pscustomobject]@{ ResultCode = 2; RebootRequired = $true }; $r | Add-Member ScriptMethod GetUpdateResult { param($i) [pscustomobject]@{ ResultCode = 2 } }; $r }; "
+    "$s = [pscustomobject]@{ Q = $q; D = $dl; I = $in }; $s | Add-Member ScriptMethod CreateUpdateSearcher { $this.Q }; "
+    "$s | Add-Member ScriptMethod CreateUpdateDownloader { $this.D }; $s | Add-Member ScriptMethod CreateUpdateInstaller { $this.I }; $s }; "
+    "function Get-CimInstance { param([string] $ClassName) "
+    "if ($ClassName -eq 'Win32_PnPSignedDriver') { @([pscustomobject]@{ DeviceID = 'DEV1'; DriverVersion = '30.0.1'; DriverDate = '20250101000000.000000-000'; DeviceName = 'Intel Graphics' }, "
+    "[pscustomobject]@{ DeviceID = 'DEV2'; DriverVersion = '23.5.0'; DriverDate = '20250601000000.000000-000'; DeviceName = 'Intel Wi-Fi' }) } "
+    "else { @([pscustomobject]@{ DeviceID = 'DEV1'; HardwareID = @('PCI\\VEN_8086&DEV_46A6&SUBSYS_1'); CompatibleID = @('PCI\\VEN_8086&DEV_46A6') }, "
+    "[pscustomobject]@{ DeviceID = 'DEV2'; HardwareID = @('PCI\\VEN_8086&DEV_51F0'); CompatibleID = @() }) } }; "
+)
+WUA_NAMES = ("New-Object", "Get-CimInstance")
+
+
+def test_m10_install_updates_lists_offered_next_to_installed_and_flags_older_offers():
+    result = _run(_action("drv_install_updates").items_command, WUA_STUBS, WUA_NAMES)
+    assert result.returncode == 0, result.stdout + result.stderr
+    found = {i.id: i for i in items.parse_items(result.stdout.splitlines())}
+    assert set(found) == {GPU_ID, WIFI_ID}
+    gpu, wifi = found[GPU_ID], found[WIFI_ID]
+    assert gpu.label == "Contoso - Display - 31.0.1"
+    assert "Offered: driver date 2026-11-01" in gpu.detail
+    assert "Installed: version 30.0.1, driver date 2025-01-01, Intel Graphics" in gpu.detail
+    assert "OLDER" not in gpu.detail and gpu.risk_hint == "MODERATE"
+    assert "Installed: version 23.5.0, driver date 2025-06-01" in wifi.detail
+    assert "OLDER than the installed driver" in wifi.detail and wifi.risk_hint == "DESTRUCTIVE"
+
+
+def test_m10_install_updates_installs_only_the_picked_update():
+    script = f"$__pfItems = @('{GPU_ID}'); " + _action("drv_install_updates").command
+    result = _run(script + "; Write-Output ('CALLS=' + ($global:CALLS -join ';'))", WUA_STUBS, WUA_NAMES)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Picked: Contoso - Display - 31.0.1" in result.stdout and "Net" not in result.stdout.split("CALLS=")[0]
+    calls = result.stdout.split("CALLS=")[1].strip().split(";")
+    assert calls == ["eula Contoso - Display - 31.0.1", "download 1", "install Contoso - Display - 31.0.1"]
+    assert "A reboot is required" in result.stdout
+
+
+def test_m10_install_updates_refuses_when_no_picked_update_is_offered():
+    result = _run("$__pfItems = @('99999999-0000-0000-0000-000000000000'); " + _action("drv_install_updates").command,
+                  WUA_STUBS, WUA_NAMES)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "nothing was installed" in result.stdout
+
+
+def test_m10_install_updates_is_an_items_action_with_preview_and_long_timeout():
+    action = _action("drv_install_updates")
+    assert action.items_command and action.preview_command
+    assert "$__pfItems" in action.command and "$__pfItems" in action.preview_command
+    assert "Back up all drivers" in action.preview_command
+    assert action.inactivity_timeout_sec >= 1800
+    # The list search heartbeats: the items list has a fixed 120 s inactivity limit.
+    assert "BeginSearch" in action.items_command and "Write-Output ('Searching" in action.items_command
+
+
+@pytest.mark.parametrize("code, ok, text", [
+    (0, True, ""), (3010, True, "restart required"), (259, True, "nothing new was installed"), (1, False, "failed"),
+])
+def test_m15_restore_backup_counts_pnputil_reboot_and_nothing_to_do_as_success(tmp_path, code, ok, text):
+    (tmp_path / "PortableFix" / "DriverBackup_20260101_000000").mkdir(parents=True)
+    stubs = (f"$env:ProgramData = '{tmp_path}'; "
+             f"function pnputil {{ $global:LASTEXITCODE = {code} }}; ")
+    result = _run(_action("drv_restore_backup").command, stubs, ("pnputil",))
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    assert text in result.stdout
+
+
+def test_m1_driver_backup_and_restore_declare_long_timeouts():
+    for aid in ("drv_export_backup", "drv_restore_backup"):
+        assert _action(aid).inactivity_timeout_sec >= 1800, aid
 
 
 def test_m10_catalog_loads_11_actions_in_driver_updates_category():

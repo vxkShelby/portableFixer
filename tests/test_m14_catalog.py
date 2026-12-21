@@ -41,16 +41,16 @@ def test_m14_catalog_risk_distribution():
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
 
 
-def test_m14_catalog_only_offline_printer_removal_has_undo():
+def test_m14_catalog_only_printer_removals_have_undo():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     assert by_id["print_remove_offline_printers"].undo_command is not None
+    assert by_id["print_reset_print_system"].undo_command is not None
     for not_undoable in (
         "print_installed_printers_report",
         "print_driver_store_report",
         "print_offline_ghost_printers_report",
         "print_remove_orphaned_drivers",
-        "print_reset_print_system",
         "print_driver_class_report",
         # PrintBrm -R re-adds every printer in the file - the technician
         # runs it from the printed hint, never an automatic undo.
@@ -843,6 +843,56 @@ def test_remove_offline_printers_is_opt_in_and_counts_real_removals(tmp_path):
     assert calls == ["add Stara Kyocera | Kyocera TASKalfa 2553ci KX | WSD-1234",
                      "add Zaseknuta | Microsoft IPP Class Driver | IP_192.168.1.30"]
     assert "Recreated 1 printer(s) from backup, failed: Zaseknuta" in undo.stdout
+
+
+RESET_PRINTERS = OFFLINE_PRINTERS[:2] + [
+    {"Name": "Microsoft Print to PDF", "DriverName": "Microsoft Print To PDF", "PortName": "PORTPROMPT:"},
+    {"Name": "Microsoft XPS Document Writer", "DriverName": "Microsoft XPS Document Writer v4", "PortName": "PORTPROMPT:"},
+    {"Name": "Fax", "DriverName": "Microsoft Shared Fax Driver", "PortName": "SHRFAX:"},
+    {"Name": "OneNote (Desktop)", "DriverName": "Send to Microsoft OneNote 16 Driver", "PortName": "nul:"},
+]
+
+
+def _reset_stubs():
+    # Stateful: Remove-Printer really drops the printer, so the re-check sees the result.
+    return [
+        f"$global:PfPrinters = [System.Collections.ArrayList]@({_ps_objects(RESET_PRINTERS)})",
+        "function Get-Printer { [CmdletBinding()] param() @($global:PfPrinters) }",
+        "function Remove-Printer { [CmdletBinding()] param([string] $Name) "
+        "Add-Content -Path $global:PfLog -Value ('remove ' + $Name); "
+        "$global:PfPrinters = [System.Collections.ArrayList]@($global:PfPrinters | Where-Object { $_.Name -ne $Name }) }",
+        "function Add-Printer { [CmdletBinding()] param([string] $Name, [string] $DriverName, [string] $PortName) "
+        "Add-Content -Path $global:PfLog -Value ('add ' + $Name + ' | ' + $PortName) }",
+        "function Stop-Service { [CmdletBinding()] param([string] $Name, [switch] $Force) Add-Content -Path $global:PfLog -Value ('stop ' + $Name) }",
+        "function Start-Service { [CmdletBinding()] param([string] $Name) Add-Content -Path $global:PfLog -Value ('start ' + $Name) }",
+    ]
+
+
+RESET_NAMES = ["Get-Printer", "Remove-Printer", "Add-Printer", "Stop-Service", "Start-Service"]
+
+
+def test_m11_reset_print_system_keeps_virtual_printers_saves_the_rest_and_undo_re_adds_them(tmp_path):
+    action = _action("print_reset_print_system")
+    assert action.exclude_from_select_all is True and action.risk == RiskLevel.DESTRUCTIVE
+    windir, program_data = tmp_path / "Windows", tmp_path / "ProgramData"
+    job = windir / "System32" / "spool" / "PRINTERS" / "00001.SPL"
+    job.parent.mkdir(parents=True)
+    job.write_bytes(b"job")
+    program_data.mkdir()
+    env = {"WINDIR": str(windir), "ProgramData": str(program_data)}
+    preview, calls = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.preview_command, extra_env=env)
+    assert preview.returncode == 0 and calls == [] and job.exists(), preview.stdout + preview.stderr
+    assert "remove 2 printer(s): Kancelaria HP, Stara Kyocera" in preview.stdout
+    result, calls = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.command, extra_env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["stop Spooler", "start Spooler", "remove Kancelaria HP", "remove Stara Kyocera"]
+    assert not job.exists()
+    assert "Removed 2 printer(s) and cleared the spool queue; kept 4 built-in virtual printer(s)" in result.stdout
+    backup = json.loads((program_data / "PortableFix" / "print_reset_backup.json").read_text(encoding="utf-8-sig"))
+    assert [b["Name"] for b in backup] == ["Kancelaria HP", "Stara Kyocera"]
+    undo, calls = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.undo_command, extra_env=env)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert calls == ["add Kancelaria HP | IP_192.168.1.20", "add Stara Kyocera | WSD-1234"]
 
 
 def test_remove_offline_printers_with_none_offline_writes_no_backup(tmp_path):
