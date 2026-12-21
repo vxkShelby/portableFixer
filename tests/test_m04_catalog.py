@@ -267,7 +267,7 @@ def test_silent_long_runners_raise_the_inactivity_timeout():
     for action_id in ("dism_scanhealth", "dism_restorehealth", "dism_restorehealth_from_source", "sfc_scannow",
                       "sfc_verifyonly", "appx_reregister"):
         assert _action(action_id).inactivity_timeout_sec >= 1800, action_id
-    assert _action("dism_restorehealth").hard_cap_sec == 14400
+    assert _action("dism_restorehealth").hard_cap_sec == 10800
 
 
 # --- M3: SFC verdict from CBS.log ----------------------------------------------

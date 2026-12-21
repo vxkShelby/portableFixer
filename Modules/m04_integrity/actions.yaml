@@ -16,7 +16,8 @@ actions:
     # M1: DISM redraws its progress only when the percentage changes and
     # sits on one value for 10+ minutes on slow disks - the default 300 s
     # inactivity watchdog would kill a healthy run.
-    inactivity_timeout_sec: 1800
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 7200
     description_sk: "Dôkladnejšie skenovanie úložiska komponentov (trvá dlhšie)."
     description_en: "More thorough component store scan (takes longer)."
   - id: dism_restorehealth
@@ -25,8 +26,8 @@ actions:
     risk: REQUIRES_REBOOT
     command: "DISM /Online /Cleanup-Image /RestoreHealth; if ($LASTEXITCODE -eq 3010) { Write-Output 'Repair completed - restart required.'; exit 0 } else { exit $LASTEXITCODE }"
     # M1: same silent stretches as ScanHealth, plus the download.
-    inactivity_timeout_sec: 1800
-    hard_cap_sec: 14400
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 10800
     description_sk: "Opraví úložisko komponentov cez Windows Update. Po dokončení sa odporúča reštart pred spustením sfc /scannow."
     description_en: "Repairs the component store via Windows Update. A restart is recommended before running sfc /scannow afterward."
   # Group A: the step between "DISM via Windows Update failed" (or Windows
@@ -38,8 +39,8 @@ actions:
     label_en: "Repair component store from a mounted ISO"
     risk: REQUIRES_REBOOT
     command: "$cv = Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -EA SilentlyContinue; $edition = [string]$cv.EditionID; $build = [Environment]::OSVersion.Version.Build; Write-Output ('This Windows: EditionID ' + $edition + ', build ' + $build); $src = $null; foreach ($v in @(Get-Volume -EA SilentlyContinue | Where-Object { $_.DriveLetter -and (([string]$_.DriveLetter + ':') -ne $env:SystemDrive) })) { foreach ($n in 'install.wim', 'install.esd') { $p = [string]$v.DriveLetter + ':\\sources\\' + $n; if ($src -or -not (Test-Path -LiteralPath $p)) { continue }; $imgs = @(); try { $imgs = @(Get-WindowsImage -ImagePath $p -EA Stop) } catch { Write-Output ('Could not read ' + $p + ': ' + $_.Exception.Message); continue }; foreach ($i in $imgs) { $d = $null; try { $d = Get-WindowsImage -ImagePath $p -Index $i.ImageIndex -EA Stop } catch { continue }; $ib = -1; try { $ib = ([version][string]$d.Version).Build } catch { }; Write-Output ('Found ' + $p + ' index ' + $i.ImageIndex + ': EditionId ' + $d.EditionId + ', build ' + $ib); if (-not $src -and $edition -and [string]$d.EditionId -eq $edition -and $ib -eq $build) { $src = $n.Substring($n.Length - 3) + ':' + $p + ':' + $i.ImageIndex } } } }; if (-not $src) { Write-Output ('No mounted Windows image matches EditionID ' + $edition + ' build ' + $build + '. Mount an ISO of the same Windows version (double-click it in File Explorer) and run this again. Nothing was changed.'); exit 1 }; Write-Output ('Repairing from ' + $src + ' (Windows Update is not used).'); DISM /Online /Cleanup-Image /RestoreHealth ('/Source:' + $src) /LimitAccess; $rc = $LASTEXITCODE; if ($rc -eq 3010) { Write-Output 'Repair completed - restart required.'; exit 0 }; if ($rc -ne 0) { Write-Output ('DISM failed (exit ' + $rc + '). If the source does not hold the needed files, the next step is an in-place repair install (see In-place repair readiness).'); exit $rc }; Write-Output 'Component store repaired from the mounted image.'"
-    inactivity_timeout_sec: 1800
-    hard_cap_sec: 14400
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 10800
     description_sk: "Keď oprava cez Windows Update zlyhá alebo Windows Update nefunguje: nájde na pripojenom ISO (dvojklik na .iso v Prieskumníkovi) súbor sources\\install.wim alebo install.esd, vyberie edíciu zhodnú s týmto Windows (EditionID a číslo zostavy) a spustí DISM /RestoreHealth len z tohto zdroja (/LimitAccess). Ak sa zhodný obraz nenájde, nič nezmení. ISO musí byť rovnakej verzie Windows. Po dokončení sa odporúča reštart pred spustením sfc /scannow."
     description_en: "For when the repair via Windows Update fails or Windows Update itself is broken: finds sources\\install.wim or install.esd on a mounted ISO (double-click the .iso in File Explorer), picks the edition matching this Windows (EditionID and build number) and runs DISM /RestoreHealth from that source only (/LimitAccess). Changes nothing when no matching image is found. The ISO must be the same Windows version. A restart is recommended before running sfc /scannow afterward."
   - id: sfc_scannow
@@ -79,6 +80,7 @@ actions:
     # technician's registrations. Frameworks/resource packages are not apps.
     # M1: prints only at the end; a profile with many apps takes > 5 min.
     inactivity_timeout_sec: 1800
+    hard_cap_sec: 3600
     command: "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($__pfUserSid -and $__pfUserSid -ne $me) { Write-Output 'Signed-in user differs from the elevated account - Add-AppxPackage -Register can only re-register apps for the account PortableFix runs as. Run PortableFix from the user''s own administrator account.'; exit 1 }; $sid = if ($__pfUserSid) { $__pfUserSid } else { $me }; $pkgs = Get-AppxPackage -User $sid | Where-Object { $_.InstallLocation -and -not $_.IsFramework -and -not $_.IsResourcePackage }; $ok = 0; $failed = 0; foreach ($p in $pkgs) { try { Add-AppxPackage -DisableDevelopmentMode -Register \"$($p.InstallLocation)\\AppXManifest.xml\" -EA Stop } catch { $failed++; continue }; $ok++ }; Write-Output (\"Re-registered: \" + $ok + \", failed: \" + $failed)"
     description_sk: "Znovu zaregistruje nainštalované UWP aplikácie pre prihláseného používateľa (nie frameworky ani jazykové balíky). Preskočí balíky bez inštalačnej cesty. Ak je prihlásený iný používateľ než účet, pod ktorým beží PortableFix, akcia odmietne bežať."
     description_en: "Re-registers the installed UWP apps for the signed-in user (frameworks and resource packages are skipped). Skips packages without an install path. Refuses to run when the signed-in user differs from the account PortableFix runs as."

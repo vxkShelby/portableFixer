@@ -48,7 +48,7 @@ def test_m03_catalog_silent_repair_volume_actions_raise_the_inactivity_timeout()
     by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
     for action_id in ("disk_scan_readonly", "disk_spotfix"):
         assert by_id[action_id].inactivity_timeout_sec == 3600, action_id
-        assert by_id[action_id].hard_cap_sec == 14400, action_id
+        assert by_id[action_id].hard_cap_sec == 7200, action_id
 
 
 def test_m03_catalog_disk_stressing_actions_are_flagged():

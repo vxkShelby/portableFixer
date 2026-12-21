@@ -44,7 +44,7 @@ actions:
     command: "Repair-Volume -DriveLetter ($env:SystemDrive).TrimEnd(':') -Scan"
     # M1: Repair-Volume prints nothing until it is done.
     inactivity_timeout_sec: 3600
-    hard_cap_sec: 14400
+    hard_cap_sec: 7200
     description_sk: "Skontroluje systémový disk na chyby NTFS bez uzamknutia zväzku, nič neopravuje."
     description_en: "Checks the system drive for NTFS errors without locking the volume; fixes nothing."
   - id: disk_spotfix
@@ -56,7 +56,7 @@ actions:
     # the volume's HealthStatus read afterwards - an enum name, not text.
     command: "$dl = ($env:SystemDrive).TrimEnd(':'); try { $r = Repair-Volume -DriveLetter $dl -SpotFix -EA Stop } catch { Write-Output ('SpotFix could not run (' + $_.FullyQualifiedErrorId + '): ' + $_.Exception.Message + ' - needs administrator; otherwise run \"Full disk check at restart\".'); exit 1 }; $h = [string](Get-Volume -DriveLetter $dl -EA SilentlyContinue).HealthStatus; Write-Output ('Repair-Volume result: ' + $(if ($null -ne $r) { [string]$r } else { '-' }) + '; volume HealthStatus after SpotFix: ' + $(if ($h) { $h } else { 'not readable' })); if ($h -ne 'Healthy' -and $h -ne '0') { Write-Output 'Some errors could not be fixed online - run \"Full disk check at restart\" for a complete repair.'; exit 1 }"
     inactivity_timeout_sec: 3600
-    hard_cap_sec: 14400
+    hard_cap_sec: 7200
     description_sk: "Opraví známe chyby NTFS online, bez reštartu. Ak niečo nedokáže opraviť online (zväzok potom nie je Healthy), akcia zlyhá a odporučí plnú kontrolu pri reštarte."
     description_en: "Repairs known NTFS errors online, without a restart. If it can't fix everything online (the volume is then not Healthy), the action fails and points to the full restart-time scan."
   - id: disk_optimize_volume
