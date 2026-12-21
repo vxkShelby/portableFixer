@@ -37,10 +37,18 @@ def test_m03_catalog_scan_before_spotfix_before_full_scan_reboot():
     assert ids.index("disk_full_scan_reboot") < ids.index("disk_check_scheduled")
 
 
-def test_m03_catalog_no_action_has_undo_command():
+def test_m03_catalog_only_the_boot_check_has_an_undo_command():
+    # M13: the BootExecute entry is the one lasting change in this module.
     module = load_module(CATALOG_PATH)
-    for action in module.actions:
-        assert action.undo_command is None
+    assert {a.id for a in module.actions if a.undo_command} == {"disk_full_scan_reboot"}
+
+
+def test_m03_catalog_silent_repair_volume_actions_raise_the_inactivity_timeout():
+    # M1: Repair-Volume prints nothing until it is done.
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for action_id in ("disk_scan_readonly", "disk_spotfix"):
+        assert by_id[action_id].inactivity_timeout_sec == 3600, action_id
+        assert by_id[action_id].hard_cap_sec == 14400, action_id
 
 
 def test_m03_catalog_disk_stressing_actions_are_flagged():
@@ -95,11 +103,12 @@ def _ps_quote(value: str) -> str:
 
 
 def _run_full_scan(tmp_path, chkdsk_exit=0, dirty=False, boot=(DEFAULT_BOOT,), volume=True, write_fails=False,
-                   write_lands=True):
+                   write_lands=True, field="command"):
     """Returns (result, calls, final BootExecute list). write_fails: the
     registry write throws (not elevated); write_lands: a successful write
-    really changes the value."""
-    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "disk_full_scan_reboot").command
+    really changes the value. The undo record goes to tmp_path/ProgramData."""
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "disk_full_scan_reboot")
+    command = getattr(action, field)
     log = tmp_path / "calls.log"
     log.write_text("", encoding="utf-8")
     lg = _ps_quote(str(log))
@@ -137,7 +146,8 @@ def _run_full_scan(tmp_path, chkdsk_exit=0, dirty=False, boot=(DEFAULT_BOOT,), v
     # test_m15_catalog._run_ps). The command may exit early, so the final
     # BootExecute is written by a trap-free wrapper: try/finally runs on exit.
     script = "; ".join(
-        ["[Console]::OutputEncoding=[Text.Encoding]::UTF8", "$env:SystemDrive = 'C:'"] + stubs
+        ["[Console]::OutputEncoding=[Text.Encoding]::UTF8", "$env:SystemDrive = 'C:'",
+         f"$env:ProgramData = {_ps_quote(str(tmp_path / 'ProgramData'))}"] + stubs
         + [guard, "try { " + command + " } finally { Write-PfBoot }"]
     )
     result = subprocess.run(
@@ -220,6 +230,78 @@ def test_full_scan_reboot_writes_an_entry_even_when_bootexecute_is_empty(tmp_pat
     result, _, final = _run_full_scan(tmp_path, boot=())
     assert result.returncode == 0, result.stdout + result.stderr
     assert final == [C_ENTRY]
+
+
+# --- M13: undo removes only the entry the run added ---------------------------
+
+def test_full_scan_reboot_undo_removes_the_entry_it_added(tmp_path):
+    d_entry = "autocheck autochk /r \\??\\D:"
+    result, _, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT, d_entry))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert final == [DEFAULT_BOOT, d_entry, C_ENTRY]
+    undo, _, final = _run_full_scan(tmp_path, boot=tuple(final), field="undo_command")
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert final == [DEFAULT_BOOT, d_entry]
+    assert not (tmp_path / "ProgramData" / "PortableFix" / "disk_full_scan_reboot_backup.json").exists()
+
+
+def test_full_scan_reboot_undo_keeps_a_check_scheduled_before_the_run(tmp_path):
+    result, calls, _ = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT, C_ENTRY))
+    assert result.returncode == 0, result.stdout + result.stderr
+    undo, calls, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT, C_ENTRY), field="undo_command")
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert final == [DEFAULT_BOOT, C_ENTRY]
+    assert not [c for c in calls if c.startswith("set ")]
+    assert "already scheduled before PortableFix ran" in undo.stdout
+
+
+def test_full_scan_reboot_undo_after_the_check_already_ran_changes_nothing(tmp_path):
+    _run_full_scan(tmp_path)
+    undo, calls, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT,), field="undo_command")
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert final == [DEFAULT_BOOT]
+    assert not [c for c in calls if c.startswith("set ")]
+
+
+def test_full_scan_reboot_undo_without_a_record_changes_nothing(tmp_path):
+    undo, calls, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT, C_ENTRY), field="undo_command")
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert final == [DEFAULT_BOOT, C_ENTRY]
+    assert "No undo record" in undo.stdout
+
+
+# --- M15: SpotFix reports failure instead of "Unknown" + exit 0 ---------------
+
+def _run_spotfix(health="Healthy", repair_throws=False):
+    from report_rig import run_ps
+
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "disk_spotfix")
+    body = "throw [System.UnauthorizedAccessException]::new('Prístup odmietnutý.')" if repair_throws else "'NoErrorsFound'"
+    stubs = [
+        "$env:SystemDrive = 'C:'",
+        f"function Repair-Volume {{ [CmdletBinding()] param([string] $DriveLetter, [switch] $SpotFix) {body} }}",
+        "function Get-Volume { [CmdletBinding()] param([string] $DriveLetter) "
+        f"[pscustomobject]@{{ HealthStatus = {_ps_quote(health)} }} }}",
+    ]
+    return run_ps(action.command, stubs, ["Repair-Volume", "Get-Volume"])
+
+
+def test_spotfix_healthy_volume_succeeds():
+    result = _run_spotfix()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "volume HealthStatus after SpotFix: Healthy" in result.stdout
+
+
+def test_spotfix_volume_still_unhealthy_fails_and_points_to_the_boot_check():
+    result = _run_spotfix(health="Warning")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Full disk check at restart" in result.stdout
+
+
+def test_spotfix_that_cannot_run_fails():
+    result = _run_spotfix(repair_throws=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "SpotFix could not run" in result.stdout
 
 
 # --- disk_trim_status_report ------------------------------------------------------
