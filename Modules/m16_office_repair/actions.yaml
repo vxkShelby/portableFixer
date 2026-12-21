@@ -5,17 +5,17 @@ actions:
     label_sk: "Verzia a kanál Office"
     label_en: "Office version and channel report"
     risk: SAFE
-    command: "$c = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Office\\ClickToRun\\Configuration' -EA SilentlyContinue; if ($c) { $c | Select-Object VersionToReport,ClientCulture,Platform,UpdateChannel | Format-List } else { Write-Output 'Click-to-Run Office configuration not found (Office not installed, or an MSI-based/volume-license install).' }"
-    description_sk: "Zobrazí verziu Office a kanál aktualizácií (inštalácie Click-to-Run). Nič nemení."
-    description_en: "Shows Office version and update channel (Click-to-Run installs). Changes nothing."
+    command: "$c = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration' -EA SilentlyContinue; if ($c) { $c | Select-Object VersionToReport,ClientCulture,Platform,UpdateChannel | Format-List } else { Write-Output 'Click-to-Run Office configuration not found (Office not installed, or an MSI-based/volume-license install).' }"
+    description_sk: "Zobrazí verziu Office a kanál aktualizácií (inštalácie Click-to-Run; konfigurácia je spoločná pre celý počítač, číta sa z HKLM). Nič nemení."
+    description_en: "Shows Office version and update channel (Click-to-Run installs; the configuration is machine-wide and is read from HKLM). Changes nothing."
 
   - id: office_addins_report
     label_sk: "Prehľad doplnkov Outlooku"
     label_en: "Outlook add-ins report"
     risk: SAFE
-    command: "$r = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Office\\Outlook\\Addins\\*','HKLM:\\Software\\Microsoft\\Office\\Outlook\\Addins\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Office\\Outlook\\Addins\\*' -EA SilentlyContinue | Select-Object PSChildName,FriendlyName,Description,LoadBehavior; if ($r) { $r | Format-Table -AutoSize -Wrap } else { Write-Output 'No Outlook add-ins found.' }"
-    description_sk: "Vypíše nainštalované doplnky Outlooku (častý zdroj pádov/spomalenia). Nič nemení."
-    description_en: "Lists installed Outlook add-ins (a common source of crashes/slowness). Changes nothing."
+    command: "$uh = if ($__pfUserHive) { $__pfUserHive } else { 'HKCU:' }; if ($__pfUserSid) { Write-Output ('User hive read: ' + $uh + ' (signed-in user ' + $__pfUserSid + ')') } else { Write-Output 'User hive read: HKCU: (the account PortableFix runs as - the signed-in user is unknown)' }; if (-not (Test-Path -Path $uh)) { Write-Output ('Profile hive not loaded: ' + $uh + ' (did the user sign out?) - only the machine-wide add-ins are listed.') }; $r = Get-ItemProperty ($uh + '\\Software\\Microsoft\\Office\\Outlook\\Addins\\*'),'HKLM:\\Software\\Microsoft\\Office\\Outlook\\Addins\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Office\\Outlook\\Addins\\*' -EA SilentlyContinue | Select-Object PSChildName,FriendlyName,Description,LoadBehavior; if ($r) { $r | Format-Table -AutoSize -Wrap } else { Write-Output 'No Outlook add-ins found.' }"
+    description_sk: "Vypíše nainštalované doplnky Outlooku (častý zdroj pádov/spomalenia) - doplnky prihláseného používateľa (hive z prelude PortableFix, aj keď technik beží pod vlastným účtom; vypíše, čí hive prečítal) aj doplnky pre celý počítač. Nič nemení."
+    description_en: "Lists installed Outlook add-ins (a common source of crashes/slowness) - the signed-in user's (the hive from PortableFix's prelude, even when the technician runs under their own account; it prints whose hive was read) and the machine-wide ones. Changes nothing."
 
   - id: office_ost_pst_report
     label_sk: "Veľkosť OST/PST súborov"
@@ -63,19 +63,19 @@ actions:
     label_sk: "Rýchla oprava Office (offline)"
     label_en: "Office Quick Repair (offline)"
     risk: MODERATE
-    command: "$c2r = \"$env:ProgramFiles\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe\"; if (Test-Path $c2r) { & $c2r scenario=Repair RepairType=QuickRepair DisplayLevel=False; Write-Output 'Quick Repair started (offline, ~2-5 min).' } else { Write-Output 'Click-to-Run client not found - Office is not installed, or is an MSI-based/volume-license install that needs Control Panel > Programs repair instead.' }"
+    command: "$c2r = \"$env:ProgramFiles\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe\"; if (Test-Path $c2r) { if (Get-Process -Name OUTLOOK,WINWORD,EXCEL,POWERPNT,ONENOTE,MSACCESS,MSPUB,VISIO,WINPROJ -EA SilentlyContinue) { Write-Output 'An Office app is running - the silent repair cannot replace files in use and would fail without a message. Close every Office app and run the action again. Nothing was started.'; exit 1 }; $p = Start-Process -FilePath $c2r -ArgumentList 'scenario=Repair','RepairType=QuickRepair','DisplayLevel=False' -Wait -PassThru; if ($p.ExitCode -ne 0) { Write-Output ('OfficeC2RClient.exe returned exit code ' + $p.ExitCode + ' - the repair did not start.'); exit 1 }; Write-Output 'Quick Repair launched (OfficeC2RClient exit code 0; offline, ~2-5 min - it can keep running in the background, open an Office app afterwards to check).' } else { Write-Output 'Click-to-Run client not found - Office is not installed, or is an MSI-based/volume-license install that needs Control Panel > Programs repair instead.' }"
     inactivity_timeout_sec: 600
-    description_sk: "Spustí rýchlu (offline) opravu Click-to-Run Office. Nevyžaduje internet, cca 2-5 min. Poznámka: nie je spoľahlivo overené, či príkaz čaká na dokončenie opravy, alebo hlási dokončenie skôr - ak nástroj ohlási úspech krátko po spustení, oprava môže ešte bežať na pozadí."
-    description_en: "Runs a quick (offline) Click-to-Run Office repair. No internet needed, ~2-5 min. Note: it's not fully confirmed whether the command blocks until the repair actually finishes or reports done early - if this reports success very quickly, the repair may still be running in the background."
+    description_sk: "Spustí rýchlu (offline) opravu Click-to-Run Office. Nevyžaduje internet, cca 2-5 min. Ak beží niektorá aplikácia Office, akcia odmietne pokračovať (tichá oprava by inak bez hlásenia zlyhala); nenulový návratový kód OfficeC2RClient hlási ako chybu. Poznámka: nie je spoľahlivo overené, či príkaz čaká na dokončenie opravy, alebo hlási dokončenie skôr - ak nástroj ohlási úspech krátko po spustení, oprava môže ešte bežať na pozadí."
+    description_en: "Runs a quick (offline) Click-to-Run Office repair. No internet needed, ~2-5 min. Refuses while any Office app is running (the silent repair would otherwise fail without a message); a non-zero OfficeC2RClient exit code is reported as a failure. Note: it's not fully confirmed whether the command blocks until the repair actually finishes or reports done early - if this reports success very quickly, the repair may still be running in the background."
 
   - id: office_online_repair
     label_sk: "Úplná oprava Office (online)"
     label_en: "Office Online Repair"
     risk: MODERATE
-    command: "$c2r = \"$env:ProgramFiles\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe\"; if (Test-Path $c2r) { & $c2r scenario=Repair RepairType=FullRepair DisplayLevel=False; Write-Output 'Online Repair started (needs internet, re-downloads the Office payload, can take 15-30+ min).' } else { Write-Output 'Click-to-Run client not found.' }"
+    command: "$c2r = \"$env:ProgramFiles\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe\"; if (Test-Path $c2r) { if (Get-Process -Name OUTLOOK,WINWORD,EXCEL,POWERPNT,ONENOTE,MSACCESS,MSPUB,VISIO,WINPROJ -EA SilentlyContinue) { Write-Output 'An Office app is running - the silent repair cannot replace files in use and would fail without a message. Close every Office app and run the action again. Nothing was started.'; exit 1 }; $p = Start-Process -FilePath $c2r -ArgumentList 'scenario=Repair','RepairType=FullRepair','DisplayLevel=False' -Wait -PassThru; if ($p.ExitCode -ne 0) { Write-Output ('OfficeC2RClient.exe returned exit code ' + $p.ExitCode + ' - the repair did not start.'); exit 1 }; Write-Output 'Online Repair launched (OfficeC2RClient exit code 0; needs internet, re-downloads the Office payload, can take 15-30+ min and keep running in the background).' } else { Write-Output 'Click-to-Run client not found.' }"
     inactivity_timeout_sec: 2400
-    description_sk: "Spustí úplnú opravu Click-to-Run Office (znovu stiahne Office cez internet, 15-30+ min). Platí rovnaké upozornenie o neoverenom čase dokončenia ako pri rýchlej oprave, len s dlhším behom. Táto akcia má predĺžený watchdog (40 min) namiesto štandardných 300s."
-    description_en: "Runs a full Click-to-Run Office repair (re-downloads Office over the internet, 15-30+ min). Same unconfirmed caveat about completion timing as Quick Repair, with a longer run. This action has an extended watchdog (40 min) instead of the standard 300s."
+    description_sk: "Spustí úplnú opravu Click-to-Run Office (znovu stiahne Office cez internet, 15-30+ min). Ak beží aplikácia Office, odmietne pokračovať. Platí rovnaké upozornenie o neoverenom čase dokončenia ako pri rýchlej oprave, len s dlhším behom. Táto akcia má predĺžený watchdog (40 min) namiesto štandardných 300s."
+    description_en: "Runs a full Click-to-Run Office repair (re-downloads Office over the internet, 15-30+ min). Refuses while an Office app is running. Same unconfirmed caveat about completion timing as Quick Repair, with a longer run. This action has an extended watchdog (40 min) instead of the standard 300s."
 
   - id: office_reset_outlook_profile
     label_sk: "Reset profilu Outlooku"
