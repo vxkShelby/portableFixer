@@ -1,0 +1,75 @@
+name: Lock refresh
+
+# Review P-2: Dependabot bumps requirements*.txt but not the hashed locks,
+# so its pip PRs fail until someone regenerates them. Run this by hand
+# (Actions > Lock refresh > Run workflow) with the PR's branch: it
+# regenerates requirements-build.lock and requirements-dev.lock with the
+# command in their headers, commits them to that branch and starts Tests
+# on the new commit (a push made with GITHUB_TOKEN triggers no workflow).
+# Manual only, so no pull_request_target and no secret near PR code; uv
+# resolves wheels only (--only-binary), so no package code runs here.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to refresh, e.g. dependabot/pip/runtime-1234abcd"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: lock-refresh-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # push the regenerated locks
+      actions: write    # start tests.yml on the new commit
+    steps:
+      - name: Not main
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          if [ "$BRANCH" = main ]; then echo "::error::refresh a PR branch, not main"; exit 1; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv (pinned by hash)
+        run: |
+          echo "uv==0.12.12 --hash=sha256:fa5df02fc619a3cc7a58810d6ffeb80ca1e01404b8ef7239bd1cf2103c02cacf" > "$RUNNER_TEMP/uv.txt"
+          pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/uv.txt"
+
+      # The same commands as the locks' headers. Without --upgrade uv keeps
+      # every existing pin it can, so only what the PR bumped changes.
+      - name: Regenerate the locks
+        run: |
+          set -euo pipefail
+          opts="--generate-hashes --no-annotate --only-binary :all: --python-version 3.12 --python-platform x86_64-pc-windows-msvc"
+          uv pip compile requirements-build.txt $opts -o requirements-build.lock
+          uv pip compile requirements-build.txt requirements-dev.txt $opts -o requirements-dev.lock
+          git diff --stat
+
+      - name: Commit, push and start Tests
+        env:
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- requirements-build.lock requirements-dev.lock; then
+            echo "locks already up to date"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore(deps): regenerate the hashed locks" -- requirements-build.lock requirements-dev.lock
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+          gh workflow run tests.yml --ref "$BRANCH"
