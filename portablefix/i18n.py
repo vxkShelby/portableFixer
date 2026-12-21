@@ -704,6 +704,8 @@ _STRINGS = {
         "purge_close": "Zavrieť",
         "purge_confirm": "Natrvalo vymazať {count} položiek ({size})? Nedá sa to vrátiť späť.",
         "purge_done": "Údaje klientov: vymazaných {deleted}, nevymazaných {failed}.",
+        # --- batch flow and dashboard (W3 block) ---
+        "dashboard_analyze_real_note": "Analýza beží naostro aj v režime DRY-RUN: tieto kontroly len čítajú a nič nemenia.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1410,6 +1412,8 @@ _STRINGS = {
         "purge_close": "Close",
         "purge_confirm": "Permanently delete {count} item(s) ({size})? This cannot be undone.",
         "purge_done": "Client data: {deleted} deleted, {failed} not deleted.",
+        # --- batch flow and dashboard (W3 block) ---
+        "dashboard_analyze_real_note": "Analysis runs for real even in DRY-RUN mode: these checks only read and change nothing.",
     },
 }
 

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import health, history, pfjson, symptoms
-from ..models import ModuleCategory
+from ..models import ModuleCategory, RiskLevel
 from ..settings import PRESETS
 from .mw_common import DASHBOARD_SYMPTOM_CHIPS, HISTORY_MAX_ROWS, _DashboardTile
 
@@ -261,7 +261,12 @@ class DashboardMixin:
             return
         if "full_diagnostic" in PRESETS:
             self._apply_preset("full_diagnostic")
-            self.run_selected_actions()
+            # G1: a DRY-RUN of read-only checks only prints their commands -
+            # no findings, an unchanged dashboard. All SAFE: run them for real.
+            checked = [aid for aid, cb in self._action_checkboxes.items() if cb.isChecked()]
+            self.run_selected_actions(
+                force_real=bool(checked) and all(self._find_action(aid)[1].risk == RiskLevel.SAFE for aid in checked)
+            )
 
     def _refresh_history(self) -> None:
         layout = getattr(self, "_history_layout", None)
@@ -356,10 +361,12 @@ class DashboardMixin:
             except KeyError:
                 continue
             counts[module.category] = counts.get(module.category, 0) + 1
+        # G13: a green "0" before anything was analyzed reads as "all fine".
+        unchecked = all(v["state"] == "unknown" for v in health.area_verdicts(self._findings).values())
         for category, pill in self._dashboard_tile_count_labels.items():
             needs_fix_count = counts.get(category, 0)
             pill.setText(str(needs_fix_count))
-            pill.setProperty("state", "warn" if needs_fix_count else "ok")
+            pill.setProperty("state", "warn" if needs_fix_count else "idle" if unchecked else "ok")
             pill.style().unpolish(pill)
             pill.style().polish(pill)
             self._update_dashboard_tile_accessible_name(category)

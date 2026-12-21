@@ -271,3 +271,183 @@ def test_text_size_setting_scales_every_font_size_in_the_stylesheet():
     finally:
         style.set_text_scale(1.0)
     assert style.build_stylesheet("dark") == style.STYLE
+
+
+# --- W3: batch flow and dashboard (REVIEW_GUI G1, G6, G7, G11, G13, G17, G18, G21) ---
+
+import threading
+
+import pytest
+from PySide6.QtCore import QThread
+
+
+@pytest.fixture
+def no_winget_scan(monkeypatch):
+    # Every window build starts a real winget scan otherwise (review G4).
+    from portablefix import winget_updates
+
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+
+
+def _window_with(qtbot, tmp_path, actions_yaml, **settings):
+    module_dir = tmp_path / "Modules" / "m01_diagnostics"
+    module_dir.mkdir(parents=True)
+    (module_dir / "actions.yaml").write_text(actions_yaml, encoding="utf-8")
+    window = MainWindow(
+        assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en", **settings),
+        is_admin=True, run_id="run_w3",
+    )
+    qtbot.addWidget(window)
+    return window
+
+
+class _Blocker(QThread):
+    """A runner that finishes when the test says so."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+        self.cancelled = False
+
+    def run(self):
+        self.release.wait(30)
+
+    def request_stop(self):
+        pass
+
+    def request_cancel(self):
+        self.cancelled = True
+        self.release.set()
+
+
+@pytest.mark.parametrize("risk,expected_dry_run", [("SAFE", False), ("MODERATE", True)])
+def test_analyze_runs_all_safe_checks_for_real_even_in_dry_run_mode(
+    qtbot, tmp_path, monkeypatch, no_winget_scan, risk, expected_dry_run,
+):
+    from portablefix.settings import PRESETS
+
+    monkeypatch.setitem(PRESETS, "full_diagnostic", ["os_info"])
+    window = _window_with(
+        qtbot, tmp_path,
+        "module_id: m01_diagnostics\nactions:\n"
+        f"  - {{id: os_info, label_sk: A, label_en: A, risk: {risk}, command: \"Write-Output 1\"}}\n",
+    )
+    assert window.settings.dry_run is True
+    started, reviewed = [], []
+    monkeypatch.setattr(window, "_review_batch", lambda queue, resuming=None: reviewed.append(queue) or queue)
+    monkeypatch.setattr(window, "_take_snapshot", lambda: {})
+    monkeypatch.setattr(window, "_run_next", lambda: started.append(window._batch_dry_run))
+    try:
+        window._run_dashboard_analysis()
+        assert started == [expected_dry_run]
+        # A real batch keeps its pre-flight; the DRY-RUN setting is untouched.
+        assert reviewed == ([] if expected_dry_run else [["os_info"]])
+        assert window.settings.dry_run is True
+        assert ("only read and change nothing" in window.console.toPlainText()) is not expected_dry_run
+    finally:
+        window._batch_active = False
+        window._keep_awake.release()
+
+
+def test_category_pills_stay_neutral_until_something_was_analyzed(qtbot, tmp_path, no_winget_scan):
+    window = _plain_window(qtbot, tmp_path)
+    window._refresh_dashboard()  # what a language toggle or any batch end does
+    pills = window._dashboard_tile_count_labels.values()
+    assert all(p.property("state") == "idle" for p in pills)
+    window._findings = {
+        "disk.health": {"id": "disk.health", "severity": "ok", "area": "disk", "msg_sk": "s", "msg_en": "Healthy",
+                        "fix": []},
+    }
+    window._refresh_dashboard()
+    assert all(p.property("state") == "ok" for p in pills)
+
+
+def test_close_during_batch_defaults_to_no(qtbot, tmp_path, monkeypatch, no_winget_scan):
+    window = _plain_window(qtbot, tmp_path)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: asked.append(a) or QMessageBox.No))
+    window._batch_active = True
+    try:
+        window.close()
+        assert asked and asked[0][4] == QMessageBox.No
+        assert not window._closed
+    finally:
+        window._batch_active = False
+
+
+def test_cancel_also_cancels_the_restore_point_and_a_card_preview(qtbot, tmp_path, no_winget_scan):
+    window = _plain_window(qtbot, tmp_path)
+    rp = _Blocker()
+    rp.start()
+    window._pending_restore_point_runner = rp
+
+    class _Preview:
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+    preview = _Preview()
+    window._set_preview_busy(True)
+    window._preview_runner = preview
+    assert window.cancel_button.isEnabled()
+    try:
+        window._on_cancel_clicked()
+        assert rp.cancelled and preview.cancelled
+    finally:
+        rp.release.set()
+        rp.wait(5000)
+        window._preview_runner = None
+        window._pending_restore_point_runner = None
+
+
+def test_a_deferred_close_follows_each_runner_it_waits_for_and_hides_first(
+    qtbot, tmp_path, monkeypatch, no_winget_scan,
+):
+    window = _plain_window(qtbot, tmp_path)
+    window.show()
+    first, second = _Blocker(), _Blocker()
+    first.start()
+    second.start()
+    window._pending_panel_restore_point_runner = first
+    window._winget_update_runner = second
+    visible_while_waiting = []
+    monkeypatch.setattr(window, "_discard_update_download", lambda: visible_while_waiting.append(window.isVisible()))
+    try:
+        window.close()
+        assert not window._closed
+        first.release.set()
+        # G18: the retry now waits on the winget update - and must retry again.
+        qtbot.waitUntil(lambda: window._close_waiting_for is second, timeout=10_000)
+        assert not window._closed
+        second.release.set()
+        qtbot.waitUntil(lambda: window._closed, timeout=10_000)
+        assert visible_while_waiting == [False]  # G6: hidden before the waits
+    finally:
+        first.release.set()
+        second.release.set()
+        first.wait(5000)
+        second.wait(5000)
+
+
+def test_shortcuts_do_not_reach_past_locked_controls(qtbot, tmp_path, no_winget_scan):
+    window = _plain_window(qtbot, tmp_path)
+    window.show()
+    qtbot.waitActive(window, timeout=5000)
+    # G17: Ctrl+A from a button outside the action list selects nothing.
+    window.dashboard_analyze_button.setFocus()
+    qtbot.waitUntil(lambda: window.dashboard_analyze_button.hasFocus(), timeout=5000)
+    window._on_select_all_shortcut()
+    assert not window._action_checkboxes["hello"].isChecked()
+    window._action_checkboxes["hello"].setFocus()
+    qtbot.waitUntil(lambda: window._action_checkboxes["hello"].hasFocus(), timeout=5000)
+    window._on_select_all_shortcut()
+    assert window._action_checkboxes["hello"].isChecked()
+    # Ctrl+L mid-batch, like the disabled language button, does nothing.
+    ctrl_l = next(s for s in window._extra_shortcuts if s.key().toString() == "Ctrl+L")
+    window._batch_active = True
+    try:
+        ctrl_l.activated.emit()
+        assert window.settings.language == "en"
+    finally:
+        window._batch_active = False
