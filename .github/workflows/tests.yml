@@ -19,9 +19,13 @@ concurrency:
 
 # Unbuffered: pytest-timeout ends a hung run with os._exit, which skips the
 # flush, so a buffered stack dump never reached the log.
+# QT_FORCE_STDERR_LOGGING: with stderr piped (the per-test loop's 2>&1) Qt
+# prints nothing, so a qFatal such as "QThread: Destroyed while thread is
+# still running" died with only exit code 0xC0000409 (GUI review G3).
 env:
   PYTHONUNBUFFERED: "1"
   PYTHONFAULTHANDLER: "1"
+  QT_FORCE_STDERR_LOGGING: "1"
 
 jobs:
   test:
@@ -99,8 +103,10 @@ jobs:
       # spawn real powershell.exe processes through the same QThread
       # mechanism (portablefix/executor.py).
       # Running many of them in one pytest invocation intermittently crashes
-      # with a transient native error (STATUS_STACK_BUFFER_OVERRUN) - not a
-      # code defect (see README.md "Vývoj"). Mirror the local workaround: run
+      # with STATUS_STACK_BUFFER_OVERRUN (0xC0000409). That is Qt's qFatal
+      # abort - most likely a QThread destroyed while still running (GUI
+      # review G3), a teardown defect, not a transient. QT_FORCE_STDERR_LOGGING
+      # above makes the next one print its message. Until it is fixed: run
       # each test in its own process, retry once only if the process crashed
       # (a plain test failure fails on its first try).
       - name: Run GUI/executor tests individually (crash-workaround)
@@ -155,10 +161,10 @@ jobs:
               if ($attempt -eq 1) { $firstOutput = $lastOutput; $firstCode = $code }
               # pytest's own codes are 0-5 (1 = failed, also a hang that
               # pytest-timeout killed); anything else is a native crash, the
-              # only case worth a second try. Except 3: that is also what the
-              # C runtime's abort() exits with - Qt's qFatal, the crash this
-              # loop exists for - so 3 is retried as well (a real pytest
-              # internal error costs one more try and prints both outputs).
+              # only case worth a second try. Qt's qFatal, the crash this
+              # loop exists for, exits with 0xC0000409 (a negative code here).
+              # 3 is retried as well, as the C runtime's abort() exit code (a
+              # real pytest internal error costs one more try).
               if ($code -ge 0 -and $code -le 5 -and $code -ne 3) { break }
             }
             $status = if ($ok) { "PASS" } else { "FAIL" }
@@ -177,6 +183,24 @@ jobs:
             exit 1
           }
           Write-Host "All $($ids.Count) GUI/executor tests passed."
+
+      # Review P-4: a dump only helps someone who downloads hundreds of MB
+      # and opens a debugger, so each dump's crashing stack goes in the log.
+      - name: Print crash dump stacks
+        if: success() || failure()
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $dumps = @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA "CrashDumps") -Filter *.dmp -File -ErrorAction SilentlyContinue)
+          if (-not $dumps.Count) { Write-Host "no crash dumps"; exit 0 }
+          $cdb = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path -LiteralPath $cdb)) { Write-Host "::warning::cdb.exe not on the runner; $($dumps.Count) crash dump(s) not analysed"; exit 0 }
+          foreach ($dump in $dumps) {
+            Write-Host "::group::$($dump.Name)"
+            & $cdb -z $dump.FullName -y "srv*$env:RUNNER_TEMP\symbols*https://msdl.microsoft.com/download/symbols" -c "!analyze -v; ~*kn 40; q" 2>&1 | Out-Host
+            Write-Host "::endgroup::"
+          }
+          exit 0
 
       # Review T1: a test that crashed and passed on retry leaves a green run,
       # so "Collect failure evidence" never keeps its dump. Keep it anyway -
