@@ -1,6 +1,6 @@
 [package]
 name = "pfx-core"
-description = "PortableFix catalog, integrity check and plan builder (Rust port, phase 1)"
+description = "PortableFix catalog, integrity check, plan builder and executor (Rust port, phases 1-2a)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,10 @@ serde.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
 sha2.workspace = true
+fancy-regex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [lints]
 workspace = true

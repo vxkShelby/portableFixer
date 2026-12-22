@@ -1,11 +1,12 @@
-# Phase 1 builds and prints plans; it must never run one or reach the network.
+# Only pfx-core/src/exec.rs starts processes (it allows these lints explicitly);
+# nothing may reach the network.
 # Enforced by `cargo clippy -- -D warnings` in CI (workspace lints in Cargo.toml).
 disallowed-methods = [
-    { path = "std::process::Command::new", reason = "phase 1 never executes anything" },
+    { path = "std::process::Command::new", reason = "only pfx-core/src/exec.rs starts processes" },
     { path = "std::net::TcpStream::connect", reason = "no network access at runtime" },
     { path = "std::net::UdpSocket::bind", reason = "no network access at runtime" },
 ]
 disallowed-types = [
-    { path = "std::process::Command", reason = "phase 1 never executes anything" },
+    { path = "std::process::Command", reason = "only pfx-core/src/exec.rs starts processes" },
     { path = "std::net::TcpListener", reason = "no network access at runtime" },
 ]

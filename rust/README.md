@@ -1,4 +1,4 @@
-# PortableFix in Rust (staged port, phase 1)
+# PortableFix in Rust (staged port, phases 1 and 2a)
 
 The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
@@ -6,10 +6,17 @@ grows beside it until it can replace the Python engine (strangler route,
 here is shipped: not in the zip, not in the installer, not in `release.yml`.
 
 Phase 1 is pure: it loads and checks the catalog, verifies the signed
-manifest, and builds the exact PowerShell a run would start - **it never
-runs anything**. `clippy.toml` forbids `std::process::Command` and sockets,
-and CI fails on any use (`cargo clippy -D warnings`). No `unsafe` anywhere
-(`unsafe_code = "forbid"`).
+manifest, and builds the exact PowerShell a run would start.
+
+Phase 2a adds the **executor** (`executor.PlanRun`), undo (`ops:` state
+files, per-item records, undo.ps1), the audit log and redaction, and the
+commands `pfx run`, `pfx check`, `pfx undo`. It is still **not elevated and
+not shipped**: `pfx run --apply` refuses anything above SAFE and refuses in
+an elevated process; `pfx undo` only shows undo.ps1. Only
+`pfx-core/src/exec.rs` may start a process (`clippy.toml` forbids
+`std::process::Command` everywhere else, CI runs `cargo clippy -D warnings`);
+nothing opens a socket. `unsafe` is denied workspace-wide and allowed only in
+`pfx-core/src/win.rs` (five Win32 calls, each block with its invariant).
 
 ## Layout
 
@@ -22,7 +29,13 @@ and CI fails on any use (`cargo clippy -D warnings`). No `unsafe` anywhere
 | `pfx-core` `ps_helpers` | `ps_helpers.py` | only the helpers a script calls, plus their dependencies |
 | `pfx-core` `integrity` | `signing.py`, `sha256sums.py`, `integrity.py` | ed25519 manifest signature, SHA256SUMS, tree check, blocked modules |
 | `pfx-core` `symptoms` | `symptoms.py` (`parse`, `check_catalog`) | `Modules/symptoms.yaml`; the complaint matcher is not ported yet |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx verify` |
+| `pfx-core` `exec` | `executor.PlanRun`, `ProcessCanceller`, `paths.powershell_executable`, `run_bounded`, `kill_process_tree` | runs a plan: pipe, watchdog, Cancel, Job Object kill-tree, cleanup command, state check before/after |
+| `pfx-core` `output` | `executor._iter_output_segments`, `_looks_utf16`, `parse_check_state`, `pfjson.py`, `disk_health.parse_verdicts` | UTF-8/UTF-16LE decoding, `\r` progress, PFJSON, findings, metrics, verdicts |
+| `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
+| `pfx-core` `audit`, `pyjson` | `audit_log.py`, Python's `json` | audit lines byte-identical to `json.dumps(asdict(entry))` |
+| `pfx-core` `redaction` | `redaction.py` | masking for the client (`redact_text`, `redact_data`) |
+| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `socket.gethostname` | GetSystemDirectoryW, token elevation, host name, Job Object |
+| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -36,14 +49,31 @@ pfx catalog [--root DIR] [--verified]          # JSON: modules, actions, symptom
 pfx plan <action-id> [--mode run|dry-run|check|items|undo] [--user SID]
          [--profile PATH] [--admin-protection] [--item ID]... [--temp-protect PATH]
          [--state-dir DIR] [--run-id ID] [--root DIR] [--verified] [--script]
+pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]] [--item ID]...
+        [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--verified]
+pfx check <action-id> [--user SID ...]          # APPLIED / NOT_APPLIED / UNKNOWN
+pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 ```
+
+`pfx run` follows `cli._Run.run_action` for one action: DRY-RUN by default
+(the action's `preview_command` runs, if it has one; otherwise nothing does),
+the state check before and after a real run, the audit entry in
+`<state>/Logs/<run_id>.jsonl` for every run, and undo.ps1 in
+`<state>/Backups/<run_id>/` after a real one. `--state-dir` defaults to
+`--root` (Python's state dir is the app folder; its %TEMP% fallback is not
+ported). Exit codes: 0 OK, 1 failed or refused, 2 skipped or a finding above
+"ok". `--apply` refusals in phase 2a: risk above SAFE, an elevated process,
+`restarts_pc`, and `user_temp` / `system_temp` (their %TEMP% self-protection
+is not ported). `--user` takes the target user explicitly (detection is not
+ported); the audit entry then records its SID with an empty status.
 
 `--root` is the PortableFix folder (default: current folder). `--verified`
 loads only modules that match the signed manifest, parsed from the very
 bytes that were hashed. `plan` prints JSON (`--script`: the script only);
 the executable is shown as `<System32>\WindowsPowerShell\v1.0\powershell.exe`
-because phase 2 resolves it with `GetSystemDirectoryW`, never `%PATH%`.
+because `exec` resolves it with `GetSystemDirectoryW`, never `%PATH%` (the
+bare name only when that file is missing, exactly like Python).
 
 ## Build and test
 
@@ -52,7 +82,9 @@ cd rust
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 python ../scripts/rust_oracle.py oracle %TEMP%\oracle.json     # Windows
+python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs read-only/SAFE plans
 set PFX_ORACLE=%TEMP%\oracle.json
+set PFX_LIVE_ORACLE=%TEMP%\live.json
 cargo test --locked -- --nocapture
 ```
 
@@ -60,6 +92,26 @@ Windows needs the MSVC linker (Visual Studio Build Tools). Without it, run
 cargo from WSL against the same checkout and point `PFX_ORACLE` at the file
 the Windows Python wrote. The differential test is skipped when
 `PFX_ORACLE` is unset, except where `PFX_REQUIRE_ORACLE=1` (Windows CI).
+
+**Tests on Windows CI** (all against Python as the oracle):
+
+- `differential.rs` (phase 1, below), `differential_phase2.rs` (output
+  decoding on byte fixtures read in 4096-byte chunks, PFJSON/findings/
+  metrics, check state, verdicts, 100 `ops:` undo cases from synthetic v1/v2
+  state files incl. refused ones, `undo_outcome` for every action x exit code
+  x target user x payloads (~1900), undo.ps1, audit lines),
+  `redaction_differential.rs` (127 cases);
+- `live.rs`: `rust_oracle.py live` runs read-only checks, previews and SAFE
+  read actions (plus `ipconfig /flushdns`) and a few raw scripts (PFJSON,
+  `exit -1`, UTF-16 from `cmd /u`, `\r` progress, stderr) with Python's
+  executor; Rust runs the same plans and must match exit code, kept and
+  shown lines, PFJSON and check state;
+- `exec.rs`: stub children (cmd.exe / sh): held pipe, timeouts and Cancel
+  ending the whole tree (a grandchild writing to the pipe must die),
+  Cancel before the start, the cleanup command, the check, the redaction hook;
+- the CI job then runs `pfx run`/`check`/`undo` (DRY-RUN, the refusals) and
+  `rust_oracle.py check-audit` reads every line Rust wrote back with
+  Python's `AuditEntry` and requires the same bytes.
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
@@ -81,8 +133,10 @@ Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
 | `ed25519-dalek` 3 (no default features) | verifies the release signature (`verify_strict`); 3.x because 2.x pulls curve25519-dalek 4 (RUSTSEC-2026-0620) | ring/openssl (C, larger) |
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
+| `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
+| `windows-sys` (Windows only; Foundation, Security, JobObjects, Threading, SystemInformation) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW - raw bindings, no runtime, fast to build | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
-About 45 crates end up in the binary's graph (`cargo tree -e normal`),
+About 55 crates end up in the binary's graph (`cargo tree -e normal`),
 mostly the RustCrypto and serde families. `deny.toml` (cargo-deny in CI)
 allows only MIT / Apache-2.0 / BSD-3-Clause / Unicode-3.0, fails on any
 RUSTSEC advisory, and bans tokio, reqwest, hyper, OpenSSL and `serde_yaml`.
@@ -120,6 +174,31 @@ two can never silently disagree on a catalog that loads in both:
   `char::is_alphanumeric`. A miss only makes a command fail with "not
   recognized", it never adds code.
 
+Phase 2a:
+
+- **Kill-tree** uses a Job Object; `taskkill /F /T` only when Windows
+  refuses to assign the job. Stricter than Python: a grandchild whose parent
+  already exited is ended too. The job is assigned right after
+  CreateProcess (shortcut noted in `exec.rs`); no KILL_ON_JOB_CLOSE, so a
+  program an action starts on purpose survives a normal end, as in Python.
+- **Watchdog** checks every 0.25 s (Python: every 5 s); a timeout fires
+  sooner after the limit, never earlier. Activity = a completed line, as in
+  Python.
+- **Exit codes** are Windows' unsigned DWORD like Python's (`exit -1` =
+  4294967295).
+- No **Ctrl+C** handler yet: Python's CLI cancels the child on
+  KeyboardInterrupt; `pfx` ends and the PowerShell child keeps running.
+- **JSON**: integers beyond 64 bits read as floats, `NaN`/`Infinity` are
+  refused (`pyjson.rs`); an unreadable ops state file gives another error
+  text than Python's (`json` messages are not ported) - the undo outcome is
+  the same "not reversible" line.
+- **Error texts** quote values with a ported `repr()`; `str.isprintable()`
+  is approximated (control, separator and a few format characters).
+- **Redaction**: see the top of `redaction.rs` (case folding of İ/ı,
+  `isalpha`, regex engine limits - each masks more rather than less).
+- `local_hostnames` / `local_account_names` are not ported; `pfx run
+  --redact` masks the profile folder names and this PC's host name.
+
 ## Threat notes
 
 **Integrity verification** (`integrity.rs`, `catalog.rs`)
@@ -155,16 +234,33 @@ two can never silently disagree on a catalog that loads in both:
   items, target user, temp protection, ops state, variables, helpers.
 - DRY-RUN without a preview builds no argv at all.
 
-## Next (phase 2, per the proposal)
+**Execution** (`exec.rs`, `win.rs`, `pfx run`)
 
-1. Executor: run a plan (`PlanRun`: UTF-8/UTF-16LE pipe decoding, `\r`
-   progress, PFJSON, watchdog, cleanup command, Job Object kill-tree), the
-   state check before and after, undo steps for `ops:` (state file v1/v2)
-   and per-item actions; differential output-decoding fixtures; live
-   differential on SAFE actions only.
-2. Updater pieces that are safe to share (verification only; the swap stays
-   PowerShell, per the proposal).
-3. Elevated broker (`pfx --broker`): named pipe with a caller-only DACL,
-   accepts only (module, action) ids from its own verified catalog, consent
-   shown by the broker for anything above SAFE - after a written protocol
-   review against S6.
+- The executable is System32's powershell.exe from GetSystemDirectoryW
+  (S6 G5: %SystemRoot%/%WINDIR% can be per-user values); the arguments are
+  the plan's, never re-quoted by hand (Rust's std quoting = MSVC rules).
+- `--apply` in phase 2a: SAFE only, never elevated - a bug here cannot
+  reach anything a standard user could not already do. Elevation is read
+  from the token; a failed query counts as elevated (refuses).
+- undo.ps1 is only written, never run. Its ACL step is the same
+  `backup_acl` text Python uses (no `icacls` grants anywhere); `ops:` undo
+  takes keys, value names, services and tasks only from the catalog and
+  validates every captured value by type before it becomes a literal.
+- `pfx undo <run-id>` accepts `[A-Za-z0-9_.-]` only, no leading dot: no
+  path from the command line reaches the file system.
+- Residual: an output reader blocked on a pipe an orphan holds stays as a
+  detached thread until the orphan ends (as in Python); the run itself ends.
+
+## Next (phase 2b)
+
+1. Updater verification (the swap stays PowerShell, per the proposal): port
+   the manifest/signature checks the updater runs on a downloaded release,
+   reuse `integrity.rs`, differential against `updater.py` on fixtures.
+2. Broker design, written before code: `pfx --broker` behind a named pipe
+   with a caller-only DACL, accepting only (module, action, item ids) from
+   its own `--verified` catalog, consent shown by the broker for anything
+   above SAFE, `undo.ps1` run by the broker; reviewed against S6 (G1-G5).
+3. Before the broker can apply anything: target-user detection
+   (`target_user.detect`), the %TEMP% self-protection, the verified scanners
+   copy (S6 G4), restore point / hive backup steps, a Ctrl+C handler, and
+   PROC_THREAD_ATTRIBUTE_JOB_LIST so no child can start outside the job.

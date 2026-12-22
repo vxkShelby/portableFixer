@@ -1,7 +1,9 @@
 """The Python side of the Rust differential test (rust/README.md). Not shipped.
 
     rust_oracle.py resources <out.json>   PowerShell texts the Rust crate embeds
-    rust_oracle.py oracle <out.json>      catalog, symptoms and plans to compare
+    rust_oracle.py oracle <out.json>      catalog, symptoms, plans, phase 2a cases to compare
+    rust_oracle.py live <out.json>        runs curated read-only/SAFE plans with Python's executor
+    rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
 
 `resources` writes the constant PowerShell fragments (ps_helpers, backup_acl,
 the ops engine) once, so the Rust side embeds the very same text instead of a
@@ -13,7 +15,10 @@ mode that applies - for `cargo test` (rust/pfx-core/tests/differential.rs) to
 compare string by string. Windows only: the plans contain paths, which
 pathlib joins with the OS separator.
 """
+import dataclasses
 import json
+import os
+import socket
 import sys
 import tempfile
 import types
@@ -32,9 +37,15 @@ except ImportError:
     sys.modules["PySide6"] = types.ModuleType("PySide6")
     sys.modules["PySide6.QtCore"] = qtcore
 
-from portablefix import action_service, backup_acl, executor, ops, paths, ps_helpers, symptoms  # noqa: E402
+from portablefix import (  # noqa: E402
+    action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, symptoms, undo,
+)
+from portablefix import items as items_mod  # noqa: E402
 from portablefix.module_engine import load_all_modules  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rust_redaction_oracle  # noqa: E402
 
 TARGET_USER = TargetUser(
     status="DIFFERENT", process_sid="S-1-5-21-1-2-3-500", target_sid="S-1-5-21-1111111111-2222222222-3333333333-1001",
@@ -135,6 +146,215 @@ HELPER_SAMPLES = ["Remove-PfSafe $x", "Remove-Pf\u017fafe", "Get-PfProf\u0131les
                   "_Get-PfVal", "Get-PfVal_", "\u00e9Get-PfVal", "Get-PfVal1", "Get-PfVal.", ""]
 
 
+# --- phase 2a: output decoding, undo, audit log, PFJSON ------------------------
+
+DECODE_SAMPLES = [
+    b"plain\r\nlines\nand a tail",
+    b"progress 10%\rprogress 50%\rprogress 100%\r\ndone\r\r\n",
+    "Overenie 100 % dokon\u010den\u00e9.\r\n\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430\r\n".encode("utf-16-le"),
+    "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430\u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0430".encode("utf-16-le"),
+    b"utf8 first\n" + "then sfc \u010d\r\n".encode("utf-16-le") + b"\nback to utf8 \xc5\xbe\n",
+    b"bad \xff utf8 \xe2\x82\n\xc5",
+    b"x" * 4095 + b"\r\n" + b"y" * 5000 + b"\r" + b"z\n",
+    b"a" * 4095 + "\u017e".encode() + b"\n",
+    b"nul\x00 inside\x00\n\x00\n",
+    bytes([0x41, 0, 0, 0xD8, 0x42, 0, 0, 0xDC, 0x0A, 0, 0x3D, 0xD8, 0x00, 0xDE, 0x0A, 0]),
+    "line\r\n".encode("utf-16-le") * 1500,
+    b"",
+    b"\r\r\r",
+    b"PFJSON:{\"undo\": {\"id\": \"A\"}}\r\nPFJSON:[1]\nPFJSON:  {\"findings\": []}  \n",
+]
+
+PFJSON_LINES = [
+    'PFJSON:{"undo": {"id": "run-0a1b2c3d4e5f", "prior": {"src": "user"}}}',
+    'PFJSON:{"findings": [{"id": "disk.smart", "severity": "critical", "area": "disk", "msg_en": " Disk \\n failing ",'
+    ' "msg_sk": "", "fix": ["chkdsk_scan", "bad id!", 5]}, {"id": "disk.smart", "severity": "ok", "area": "disk",'
+    ' "msg_en": "dup"}, {"id": "Bad", "severity": "ok", "area": "disk", "msg_en": "x"},'
+    ' {"id": "sec.fw", "severity": "attention", "area": "security", "msg_en": "x", "fix": "sec_firewall_status"}]}',
+    'PFJSON:{"findings": {"id": "one.only", "severity": "ok", "area": "boot", "msg_en": "single object"}}',
+    'PFJSON:{"metrics": {"value": [{"kind": "disk", "device": "0123456789abcdef", "name": " Samsung \\t SSD ",'
+    ' "wear_pct": 3, "temperature_c": 41.5, "power_on_hours": 1e13, "x": 1}], "Count": 1}}',
+    'PFJSON:{"metrics": [{"kind": "battery", "device": "fedcba9876543210", "cycle_count": true, "wear_pct": 12.25},'
+    ' {"kind": "battery", "device": "fedcba9876543210", "wear_pct": 1}, {"kind": "gpu", "device": "0123456789abcdef"}]}',
+    'PFJSON:{"a": 1, "a": 2}',
+    "PFJSON:not json",
+    "PFJSON:[1, 2]",
+    "PFJSON:",
+    "not a pfjson line",
+]
+
+ITEM_LINES = ['{"id": "A b", "label": "x"}', '{"id": " bad"}', "x", '{"id": "A b"}', '  {"id": "C"}  ', "[1]",
+              '{"id": 5}', '{"id": "a$b"}', '{"id": "D", "id": "E"}']
+CHECK_SAMPLES = [["x", " applied ", ""], ["NOT_APPLIED", "maybe"], [], ["", "  "], ["Not_Applied"], ["unknown"]]
+VERDICT_SAMPLE = (
+    "noise\nVERDICT: disk=0 system=yes status=WARNING reasons=smart.wear,temp name=Samsung SSD \n"
+    "  VERDICT: disk=? system=no status=OK reasons=- name=-\nVERDICT: disk=1 system=maybe status=OK reasons=- name=-\n"
+    "VERDICT: disk=2 system=no status=BAD reasons=- name=x\nVERDICT: disk=3 system=no status=FAILING reasons=a name=\n"
+)
+
+
+def _decode_cases(tmp: Path) -> list:
+    cases = []
+    for i, data in enumerate(DECODE_SAMPLES):
+        path = tmp / f"decode{i}.bin"
+        path.write_bytes(data)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        try:
+            segments = [[text, real] for text, real in executor._iter_output_segments(fd)]
+        finally:
+            os.close(fd)
+        cases.append({"hex": data.hex(), "segments": segments, "clean": [executor._clean_line(t) for t, _ in segments]})
+    return cases
+
+
+def _state_entries(op_list, variant: int) -> list:
+    """A plausible captured state per op; `variant` flips existed/kinds."""
+    entries = []
+    for i, op in enumerate(op_list):
+        kind = ops.op_kind(op)
+        existed = (i + variant) % 2 == 0
+        if isinstance(op, (ops.RegSet, ops.RegDelete)):
+            entry = {"i": i, "op": kind, "key": op.path, "name": op.name, "existed": existed}
+            if existed:
+                reg_type = op.type if isinstance(op, ops.RegSet) else ["DWord", "String", "MultiString", "Binary", "QWord", "ExpandString"][i % 6]
+                entry["kind"] = reg_type
+                entry["value"] = {
+                    "DWord": [7, -1, 4294967295][i % 3], "QWord": [18446744073709551615, -5, 0][i % 3],
+                    "String": "it's \u017e", "ExpandString": "%SystemRoot%\\x", "MultiString": [["a", "b'c"], "solo"][i % 2],
+                    "Binary": [[0, 15, 255], 7][i % 2],
+                }[reg_type]
+            elif isinstance(op, ops.RegSet) and variant == 0:
+                parent = op.path.rsplit("\\", 1)[0]
+                entry["missing_from"] = parent if parent.count("\\") >= 1 else op.path
+        elif isinstance(op, ops.ServiceStartType):
+            entry = {"i": i, "op": kind, "name": op.name, "existed": existed, "start": [2, 3, 4, 0][i % 4],
+                     "delayed": i % 2 == 0}
+        else:
+            entry = {"i": i, "op": kind, "path": op.path, "existed": existed, "enabled": i % 2 == 1}
+        entries.append(entry)
+    return entries
+
+
+def _ops_undo_cases(modules) -> list:
+    sets = [(a.id, a.ops, None) for m in modules for a in m.actions if a.ops]
+    sets += [("pf_synthetic", ops.parse_ops(raw), raw) for raw in SYNTHETIC_OPS]
+    cases = []
+
+    def add(action_id, op_list, raw, state, path):
+        text = json.dumps(state, ensure_ascii=False)
+        try:
+            result, error = ops.undo_script(action_id, op_list, json.loads(text), path), None
+        except ops.OpsStateError as exc:
+            result, error = None, str(exc)
+        cases.append({"action": action_id, "ops": raw, "state": text, "path": path, "result": result, "error": error})
+
+    for action_id, op_list, raw in sets:
+        for version in (1, 2):
+            for variant in (0, 1):
+                state = {"version": version, "action": action_id, "sid": TARGET_USER.target_sid,
+                         "user": "PC\\client  name", "entries": _state_entries(op_list, variant)}
+                add(action_id, op_list, raw, state, f"C:\\PF\\Backups\\R{variant}\\state\\{action_id}.json")
+        base = {"version": 2, "action": action_id, "sid": TARGET_USER.target_sid, "entries": _state_entries(op_list, 0)}
+        add(action_id, op_list, raw, {**base, "action": "other"}, None)
+        add(action_id, op_list, raw, {**base, "version": 3}, None)
+        add(action_id, op_list, raw, {**base, "entries": base["entries"][1:]}, None)
+        add(action_id, op_list, raw, {**base, "sid": "S-1-5-21-x"}, None)
+        tampered = json.loads(json.dumps(base))
+        tampered["entries"][0]["i"] = 99
+        add(action_id, op_list, raw, tampered, None)
+        bad_value = json.loads(json.dumps(base))
+        first = bad_value["entries"][0]
+        first.update({"existed": True, "kind": "DWord", "value": True} if "key" in first else {"existed": "yes"})
+        add(action_id, op_list, raw, bad_value, None)
+    return cases
+
+
+def _undo_outcome_cases(modules) -> list:
+    cases = []
+    payload_sets = [
+        [],
+        [{"undo": [{"id": "Item.One", "prior": {"src": "user", "n": 5, "big": 18446744073709551615, "on": True,
+                                              "none": None}},
+                   {"id": "{GUID-2}"}, {"id": "Item.One"}, {"id": "Other"}, {"id": "{GUID-2}", "prior": {"x": 1}}]}],
+        [{"undo": {"id": "{GUID-2}", "prior": {"bad-key": 1}}}],
+    ]
+    for module in modules:
+        for action in module.actions:
+            for exit_code in (0, 1, -3):
+                for user in (True, False):
+                    for p, payloads in enumerate(payload_sets if action.items_command else payload_sets[:1]):
+                        language = "en" if exit_code else "sk"
+                        outcome = action_service.undo_outcome(
+                            action, exit_code, language=language, target_user=TARGET_USER if user else None,
+                            ops_state=None, item_ids=["Item.One", "{GUID-2}"], payloads=payloads,
+                        )
+                        cases.append({"action": action.id, "exit_code": exit_code, "user": user, "language": language,
+                                      "payloads": json.dumps(payloads), "steps": outcome.steps,
+                                      "irreversible": outcome.irreversible})
+    return cases
+
+
+def _undo_script_cases(tmp: Path) -> list:
+    cases = []
+    samples = [
+        ([], [], []),
+        (["step one", "Import-It \"$env:ProgramData\\PortableFix\\x.reg\""], ["[MODERATE] X (x) -\nexit 1", "two  words"],
+         [tmp / "hives" / "R1"]),
+        (["\u017e step"], [], [Path("C:\\Hive\nBackup")]),
+    ]
+    for i, (steps, irreversible, hives) in enumerate(samples):
+        state_dir = tmp / f"undo{i}"
+        path = undo.create_undo_script(state_dir, f"R{i}", steps=steps, irreversible=irreversible, hive_backups=hives)
+        raw = path.read_bytes()
+        cases.append({"state_dir": str(state_dir), "run_id": f"R{i}", "steps": steps, "irreversible": irreversible,
+                      "hive_backups": [str(h) for h in hives], "bom": raw.startswith(b"\xef\xbb\xbf"),
+                      "text": raw.decode("utf-8-sig")})
+    return cases
+
+
+def _audit_lines() -> list:
+    entries = [
+        audit_log.make_entry("m01", "os_info", "Get-CimInstance x", 0, "line \u017e\n\"quoted\"\t\x01", False, "R1",
+                             risk="SAFE", elevated=True, items=["a", "{b}"],
+                             findings=[{"id": "x", "severity": "ok", "n": 1.5, "big": 10 ** 15, "f": 1e16}],
+                             metrics=[{"kind": "disk", "wear_pct": 0.1}], target_user="PC\\u",
+                             target_user_sid="S-1-5-21-1-2-3-1001", target_user_status="DIFFERENT"),
+        audit_log.make_entry("_system", "restore_point", "Checkpoint-Computer", None, "", True, "R2",
+                             restore_point_sequence=42, restore_point_created="20261222", subjects=["m/a", "m/b"],
+                             decision="skip", warned=True, warning_text="Pozor \U0001F600"),
+    ]
+    entries[0].duration_sec = round(12.3456, 2)
+    entries[1].duration_sec = 0.0001
+    lines = [json.dumps(dataclasses.asdict(e)) for e in entries]
+    # An older line without the later fields: read with the defaults.
+    lines.append(json.dumps({k: v for k, v in dataclasses.asdict(entries[0]).items()
+                             if k not in ("metrics", "duration_sec", "items")}))
+    return lines
+
+
+def phase2(tmp: Path, modules) -> dict:
+    return {
+        "decode": _decode_cases(tmp),
+        "pfjson": [{"line": line, "parsed": pfjson.parse_line(line), "is_pfjson": pfjson.is_pfjson(line)}
+                   for line in PFJSON_LINES],
+        "findings": pfjson.findings([p for p in map(pfjson.parse_line, PFJSON_LINES) if p]),
+        "metrics": pfjson.metrics([p for p in map(pfjson.parse_line, PFJSON_LINES) if p]),
+        "pfjson_dumps": [json.dumps(p) for p in map(pfjson.parse_line, PFJSON_LINES) if p],
+        "check_state": [[lines, executor.parse_check_state(lines)] for lines in CHECK_SAMPLES],
+        "verdicts": [dataclasses.asdict(v) for v in disk_health.parse_verdicts(VERDICT_SAMPLE)],
+        "ops_undo": _ops_undo_cases(modules),
+        "undo_outcome": _undo_outcome_cases(modules),
+        "undo_script": _undo_script_cases(tmp),
+        "hostname": socket.gethostname(),
+        # [line, what Python writes back after reading it]
+        "audit_lines": [[line, json.dumps(dataclasses.asdict(audit_log.AuditEntry(**json.loads(line))))]
+                        for line in _audit_lines()],
+        "item_lines": ITEM_LINES,
+        "item_ids_parsed": [i.id for i in items_mod.parse_items(ITEM_LINES)],
+        "powershell_executable": paths.powershell_executable(),
+    }
+
+
 def oracle(state_dir: Path) -> dict:
     modules, errors = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
@@ -173,24 +393,97 @@ def oracle(state_dir: Path) -> dict:
         "ops_synthetic": synthetic,
         "ps_str": [[s, ops.ps_str(s)] for s in PS_STR_SAMPLES],
         "helpers_for": [[s, ps_helpers.helpers_for(s)] for s in HELPER_SAMPLES],
+        "phase2": phase2(state_dir, modules),
+        "redaction": rust_redaction_oracle.cases(),
     }
 
 
+# Live differential (Windows CI): read-only checks and previews, and SAFE
+# actions that only read (plus net_flush_dns, which only empties the DNS
+# cache), run by both executors. Nothing here touches %ProgramData%\PortableFix.
+LIVE_CASES = [
+    *[("check", a) for a in ("tune_visual_effects_performance", "tune_sticky_keys_disable", "tune_end_task_taskbar",
+                             "tune_classic_context_menu", "tune_disable_game_dvr", "tune_foreground_priority",
+                             "net_disable_multimedia_throttling", "hard_uac_restore_default", "hibernation_off")],
+    *[("preview", a) for a in ("tune_visual_effects_performance", "tune_sticky_keys_disable", "tune_classic_context_menu",
+                               "tune_disable_game_dvr")],
+    *[("run", a) for a in ("os_info", "bios_info", "tune_power_plan_report", "sec_rdp_status", "sec_uac_status",
+                           "sec_wdigest_status", "sec_lsa_runasppl_status", "tune_path_sanity_report", "net_flush_dns",
+                           "disk_check_scheduled", "sec_autologon_check")],
+    *[("script", s) for s in (
+        "Write-Output 'one'; Write-Output 'PFJSON:{\"findings\": {\"id\": \"t.x\", \"severity\": \"ok\", "
+        "\"area\": \"disk\", \"msg_en\": \"m\"}}'; Write-Output 'two'; exit 3",
+        "cmd /u /c echo Pr\u00edpad \u010d. 5; [Console]::Out.Write(\"a`rb`r`nc\"); exit -1",
+        "Write-Error 'to stderr'; Write-Output '\u017elu\u0165ou\u010dk\u00fd'",
+        "sfc /? | Select-Object -First 3",
+    )],
+]
+
+
+def live(state_dir: Path) -> dict:
+    modules, _ = load_all_modules(ROOT / "Modules")
+    actions = {a.id: a for m in modules for a in m.actions}
+    results = []
+    for n, (kind, name) in enumerate(LIVE_CASES):
+        run_id = f"L{n}"
+        check = None
+        if kind == "script":
+            plan = executor.build_execution_plan(name, dry_run=False, harden_backups=False)
+            timeouts = {}
+        elif kind == "check":
+            plan = action_service.check_plan(actions[name], dry_run=False, target_user=None)
+            timeouts = {"inactivity_timeout_sec": executor.CHECK_INACTIVITY_SEC,
+                        "hard_cap_sec": executor.CHECK_HARD_CAP_SEC}
+        else:
+            action = actions[name]
+            assert kind == "preview" or action.risk.value == "SAFE", name
+            plan = action_service.prepare_plan(
+                action, dry_run=kind == "preview", state_dir=state_dir, run_id=run_id, target_user=None,
+            ).plan
+            check = action_service.check_plan(action, dry_run=kind == "preview", target_user=None)
+            timeouts = {"inactivity_timeout_sec": action.inactivity_timeout_sec, "hard_cap_sec": action.hard_cap_sec}
+        run = executor.PlanRun(plan, check_plan=check, **timeouts)
+        shown: list[str] = []
+        code = run.run(shown.append)
+        results.append({
+            "kind": kind, "name": name, "run_id": run_id, "exit_code": code, "captured": run.captured_output,
+            "shown": shown, "pfjson": json.dumps(run.pfjson), "check_state": run.check_state,
+            "skipped": run.skipped_applied,
+        })
+    return {"state_dir": str(state_dir), "app_dir": str(paths.get_base_dir()), "cases": results}
+
+
+def check_audit(path: Path) -> int:
+    """Every line a Rust run appended reads into Python's AuditEntry and
+    writes back byte for byte (the log is shared by both engines)."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for line in lines:
+        entry = audit_log.AuditEntry(**json.loads(line))
+        again = json.dumps(dataclasses.asdict(entry))
+        if again != line:
+            print(f"audit line differs after a Python round trip:\n  rust:   {line}\n  python: {again}")
+            return 1
+    print(f"{path}: {len(lines)} audit line(s) read and rewritten identically by Python")
+    return 0 if lines else 1
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("resources", "oracle"):
+    if len(argv) != 3 or argv[1] not in ("resources", "oracle", "live", "check-audit"):
         print(__doc__)
         return 2
     out = Path(argv[2])
+    if argv[1] == "check-audit":
+        return check_audit(out)
     if argv[1] == "resources":
         data = resources()
     else:
         if sys.platform != "win32":
-            print("rust_oracle.py oracle: Windows only (the plans hold Windows paths)")
+            print(f"rust_oracle.py {argv[1]}: Windows only (the plans hold Windows paths)")
             return 2
         # A fresh folder for the items files prepare_plan writes: a file left
         # from an earlier run would get the next one a "-2" name.
         with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
-            data = oracle(Path(state_dir))
+            data = oracle(Path(state_dir)) if argv[1] == "oracle" else live(Path(state_dir))
     out.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     return 0
 

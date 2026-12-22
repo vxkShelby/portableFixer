@@ -1,6 +1,6 @@
 //! Declarative operations (`portablefix/ops.py`, research G10): parsing,
 //! validation and the generated command / DRY-RUN preview / state check.
-//! The undo step generated from the captured state file is phase 2.
+//! The undo step generated from the captured state file is in [`crate::undo`].
 //!
 //! Security: every path and name is checked against the same strict
 //! character sets as Python (no wildcard, quote, `$` or backtick), and every
@@ -17,10 +17,10 @@ pub const STATE_VERSION: u32 = 2;
 pub const DEFAULT_VALUE_NAME: &str = "(default)";
 /// The generated command travels as one `-Command` argument.
 pub const MAX_COMMAND_CHARS: usize = 28000;
-const REG_TYPES: [&str; 6] = ["String", "ExpandString", "MultiString", "Binary", "DWord", "QWord"];
+pub(crate) const REG_TYPES: [&str; 6] = ["String", "ExpandString", "MultiString", "Binary", "DWord", "QWord"];
 const START_TYPES: [(&str, u8, bool); 4] =
     [("automatic", 2, false), ("automatic_delayed", 2, true), ("manual", 3, false), ("disabled", 4, false)];
-const SERVICES_KEY: &str = r"Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\";
+pub(crate) const SERVICES_KEY: &str = r"Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -50,7 +50,7 @@ pub enum Op {
 }
 
 impl Op {
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Op::RegSet { .. } => "reg_set",
             Op::RegDelete { .. } => "reg_delete",
@@ -59,7 +59,7 @@ impl Op {
         }
     }
 
-    fn reg_path(&self) -> Option<&str> {
+    pub(crate) fn reg_path(&self) -> Option<&str> {
         match self {
             Op::RegSet { path, .. } | Op::RegDelete { path, .. } => Some(path),
             _ => None,
@@ -83,7 +83,7 @@ pub fn ps_str(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-fn ps_bool(value: bool) -> &'static str {
+pub(crate) fn ps_bool(value: bool) -> &'static str {
     if value {
         "$true"
     } else {
@@ -101,7 +101,7 @@ fn signed(value: u64, bits: u32) -> i128 {
     }
 }
 
-fn ps_value(reg_type: &str, value: &RegValue) -> String {
+pub(crate) fn ps_value(reg_type: &str, value: &RegValue) -> String {
     match (reg_type, value) {
         ("DWord", RegValue::Int(v)) => format!("([int32]'{}')", signed(*v, 32)),
         ("QWord", RegValue::Int(v)) => format!("([int64]'{}')", signed(*v, 64)),
@@ -140,7 +140,7 @@ fn is_name_segment(s: &str, max_mid: usize) -> bool {
     }
 }
 
-fn is_reg_path(path: &str) -> bool {
+pub(crate) fn is_reg_path(path: &str) -> bool {
     let mut parts = path.split('\\');
     let hive_ok = matches!(parts.next(), Some("HKLM" | "HKCU" | "HKU" | "HKCR"));
     let segments: Vec<&str> = parts.collect();
@@ -316,7 +316,7 @@ pub fn check_message(message: Option<&Value>) -> Result<String, String> {
 const CLASSES: &str = r"software\classes";
 
 /// ("" or "_Classes", the rest below that hive) for a path below HKCU.
-fn user_rest(rest: &str) -> (&'static str, &str) {
+pub(crate) fn user_rest(rest: &str) -> (&'static str, &str) {
     let lower = rest.to_lowercase();
     if lower == CLASSES {
         ("_Classes", "")
@@ -327,7 +327,7 @@ fn user_rest(rest: &str) -> (&'static str, &str) {
     }
 }
 
-fn hive_name(hive: &str) -> &'static str {
+pub(crate) fn hive_name(hive: &str) -> &'static str {
     match hive {
         "HKLM" => "HKEY_LOCAL_MACHINE",
         "HKCU" => "HKEY_CURRENT_USER",
@@ -352,16 +352,16 @@ fn ps_path(path: &str) -> String {
 }
 
 /// Parent keys of `path`, nearest first, never the bare hive.
-fn ancestors(path: &str) -> Vec<String> {
+pub(crate) fn ancestors(path: &str) -> Vec<String> {
     let parts: Vec<&str> = path.split('\\').collect();
     (2..parts.len()).rev().map(|end| parts[..end].join("\\")).collect()
 }
 
-fn uses_hkcu(op_list: &[Op]) -> bool {
+pub(crate) fn uses_hkcu(op_list: &[Op]) -> bool {
     op_list.iter().filter_map(Op::reg_path).any(|p| p.starts_with("HKCU\\"))
 }
 
-fn uses_classes(op_list: &[Op]) -> bool {
+pub(crate) fn uses_classes(op_list: &[Op]) -> bool {
     op_list.iter().filter_map(Op::reg_path).any(|p| p.starts_with("HKCU\\") && !user_rest(&p[5..]).0.is_empty())
 }
 
@@ -422,7 +422,7 @@ fn ops_list(op_list: &[Op]) -> String {
     format!("$pfOps = @({})", items.join(", "))
 }
 
-const IDENTITY: &str = "[Security.Principal.WindowsIdentity]::GetCurrent()";
+pub(crate) const IDENTITY: &str = "[Security.Principal.WindowsIdentity]::GetCurrent()";
 const NO_SID_FALLBACK: &str = r"$pfHK = 'Registry::HKEY_CURRENT_USER'; $pfHKC = $pfHK + '\Software\Classes'";
 const ANNOUNCE: &str = "if ($pfSid) { Write-Output ('HKCU = registry hive of ' + $pfName + ' (' + $pfSid + ')' + \
     $(if ($pfLoadedHives.Count) { ' - not signed in, loaded from the profile for this run.' } else { '.' })) }";

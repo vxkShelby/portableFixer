@@ -20,7 +20,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     # proposal section 3.2: no async runtime, no OpenSSL, no archived serde_yaml,
-    # no HTTP stack - phase 1 has no network access at all.
+    # no HTTP stack - pfx has no network access at all.
     { name = "tokio" },
     { name = "reqwest" },
     { name = "hyper" },
