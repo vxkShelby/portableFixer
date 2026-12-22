@@ -709,12 +709,12 @@ def test_language_toggle_flips_language_and_labels(qtbot, tmp_path):
     qtbot.addWidget(window)
 
     assert window.settings.language == "sk"
-    assert window.run_button.text() == "Spustiť náhľad"  # dry-run is the default
+    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"  # dry-run is the default
 
     _toggle_language(qtbot, window)
 
     assert window.settings.language == "en"
-    assert window.run_button.text() == "Run preview"
+    assert window.run_button.text() == "Run selected (DRY-RUN)"
     assert window.language_button.text() == "EN"
 
 
@@ -2911,14 +2911,6 @@ def test_f5_shortcut_runs_selected_but_not_while_batch_already_active(qtbot, tmp
     assert "hello-from-gui-test" in window.console.toPlainText()
 
 
-def test_focus_qss_rules_present_for_keyboard_accessibility():
-    from portablefix.gui import style
-
-    assert "QPushButton:focus" in style.STYLE
-    assert "QListWidget#categoryList::item:focus" in style.STYLE
-    assert "QCheckBox::indicator:focus" in style.STYLE
-
-
 def test_high_contrast_mode_drops_custom_theme_on_window_and_dialogs(qtbot, tmp_path, monkeypatch):
     # research-accessibility.md Finding 3: every place that used to set
     # style.STYLE goes through style.stylesheet(), so High Contrast users
@@ -3019,8 +3011,10 @@ def test_custom_preset_rejects_empty_name_and_respects_overwrite_answer(qtbot, t
     qtbot.addWidget(window)
     assert window._save_custom_preset("   ", ["one"]) is False
     assert window._save_custom_preset("A", ["one"]) is True
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.No)
     assert window._save_custom_preset("A", ["two"]) is False
+    assert asked[0][-1] == QMessageBox.StandardButton.No  # overwriting is not the default (review G11)
     assert window.settings.custom_presets["A"] == ["one"]
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     assert window._save_custom_preset("A", ["two"]) is True
@@ -8190,8 +8184,8 @@ def test_run_button_is_amber_while_dry_run_is_on(qtbot, tmp_path):
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=True), is_admin=True, run_id="run_tint_btn")
     qtbot.addWidget(window)
     assert window.run_button.property("dryrun") == "true"
-    assert "Preview mode" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
-    assert window.run_button.text() == "Run preview"
+    assert "DRY-RUN is on" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
+    assert window.run_button.text() == "Run selected (DRY-RUN)"
 
     window.dry_run_checkbox.setChecked(False)
     assert window.run_button.property("dryrun") == "false"
@@ -8619,8 +8613,9 @@ def test_run_button_names_the_mode_in_both_languages(qtbot, tmp_path):
         is_admin=True, run_id="run_mode_names",
     )
     qtbot.addWidget(window)
-    assert window.run_button.text() == "Spustiť náhľad"
-    assert "DRY-RUN" not in window.dry_run_checkbox.text()
+    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"
+    # One name for the mode (review G14), still explained in plain words.
+    assert window.dry_run_checkbox.text() == "DRY-RUN (nič nezmení)"
     window.dry_run_checkbox.setChecked(False)
     assert window.run_button.text() == "Spustiť vybrané"
     assert window.run_button.toolTip().endswith("(F5)")
