@@ -220,6 +220,13 @@ _RECOVERY_PASSWORD = re.compile(r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])")
 # an SSID would turn "Windows 11 Home" into "Windows 11 <ssid>").
 _MIN_COLLECTED_LENGTH = 3
 _MIN_COLLECTED_WORD_LENGTH = 5
+# Words of a default owner / account name ("Utilisateur Windows", "Windows
+# User") never masked on their own - only the whole name is (C2-8).
+_GENERIC_NAME_WORDS = frozenset({
+    "windows", "microsoft", "user", "users", "owner", "admin", "administrator", "administrador",
+    "administrateur", "utilisateur", "benutzer", "usuario", "utente", "uzivatel", "užívateľ",
+    "používateľ", "uživatel", "gebruiker", "użytkownik", "pouzivatel", "customer", "client",
+})
 # BIOS/board placeholders and Windows edition words: masked on their own
 # labelled line, never searched for elsewhere.
 _NOT_COLLECTED = {
@@ -494,11 +501,7 @@ class _Collected:
             if match.group("name") is not None:
                 self.add_names((match.group("name"),))
         for match in _REGISTERED_OWNER.finditer(text):
-            # One phrase, no per-word split: "Utilisateur Windows" or a shop
-            # name made every later "Windows" <user> (C2-8).
-            value = match.group("value")
-            if _worth_collecting_name(value):
-                self.names.add(value.strip().lower())
+            self.add_names((match.group("value"),))
         # The account of a DOMAIN\user value, printed elsewhere on its own.
         for pattern in (_AZUREAD_USER, _DOMAIN_USER):
             for match in pattern.finditer(text):
@@ -513,7 +516,8 @@ class _Collected:
                 # A full name ("Jan Novak"): its longer words on their own
                 # too - the surname is printed without the first name.
                 for word in name.split()[1:]:
-                    if word.isalpha() and len(word) >= _MIN_COLLECTED_WORD_LENGTH and _worth_collecting_name(word):
+                    if (word.isalpha() and len(word) >= _MIN_COLLECTED_WORD_LENGTH
+                            and word.lower() not in _GENERIC_NAME_WORDS and _worth_collecting_name(word)):
                         self.names.add(word.lower())
 
     def add_hosts(self, hosts: Iterable[str]) -> None:
