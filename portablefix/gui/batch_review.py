@@ -246,8 +246,10 @@ class BatchReviewDialog(QDialog):
         self.confirm_button = buttons.addButton(self._t("review_confirm"), QDialogButtonBox.ButtonRole.AcceptRole)
         self.cancel_button = buttons.addButton(self._t("dialog_cancel"), QDialogButtonBox.ButtonRole.RejectRole)
         # Enter must not confirm a batch by accident - Cancel is the default.
+        # Only a focused Confirm takes Enter (autoDefault, G2-7): without it,
+        # Enter on the focused Confirm clicked Cancel.
         self.cancel_button.setDefault(True)
-        self.confirm_button.setAutoDefault(False)
+        self.confirm_button.setAutoDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

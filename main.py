@@ -16,7 +16,7 @@ from portablefix.audit_log import append_entry, make_entry
 from portablefix.diagnostics import install_excepthook, install_native_logging, set_gui_notifier, write_crash_log
 from portablefix.elevation import is_admin
 from portablefix.gui import style
-from portablefix.gui.main_window import _ORPHANED_RUNNERS, MainWindow
+from portablefix.gui.main_window import _ORPHANED_RUNNERS, CLOSING_MUTEX_NAME, MainWindow
 from portablefix.integrity import IntegrityCheckRunner, check_integrity, format_mismatches
 from portablefix.paths import (
     app_icon_path,
@@ -110,11 +110,14 @@ def _update_status_message(install_dir, language: str) -> str | None:
 
 def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardButton.Ok):
     """A box with no parent window, styled itself: there is no app-wide
-    stylesheet (review G10). kind: "question" or "warning". Returns the
+    stylesheet (review G10). kind: "question", "warning" or "critical". Returns the
     StandardButton value clicked (Esc = No / Ok)."""
-    icon = QMessageBox.Icon.Question if kind == "question" else QMessageBox.Icon.Warning
+    icon = {"question": QMessageBox.Icon.Question, "critical": QMessageBox.Icon.Critical}.get(kind, QMessageBox.Icon.Warning)
     box = QMessageBox(icon, title, text, buttons)
-    box.setStyleSheet(style.stylesheet())
+    try:
+        box.setStyleSheet(style.stylesheet())
+    except Exception:
+        pass  # "Startup failed" may come from the styling itself: a plain box still shows
     return box.exec()
 
 
@@ -242,6 +245,15 @@ def _acquire_single_instance_lock(retry_sec: float = 0.0) -> bool:
     return _retry(_try_single_instance_lock, retry_sec)
 
 
+def _other_instance_closing() -> bool:
+    """True while another instance's window is closed but the process still
+    waits for its background work (G2-9; CLOSING_MUTEX_NAME)."""
+    handle, error = update_swap.create_mutex(CLOSING_MUTEX_NAME)
+    update_swap.close_handle(handle)
+    # 5: an elevated instance's mutex refuses a non-elevated caller - it exists.
+    return error in (_ERROR_ALREADY_EXISTS, 5)
+
+
 def _message_box(text: str) -> None:
     ctypes.windll.user32.MessageBoxW(None, text, "PortableFix", 0x40)
 
@@ -334,7 +346,12 @@ def main() -> int:
                 i18n.translate("update_in_progress_running", "sk") + "\n" + i18n.translate("update_in_progress_running", "en")
             )
         return 0
-    if not _acquire_single_instance_lock(retry_sec):
+    locked = _acquire_single_instance_lock(retry_sec)
+    if not locked and _other_instance_closing():
+        # The old window is already gone from the screen; it exits once its
+        # runners are done - "already running" would show no window at all.
+        locked = _acquire_single_instance_lock(_WAIT_PID_TIMEOUT_SEC)
+    if not locked:
         # A relaunch that still finds an instance after the retry lost to a
         # manual start - that instance is what the user sees; no box.
         if not args.is_relaunch:
@@ -473,7 +490,7 @@ def main() -> int:
     except Exception as exc:
         if crash_log_dir is not None:
             write_crash_log(crash_log_dir, exc)
-        QMessageBox.critical(None, "PortableFix", f"Startup failed:\n{exc}")
+        _styled_box("critical", "PortableFix", f"Startup failed:\n{exc}")
         return 1
 
 

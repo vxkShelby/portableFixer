@@ -784,6 +784,8 @@ _STRINGS = {
         "elevation_refused_integrity": "PortableFix sa nereštartuje ako administrátor: tieto súbory nezodpovedajú podpísanému zoznamu Data\\SHA256SUMS a s právami správcu by sa spustil zmenený kód.\n\n{files}\n\nSkopírujte PortableFix na kľúč znova z čistého vydania (ZIP z GitHubu) alebo ho preinštalujte a potom to skúste znova.",
         # C2-3 (core review 2)
         "uninstaller_user_entry_runs_as_technician": "Odinštalátor pobeží pod účtom technika, nie pod účtom {user}: odkazy a záznam v registri tohto používateľa môžu zostať. Zostávajúci záznam sa potom môže zobraziť vo vyčistení zvyškov.",
+        # --- G2-6: Ctrl+A refused outside the action list ---
+        "select_all_shortcut_refused": "Ctrl+A označí všetky akcie len zo zoznamu akcií alebo z bočného panela – kliknite najprv do zoznamu.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1570,6 +1572,8 @@ _STRINGS = {
         "elevation_refused_integrity": "PortableFix will not restart as administrator: these files do not match the signed Data\\SHA256SUMS list, so changed code would run with administrator rights.\n\n{files}\n\nCopy PortableFix to the stick again from a clean release (the ZIP from GitHub) or reinstall it, then try again.",
         # C2-3 (core review 2)
         "uninstaller_user_entry_runs_as_technician": "The uninstaller runs as the technician's account, not as {user}: that user's shortcuts and registry entry may stay behind. A remaining entry may then show up in the leftover cleanup.",
+        # --- G2-6: Ctrl+A refused outside the action list ---
+        "select_all_shortcut_refused": "Ctrl+A selects all actions only from the action list or the sidebar - click into the list first.",
     },
 }
 

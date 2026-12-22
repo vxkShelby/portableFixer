@@ -439,6 +439,7 @@ def test_shortcuts_do_not_reach_past_locked_controls(qtbot, tmp_path, no_winget_
     qtbot.waitUntil(lambda: window.dashboard_analyze_button.hasFocus(), timeout=5000)
     window._on_select_all_shortcut()
     assert not window._action_checkboxes["hello"].isChecked()
+    assert window.statusBar().currentMessage() == window._t("select_all_shortcut_refused")  # G2-6
     window._action_checkboxes["hello"].setFocus()
     qtbot.waitUntil(lambda: window._action_checkboxes["hello"].hasFocus(), timeout=5000)
     window._on_select_all_shortcut()

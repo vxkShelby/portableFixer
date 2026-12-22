@@ -320,6 +320,13 @@ def test_language_toggle_closes_a_popped_out_console_first(qtbot, tmp_path):
     assert not popped.isVisible()
     assert "popped line" in window.console.toPlainText()
     assert window._console_window is None
+    # G2-11: the closed pop-out is deleted, not left hidden.
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    from shiboken6 import isValid
+
+    assert not isValid(popped)
 
 
 def test_run_selected_action_writes_console_and_audit_log(qtbot, tmp_path):
@@ -553,14 +560,36 @@ def test_main_window_warns_but_still_opens_when_one_module_is_broken(qtbot, tmp_
 def test_main_window_warns_when_no_modules_found(qtbot, tmp_path, monkeypatch):
     (tmp_path / "Modules").mkdir()
 
+    from portablefix.gui import style
+
     warnings = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a) or QMessageBox.Ok)
+    # G2-4: the parent's sheet when the box opens is the one the box inherits.
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a[0].styleSheet()) or QMessageBox.Ok)
 
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(), is_admin=True, run_id="run_no_modules")
     qtbot.addWidget(window)
 
-    assert len(warnings) == 1
+    assert warnings == [style.stylesheet()]
     assert window.modules == []
+
+
+def test_closing_the_window_still_ends_the_app_although_it_hides_first(qtbot, tmp_path):
+    # G6 hides the window inside closeEvent; Qt must still see the last
+    # window closed, or every close would leave the process running.
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    base_dir = _make_base_dir(tmp_path)
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(), is_admin=True, run_id="run_close_quits")
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    app = QApplication.instance()
+    assert app.quitOnLastWindowClosed()
+    # Qt quits on the last window only inside app.exec(), as main() runs it.
+    QTimer.singleShot(0, window.close)
+    QTimer.singleShot(20_000, lambda: app.exit(2))
+    assert app.exec() == 0
 
 
 def test_restart_as_admin_button_visibility(qtbot, tmp_path):
@@ -2978,6 +3007,9 @@ def test_dashboard_health_areas_are_unknown_until_findings_then_explained(qtbot,
     qtbot.addWidget(window)
     assert all(t[1].property("state") == "unknown" for t in window._health_tiles.values())
     assert all(p.property("state") == "idle" for p in window._dashboard_tile_count_labels.values())
+    # G2-10: before any analysis a screen reader hears "Not checked", not "0 fixes".
+    names = [window._dashboard_tiles[c].accessibleName() for c in window._dashboard_tile_count_labels]
+    assert names and all("Not checked" in n for n in names)
 
     window._findings = {
         "security.uac": {"id": "security.uac", "severity": "attention", "area": "security", "msg_sk": "s",
@@ -5686,12 +5718,35 @@ def test_batch_review_of_only_destructive_actions_needs_a_tick_to_confirm(qtbot,
     # Unticked, "confirm" would mean running nothing - not a confirmation.
     assert not dialog.confirm_button.isEnabled()
     # Enter must never confirm by accident.
-    assert dialog.cancel_button.isDefault() and not dialog.confirm_button.autoDefault()
+    assert dialog.cancel_button.isDefault()
     dialog.destructive_checkboxes["wipe_thing"].setChecked(True)
     assert dialog.confirm_button.isEnabled()
     dialog.confirm_button.click()
     decision = dialog.decision()
     assert decision.confirmed and [i.action_id for i in decision.accepted] == ["wipe_thing"]
+
+
+def test_batch_review_enter_confirms_only_on_the_focused_confirm_button(qtbot, tmp_path, monkeypatch):
+    # G2-7: Enter on the focused Confirm clicked the default Cancel instead.
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+
+    from portablefix import preflight
+    from portablefix.gui.batch_review import BatchReviewDialog, build_review
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_review_enter")
+    review = build_review([window._find_action("wipe_thing")], preflight.PreflightResult(), "en")
+    for focus_confirm, expected in ((False, QDialog.DialogCode.Rejected), (True, QDialog.DialogCode.Accepted)):
+        dialog = BatchReviewDialog(review, parent=window)
+        dialog.show()
+        qtbot.waitExposed(dialog)
+        checkbox = dialog.destructive_checkboxes["wipe_thing"]
+        checkbox.setChecked(True)
+        target = dialog.confirm_button if focus_confirm else checkbox
+        target.setFocus()
+        qtbot.keyClick(target, Qt.Key.Key_Return)
+        assert dialog.result() == expected
+        dialog.deleteLater()
 
 
 def test_dry_run_shows_no_review_no_confirmation_and_makes_no_restore_point(qtbot, tmp_path, monkeypatch):

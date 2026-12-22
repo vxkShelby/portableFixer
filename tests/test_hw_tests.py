@@ -59,6 +59,26 @@ def test_scan_code_names_the_physical_key(qtbot):
     assert keyboard.pressed == {"Z"}
 
 
+def test_numpad_keys_do_not_light_the_top_row_or_arrows(qtbot):
+    # G2-2: numpad 7 (scan 0x47) is Qt's Key_7; numpad 8 without NumLock is Key_Up.
+    keyboard = hw_tests.KeyboardMap("en")
+    qtbot.addWidget(keyboard)
+    for key, scan in ((Qt.Key.Key_7, 0x47), (Qt.Key.Key_Up, 0x48), (Qt.Key.Key_Delete, 0x53)):
+        QApplication.sendEvent(keyboard, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, scan, 0, 0, ""))
+    assert keyboard.pressed == set()
+
+
+def test_a_second_sound_click_while_playing_is_skipped(monkeypatch):
+    # G2-8: a second thread would cut the first tone off and mix the channels.
+    played = []
+    monkeypatch.setattr(hw_tests, "winsound", types.SimpleNamespace(SND_MEMORY=4, PlaySound=lambda *a: played.append(1)))
+    with hw_tests._SOUND_LOCK:
+        hw_tests._play_left_then_right()
+    assert played == []
+    hw_tests._play_left_then_right()
+    assert played == [1, 1]
+
+
 def test_every_key_pressed_says_so(qtbot):
     keyboard = hw_tests.KeyboardMap("en")
     qtbot.addWidget(keyboard)
@@ -119,6 +139,16 @@ def test_pass_click_sets_the_form_field(qtbot):
     forms.hw_dialog.pass_button.click()
     assert forms.check_combos["keyboard"].currentData() == intake.CHECK_PASS
     assert forms.outtake_form().checks == {"keyboard": intake.CHECK_PASS}
+    assert forms.hw_dialog is None
+
+
+def test_test_rows_have_screen_reader_names(qtbot):
+    # G2-5: the form label's buddy is the row, so the combo and button had no check name.
+    forms = job_forms.FormsDialog("en", None, None)
+    qtbot.addWidget(forms)
+    label = i18n.translate("outtake_check_keyboard", "en")
+    assert forms.check_combos["keyboard"].accessibleName() == label
+    assert forms.test_buttons["keyboard"].accessibleName() == f"{i18n.translate('hw_test_button', 'en')} - {label}"
 
 
 def test_fail_and_close_on_external_tests(qtbot, monkeypatch):

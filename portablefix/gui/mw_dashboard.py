@@ -243,7 +243,11 @@ class DashboardMixin:
         name = self._t(self._category_i18n_keys.get(category, ""))
         pill = self._dashboard_tile_count_labels.get(category)
         findings = pill.text() if pill is not None else "0"
-        parts = [name, self._tn("a11y_dashboard_tile_findings", findings, "fix")]
+        if pill is not None and pill.property("state") == "idle":
+            # G2-10: nothing analyzed yet - "0 fixes" would read as "all fine".
+            parts = [name, self._t("health_state_unknown")]
+        else:
+            parts = [name, self._tn("a11y_dashboard_tile_findings", findings, "fix")]
         action_count = self._category_module_action_counts.get(category, 0)
         if action_count:
             parts.append(self._tn("dashboard_actions_count", action_count, "action"))

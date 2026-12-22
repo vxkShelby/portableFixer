@@ -65,10 +65,20 @@ def make_tone_wav(channel: str, frequency: float = 440.0, seconds: float = 0.7, 
     return buffer.getvalue()
 
 
+_SOUND_LOCK = threading.Lock()
+
+
 def _play_left_then_right() -> None:
     # SND_MEMORY cannot be combined with SND_ASYNC, so this runs in a thread.
-    for channel in ("left", "right"):
-        winsound.PlaySound(make_tone_wav(channel), winsound.SND_MEMORY)
+    # A second click while it plays is skipped: PlaySound would cut the first
+    # tone off and the channels would no longer come left, then right.
+    if not _SOUND_LOCK.acquire(blocking=False):
+        return
+    try:
+        for channel in ("left", "right"):
+            winsound.PlaySound(make_tone_wav(channel), winsound.SND_MEMORY)
+    finally:
+        _SOUND_LOCK.release()
 
 
 # Keyboard map: (label, Windows scan code as Qt reports it - extended keys
@@ -135,7 +145,10 @@ class KeyboardMap(QWidget):
     def event(self, event) -> bool:
         # event(), not keyPressEvent(): Tab would otherwise move the focus.
         if event.type() == QEvent.Type.KeyPress:
-            label = self._by_scan.get(event.nativeScanCode()) or self._by_key.get(event.key())
+            # Qt key only without a scan code: numpad keys have their own
+            # scan codes but the Qt keys of the top-row digits and arrows.
+            scan = event.nativeScanCode()
+            label = self._by_scan.get(scan) if scan else self._by_key.get(event.key())
             if label and label not in self.pressed:
                 self.pressed.add(label)
                 self.key_labels[label].setStyleSheet(
