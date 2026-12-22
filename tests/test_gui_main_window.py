@@ -643,7 +643,9 @@ def test_restart_as_admin_is_locked_while_a_batch_runs(qtbot, tmp_path, monkeypa
     window._queue = ["hello"]
     window._queue_total = 2
 
-    _toggle_language(qtbot, window)  # the rebuilt button must come back locked
+    # The language toggle does nothing mid-batch (G17); a rebuild that does
+    # happen must still hand the button back locked.
+    window._build_ui()
 
     assert window.restart_admin_button.isEnabled() is False
     window._on_restart_as_admin()  # a stray call (keyboard/test) must not raise UAC either
