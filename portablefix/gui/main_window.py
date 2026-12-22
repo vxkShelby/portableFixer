@@ -134,6 +134,9 @@ SPEED_TEST_WAIT_MS = 45_000
 # its destruction cannot take a live QThread down with it (qFatal), and
 # referenced here until they finish.
 _ORPHANED_RUNNERS: list = []
+# Held from the hidden close until the process exits (G2-9): a new start
+# that finds the single-instance lock taken waits instead of "already running".
+CLOSING_MUTEX_NAME = "Global\\PortableFix_Closing_Mutex"
 
 
 def _orphan_if_running(runner) -> None:
@@ -258,6 +261,11 @@ class MainWindow(
             {a.id: a for m in self.modules for a in m.actions},
         )
         module_load_errors = module_load_errors + symptom_errors
+        if module_load_errors or not self.modules:
+            # The boxes below inherit the window's sheet, which _build_ui
+            # only sets later (no app-wide sheet since review G10).
+            style.set_theme(self.settings.theme)
+            self.setStyleSheet(style.stylesheet())
         if module_load_errors:
             QMessageBox.warning(
                 self,
@@ -519,6 +527,7 @@ class MainWindow(
         # the uninstaller's program list it ticked every DESTRUCTIVE action.
         rows = (*self._action_rows.values(), *self._risk_view_rows.values())
         if focused not in (None, self, self.category_list) and not any(row.isAncestorOf(focused) for row in rows):
+            self.statusBar().showMessage(self._t("select_all_shortcut_refused"), 5000)  # G2-6: not silent
             return
         self._apply_selection(list(self._action_checkboxes), "all")
 
@@ -605,6 +614,9 @@ class MainWindow(
         # G6: the waits below can block for a minute (a winget scan) - gone
         # from the screen now beats a frozen "Not responding" window.
         self.hide()
+        if sys.platform == "win32":
+            # Never closed: the OS frees it when this process exits.
+            self._closing_mutex = update_swap.create_mutex(CLOSING_MUTEX_NAME)[0]
         # Anything still finishing asynchronously (a restore point result, a
         # runner's final signal) must not start new work once we're closing.
         self._cancel_requested = True

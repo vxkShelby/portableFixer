@@ -130,16 +130,20 @@ class FormsDialog(QDialog):
             if key not in hw_tests.TESTS:
                 grid.addRow(self._t(f"outtake_check_{key}"), combo)
                 continue
+            label_text = self._t(f"outtake_check_{key}")
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.addWidget(combo, 1)
+            # The form label's buddy is the row, not the combo: name both here.
+            combo.setAccessibleName(label_text)
             test_button = QPushButton(self._t("hw_test_button"))
+            test_button.setAccessibleName(f"{self._t('hw_test_button')} - {label_text}")
             test_button.setObjectName("selectionBtn")
             test_button.clicked.connect(lambda _checked=False, k=key: self.open_hw_test(k))
             self.test_buttons[key] = test_button
             row_layout.addWidget(test_button)
-            grid.addRow(self._t(f"outtake_check_{key}"), row)
+            grid.addRow(label_text, row)
         self.handed_to_edit = QLineEdit(form.handed_to)
         self.handed_to_edit.setObjectName("searchBox")
         self.handed_to_edit.setMaxLength(intake.MAX_NAME_LENGTH)
@@ -171,6 +175,8 @@ class FormsDialog(QDialog):
             combo = self.check_combos[key]
             if dialog.outcome:
                 combo.setCurrentIndex(max(combo.findData(dialog.outcome), 0))
+            if self.hw_dialog is dialog:
+                self.hw_dialog = None  # WA_DeleteOnClose deletes it
         dialog.finished.connect(done)
         dialog.open()
 

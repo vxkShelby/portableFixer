@@ -88,6 +88,7 @@ def _fake_main_env(monkeypatch, base_dir, events):
     message_box.warning.side_effect = lambda parent, title, text: events.append(("warning", text))
     message_box.critical.side_effect = lambda parent, title, text: events.append(("critical", text))
     monkeypatch.setattr(main_module, "_acquire_single_instance_lock", lambda *a, **k: True)
+    monkeypatch.setattr(main_module, "_other_instance_closing", lambda: False)
     monkeypatch.setattr(main_module.update_swap, "update_mutex_present", lambda: False)
     monkeypatch.setattr(main_module.sys, "argv", ["PortableFix.exe"])
     monkeypatch.setattr(main_module, "_message_box", lambda text: events.append(("message_box", text)))
@@ -228,6 +229,8 @@ def test_main_writes_a_crash_log_when_startup_fails(tmp_path, monkeypatch):
 
     assert main_module.main() == 1
     assert "ValueError: modules exploded" in crash_log_path(tmp_path).read_text(encoding="utf-8")
+    # G2-4: through _styled_box, which carries the sheet itself.
+    assert ("critical", "Startup failed:\nmodules exploded") in events
 
 
 # --- Relaunch switches, mutexes and update leftovers ---
@@ -346,6 +349,30 @@ def test_main_second_launch_shows_already_running(tmp_path, monkeypatch):
     boxes = [e[1] for e in events if isinstance(e, tuple) and e[0] == "message_box"]
     assert len(boxes) == 1 and "already running" in boxes[0]
     assert "exec" not in events
+
+
+def test_a_start_while_the_old_window_is_closing_waits_for_it(tmp_path, monkeypatch):
+    # G2-9: the hidden window still waits for its runners; "already running"
+    # with nothing on screen was wrong, the new start waits for the exit.
+    events = []
+    main_module = _fake_main_env(monkeypatch, tmp_path, events)
+    retries = []
+    monkeypatch.setattr(main_module, "_acquire_single_instance_lock", lambda retry_sec=0.0: retries.append(retry_sec) or len(retries) == 2)
+    monkeypatch.setattr(main_module, "_other_instance_closing", lambda: True)
+
+    assert main_module.main() == 0
+    assert retries == [0.0, main_module._WAIT_PID_TIMEOUT_SEC]
+    assert "exec" in events and not [e for e in events if isinstance(e, tuple) and e[0] == "message_box"]
+
+
+def test_other_instance_closing_reads_the_closing_mutex_without_keeping_it(monkeypatch):
+    import main as main_module
+
+    fake = _patch_mutexes(monkeypatch, main_module, [(21, 183), (0, 5), (22, 0)])
+    assert main_module._other_instance_closing() is True
+    assert main_module._other_instance_closing() is True  # an elevated instance's
+    assert main_module._other_instance_closing() is False
+    assert fake.closed == [21, 22]
 
 
 def test_main_post_update_relaunch_retries_the_lock_and_exits_silently(tmp_path, monkeypatch):

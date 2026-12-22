@@ -222,7 +222,10 @@ class WingetPanelMixin:
                 self.settings.winget_ignored_ids.remove(package_id)
                 self._persist_settings()
             refresh_ignored_panel()
-            start_scan()
+            # A scan rebuilds the rows (and mode) under a pending confirmation
+            # or a running update; the scan after the run lists the package.
+            if not confirm_state["open"] and not _thread_running(self._winget_update_runner):
+                start_scan()
 
         def refresh_ignored_panel() -> None:
             while ignored_panel_layout.count():
@@ -468,7 +471,7 @@ class WingetPanelMixin:
                 return
             checked = 0
             for pid, checkbox in row_checkboxes.items():
-                if pid in imported_ids:
+                if pid in imported_ids and checkbox.isEnabled():
                     checkbox.setChecked(True)
                     checked += 1
             set_status(self._tn("winget_import_success", checked, "package"), "ok")
@@ -547,9 +550,12 @@ class WingetPanelMixin:
                 "--accept-package-agreements --accept-source-agreements --disable-interactivity"
             )
 
-        def winget_install_command(package_id: str) -> str:
+        def winget_command(package, install: bool) -> str:
+            # From the package object, not package_by_id: a rescan clears that.
             # The per-user retry (no machine installer) shows up in the output.
-            return " ".join(["winget", *winget_updates.install_argv(package_by_id[package_id])])
+            if install:
+                return " ".join(["winget", *winget_updates.install_argv(package)])
+            return winget_upgrade_command(package.id)
 
         # The Cancel button's state for the current run: "cancelled" is also
         # what lets the restore point's callback tell a click from a failure.
@@ -570,7 +576,9 @@ class WingetPanelMixin:
                 restore_runner.request_cancel()
 
         def start_update() -> None:
-            selected_packages = [package_by_id[pid] for pid, cb in row_checkboxes.items() if cb.isChecked()]
+            selected_packages = [
+                package_by_id[pid] for pid, cb in row_checkboxes.items() if cb.isChecked() and cb.isEnabled()
+            ]
             if not selected_packages:
                 return
             # The app update's hand-off checked for long tasks right before
@@ -584,7 +592,8 @@ class WingetPanelMixin:
             # installing the standard set.
             risk = RiskLevel.MODERATE.value
             install = mode["install"]
-            upgrade_command = winget_install_command if install else winget_upgrade_command
+            verb = "install" if install else "update"
+            not_done = "installed" if install else "updated"
 
             if self.settings.dry_run:
                 # Nothing is started: DRY-RUN must never install anything,
@@ -593,7 +602,7 @@ class WingetPanelMixin:
                 self._show_console()
                 console.appendPlainText(self._t("winget_std_dry_run_notice" if install else "winget_update_dry_run_notice"))
                 for package in selected_packages:
-                    command = upgrade_command(package.id)
+                    command = winget_command(package, install)
                     console.appendPlainText(f"[DRY-RUN] {command}")
                     self._log_panel_action("_winget", package.id, command, 0, f"[DRY-RUN] {command}", True, risk)
                 return
@@ -622,7 +631,7 @@ class WingetPanelMixin:
                 # Logged like a declined catalog action (_dispatch_action).
                 for package in selected_packages:
                     self._log_system_event(
-                        "risk_declined", None, "Technician declined the winget update confirmation - package not updated.",
+                        "risk_declined", None, f"Technician declined the winget {verb} confirmation - package not {not_done}.",
                         risk=risk, warned=True, warning_text=warning_text,
                         subject=f"_winget/{package.id}", decision="declined",
                     )
@@ -669,7 +678,7 @@ class WingetPanelMixin:
                     set_controls_enabled(True)
                     console.appendPlainText(self._t("panel_cancelled_no_restore_point"))
                     return
-                run_update(selected_packages, warning_text)
+                run_update(selected_packages, warning_text, install)
 
             # Same safety net as a batch (G01): winget has no way back to the
             # previous version, a restore point does.
@@ -685,10 +694,14 @@ class WingetPanelMixin:
                 cancel_btn.setVisible(False)
                 set_controls_enabled(True)
 
-        def run_update(selected_packages: list, warning_text: str) -> None:
+        def run_update(selected_packages: list, warning_text: str, install: bool) -> None:
             risk = RiskLevel.MODERATE.value
-            install = mode["install"]
-            upgrade_command = winget_install_command if install else winget_upgrade_command
+            # The run's own packages: a rescan mid-run clears package_by_id.
+            run_packages = {package.id: package for package in selected_packages}
+
+            def upgrade_command(package_id: str) -> str:
+                return winget_command(run_packages[package_id], install)
+
             update_btn.setEnabled(False)
             select_all_btn.setEnabled(False)
             select_none_btn.setEnabled(False)
@@ -719,7 +732,7 @@ class WingetPanelMixin:
             elapsed_timer.timeout.connect(tick_elapsed)
 
             def on_package_started(package_id: str) -> None:
-                package = package_by_id.get(package_id)
+                package = run_packages.get(package_id)
                 name = package.name if package is not None else package_id
                 # Without this, a slow (or hung) winget call left the panel
                 # showing nothing at all until it finished or timed out -
@@ -738,7 +751,7 @@ class WingetPanelMixin:
                     ignore_btn.setVisible(False)
 
             def on_package_finished(package_id: str, ok: bool, output: str, code=None) -> None:
-                package = package_by_id.get(package_id)
+                package = run_packages.get(package_id)
                 name = package.name if package is not None else package_id
                 # Recorded before any widget is touched, so a console error
                 # can never leave a real update out of the log.
@@ -791,7 +804,7 @@ class WingetPanelMixin:
                         add_manual_button(row_widget, package)
 
             def on_package_cancelled(package_id: str, output: str, started: bool) -> None:
-                package = package_by_id.get(package_id)
+                package = run_packages.get(package_id)
                 name = package.name if package is not None else package_id
                 counts["cancelled"] += 1
                 if started:
@@ -814,7 +827,8 @@ class WingetPanelMixin:
                 else:
                     self._log_system_event(
                         "risk_declined", None,
-                        "Technician cancelled the winget update run - package not updated.",
+                        "Technician cancelled the winget install run - package not installed." if install
+                        else "Technician cancelled the winget update run - package not updated.",
                         risk=risk, warned=True, warning_text=warning_text,
                         subject=f"_winget/{package_id}", decision="declined",
                     )

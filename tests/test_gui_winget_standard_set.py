@@ -25,7 +25,7 @@ _EXPORT = {
 }
 
 
-def _window(qtbot, tmp_path, monkeypatch, run_id, dry_run, write_file=True):
+def _window(qtbot, tmp_path, monkeypatch, run_id, dry_run, write_file=True, ignored=()):
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     monkeypatch.setattr(winget_updates, "list_installed_ids", lambda **_: {"fake.zip"})
     base_dir = _make_base_dir(tmp_path)
@@ -33,7 +33,8 @@ def _window(qtbot, tmp_path, monkeypatch, run_id, dry_run, write_file=True):
         (base_dir / "Data").mkdir(exist_ok=True)
         winget_updates.standard_apps_path(base_dir).write_text(json.dumps(_EXPORT), encoding="utf-8")
     window = MainWindow(
-        assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=dry_run),
+        assets_dir=base_dir, state_dir=base_dir,
+        settings=Settings(language="en", dry_run=dry_run, winget_ignored_ids=list(ignored)),
         is_admin=True, run_id=run_id,
     )
     qtbot.addWidget(window)
@@ -115,6 +116,57 @@ def test_standard_set_installs_the_ticked_apps_one_by_one_through_the_runner(qtb
     assert entries[0]["command"].startswith("winget install --id Fake.Browser --exact")
     # The run ends with a fresh update scan, which leaves the install mode.
     assert _panel_button(card, window._t("winget_update_selected_button"))
+
+
+def test_unignore_during_a_standard_set_install_neither_rescans_nor_loses_the_audit_entry(qtbot, tmp_path, monkeypatch):
+    # G2-1: an Unignore click mid-run rescanned, wiped the rows and the run's
+    # package lookup, and the finished install was never logged.
+    import threading
+
+    from PySide6.QtWidgets import QPushButton
+
+    _stub_restore_point(monkeypatch)
+    release = threading.Event()
+    installed = []
+
+    def fake_install(app, canceller=None, **_):
+        installed.append(app.id)
+        release.wait(10)
+        return True, f"installed {app.id}", 0
+
+    monkeypatch.setattr(winget_updates, "install_package", fake_install)
+    window, card = _window(qtbot, tmp_path, monkeypatch, "run_std_unignore", False, ignored=["Fake.Old"])
+    _open_set(qtbot, window, card)
+    scans = []
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: scans.append(1) or [])
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+
+    _panel_button(card, window._t("winget_std_install_button")).click()
+    qtbot.waitUntil(lambda: installed == ["Fake.Browser"], timeout=10000)
+    name = window._t("a11y_winget_unignore").format(name="Fake.Old")
+    next(b for b in card.findChildren(QPushButton) if b.accessibleName() == name).click()
+    assert scans == [] and "Fake.Old" not in window.settings.winget_ignored_ids
+    release.set()
+
+    qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
+    qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
+    entries = [e for e in _audit_entries(audit_log_path(tmp_path, "run_std_unignore")) if e["module_id"] == "_winget"]
+    assert [e["action_id"] for e in entries] == ["Fake.Browser"]
+    assert entries[0]["command"].startswith("winget install --id Fake.Browser")
+
+
+def test_import_never_ticks_an_unsupported_standard_set_row(qtbot, tmp_path, monkeypatch):
+    # G2-3: import ticked the disabled third-source row.
+    from PySide6.QtWidgets import QFileDialog
+
+    window, card = _window(qtbot, tmp_path, monkeypatch, "run_std_import", True)
+    rows = _open_set(qtbot, window, card)
+    listing = tmp_path / "list.json"
+    listing.write_text(json.dumps([{"id": "Fake.Corp"}, {"id": "Fake.Zip"}]), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(listing), ""))
+    _panel_button(card, window._t("winget_import_button")).click()
+    assert not rows["Fake.Corp"].isChecked()
+    assert rows["Fake.Zip"].isChecked()
 
 
 # --- W4 review items in the same panels -------------------------------------

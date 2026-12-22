@@ -138,6 +138,7 @@ class ConsoleMixin:
         if self._console_window is None:
             return
         self._console_container_layout.addWidget(self.console)
+        self._console_window.deleteLater()  # G2-11: one hidden dialog per pop-out otherwise
         self._console_window = None
         self._console_panel.setMaximumHeight(16777215)
         self._main_splitter.setSizes(self._console_popout_sizes)
