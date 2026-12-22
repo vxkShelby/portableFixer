@@ -706,6 +706,11 @@ _STRINGS = {
         "purge_done": "Údaje klientov: vymazaných {deleted}, nevymazaných {failed}.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analýza beží naostro aj v režime DRY-RUN: tieto kontroly len čítajú a nič nemenia.",
+        # --- console, purge, uninstaller (W5 block) ---
+        "a11y_console": "Výstup akcií",
+        "a11y_category_list": "Kategórie akcií",
+        "a11y_batch_progress": "Priebeh dávky",
+        "a11y_uninstaller_console": "Výstup odinštalovania",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1414,6 +1419,11 @@ _STRINGS = {
         "purge_done": "Client data: {deleted} deleted, {failed} not deleted.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analysis runs for real even in DRY-RUN mode: these checks only read and change nothing.",
+        # --- console, purge, uninstaller (W5 block) ---
+        "a11y_console": "Action output",
+        "a11y_category_list": "Action categories",
+        "a11y_batch_progress": "Batch progress",
+        "a11y_uninstaller_console": "Uninstall output",
     },
 }
 

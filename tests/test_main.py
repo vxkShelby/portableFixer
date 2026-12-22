@@ -95,6 +95,11 @@ def _fake_main_env(monkeypatch, base_dir, events):
     monkeypatch.setattr(main_module.updater, "cleanup_update_leftovers", lambda *a, **k: [])
     monkeypatch.setattr(main_module, "QApplication", FakeApp)
     monkeypatch.setattr(main_module, "QMessageBox", message_box)
+    # The parentless boxes go through _styled_box: answered by the same fake.
+    monkeypatch.setattr(
+        main_module, "_styled_box",
+        lambda kind, title, text, *buttons: getattr(message_box, kind)(None, title, text, *buttons),
+    )
     monkeypatch.setattr(main_module, "get_base_dir", lambda: base_dir)
     monkeypatch.setattr(main_module, "install_excepthook", lambda *a: None)
     monkeypatch.setattr(main_module, "install_native_logging", lambda *a: None)
@@ -115,21 +120,44 @@ def test_main_stops_the_integrity_check_after_the_event_loop_ends(tmp_path, monk
     assert events.index("exec") < events.index("integrity_stop")
 
 
-def test_main_skips_custom_theme_under_windows_high_contrast(tmp_path, monkeypatch):
-    # research-accessibility.md Finding 3: High Contrast users need their
-    # system colors - the dark theme must not be forced on them.
-    from portablefix.gui import style
-
+def test_main_sets_no_app_wide_stylesheet(tmp_path, monkeypatch):
+    # Review G10: an app-level sheet doubled the window build time; the
+    # window and its dialogs carry their own.
     events = []
     main_module = _fake_main_env(monkeypatch, tmp_path, events)
-    monkeypatch.setattr(style, "is_high_contrast", lambda: True)
     main_module.main()
-    assert [e for e in events if isinstance(e, tuple) and e[0] == "stylesheet"] == [("stylesheet", "")]
+    assert not [e for e in events if isinstance(e, tuple) and e[0] == "stylesheet"]
 
-    events.clear()
+
+def test_parentless_boxes_carry_the_stylesheet_themselves(monkeypatch):
+    # research-accessibility.md Finding 3: High Contrast users need their
+    # system colors - the dark theme must not be forced on them.
+    import main as main_module
+    from portablefix.gui import style
+
+    real = main_module.QMessageBox
+    seen = []
+
+    class FakeBox:
+        Icon = real.Icon
+
+        def __init__(self, icon, title, text, buttons):
+            seen.append(icon)
+
+        def setStyleSheet(self, sheet):
+            seen.append(sheet)
+
+        def exec(self):
+            return real.StandardButton.Yes.value
+
+    monkeypatch.setattr(main_module, "QMessageBox", FakeBox)
     monkeypatch.setattr(style, "is_high_contrast", lambda: False)
-    main_module.main()
-    assert [e for e in events if isinstance(e, tuple) and e[0] == "stylesheet"] == [("stylesheet", style.STYLE)]
+    sheet = style.stylesheet()
+    assert sheet
+    assert main_module._styled_box("question", "t", "x", real.Yes | real.No) == real.Yes
+    monkeypatch.setattr(style, "is_high_contrast", lambda: True)
+    main_module._styled_box("warning", "t", "x")
+    assert seen == [real.Icon.Question, sheet, real.Icon.Warning, ""]
 
 
 def test_main_reports_the_outcome_of_the_last_update_once(tmp_path, monkeypatch):

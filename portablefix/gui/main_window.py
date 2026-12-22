@@ -1497,7 +1497,7 @@ class MainWindow(
             self._log_system_event(
                 "resumed_after_reboot", 0,
                 f"Continuing the batch after a restart ({len(queue)} action(s): {', '.join(queue)}).",
-                subject=self._restart_subject(resuming.restart_after),
+                subject=self._restart_subject(resuming.restart_after), dry_run=self._batch_dry_run,
             )
         self._queue = queue
         self._queue_total = len(self._queue)
@@ -1798,6 +1798,7 @@ class MainWindow(
                 )
                 self._log_system_event(
                     "batch_review", None, f"Pre-flight: disk health check cancelled. {outcome}", decision="cancelled",
+                    dry_run=self._batch_dry_run,
                 )
                 return None
             probes = dataclasses.replace(probes, disk_health=lambda: verdicts)
@@ -1829,13 +1830,14 @@ class MainWindow(
         self._log_system_event(
             "batch_review", 0 if decision.confirmed else None, f"{result.summary()} {outcome}",
             warned=bool(result.issues), warning_text=issues_text, decision=decision_value,
+            dry_run=self._batch_dry_run,
         )
         for item in decision.declined:
             # Same record as a "No" in the old per-action box (research-reporting.md F2).
             self._log_system_event(
                 "risk_declined", None, "Technician declined the risk confirmation - action not run.",
                 risk=item.risk.value, warned=True, warning_text=item.warning_text,
-                subject=item.subject, decision="declined",
+                subject=item.subject, decision="declined", dry_run=self._batch_dry_run,
             )
         if not decision.confirmed:
             return None
@@ -2155,9 +2157,13 @@ class MainWindow(
         # Safety facts about the run (restore point, the technician's answers
         # to safety prompts) go in the same audit log as the actions, under
         # the "_system" module report.py lists in its safety section.
+        # A batch's records carry the batch's own mode: "Analyze this PC"
+        # runs for real in DRY-RUN mode (G1). The review screen, before
+        # _batch_active is set, passes dry_run itself.
+        dry_run = fields.pop("dry_run", self._batch_dry_run if self._batch_active else self.settings.dry_run)
         entry = make_entry(
             "_system", action_id, fields.pop("command", ""), exit_code, output,
-            self.settings.dry_run, self.run_id, elevated=self.is_admin,
+            dry_run, self.run_id, elevated=self.is_admin,
             **{**self.target_user.audit_fields(), **fields},
         )
         try:

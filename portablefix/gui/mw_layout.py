@@ -203,6 +203,7 @@ class LayoutMixin:
         body_layout.setSpacing(10)
         self.category_list = QListWidget()
         self.category_list.setObjectName("categoryList")
+        self.category_list.setAccessibleName(self._t("a11y_category_list"))
         category_labels = [self._t(category_i18n_keys[category]) for category in self._categories_order]
         category_labels += [f"{self._t('risk_tab_prefix')} {self._risk_text(risk)}" for risk in self._risk_tabs_order]
         for label in category_labels:
@@ -493,6 +494,7 @@ class LayoutMixin:
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName("batchProgress")
+        self.progress_bar.setAccessibleName(self._t("a11y_batch_progress"))
         self.progress_bar.setTextVisible(True)
         self.progress_bar.setFormat("%v / %m")
         self.progress_bar.setVisible(False)
@@ -517,6 +519,7 @@ class LayoutMixin:
 
         self.console = QPlainTextEdit()
         self.console.setObjectName("console")
+        self.console.setAccessibleName(self._t("a11y_console"))
         self.console.setReadOnly(True)
         # Unbounded, the console kept every line of every batch for the whole
         # session (DISM/SFC alone emit thousands) - memory only ever grew.

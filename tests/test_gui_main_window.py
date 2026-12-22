@@ -2163,28 +2163,29 @@ def test_language_toggle_mid_download_keeps_buttons_disabled(qtbot, tmp_path):
     assert window.update_dismiss_button.isEnabled() is False
 
 
-def test_language_toggle_mid_batch_restores_run_state_on_the_rebuilt_widgets(qtbot, tmp_path):
+def test_language_toggle_mid_batch_does_nothing(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_toggle_mid_batch")
     qtbot.addWidget(window)
 
     # Simulate a batch in progress (mirrors what run_selected_actions sets)
-    # without actually starting one, then rebuild via a language toggle.
+    # without actually starting one. The ⚙ menu entry reaches the toggle
+    # even though the language button is locked (G17): no rebuild.
     window._batch_active = True
     window._queue = ["hello"]
     window._queue_total = 2
     window.run_button.setEnabled(False)
     window.cancel_button.setEnabled(True)
     window.language_button.setEnabled(False)
+    run_button = window.run_button
 
     _toggle_language(qtbot, window)
 
+    assert window.settings.language == "en"
+    assert window.run_button is run_button
     assert window.run_button.isEnabled() is False
     assert window.cancel_button.isEnabled() is True
     assert window.language_button.isEnabled() is False
-    assert window.progress_bar.isVisibleTo(window) is True
-    assert window.progress_bar.maximum() == 2
-    assert window.progress_bar.value() == 1
     # The batch above is only simulated - end it so teardown's close
     # doesn't ask "a batch is running, close anyway?".
     window._batch_active = False
@@ -4704,24 +4705,13 @@ def test_dashboard_analyze_is_ignored_and_disabled_mid_batch(qtbot, tmp_path, mo
     assert "quick-done" not in window.console.toPlainText()
 
 
-def test_analyze_button_disabled_after_language_toggle_mid_batch(qtbot, tmp_path):
-    # The language button itself is locked mid-batch (see
-    # test_language_toggle_mid_batch_restores_run_state_on_the_rebuilt_widgets),
-    # so drive the rebuild directly: a freshly built dashboard must not hand
-    # back an enabled Analyze button while a batch or its report is running.
+def test_analyze_button_disabled_after_language_toggle_mid_report(qtbot, tmp_path):
+    # A toggle mid-batch does nothing at all (test_language_toggle_mid_batch_does_nothing);
+    # while the batch's report is still written it rebuilds, and the fresh
+    # dashboard must not hand back an enabled Analyze button.
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_analyze_toggle_mid_batch")
     qtbot.addWidget(window)
-    window._batch_active = True
-    window._queue = ["hello"]
-    window._queue_total = 2
-
-    _toggle_language(qtbot, window)
-    assert window.dashboard_analyze_button.isEnabled() is False
-    assert window.run_button.isEnabled() is False
-
-    window._batch_active = False
-    window._queue = []
     window._report_runner = object()
     _toggle_language(qtbot, window)
     assert window.dashboard_analyze_button.isEnabled() is False
