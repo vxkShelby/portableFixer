@@ -4,6 +4,9 @@ the value the action sets, so undo restores the state from before the first
 run; an older backup is replaced; a successful undo deletes the backup.
 Behaviour runs live in test_m14/m15/m19_catalog.py; this pins every action
 that follows the convention."""
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,3 +49,39 @@ def test_backup_is_reused_only_within_the_visit_and_consumed_by_undo(module, act
         assert "the backup saved earlier in this visit is kept for undo" in command
     # deleted only after the restore ran (a failed restore exits 1 first)
     assert CONSUME in undo and undo.rindex(CONSUME) > undo.index(restore)
+
+
+def test_no_catalog_undo_exits_0_early():
+    # undo.ps1 concatenates the recorded undo steps into one script, so an
+    # `exit 0` in one step ("nothing to restore") skipped every step after it.
+    # A step that has nothing to do returns from its own `& { }` block instead.
+    for actions_yaml in sorted(MODULES.glob("*/actions.yaml")):
+        for action in load_module(actions_yaml).actions:
+            undo = action.undo_command or ""
+            assert not re.search(r"\bexit\s+0\b", undo, re.IGNORECASE), action.id
+
+
+@pytest.mark.parametrize("module, action_id", [
+    ("m14_printing", "print_remove_offline_printers"),
+    ("m15_boot_platform", "boot_enable_f8_legacy_recovery"),
+])
+def test_undo_without_a_backup_does_not_skip_the_later_undo_steps(module, action_id, tmp_path):
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not powershell:
+        pytest.skip("Windows PowerShell not available")
+    undo = _action(module, action_id).undo_command
+    # As in undo.ps1: steps one after another in one script. ProgramData is
+    # redirected to an empty folder, so there is no backup to restore.
+    script = tmp_path / "undo.ps1"
+    script.write_text(
+        "\n".join([f"$env:ProgramData = '{tmp_path}'", undo, "Write-Output 'LATER STEP RAN'"]) + "\n",
+        encoding="utf-8-sig",
+    )
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert "No backup found - nothing to restore." in result.stdout, result.stdout + result.stderr
+    assert "LATER STEP RAN" in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 0

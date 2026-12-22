@@ -625,3 +625,34 @@ def test_load_module_reads_cleanup_command(tmp_path):
     yaml_path = tmp_path / "actions.yaml"
     yaml_path.write_text(VALID_YAML + "    cleanup_command: \"Remove-Item x\"\n", encoding="utf-8")
     assert load_module(yaml_path).actions[0].cleanup_command == "Remove-Item x"
+
+
+@pytest.mark.parametrize("field, value", [
+    ("description_en", "yes"), ("description_sk", "off"), ("label_en", "no"), ("command", "on"),
+    ("undo_command", "yes"), ("preview_command", "no"), ("id", "yes"),
+])
+def test_load_module_rejects_a_yaml_1_1_bool_in_a_text_field(tmp_path, field, value):
+    # PyYAML reads an unquoted yes/no/on/off as a bool: a text field must
+    # fail the load, naming the file and the field, not take True as text.
+    yaml_path = tmp_path / "actions.yaml"
+    yaml_path.write_text(VALID_YAML + f"    {field}: {value}\n", encoding="utf-8")
+    with pytest.raises(ModuleLoadError) as exc:
+        load_module(yaml_path)
+    assert str(yaml_path) in str(exc.value)
+    if field != "id":
+        assert field in str(exc.value)
+
+
+def test_load_module_rejects_a_bool_module_id(tmp_path):
+    yaml_path = tmp_path / "actions.yaml"
+    yaml_path.write_text(VALID_YAML.replace("module_id: m_test", "module_id: on"), encoding="utf-8")
+    with pytest.raises(ModuleLoadError, match="module_id must be text"):
+        load_module(yaml_path)
+
+
+@pytest.mark.parametrize("value", ["'yes'", "1", "y"])
+def test_exclude_from_select_all_must_be_a_bool(tmp_path, value):
+    yaml_path = tmp_path / "actions.yaml"
+    yaml_path.write_text(VALID_YAML + f"    exclude_from_select_all: {value}\n", encoding="utf-8")
+    with pytest.raises(ModuleLoadError, match="exclude_from_select_all"):
+        load_module(yaml_path)

@@ -152,15 +152,10 @@ two can never silently disagree on a catalog that loads in both:
   `y`/`n`, which PyYAML keeps as text (so `exclude_from_select_all: y` would
   flip). Legacy octal `0755` is read like PyYAML. Sexagesimal (`1:30`),
   timestamps and `0o17` are text in Rust; none occurs in the catalog.
+  So an unquoted `yes` never loads in both: Python rejects a bool in a text
+  field, Rust rejects text in a bool field.
 - **Duplicate YAML keys** are an error (PyYAML keeps the last one).
 - **Unknown keys** in an action or at a module's top level are an error.
-- `description_*` must be text; `exclude_from_select_all` must be a bool
-  (Python treats anything but `true` as false).
-- **Patterns end at the end** of the text: Python's `$` also matches before
-  a trailing newline, so `ops` registry paths, value names, service and task
-  names, item ids and the target-user SID accept `"...\n"` there; `\d` in the
-  SID pattern accepts any Unicode digit. Rust accepts ASCII digits only and
-  no trailing newline. (Reported, not fixed, in the PR.)
 - The signature's base64 must be canonical (Python accepts non-zero
   trailing bits); `verify_strict` rejects small-order keys and
   non-canonical signatures.

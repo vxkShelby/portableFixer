@@ -39,12 +39,12 @@ ITEMS_FILE_VARIABLE = "$__pfItemsFile"
 # GUIDs and hashes - but no quote, $, backtick, semicolon, pipe, redirection,
 # wildcard (* ? [ ]) or control character, and no leading/trailing space.
 # The ids reach the command as data anyway; this is the second fence.
-ITEM_ID_RE = re.compile(r"^[A-Za-z0-9_.:{}()#@+\-\\](?:[A-Za-z0-9 _.:{}()#@+\-\\]{0,198}[A-Za-z0-9_.:{}()#@+\-\\])?$")
+ITEM_ID_RE = re.compile(r"^[A-Za-z0-9_.:{}()#@+\-\\](?:[A-Za-z0-9 _.:{}()#@+\-\\]{0,198}[A-Za-z0-9_.:{}()#@+\-\\])?\Z")
 MAX_ITEMS = 500
 _MAX_TEXT = 500
 RISK_HINTS = ("SAFE", "MODERATE", "DESTRUCTIVE")
 
-_PRIOR_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+_PRIOR_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}\Z")
 _MAX_PRIOR_KEYS = 16
 _MAX_PRIOR_TEXT = 8192
 

@@ -106,6 +106,9 @@ def load_module(actions_yaml_path: Path, text: str | None = None) -> ModuleDef:
     module_id = data.get("module_id")
     if not module_id:
         raise ModuleLoadError(f"{actions_yaml_path}: missing module_id")
+    if not isinstance(module_id, str):
+        # PyYAML 1.1 reads an unquoted yes/no/on/off as a bool.
+        raise ModuleLoadError(f"{actions_yaml_path}: module_id must be text, got {module_id!r} (quote it)")
 
     category_raw = data.get("category", ModuleCategory.DIAGNOSTICS.value)
     try:
@@ -145,6 +148,13 @@ def load_module(actions_yaml_path: Path, text: str | None = None) -> ModuleDef:
                 raise ModuleLoadError(
                     f"{actions_yaml_path}: action '{action_id}': {retired} was replaced by PFJSON findings "
                     "(portablefix/pfjson.py)"
+                )
+        for text_field in ("description_sk", "description_en"):
+            if not isinstance(raw.get(text_field, ""), str):
+                # PyYAML 1.1 reads an unquoted yes/no/on/off as a bool.
+                raise ModuleLoadError(
+                    f"{actions_yaml_path}: action '{action_id}' has a non-text {text_field} "
+                    f"{raw[text_field]!r} (quote it)"
                 )
         changes_system = _optional_bool(actions_yaml_path, action_id, raw, "changes_system")
         items_command = _items_command(actions_yaml_path, action_id, raw)
@@ -193,7 +203,9 @@ def load_module(actions_yaml_path: Path, text: str | None = None) -> ModuleDef:
                     actions_yaml_path, action_id, raw, "inactivity_timeout_sec"
                 ),
                 hard_cap_sec=_optional_positive_int(actions_yaml_path, action_id, raw, "hard_cap_sec"),
-                exclude_from_select_all=raw.get("exclude_from_select_all", False) is True,
+                exclude_from_select_all=_optional_bool(
+                    actions_yaml_path, action_id, raw, "exclude_from_select_all"
+                ) is True,
                 changes_system=changes_system,
                 stresses_disk=_optional_bool(actions_yaml_path, action_id, raw, "stresses_disk") is True,
                 needs_internet=_optional_bool(actions_yaml_path, action_id, raw, "needs_internet") is True,
