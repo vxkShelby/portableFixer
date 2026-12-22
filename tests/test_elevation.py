@@ -70,3 +70,91 @@ def test_relaunch_as_admin_restores_the_environment_when_cancelled(monkeypatch):
 
     assert relaunch_as_admin("C:/x.exe", ["a"], wait_pids=[1]) == 5
     assert "PYINSTALLER_RESET_ENVIRONMENT" not in os.environ
+
+
+def _signed_release(base):
+    """App/ and Modules/ with a Data/SHA256SUMS signed as a release build signs it."""
+    import hashlib
+
+    from signing_keys import sign_for_tests
+
+    (base / "App").mkdir()
+    (base / "App" / "PortableFix.exe").write_bytes(b"exe")
+    (base / "Modules" / "m01").mkdir(parents=True)
+    (base / "Modules" / "m01" / "actions.yaml").write_bytes(b"module_id: m01\n")
+    lines = "".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(base).as_posix()}\n"
+        for p in sorted(base.rglob("*")) if p.is_file()
+    )
+    (base / "Data").mkdir()
+    (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+
+
+def test_elevation_blockers_from_source_is_empty(tmp_path, monkeypatch):
+    import sys
+
+    from portablefix.elevation import elevation_blockers
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    (tmp_path / "App").mkdir()
+    (tmp_path / "App" / "PortableFix.exe").write_bytes(b"no manifest at all")
+    assert elevation_blockers(tmp_path) == []
+
+
+def test_elevation_blockers_frozen_finds_a_changed_exe_and_a_missing_signature(tmp_path, monkeypatch):
+    # S6: a clean stick elevates; a changed App/ file or an unsigned
+    # manifest keeps "Restart as administrator" from running it.
+    import sys
+
+    from portablefix.elevation import elevation_blockers
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _signed_release(tmp_path)
+    assert elevation_blockers(tmp_path) == []
+
+    (tmp_path / "App" / "PortableFix.exe").write_bytes(b"planted")
+    assert elevation_blockers(tmp_path) == ["App/PortableFix.exe"]
+
+    sums = tmp_path / "Data" / "SHA256SUMS"
+    from portablefix import signing
+
+    sums.write_bytes(signing._split(sums.read_bytes())[0])  # the same list, signature line dropped
+    assert elevation_blockers(tmp_path) == ["Data/SHA256SUMS"]
+
+
+def test_elevation_blockers_frozen_finds_a_planted_junction(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from portablefix.elevation import elevation_blockers
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _signed_release(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    link = tmp_path / "Modules" / "m99"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(tmp_path / "elsewhere")],
+        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if result.returncode != 0:
+        pytest.skip("mklink /J not available in this environment")
+    assert elevation_blockers(tmp_path) == ["Modules/m99"]
+
+
+def test_must_verify_elevated_only_for_a_frozen_elevated_unprotected_install(tmp_path, monkeypatch):
+    import sys
+
+    from portablefix import elevation, paths
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    monkeypatch.setattr(paths, "is_protected_install", lambda d: False)
+    assert elevation.must_verify_elevated(tmp_path) is True
+    monkeypatch.setattr(paths, "is_protected_install", lambda d: True)
+    assert elevation.must_verify_elevated(tmp_path) is False
+    monkeypatch.setattr(paths, "is_protected_install", lambda d: False)
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)
+    assert elevation.must_verify_elevated(tmp_path) is False
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    monkeypatch.delattr(sys, "frozen")
+    assert elevation.must_verify_elevated(tmp_path) is False

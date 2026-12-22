@@ -779,6 +779,9 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "záznam používateľa – zapísal ho účet klienta",
         "uninstaller_user_entry_refused": "záznam používateľa s príkazom, ktorý PortableFix s právami správcu nespustí (MSI, systémový nástroj alebo znaky & | < > ^ %) - odinštalujte ho v relácii klienta",
         "uninstaller_user_entry_confirm": "Program {name} je záznam z registra používateľa {user} – tento záznam mohol zapísať ktorýkoľvek program bežiaci pod jeho účtom.\n\nSpustí sa tento príkaz S PRÁVAMI SPRÁVCU:\n\n{command}\n\nSpustite ho, len ak príkazu dôverujete. Spustiť?",
+        # --- S6: verify before elevating ---
+        "elevation_checking": "Overujem súbory PortableFix pred reštartom ako administrátor…",
+        "elevation_refused_integrity": "PortableFix sa nereštartuje ako administrátor: tieto súbory nezodpovedajú podpísanému zoznamu Data\\SHA256SUMS a s právami správcu by sa spustil zmenený kód.\n\n{files}\n\nSkopírujte PortableFix na kľúč znova z čistého vydania (ZIP z GitHubu) alebo ho preinštalujte a potom to skúste znova.",
         # C2-3 (core review 2)
         "uninstaller_user_entry_runs_as_technician": "Odinštalátor pobeží pod účtom technika, nie pod účtom {user}: odkazy a záznam v registri tohto používateľa môžu zostať. Zostávajúci záznam sa potom môže zobraziť vo vyčistení zvyškov.",
     },
@@ -1562,6 +1565,9 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "per-user entry, written by the client user",
         "uninstaller_user_entry_refused": "per-user entry whose command PortableFix will not run as administrator (MSI, a system tool or & | < > ^ % characters) - uninstall it from the client's own session",
         "uninstaller_user_entry_confirm": "{name} is an entry from the registry of the user {user} - any program running under that account could have written it.\n\nThis command will run WITH ADMINISTRATOR RIGHTS:\n\n{command}\n\nOnly run it if you trust this command. Run it?",
+        # --- S6: verify before elevating ---
+        "elevation_checking": "Checking PortableFix files before restarting as administrator…",
+        "elevation_refused_integrity": "PortableFix will not restart as administrator: these files do not match the signed Data\\SHA256SUMS list, so changed code would run with administrator rights.\n\n{files}\n\nCopy PortableFix to the stick again from a clean release (the ZIP from GitHub) or reinstall it, then try again.",
         # C2-3 (core review 2)
         "uninstaller_user_entry_runs_as_technician": "The uninstaller runs as the technician's account, not as {user}: that user's shortcuts and registry entry may stay behind. A remaining entry may then show up in the leftover cleanup.",
     },
