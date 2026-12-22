@@ -85,3 +85,44 @@ def test_undo_without_a_backup_does_not_skip_the_later_undo_steps(module, action
     assert "No backup found - nothing to restore." in result.stdout, result.stdout + result.stderr
     assert "LATER STEP RAN" in result.stdout, result.stdout + result.stderr
     assert result.returncode == 0
+
+
+def test_no_per_item_undo_exits():
+    # items.undo_step wraps each item in `& { try { ... } catch { FAILED ... } }`:
+    # a throw is reported for that item, but `exit` would end all of undo.ps1.
+    for actions_yaml in sorted(MODULES.glob("*/actions.yaml")):
+        for action in load_module(actions_yaml).actions:
+            if action.items_command:
+                assert not re.search(r"(^|[;{}])\s*exit\b", action.undo_command or "", re.IGNORECASE), action.id
+
+
+def test_failed_item_undo_does_not_skip_the_later_undo_steps(tmp_path):
+    from portablefix import items as items_mod
+
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not powershell:
+        pytest.skip("Windows PowerShell not available")
+    undo = _action("m18_user_backup", "backup_restore_from_other_pc").undo_command
+    missing = str(tmp_path / "PortableFix" / "RestoreFromOtherPC" / "gone.csv")
+    script = tmp_path / "undo.ps1"
+    script.write_text("\n".join([
+        f"$env:ProgramData = '{tmp_path}'",
+        # no target profile -> refused
+        items_mod.undo_step("backup_restore_from_other_pc", undo, "A", {"List": missing}),
+        # profile known, but the list of restored files is gone
+        items_mod.undo_step(
+            "backup_restore_from_other_pc", undo, "B", {"List": missing},
+            user_prelude=f"$__pfUserProfile = '{tmp_path}'; $__pfUserHive = 'HKCU:'; ",
+        ),
+        "Write-Output 'LATER STEP RAN'",
+    ]) + "\n", encoding="utf-8-sig")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    out = result.stdout + result.stderr
+    assert "FAILED to restore A (" in result.stdout and "profile folder could not be determined" in result.stdout, out
+    assert "FAILED to restore B (" in result.stdout and "is missing - nothing was removed." in result.stdout, out
+    assert "LATER STEP RAN" in result.stdout, out
+    assert result.returncode == 0, out
