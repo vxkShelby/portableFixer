@@ -13,11 +13,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m05_windows_update" / "actions.yaml"
 
 
-def test_m05_catalog_loads_10_actions_in_repair_category():
+def test_m05_catalog_loads_12_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m05_windows_update"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 10
+    assert len(module.actions) == 12
 
 
 def test_m05_catalog_risk_distribution():
@@ -37,6 +37,8 @@ def test_m05_catalog_risk_distribution():
         "wu_stop_services",
         "wu_reset_cache",
         "wu_reregister_dlls",
+        "wu_pause_updates_7d",
+        "wu_full_reset",
     }
     assert set(by_risk[RiskLevel.REQUIRES_REBOOT]) == {"wu_uninstall_last_update"}
     assert RiskLevel.DESTRUCTIVE not in by_risk
@@ -46,6 +48,8 @@ def test_m05_catalog_covers_expected_ids():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
     assert ids == {
+        "wu_pause_updates_7d",
+        "wu_full_reset",
         "wu_check_services",
         "wu_stop_services",
         "wu_reset_cache",
@@ -693,3 +697,102 @@ def test_wu_pause_status_report_notes_a_policy_that_disables_updates_separately(
     _, result = _pause_run({PAUSE_POLICY_AU: {"NoAutoUpdate": 1}})
     assert "VERDICT: NOT PAUSED" in result.stdout
     assert "NOTE: a policy disables automatic updates" in result.stdout
+
+
+# --- wu_pause_updates_7d / wu_full_reset (review group B) ---------------------------
+
+PAUSE_NAMES = ["PauseUpdatesStartTime", "PauseUpdatesExpiryTime", "PauseFeatureUpdatesStartTime",
+               "PauseFeatureUpdatesEndTime", "PauseQualityUpdatesStartTime", "PauseQualityUpdatesEndTime"]
+REG_WRITE_STUBS = (
+    "function Get-Item { [CmdletBinding()] param([string] $LiteralPath) if ($global:PfReg.ContainsKey($LiteralPath)) { $LiteralPath } }; "
+    "function New-Item { [CmdletBinding()] param([string] $Path, [switch] $Force) $global:PfReg[$Path] = @{} }; "
+    "function New-ItemProperty { [CmdletBinding()] param([string] $LiteralPath, [string] $Name, $Value, [string] $PropertyType, [switch] $Force) "
+    "$global:PfReg[$LiteralPath][$Name] = $Value }; "
+    "function Remove-ItemProperty { [CmdletBinding()] param([string] $LiteralPath, [string] $Name) $global:PfReg[$LiteralPath].Remove($Name) }; "
+    "function Show-PfUx { $h = $global:PfReg['" + PAUSE_UX + "']; foreach ($k in @($h.Keys | Sort-Object)) { Write-Output ('UX ' + $k + '=' + $h[$k]) } }"
+)
+REG_NAMES = ("Get-ItemProperty", "Get-Item", "New-Item", "New-ItemProperty", "Remove-ItemProperty")
+
+
+def _m05_action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def _ux(stdout):
+    return dict(line[3:].split("=", 1) for line in stdout.splitlines() if line.startswith("UX "))
+
+
+def test_wu_pause_writes_all_six_values_seven_days_ahead_and_undo_restores_the_prior_ones(tmp_path):
+    from report_rig import ps_quote, registry_stub, run_ps
+
+    action = _m05_action("wu_pause_updates_7d")
+    env = f"$env:ProgramData = {ps_quote(tmp_path)}"
+    table = {PAUSE_UX: {"PauseUpdatesExpiryTime": "2020-01-01T00:00:00Z"}}
+    result = run_ps(action.command + "; Show-PfUx", [env, registry_stub(table), REG_WRITE_STUBS], REG_NAMES)
+    assert result.returncode == 0, result.stdout + result.stderr
+    ux = _ux(result.stdout)
+    assert sorted(ux) == sorted(PAUSE_NAMES)
+    start, end = ux["PauseUpdatesStartTime"], ux["PauseUpdatesExpiryTime"]
+    from datetime import datetime
+    days = datetime.strptime(end, "%Y-%m-%dT%H:%M:%SZ") - datetime.strptime(start, "%Y-%m-%dT%H:%M:%SZ")
+    assert days.days == 7 and ux["PauseQualityUpdatesEndTime"] == end and ux["PauseFeatureUpdatesStartTime"] == start
+    backup = json.loads((tmp_path / "PortableFix" / "wu_pause_updates_7d_backup.json").read_text(encoding="utf-8-sig"))
+    assert backup["PauseUpdatesExpiryTime"] == "2020-01-01T00:00:00Z" and backup["PauseUpdatesStartTime"] is None
+    paused = {PAUSE_UX: dict(ux)}
+    undone = run_ps(action.undo_command + "; Show-PfUx", [env, registry_stub(paused), REG_WRITE_STUBS], REG_NAMES)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert _ux(undone.stdout) == {"PauseUpdatesExpiryTime": "2020-01-01T00:00:00Z"}
+
+
+def _reset_run(tmp_path, script, stopped=True):
+    from report_rig import ps_quote, run_ps
+
+    log = tmp_path / "calls.log"
+    stubs = [
+        f"$env:WINDIR = {ps_quote(tmp_path / 'Windows')}; $env:ProgramData = {ps_quote(tmp_path / 'PD')}",
+        "function Get-BitsTransfer { [CmdletBinding()] param([switch] $AllUsers) [pscustomobject]@{ JobId = 1 } }",
+        f"function Remove-BitsTransfer {{ [CmdletBinding()] param([Parameter(ValueFromPipeline)] $BitsJob) process {{ Add-Content {ps_quote(log)} 'bits removed' }} }}",
+        f"function Stop-Service {{ [CmdletBinding()] param([string] $Name, [switch] $Force) Add-Content {ps_quote(log)} ('stop ' + $Name) }}",
+        f"function Start-Service {{ [CmdletBinding()] param([string] $Name) Add-Content {ps_quote(log)} ('start ' + $Name) }}",
+        "function Get-Service { [CmdletBinding()] param([string] $Name) [pscustomobject]@{ Status = '" + ("Stopped" if stopped else "Running") + "' } }",
+        "function Start-Sleep { [CmdletBinding()] param([int] $Seconds) }",
+    ]
+    names = ("Get-BitsTransfer", "Remove-BitsTransfer", "Stop-Service", "Start-Service", "Get-Service", "Start-Sleep")
+    result = run_ps(script, stubs, names)
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    if log.exists():
+        log.unlink()
+    return result, calls
+
+
+def _make_wu_folders(tmp_path):
+    sd = tmp_path / "Windows" / "SoftwareDistribution"
+    cr = tmp_path / "Windows" / "System32" / "catroot2"
+    for folder in (sd, cr):
+        folder.mkdir(parents=True)
+        (folder / "keep.txt").write_text(folder.name, encoding="utf-8")
+    return sd, cr
+
+
+def test_wu_full_reset_renames_both_folders_in_order_and_undo_puts_them_back(tmp_path):
+    action = _m05_action("wu_full_reset")
+    sd, cr = _make_wu_folders(tmp_path)
+    result, calls = _reset_run(tmp_path, action.command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls[:4] == ["bits removed", "stop wuauserv", "stop bits", "stop cryptsvc"]
+    assert calls[4:] == ["start cryptsvc", "start bits", "start wuauserv"]
+    assert not sd.exists() and not cr.exists()
+    moved = list(sd.parent.glob("SoftwareDistribution.pf_*")) + list(cr.parent.glob("catroot2.pf_*"))
+    assert [p.joinpath("keep.txt").read_text(encoding="utf-8") for p in moved] == ["SoftwareDistribution", "catroot2"]
+    sd.mkdir()  # Windows recreated it after the reset
+    undone, _ = _reset_run(tmp_path, action.undo_command)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert (sd / "keep.txt").exists() and (cr / "keep.txt").exists()
+    assert len(list(sd.parent.glob("SoftwareDistribution.pf_undone_*"))) == 1
+
+
+def test_wu_full_reset_renames_nothing_when_the_services_do_not_stop(tmp_path):
+    sd, cr = _make_wu_folders(tmp_path)
+    result, calls = _reset_run(tmp_path, _m05_action("wu_full_reset").command, stopped=False)
+    assert result.returncode == 1 and "nothing was renamed" in result.stdout
+    assert sd.exists() and cr.exists() and "start wuauserv" in calls

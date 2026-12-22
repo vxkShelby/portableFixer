@@ -15,11 +15,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m18_user_backup" / "actions.yaml"
 
 
-def test_m18_catalog_loads_9_actions_in_repair_category():
+def test_m18_catalog_loads_10_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m18_user_backup"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 9
+    assert len(module.actions) == 10
 
 
 def test_m18_catalog_risk_distribution():
@@ -36,6 +36,7 @@ def test_m18_catalog_risk_distribution():
         "backup_user_data_external",
         "backup_wifi_profiles",
         "backup_oem_product_key",
+        "system_protection_enable",
     }
     assert RiskLevel.DESTRUCTIVE not in by_risk
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
@@ -63,6 +64,7 @@ def test_m18_catalog_covers_expected_ids():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
     assert ids == {
+        "system_protection_enable",
         "backup_user_folders",
         "backup_list_existing",
         "backup_restore_latest",
@@ -1114,3 +1116,61 @@ def test_n4_backup_before_reinstall_symptom_is_wired_to_the_new_actions():
     assert {"backup_wifi_profiles", "backup_oem_product_key"} <= set(entry["fixes"])
     # The two that write plain-text secrets are fixes (reviewed), never auto-run diagnostics.
     assert not {"backup_wifi_profiles", "backup_oem_product_key"} & set(entry["diagnostics"])
+
+
+# --- system_protection_enable (review group E) --------------------------------------
+
+SR_KEY = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore"
+SR_POLICY = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\SystemRestore"
+
+
+def _sp_run(tmp_path, script, table, warn=False):
+    from report_rig import ps_quote, registry_stub, run_ps
+
+    log = tmp_path / "calls.log"
+    stubs = [
+        f"$env:ProgramData = {ps_quote(tmp_path / 'PD')}; $env:SystemDrive = 'C:'",
+        registry_stub(table),
+        f"function Enable-ComputerRestore {{ [CmdletBinding()] param([string[]] $Drive) Add-Content {ps_quote(log)} ('enable ' + $Drive) }}",
+        f"function Disable-ComputerRestore {{ [CmdletBinding()] param([string[]] $Drive) Add-Content {ps_quote(log)} ('disable ' + $Drive) }}",
+        f"function vssadmin.exe {{ Add-Content {ps_quote(log)} ('vssadmin ' + ($args -join ' ')); $global:LASTEXITCODE = 0 }}",
+        "function Checkpoint-Computer { [CmdletBinding()] param([string] $Description, [string] $RestorePointType) "
+        f"Add-Content {ps_quote(log)} ('checkpoint ' + $RestorePointType); "
+        + ("Write-Warning 'Nemozno vytvorit novy bod obnovenia.' " if warn else "") + "}",
+    ]
+    names = ("Get-ItemProperty", "Enable-ComputerRestore", "Disable-ComputerRestore", "vssadmin.exe", "Checkpoint-Computer")
+    result = run_ps(script, stubs, names)
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    if log.exists():
+        log.unlink()
+    return result, calls
+
+
+def _m18_action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def test_system_protection_enable_from_off_sizes_storage_checkpoints_and_undo_disables(tmp_path):
+    action = _m18_action("system_protection_enable")
+    result, calls = _sp_run(tmp_path, action.command, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["enable C:\\", "vssadmin resize shadowstorage /for=C: /on=C: /maxsize=5%", "checkpoint MODIFY_SETTINGS"]
+    assert "First restore point created." in result.stdout
+    undone, calls = _sp_run(tmp_path, action.undo_command, {})
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert calls == ["disable C:\\"]
+
+
+def test_system_protection_already_on_keeps_the_size_and_undo_leaves_it_on(tmp_path):
+    action = _m18_action("system_protection_enable")
+    result, calls = _sp_run(tmp_path, action.command, {SR_KEY: {"RPSessionInterval": 1}}, warn=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["enable C:\\", "checkpoint MODIFY_SETTINGS"]
+    assert "did not create a new restore point" in result.stdout
+    undone, calls = _sp_run(tmp_path, action.undo_command, {})
+    assert undone.returncode == 0 and calls == []
+
+
+def test_system_protection_refuses_when_a_policy_turns_it_off(tmp_path):
+    result, calls = _sp_run(tmp_path, _m18_action("system_protection_enable").command, {SR_POLICY: {"DisableSR": 1}})
+    assert result.returncode == 1 and "REFUSED" in result.stdout and calls == []

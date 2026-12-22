@@ -13,11 +13,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m14_printing" / "actions.yaml"
 
 
-def test_m14_catalog_loads_10_actions_in_repair_category():
+def test_m14_catalog_loads_11_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m14_printing"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 10
+    assert len(module.actions) == 11
 
 
 def test_m14_catalog_risk_distribution():
@@ -33,7 +33,9 @@ def test_m14_catalog_risk_distribution():
         "print_smb_compat_report",
         "print_test_page",
     }
-    assert set(by_risk[RiskLevel.MODERATE]) == {"print_remove_offline_printers", "print_backup_printbrm"}
+    assert set(by_risk[RiskLevel.MODERATE]) == {
+        "print_remove_offline_printers", "print_backup_printbrm", "print_restore_virtual_printers",
+    }
     assert set(by_risk[RiskLevel.DESTRUCTIVE]) == {
         "print_remove_orphaned_drivers",
         "print_reset_print_system",
@@ -64,6 +66,7 @@ def test_m14_catalog_covers_expected_ids():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
     assert ids == {
+        "print_restore_virtual_printers",
         "print_installed_printers_report",
         "print_driver_store_report",
         "print_offline_ghost_printers_report",
@@ -996,3 +999,42 @@ def test_print_test_page_exit_code_follows_whether_any_page_was_sent(tmp_path):
     assert partial.returncode == 0 and "failed on Bad (WMI return code 5)" in partial.stdout
     none = run_ps("$__pfItems = [string[]]@('Bad', 'Gone'); " + body, _cim_stubs(log), names)
     assert none.returncode == 1 and "printer not found" in none.stdout
+
+
+# --- print_restore_virtual_printers (review group E) --------------------------------
+
+def test_restore_virtual_printers_adds_a_missing_queue_and_repairs_a_missing_driver(tmp_path):
+    from report_rig import ps_quote, run_ps
+
+    log = tmp_path / "calls.log"
+    lg = ps_quote(log)
+    stubs = [
+        # PDF: driver installed, queue deleted. XPS: feature "on" but its driver is gone.
+        "$global:P = @([pscustomobject]@{ Name = 'HP'; DriverName = 'HP Universal' }); $global:D = @('Microsoft Print To PDF')",
+        "function Get-Printer { [CmdletBinding()] param() $global:P }",
+        "function Get-PrinterDriver { [CmdletBinding()] param([string] $Name) if ($global:D -contains $Name) { [pscustomobject]@{ Name = $Name } } }",
+        "function Get-WindowsOptionalFeature { [CmdletBinding()] param([switch] $Online, [string] $FeatureName) [pscustomobject]@{ State = 'Enabled' } }",
+        f"function Disable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch] $Online, [string] $FeatureName, [switch] $NoRestart) Add-Content {lg} ('disable ' + $FeatureName) }}",
+        f"function Enable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch] $Online, [string] $FeatureName, [switch] $All, [switch] $NoRestart) Add-Content {lg} ('enable ' + $FeatureName); "
+        "if ($FeatureName -like '*XPS*') { $global:D += 'Microsoft XPS Document Writer v4'; $global:P += [pscustomobject]@{ Name = 'Microsoft XPS Document Writer'; DriverName = 'Microsoft XPS Document Writer v4' } } }",
+        f"function Add-Printer {{ [CmdletBinding()] param([string] $Name, [string] $DriverName, [string] $PortName) Add-Content {lg} ('add ' + $Name + ' ' + $DriverName + ' ' + $PortName); "
+        "$global:P += [pscustomobject]@{ Name = $Name; DriverName = $DriverName } }",
+    ]
+    names = ("Get-Printer", "Get-PrinterDriver", "Get-WindowsOptionalFeature", "Disable-WindowsOptionalFeature",
+             "Enable-WindowsOptionalFeature", "Add-Printer")
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "print_restore_virtual_printers")
+    assert action.undo_command is None and action.preview_command
+    result = run_ps(action.command, stubs, names)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert log.read_text(encoding="utf-8-sig").splitlines() == [
+        "add Microsoft Print to PDF Microsoft Print To PDF PORTPROMPT:",
+        "disable Printing-XPSServices-Features",
+        "enable Printing-XPSServices-Features",
+    ]
+    assert "Microsoft Print to PDF: restored." in result.stdout and "Microsoft XPS Document Writer: restored." in result.stdout
+    log.unlink()
+    both_present = ("$global:P = @([pscustomobject]@{ Name = 'PDF'; DriverName = 'Microsoft Print To PDF' }, "
+                    "[pscustomobject]@{ Name = 'XPS'; DriverName = 'Microsoft XPS Document Writer v4' }); $global:D = @()")
+    again = run_ps(action.command, [both_present, *stubs[1:]], names)
+    assert again.returncode == 0 and not log.exists()
+    assert again.stdout.count("present - nothing changed.") == 2

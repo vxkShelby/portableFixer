@@ -14,11 +14,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m15_boot_platform" / "actions.yaml"
 
 
-def test_m15_catalog_loads_8_actions_in_repair_category():
+def test_m15_catalog_loads_9_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m15_boot_platform"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 8
+    assert len(module.actions) == 9
 
 
 def test_m15_catalog_risk_distribution():
@@ -37,6 +37,7 @@ def test_m15_catalog_risk_distribution():
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "boot_clear_safe_mode_flag",
         "boot_enable_f8_legacy_recovery",
+        "boot_winre_enable",
     }
     assert RiskLevel.DESTRUCTIVE not in by_risk
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
@@ -45,7 +46,7 @@ def test_m15_catalog_risk_distribution():
 def test_m15_catalog_reversible_actions_have_undo():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
-    for undoable in ("boot_enable_f8_legacy_recovery", "boot_clear_safe_mode_flag"):
+    for undoable in ("boot_enable_f8_legacy_recovery", "boot_clear_safe_mode_flag", "boot_winre_enable"):
         assert by_id[undoable].undo_command is not None, undoable
     for not_undoable in (
         "boot_bcd_report",
@@ -62,6 +63,7 @@ def test_m15_catalog_covers_expected_ids():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
     assert ids == {
+        "boot_winre_enable",
         "boot_bcd_report",
         "boot_tpm_status",
         "boot_bitlocker_status",
@@ -692,3 +694,60 @@ def test_secureboot_and_winre_are_read_only():
     winre = _action(WINRE_ID).command
     assert winre.count("Remove-Item") == 1
     assert "finally { Remove-Item -LiteralPath $qf" in winre
+
+
+# --- boot_winre_enable (review group E) ---------------------------------------------
+
+def _winre_run(tmp_path, script, state, reagentc_exit=0, new_state="1"):
+    from report_rig import ps_quote, run_ps
+
+    rec = tmp_path / "Windows" / "System32" / "Recovery"
+    rec.mkdir(parents=True, exist_ok=True)
+    xml = rec / "ReAgent.xml"
+    if state is not None:
+        xml.write_text(f'<?xml version="1.0"?><WindowsRE><InstallState state="{state}"/></WindowsRE>', encoding="utf-8")
+    (rec / "Winre.wim").write_bytes(b"x")
+    log = tmp_path / "calls.log"
+    # Pointing $env:SystemRoot elsewhere breaks .NET assembly loading (ConvertTo-Json),
+    # so the command's $env:SystemRoot is swapped for the temp folder instead.
+    script = script.replace("$env:SystemRoot", ps_quote(tmp_path / "Windows"))
+    stubs = [
+        f"$env:ProgramData = {ps_quote(tmp_path / 'PD')}",
+        f"function reagentc.exe {{ Add-Content {ps_quote(log)} ('reagentc ' + ($args -join ' ')); "
+        f"Set-Content -LiteralPath {ps_quote(xml)} -Value ('<WindowsRE><InstallState state=\"' + $(if ($args[0] -eq '/enable') {{ '{new_state}' }} else {{ '0' }}) + '\"/></WindowsRE>'); "
+        f"'Operacia bola uspesna.'; $global:LASTEXITCODE = {reagentc_exit} }}",
+    ]
+    result = run_ps(script, stubs, ("reagentc.exe",))
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    if log.exists():
+        log.unlink()
+    return result, calls
+
+
+def _m15_action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def test_winre_enable_turns_a_disabled_winre_on_and_undo_turns_it_off_again(tmp_path):
+    action = _m15_action("boot_winre_enable")
+    result, calls = _winre_run(tmp_path, action.command, state="0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["reagentc /enable"] and "VERDICT: OK" in result.stdout
+    undone, calls = _winre_run(tmp_path, action.undo_command, state=None)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert calls == ["reagentc /disable"]
+
+
+def test_winre_enable_changes_nothing_when_already_on_and_undo_leaves_it_on(tmp_path):
+    action = _m15_action("boot_winre_enable")
+    result, calls = _winre_run(tmp_path, action.command, state="1")
+    assert result.returncode == 0 and calls == [] and "already enabled" in result.stdout
+    undone, calls = _winre_run(tmp_path, action.undo_command, state=None)
+    assert undone.returncode == 0 and calls == []
+
+
+@pytest.mark.parametrize("exit_code, new_state", [(2, "0"), (0, "0")])
+def test_winre_enable_fails_on_an_exit_code_or_a_state_that_stays_off(tmp_path, exit_code, new_state):
+    result, _ = _winre_run(tmp_path, _m15_action("boot_winre_enable").command, state="0",
+                           reagentc_exit=exit_code, new_state=new_state)
+    assert result.returncode == 1 and "VERDICT: FAILED" in result.stdout
