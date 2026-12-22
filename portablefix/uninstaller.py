@@ -196,6 +196,19 @@ def launch_program(program: InstalledProgram) -> bool:
         return False
 
 
+# K2: programs a planted per-user entry could abuse to run anything
+# elevated (msiexec /x of someone else's product, a script host, a LOLBin).
+_USER_ENTRY_DENIED_PROGRAMS = frozenset({
+    "msiexec", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
+    "rundll32", "regsvr32", "bitsadmin", "certutil", "wmic",
+})
+
+
+def _program_stem(path: str) -> str:
+    name = PureWindowsPath(path).name.lower().rstrip(". ")
+    return name[:-4] if name.endswith(".exe") else name
+
+
 def is_user_hive_entry(program: InstalledProgram) -> bool:
     """An entry from HKEY_USERS\\<sid> (reg_paths_for): written in the
     client's own hive, so any process of that standard user could have
@@ -210,8 +223,10 @@ def program_plan(program: InstalledProgram, log_dir: Path | None = None) -> unin
     # the program; and no MSI plan - a planted product code would make us
     # silently remove a machine-wide product (shortcut: refused outright,
     # no MsiGetProductInfoEx check that it is that SID's per-user product).
-    if is_user_hive_entry(program) and (
-        plan.kind == uninstall_plan.KIND_MSI or uninstall_plan.has_cmd_metachars([plan.command])
+    if is_user_hive_entry(program) and plan.argv and (
+        plan.kind == uninstall_plan.KIND_MSI
+        or _program_stem(plan.argv[0]) in _USER_ENTRY_DENIED_PROGRAMS
+        or uninstall_plan.has_cmd_metachars([plan.command])
     ):
         return uninstall_plan.UninstallPlan(uninstall_plan.KIND_UNSAFE, (), False)
     return plan

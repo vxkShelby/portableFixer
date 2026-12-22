@@ -4163,6 +4163,22 @@ def test_uninstaller_per_user_entry_is_marked_and_needs_its_own_confirmation(qtb
     assert [(e["subject"], e["warning_text"]) for e in declined] == [("_uninstaller/Client App", text)]
 
 
+def test_uninstaller_dry_run_names_a_refused_per_user_entry(qtbot, tmp_path, monkeypatch):
+    import dataclasses
+
+    from portablefix import uninstaller
+
+    entry = dataclasses.replace(
+        _fake_installed_program("Planted", quiet="cmd.exe /c whoami"),
+        registry_hive=uninstaller.winreg.HKEY_USERS, registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\Planted",
+    )
+    monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
+    window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_planted", [entry], dry_run=True)
+    _panel_checkbox(card, "Planted").setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    assert f"[DRY-RUN] Planted: {window._t('uninstaller_user_entry_refused')}" in _panel_console_text(card)
+
+
 def test_uninstaller_dialogs_render_registry_text_as_plain_text(qtbot, monkeypatch):
     # K2: names and commands come from a registry a client process can
     # write - "<a href=...>" must show as text, never as a link.

@@ -458,3 +458,42 @@ def test_per_user_msi_entry_is_refused():
     user = dataclasses.replace(base, registry_hive=winreg.HKEY_USERS, registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\M")
     plan = uninstaller.program_plan(user)
     assert plan.kind == uninstall_plan.KIND_UNSAFE and plan.command == ""
+
+
+def _user_entry(quiet: str, hive=winreg.HKEY_USERS):
+    return uninstaller.InstalledProgram(
+        name="T", publisher="", version="", estimated_size_kb=None, install_location=None, install_date=None,
+        uninstall_string=None, quiet_uninstall_string=quiet, display_icon=None, registry_hive=hive,
+        registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\T" if hive == winreg.HKEY_USERS else r"SOFTWARE\T",
+    )
+
+
+@pytest.mark.parametrize("command", [
+    r"C:\Windows\System32\cmd.exe /c del x",
+    "cmd /c del x",
+    r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -File x.ps1',
+    "pwsh -c x",
+    "rundll32.exe x.dll,Entry",
+    "REGSVR32.EXE /u x.dll",
+    "mshta.exe http://x",
+    "wscript.exe x.vbs",
+    "cscript x.js",
+    "certutil.exe -urlcache",
+    "bitsadmin /transfer x",
+    "wmic product call uninstall",
+    r'"C:\Windows\System32\msiexec.exe. " /x x.msi',
+])
+def test_per_user_entry_pointing_at_a_system_tool_is_refused(command):
+    from portablefix import uninstall_plan
+
+    plan = uninstaller.program_plan(_user_entry(command))
+    assert plan.kind in (uninstall_plan.KIND_UNSAFE, uninstall_plan.KIND_NONE) and plan.command == ""
+
+
+def test_system_tool_denylist_only_applies_to_per_user_entries():
+    from portablefix import uninstall_plan
+
+    assert uninstaller.program_plan(_user_entry("rundll32.exe x.dll,Entry", winreg.HKEY_LOCAL_MACHINE)).command
+    # A per-user app's own uninstaller still runs (after the per-entry dialog).
+    own = uninstaller.program_plan(_user_entry(r'"C:\Users\c\AppData\Local\U\Update.exe" --uninstall -s'))
+    assert own.kind == uninstall_plan.KIND_VENDOR_QUIET and own.command

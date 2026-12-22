@@ -71,14 +71,16 @@ class UninstallerPanelMixin:
 
     def _uninstall_queue_line(self, program: "uninstaller.InstalledProgram", plan: "uninstall_plan.UninstallPlan") -> str:
         if plan.kind in (uninstall_plan.KIND_NONE, uninstall_plan.KIND_UNSAFE):
-            return f"{program.name}  [{self._uninstall_no_run_text(plan)}]"
+            return f"{program.name}  [{self._uninstall_no_run_text(plan, program)}]"
         if plan.kind == uninstall_plan.KIND_INTERACTIVE:
             return f"{program.name}  [{self._t('uninstaller_confirm_interactive_marker')}]"
         kind = self._t(f"uninstaller_kind_{plan.kind}")
         return f"{program.name}  [{self._t('uninstaller_confirm_silent_marker')}, {kind}]"
 
-    def _uninstall_no_run_text(self, plan: "uninstall_plan.UninstallPlan") -> str:
+    def _uninstall_no_run_text(self, plan: "uninstall_plan.UninstallPlan", program=None) -> str:
         # Why a plan runs nothing: no command at all, or refused as unsafe.
+        if plan.kind == uninstall_plan.KIND_UNSAFE and program is not None and uninstaller.is_user_hive_entry(program):
+            return self._t("uninstaller_user_entry_refused")
         if plan.kind == uninstall_plan.KIND_UNSAFE:
             return self._t("uninstaller_unsafe_command")
         return self._t("uninstaller_no_command")
@@ -403,7 +405,7 @@ class UninstallerPanelMixin:
                 for program in selected:
                     command = plans[program.name].command
                     console.appendPlainText(
-                        f"[DRY-RUN] {program.name}: {command or self._uninstall_no_run_text(plans[program.name])}"
+                        f"[DRY-RUN] {program.name}: {command or self._uninstall_no_run_text(plans[program.name], program)}"
                     )
                     self._log_panel_action(
                         "_uninstaller", program.name, command, 0,

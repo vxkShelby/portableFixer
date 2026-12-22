@@ -777,6 +777,7 @@ _STRINGS = {
         "a11y_uninstaller_console": "Výstup odinštalovania",
         # --- K2: per-user uninstall entries of the signed-in client ---
         "uninstaller_user_entry_marker": "záznam používateľa – zapísal ho účet klienta",
+        "uninstaller_user_entry_refused": "záznam používateľa s príkazom, ktorý PortableFix s právami správcu nespustí (MSI, systémový nástroj alebo znaky & | < > ^ %) - odinštalujte ho v relácii klienta",
         "uninstaller_user_entry_confirm": "Program {name} je záznam z registra používateľa {user} – tento záznam mohol zapísať ktorýkoľvek program bežiaci pod jeho účtom.\n\nSpustí sa tento príkaz S PRÁVAMI SPRÁVCU:\n\n{command}\n\nSpustite ho, len ak príkazu dôverujete. Spustiť?",
     },
     "en": {
@@ -1557,6 +1558,7 @@ _STRINGS = {
         "a11y_uninstaller_console": "Uninstall output",
         # --- K2: per-user uninstall entries of the signed-in client ---
         "uninstaller_user_entry_marker": "per-user entry, written by the client user",
+        "uninstaller_user_entry_refused": "per-user entry whose command PortableFix will not run as administrator (MSI, a system tool or & | < > ^ % characters) - uninstall it from the client's own session",
         "uninstaller_user_entry_confirm": "{name} is an entry from the registry of the user {user} - any program running under that account could have written it.\n\nThis command will run WITH ADMINISTRATOR RIGHTS:\n\n{command}\n\nOnly run it if you trust this command. Run it?",
     },
 }
