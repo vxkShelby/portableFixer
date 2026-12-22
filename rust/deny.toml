@@ -1,0 +1,34 @@
+# cargo-deny (CI job "rust", Ubuntu leg). Why each dependency is here: README.md.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+# Every RUSTSEC advisory, unmaintained notice included, fails the job.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# All permissive and MIT-compatible (the app is MIT).
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# pfx -> pfx-core is a path dependency inside this unpublished workspace.
+allow-wildcard-paths = true
+deny = [
+    # proposal section 3.2: no async runtime, no OpenSSL, no archived serde_yaml,
+    # no HTTP stack - phase 1 has no network access at all.
+    { name = "tokio" },
+    { name = "reqwest" },
+    { name = "hyper" },
+    { name = "openssl-sys" },
+    { name = "native-tls" },
+    { name = "serde_yaml" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

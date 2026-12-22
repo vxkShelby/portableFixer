@@ -1,0 +1,49 @@
+//! PortableFix engine in Rust, phase 1 of the staged port (rust/README.md).
+//!
+//! Mirrors the Python engine, which stays the source of truth:
+//!
+//! * [`catalog`] - `portablefix/module_engine.py` + `models.py`: load
+//!   `Modules/*/actions.yaml`, optionally from bytes checked against the
+//!   signed manifest (S6: one read, hashed and parsed from the same bytes);
+//! * [`ops`] - the generated command/preview/check of `ops:` actions
+//!   (`portablefix/ops.py`, the generators only; undo from state is phase 2);
+//! * [`plan`] - `executor.build_execution_plan` and `action_service.prepare_plan`;
+//! * [`ps_helpers`] - the shared PowerShell prelude (`portablefix/ps_helpers.py`);
+//! * [`integrity`] - `signing.py`, `sha256sums.py`, `integrity.py`;
+//! * [`symptoms`] - loading and catalog check of `Modules/symptoms.yaml`.
+//!
+//! Nothing here starts a process or opens a socket (rust/clippy.toml).
+
+pub mod catalog;
+pub mod integrity;
+pub mod model;
+pub mod ops;
+pub mod plan;
+pub mod ps_helpers;
+pub mod pystr;
+pub mod symptoms;
+pub mod value;
+
+/// The constant PowerShell texts, generated from the Python modules by
+/// `scripts/rust_oracle.py resources` so both sides run the same bytes.
+pub(crate) mod resources {
+    use serde::Deserialize;
+    use std::sync::OnceLock;
+
+    #[derive(Deserialize)]
+    pub struct PsText {
+        pub helpers: Vec<(String, String)>,
+        pub harden_ps: String,
+        pub ops_engine: Vec<String>,
+        pub ops_apply: Vec<String>,
+        pub ops_hive_funcs: Vec<String>,
+    }
+
+    pub fn ps_text() -> &'static PsText {
+        static TEXT: OnceLock<PsText> = OnceLock::new();
+        TEXT.get_or_init(|| {
+            serde_json::from_str(include_str!("../resources/ps_text.json"))
+                .expect("resources/ps_text.json is embedded at build time and valid")
+        })
+    }
+}
