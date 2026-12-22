@@ -815,3 +815,14 @@ def test_m13_list_installed_reads_the_signed_in_users_packages():
     assert result.returncode == 0, result.stdout + result.stderr
     assert "AppX packages of the signed-in user " + CLIENT_SID in result.stdout
     assert "STUB Get-AppxPackage user=" + CLIENT_SID in result.stdout
+
+
+def test_get_help_is_not_a_safe_promo_app_nor_removed_for_new_users():
+    # Review 2 M2-20: Windows 11 Settings troubleshooters open in Get Help.
+    actions = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for field in ("items_command", "command"):
+        text = getattr(actions["debloat_remove_promo_apps"], field)
+        promo = text.split("$promo = @(", 1)[1].split(")", 1)[0]
+        user = text.split("$userApps = @(", 1)[1].split(")", 1)[0]
+        assert "Microsoft.GetHelp" not in promo and "'Microsoft.GetHelp'" in user, field
+    assert "Microsoft.GetHelp" not in actions["debloat_remove_provisioned"].command

@@ -864,8 +864,9 @@ def _reset_stubs():
         "function Remove-Printer { [CmdletBinding()] param([string] $Name) "
         "Add-Content -Path $global:PfLog -Value ('remove ' + $Name); "
         "$global:PfPrinters = [System.Collections.ArrayList]@($global:PfPrinters | Where-Object { $_.Name -ne $Name }) }",
-        "function Add-Printer { [CmdletBinding()] param([string] $Name, [string] $DriverName, [string] $PortName) "
-        "Add-Content -Path $global:PfLog -Value ('add ' + $Name + ' | ' + $PortName) }",
+        "function Add-Printer { [CmdletBinding()] param([string] $Name, [string] $DriverName, [string] $PortName, "
+        "[string] $ConnectionName) if ($ConnectionName) { Add-Content -Path $global:PfLog -Value ('connect ' + $ConnectionName) } "
+        "else { Add-Content -Path $global:PfLog -Value ('add ' + $Name + ' | ' + $PortName) } }",
         "function Stop-Service { [CmdletBinding()] param([string] $Name, [switch] $Force) Add-Content -Path $global:PfLog -Value ('stop ' + $Name) }",
         "function Start-Service { [CmdletBinding()] param([string] $Name) Add-Content -Path $global:PfLog -Value ('start ' + $Name) }",
     ]
@@ -896,6 +897,49 @@ def test_m11_reset_print_system_keeps_virtual_printers_saves_the_rest_and_undo_r
     undo, calls = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.undo_command, extra_env=env)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert calls == ["add Kancelaria HP | IP_192.168.1.20", "add Stara Kyocera | WSD-1234"]
+
+
+def test_reset_print_system_rerun_keeps_the_printers_an_earlier_run_removed(tmp_path):
+    # Review 2 M2-6: run 1 removed "Gone HP" (and failed on others); run 2
+    # must add to the saved list, not replace it. M2-19: connections are
+    # re-added as connections.
+    action = _action("print_reset_print_system")
+    windir, program_data = tmp_path / "Windows", tmp_path / "ProgramData"
+    (windir / "System32" / "spool" / "PRINTERS").mkdir(parents=True)
+    (program_data / "PortableFix").mkdir(parents=True)
+    bk = program_data / "PortableFix" / "print_reset_backup.json"
+    bk.write_text(json.dumps([
+        {"Name": "Gone HP", "DriverName": "HP Universal", "PortName": "IP_10.0.0.9", "Type": "Local"},
+        {"Name": "\\\\srv\\Label", "DriverName": "Zebra", "PortName": "", "Type": "Connection"},
+        {"Name": "Kancelaria HP", "DriverName": "old", "PortName": "old", "Type": "Local"},
+    ]), encoding="utf-8")
+    env = {"WINDIR": str(windir), "ProgramData": str(program_data)}
+    result, _ = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.command, extra_env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    backup = json.loads(bk.read_text(encoding="utf-8-sig"))
+    assert [b["Name"] for b in backup] == ["Gone HP", "\\\\srv\\Label", "Kancelaria HP", "Stara Kyocera"]
+    undo, calls = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.undo_command, extra_env=env)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert calls == ["add Gone HP | IP_10.0.0.9", "connect \\\\srv\\Label", "add Kancelaria HP | IP_192.168.1.20",
+                     "add Stara Kyocera | WSD-1234"]
+
+
+def test_reset_print_system_ignores_a_backup_older_than_12_hours(tmp_path):
+    import os
+    import time
+
+    action = _action("print_reset_print_system")
+    windir, program_data = tmp_path / "Windows", tmp_path / "ProgramData"
+    (windir / "System32" / "spool" / "PRINTERS").mkdir(parents=True)
+    (program_data / "PortableFix").mkdir(parents=True)
+    bk = program_data / "PortableFix" / "print_reset_backup.json"
+    bk.write_text(json.dumps([{"Name": "Gone HP", "DriverName": "x", "PortName": "y"}]), encoding="utf-8")
+    old = time.time() - 13 * 3600
+    os.utime(bk, (old, old))
+    env = {"WINDIR": str(windir), "ProgramData": str(program_data)}
+    result, _ = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.command, extra_env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == ["Kancelaria HP", "Stara Kyocera"]
 
 
 def test_remove_offline_printers_with_none_offline_writes_no_backup(tmp_path):

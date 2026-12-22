@@ -758,16 +758,21 @@ def test_winre_enable_fails_on_an_exit_code_or_a_state_that_stays_off(tmp_path, 
 
 # --- boot_bitlocker_suspend_once (P-9) ---------------------------------------
 
-def _bitlocker_stubs(tmp_path, protection=1, return_value=0, readable=True):
+def _bitlocker_stubs(tmp_path, protection=1, return_value=0, readable=True, takes_effect=True, throws=False):
+    # Stateful: a successful DisableKeyProtectors sets ProtectionStatus 0
+    # (unless takes_effect is False), EnableKeyProtectors sets 1.
     log = tmp_path / "cim.log"
     log.write_text("", encoding="utf-8")
     lg = _ps_quote(str(log))
-    volume = f"[pscustomobject]@{{ DriveLetter = 'C:'; ProtectionStatus = {protection} }}" if readable else "$null"
+    volume = "[pscustomobject]@{ DriveLetter = 'C:'; ProtectionStatus = $global:Prot }" if readable else "$null"
+    effect = "$true" if takes_effect else "$false"
     return log, [
-        "$env:SystemDrive = 'C:'",
+        f"$env:SystemDrive = 'C:'; $env:ProgramData = {_ps_quote(str(tmp_path))}; $global:Prot = {protection}",
         f"function Get-CimInstance {{ Add-Content -Path {lg} -Value ('get ' + ($args -join ' ')); {volume} }}",
-        "function Invoke-CimMethod { param($InputObject, $MethodName, $Arguments) "
+        "function Invoke-CimMethod { [CmdletBinding()] param($InputObject, $MethodName, $Arguments) "
         f"Add-Content -Path {lg} -Value ('call ' + $MethodName + ' ' + $(if ($Arguments) {{ [string]$Arguments.DisableCount }} else {{ '' }})); "
+        + ("Write-Error 'WMI access denied'; return; " if throws else "")
+        + f"if ({return_value} -eq 0 -and {effect}) {{ $global:Prot = $(if ($MethodName -eq 'EnableKeyProtectors') {{ 1 }} else {{ 0 }}) }}; "
         f"[pscustomobject]@{{ ReturnValue = [uint32]{return_value} }} }}",
     ]
 
@@ -809,11 +814,36 @@ def test_bitlocker_suspend_once_unreadable_volume_is_an_error_not_a_change(tmp_p
     assert _cim_calls(log) == []
 
 
-def test_bitlocker_suspend_once_undo_resumes_protection(tmp_path):
+def test_bitlocker_suspend_once_undo_resumes_protection_it_suspended(tmp_path):
+    action = _action("boot_bitlocker_suspend_once")
+    log, stubs = _bitlocker_stubs(tmp_path, protection=1)
+    assert _run_ps(stubs, CIM_NAMES, action.command).returncode == 0
+    assert (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").exists()
     log, stubs = _bitlocker_stubs(tmp_path, protection=0)
-    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").undo_command)
+    result = _run_ps(stubs, CIM_NAMES, action.undo_command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _cim_calls(log) == ["call EnableKeyProtectors"]
-    log, stubs = _bitlocker_stubs(tmp_path, protection=1)
-    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").undo_command)
-    assert result.returncode == 0 and _cim_calls(log) == []
+    assert not (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").exists()
+
+
+def test_bitlocker_suspend_once_undo_leaves_a_suspend_done_by_hand(tmp_path):
+    # Review 2 M2-11: suspended before the run -> the run is a no-op, and its
+    # undo must not switch protection on in the middle of a firmware update.
+    action = _action("boot_bitlocker_suspend_once")
+    (tmp_path / "PortableFix").mkdir()
+    (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").write_text("{}", encoding="utf-8")  # stale
+    log, stubs = _bitlocker_stubs(tmp_path, protection=0)
+    assert _run_ps(stubs, CIM_NAMES, action.command).returncode == 0
+    result = _run_ps(stubs, CIM_NAMES, action.undo_command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cim_calls(log) == []
+    assert "did not suspend" in result.stdout
+
+
+@pytest.mark.parametrize("kwargs", [{"takes_effect": False}, {"throws": True}])
+def test_bitlocker_suspend_once_success_needs_the_volume_to_read_suspended(tmp_path, kwargs):
+    log, stubs = _bitlocker_stubs(tmp_path, protection=1, **kwargs)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "suspended for the next restart only" not in result.stdout
+    assert not (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").exists()

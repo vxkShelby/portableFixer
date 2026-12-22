@@ -752,7 +752,7 @@ def _reset_run(tmp_path, script, stopped=True):
         f"$env:WINDIR = {ps_quote(tmp_path / 'Windows')}; $env:ProgramData = {ps_quote(tmp_path / 'PD')}",
         "function Get-BitsTransfer { [CmdletBinding()] param([switch] $AllUsers) [pscustomobject]@{ JobId = 1 } }",
         f"function Remove-BitsTransfer {{ [CmdletBinding()] param([Parameter(ValueFromPipeline)] $BitsJob) process {{ Add-Content {ps_quote(log)} 'bits removed' }} }}",
-        f"function Stop-Service {{ [CmdletBinding()] param([string] $Name, [switch] $Force) Add-Content {ps_quote(log)} ('stop ' + $Name) }}",
+        f"function Stop-Service {{ [CmdletBinding()] param([string] $Name, [switch] $Force, [switch] $NoWait) Add-Content {ps_quote(log)} ('stop ' + $Name + $(if ($NoWait) {{ '' }} else {{ ' (waits)' }})) }}",
         f"function Start-Service {{ [CmdletBinding()] param([string] $Name) Add-Content {ps_quote(log)} ('start ' + $Name) }}",
         "function Get-Service { [CmdletBinding()] param([string] $Name) [pscustomobject]@{ Status = '" + ("Stopped" if stopped else "Running") + "' } }",
         "function Start-Sleep { [CmdletBinding()] param([int] $Seconds) }",
@@ -796,3 +796,49 @@ def test_wu_full_reset_renames_nothing_when_the_services_do_not_stop(tmp_path):
     result, calls = _reset_run(tmp_path, _m05_action("wu_full_reset").command, stopped=False)
     assert result.returncode == 1 and "nothing was renamed" in result.stdout
     assert sd.exists() and cr.exists() and "start wuauserv" in calls
+
+
+def test_wu_full_reset_never_waits_without_limit_for_a_stop_and_has_a_hard_cap():
+    # Review 2 M2-7: Stop-Service without -NoWait loops for as long as a
+    # service hangs in StopPending; the stub logs "(waits)" for that call.
+    action = _m05_action("wu_full_reset")
+    assert action.hard_cap_sec == 1800
+    for script in (action.command, action.undo_command):
+        assert "Stop-Service -Name $s -Force -NoWait" in script
+
+
+def _pause_with(tmp_path, values, backup=None):
+    from report_rig import ps_quote, registry_stub, run_ps
+
+    bk = tmp_path / "PortableFix" / "wu_pause_updates_7d_backup.json"
+    if backup is not None:
+        bk.parent.mkdir(parents=True, exist_ok=True)
+        bk.write_text(json.dumps(backup), encoding="utf-8")
+    env = f"$env:ProgramData = {ps_quote(tmp_path)}"
+    result = run_ps(_m05_action("wu_pause_updates_7d").command + "; Show-PfUx",
+                    [env, registry_stub({PAUSE_UX: values}), REG_WRITE_STUBS], REG_NAMES)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result, (json.loads(bk.read_text(encoding="utf-8-sig")) if bk.exists() else None)
+
+
+def test_wu_pause_never_shortens_a_longer_pause(tmp_path):
+    # Review 2 M2-18.
+    from datetime import datetime, timedelta, timezone
+
+    far = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result, backup = _pause_with(tmp_path, {"PauseUpdatesExpiryTime": far})
+    assert "nothing was changed" in result.stdout
+    assert "Windows updates paused until" not in result.stdout  # exits before any write
+    assert backup is None
+
+
+def test_wu_pause_run_again_while_paused_keeps_the_original_backup(tmp_path):
+    # Review 2 M2-6: the second run must not save its own pause as "prior".
+    from datetime import datetime, timedelta, timezone
+
+    soon = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    original = {n: None for n in PAUSE_NAMES}
+    result, backup = _pause_with(tmp_path, {"PauseUpdatesExpiryTime": soon}, backup=original)
+    assert "kept for undo" in result.stdout
+    assert backup == original
+    assert _ux(result.stdout)["PauseUpdatesExpiryTime"] != soon  # extended to 7 days

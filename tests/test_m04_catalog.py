@@ -456,3 +456,40 @@ def test_from_source_reports_a_dism_failure(tmp_path):
     result, _ = _run_from_source(tmp_path, {"E": [(1, "Professional", f"10.0.{b}.1")]}, dism_exit=0x800F081F - 2**32)
     assert result.returncode != 0
     assert "DISM failed" in result.stdout
+
+
+# --- Review 2: M2-2 build family, M2-12 no ISO is a skip, M2-13 SFC CHECK ------
+
+def _family(builds):
+    from report_rig import run_ps
+
+    fam = _action("dism_restorehealth_from_source").command.split("; $cv = ", 1)[0]
+    assert fam.startswith("$fam = {")
+    result = run_ps(fam + "; " + "; ".join(f"Write-Output (& $fam {b})" for b in builds), ["function PfNoSource { }"], ["PfNoSource"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [int(x) for x in result.stdout.split()]
+
+
+def test_from_source_compares_enablement_package_builds_by_family():
+    # A Windows 10 22H2 ISO holds 19041; 23H2/25H2/26H2 are enablement packages.
+    assert _family([19041, 19045, 19044, 22621, 22631, 26100, 26200, 26300]) == [
+        19041, 19041, 19041, 22621, 22621, 26100, 26100, 26100]
+    # Different cores stay apart: 22000 (21H2), 28000 (26H1), Server 20348.
+    assert _family([22000, 28000, 20348, 26120]) == [22000, 28000, 20348, 26120]
+
+
+def test_from_source_without_any_mounted_image_is_skipped_not_failed(tmp_path):
+    result, calls = _run_from_source(tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SKIPPED - no mounted Windows image" in result.stdout
+    assert calls == []
+
+
+def test_sfc_scannow_hash_mismatch_without_a_counted_repair_is_not_ok(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_scannow", [
+        "[SR] Verifying 100 components",
+        "Hashes for file member [l:8]'a.dll' do not match actual file",
+        "[SR] Repaired file \\SystemRoot\\a.dll by copying from backup",
+    ])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: CHECK - 1 hash mismatch(es)")

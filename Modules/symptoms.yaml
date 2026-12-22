@@ -118,7 +118,7 @@ symptoms:
       - wifi not working
       - websites won't load
     diagnostics: [online_connectivity_ladder, net_adapter_status, net_ip_config_report, online_proxy_check, net_dns_cache_report]
-    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset, net_tcpip_reset, net_full_reset]
+    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset, net_tcpip_reset, net_full_reset, net_wifi_restore_after_reset]
 
   - id: slow_internet
     title_sk: Pomalý internet
@@ -264,7 +264,9 @@ symptoms:
       - updates won't install
       - update error
     diagnostics: [wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report, inplace_repair_readiness]
-    fixes: [wu_full_reset, wu_reset_cache, wu_reregister_dlls, dism_restorehealth, dism_restorehealth_from_source, wu_trigger_detection]
+    # Review 2 M2-4: wu_full_reset already renames SoftwareDistribution and
+    # catroot2; wu_reset_cache after it failed or reset a second time.
+    fixes: [wu_full_reset, wu_reregister_dlls, dism_restorehealth, dism_restorehealth_from_source, wu_trigger_detection]
 
   - id: virus_suspected
     title_sk: Podozrenie na vírus, vyskakujú reklamy
@@ -320,8 +322,9 @@ symptoms:
       - can't print
       - print queue stuck
     diagnostics: [print_installed_printers_report, print_offline_ghost_printers_report, print_driver_class_report]
-    # Gentlest first (review M11): the queue purge, then the offline ghosts;
-    # the full wipe also removes Print to PDF, which the last fix brings back.
+    # Gentlest first (review M11): the queue purge, then the offline ghosts.
+    # The full wipe keeps the built-in virtual printers; the last fix brings
+    # back Print to PDF / XPS when they were missing already.
     fixes: [net_print_spooler_reset, print_remove_offline_printers, print_reset_print_system, print_restore_virtual_printers]
 
   - id: no_sound
@@ -422,8 +425,9 @@ symptoms:
       - pc doesn't sleep
       - computer stays awake
       - sleep mode not working
+    # Review 2 M2-16: wake timers wake a sleeping PC, they do not keep it
+    # awake - the blocker is fixed by hand from what the diagnostics show.
     diagnostics: [sleep_blockers_report, wake_timers_report, wake_armed_devices_report, tune_power_plan_report, modern_standby_report]
-    fixes: [wake_timers_disable]
 
   - id: drains_asleep
     title_sk: Batéria sa vybíja aj v spánku
@@ -536,8 +540,8 @@ symptoms:
   - id: wont_boot
     title_sk: Windows sa nespustí, chýba zavádzač
     title_en: Windows won't boot, boot loader missing
-    why_sk: Zistí UEFI/BIOS a EFI partíciu a vypíše presné príkazy bcdboot - spúšťa ich technik, PortableFix nie.
-    why_en: Finds UEFI/BIOS and the EFI partition and prints the exact bcdboot commands - the technician runs them, PortableFix does not.
+    why_sk: Zistí UEFI/BIOS a EFI partíciu a vypíše presné príkazy bcdboot - spúšťa ich technik, PortableFix nie. Zapnutie WinRE zavádzanie neopraví, len pripraví obnovovacie prostredie.
+    why_en: Finds UEFI/BIOS and the EFI partition and prints the exact bcdboot commands - the technician runs them, PortableFix does not. Enabling WinRE does not repair the boot, it only prepares the recovery environment.
     phrases_sk:
       - windows sa nespustí
       - chýba bootmgr
@@ -882,7 +886,9 @@ symptoms:
       - stopped working after update
       - uninstall last update
     diagnostics: [recent_hotfixes, reliability_history]
-    fixes: [wu_uninstall_last_update, wu_pause_updates_7d]
+    # Review 2 M2-3: the pause first - the uninstall stops the batch for a
+    # restart, and the update must not come back before the batch resumes.
+    fixes: [wu_pause_updates_7d, wu_uninstall_last_update]
 
   - id: remote_help
     title_sk: Vzdialená pomoc cez Rýchlu pomoc (Quick Assist)

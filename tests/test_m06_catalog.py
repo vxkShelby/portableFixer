@@ -958,12 +958,14 @@ def test_hosts_reset_keeps_a_backup_per_run_outside_drivers_etc_and_undo_takes_i
 
 # --- review M15: net_dhcp_renew -------------------------------------------------
 
-def _dhcp_stubs(aliases, renew_fails=()):
+def _dhcp_stubs(aliases, renew_fails=(), static=()):
     objs = ", ".join(_ps_object({"InterfaceAlias": a}) for a in aliases)
+    every = ", ".join(_ps_object({"InterfaceAlias": a}) for a in [*aliases, *static, "Loopback Pseudo-Interface 1"])
     fails = _ps_value(list(renew_fails))
     return [
         "function Get-NetIPInterface { [CmdletBinding()] param([string] $AddressFamily, [string] $Dhcp, [string] $ConnectionState) "
-        f"Add-Content -Path $global:PfLog -Value ('ipif ' + $AddressFamily + ' ' + $Dhcp + ' ' + $ConnectionState); @({objs}) }}",
+        f"Add-Content -Path $global:PfLog -Value ('ipif ' + $AddressFamily + ' ' + $Dhcp + ' ' + $ConnectionState); "
+        f"if ($Dhcp) {{ @({objs}) }} else {{ @({every}) }} }}",
         f"$global:PfFails = {fails}; "
         "function ipconfig { Add-Content -Path $global:PfLog -Value ('ipconfig ' + ($args -join ' ')); "
         "$global:LASTEXITCODE = $(if ($args[0] -eq '/renew' -and $global:PfFails -contains $args[1]) { 1 } else { 0 }) }",
@@ -988,7 +990,15 @@ def test_dhcp_renew_fails_when_nothing_was_renewed(tmp_path, aliases, fails):
     result, calls = _run_ps(tmp_path, _dhcp_stubs(aliases, fails), DHCP_NAMES, _action("net_dhcp_renew").command)
     assert result.returncode == 1, result.stdout + result.stderr
     if not aliases:
-        assert calls == ["ipif IPv4 Enabled Connected"]
+        assert calls == ["ipif IPv4 Enabled Connected", "ipif IPv4  Connected"]
+
+
+def test_dhcp_renew_on_a_static_only_pc_is_a_skip_not_a_failure(tmp_path):
+    # Review 2 M2-17: static addresses are not a problem to report as failed.
+    result, calls = _run_ps(tmp_path, _dhcp_stubs([], static=["Ethernet"]), DHCP_NAMES, _action("net_dhcp_renew").command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SKIPPED - every connected adapter uses a static IPv4 address" in result.stdout
+    assert not any(c.startswith("ipconfig") for c in calls)
 
 
 # --- review M15: net_tcpip_reset ------------------------------------------------
