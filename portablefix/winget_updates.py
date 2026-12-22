@@ -627,8 +627,14 @@ _INSTALLED_LIST_TIMEOUT_SEC = 60
 @dataclass
 class StandardApp:
     id: str
-    # "winget", "msstore", or "" (another source: winget then searches all)
-    source: str = ""
+    # The export's source name. Only "winget" and "msstore" are installed
+    # from, always with --source: without it winget searches every
+    # configured source, and a look-alike package elsewhere could win.
+    source: str = "winget"
+
+    @property
+    def supported(self) -> bool:
+        return self.source in _KNOWN_SOURCES
 
     @property
     def name(self) -> str:
@@ -655,7 +661,8 @@ def parse_winget_export(text: str) -> list[StandardApp]:
             continue
         details = source.get("SourceDetails")
         source_name = details.get("Name") if isinstance(details, dict) else None
-        source_name = source_name if source_name in _KNOWN_SOURCES else ""
+        # No source named: winget's default community source, explicitly.
+        source_name = str(source_name)[:64] if source_name else "winget"
         packages = source.get("Packages")
         for item in packages if isinstance(packages, list) else []:
             package_id = item.get("PackageIdentifier") if isinstance(item, dict) else None
@@ -709,8 +716,9 @@ def list_installed_ids(canceller: ProcessCanceller | None = None) -> set[str]:
 def install_argv(app: StandardApp, machine_scope: bool = True) -> list[str]:
     """winget's arguments (without the exe) for installing one app."""
     args = ["install", "--id", app.id, "--exact"]
-    if app.source:
-        args += ["--source", app.source]
+    if not app.supported:
+        raise ValueError(f"refusing to install {app.id} from source {app.source!r}")
+    args += ["--source", app.source]
     # PortableFix usually runs as another admin than the client: a per-user
     # install would land in that admin's profile. Store apps have no
     # machine scope.
@@ -726,6 +734,8 @@ def install_package(app: StandardApp, timeout_sec: int = _UPDATE_TIMEOUT_SEC,
     """Like update_package, for one app of the standard set. A package with
     no machine-wide installer is installed per user (the only way it can)."""
     try:
+        if not app.supported:
+            return False, f"Not installed: source {app.source!r} is not winget or msstore.", None
         argv = install_argv(app)
         ok, output, code = _run_winget(argv, timeout_sec, canceller)
         if not ok and "--scope" in argv and isinstance(code, int) and code & 0xFFFFFFFF == _NO_APPLICABLE_INSTALLER:

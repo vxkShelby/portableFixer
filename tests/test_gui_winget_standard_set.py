@@ -19,7 +19,8 @@ _EXPORT = {
         {
             "Packages": [{"PackageIdentifier": "Fake.Browser"}, {"PackageIdentifier": "Fake.Zip"}],
             "SourceDetails": {"Name": "winget"},
-        }
+        },
+        {"Packages": [{"PackageIdentifier": "Fake.Corp"}], "SourceDetails": {"Name": "corp-repo"}},
     ]
 }
 
@@ -47,7 +48,7 @@ def _rows(card):
 
 def _open_set(qtbot, window, card):
     _panel_button(card, window._t("winget_std_button")).click()
-    qtbot.waitUntil(lambda: len(_rows(card)) == 2, timeout=10000)
+    qtbot.waitUntil(lambda: len(_rows(card)) == 3, timeout=10000)
     return _rows(card)
 
 
@@ -57,8 +58,11 @@ def test_standard_set_lists_apps_with_the_installed_one_unticked(qtbot, tmp_path
     assert rows["Fake.Browser"].isChecked()
     assert not rows["Fake.Zip"].isChecked()
     assert window._t("winget_std_installed_suffix") in rows["Fake.Zip"].text()
+    # An unknown source is listed but can never be ticked or installed.
+    assert not rows["Fake.Corp"].isChecked() and not rows["Fake.Corp"].isEnabled()
+    assert window._t("winget_std_unsupported_suffix") in rows["Fake.Corp"].text()
     assert _panel_button(card, window._t("winget_std_install_button")).isEnabled()
-    banner = window._t("winget_std_listed").format(count=2, installed=1)
+    banner = window._t("winget_std_listed").format(count=3, installed=1)
     assert any(lb.text() == banner for lb in card.findChildren(QLabel))
 
 
@@ -105,7 +109,7 @@ def test_standard_set_installs_the_ticked_apps_one_by_one_through_the_runner(qtb
     qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
     assert installed == ["Fake.Browser", "Fake.Zip"]
-    assert "license terms" in shown[0] and "Fake.Browser" in shown[0]
+    assert "license terms" in shown[0] and "Fake.Browser (winget)" in shown[0] and "Fake.Corp" not in shown[0]
     entries = [e for e in _audit_entries(audit_log_path(tmp_path, "run_std_real")) if e["module_id"] == "_winget"]
     assert [e["action_id"] for e in entries] == ["Fake.Browser", "Fake.Zip"]
     assert entries[0]["command"].startswith("winget install --id Fake.Browser --exact")

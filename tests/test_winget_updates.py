@@ -986,7 +986,8 @@ _EXPORT_TEXT = """\ufeff{
                   {"PackageIdentifier": "Bad Id"}, {"Version": "1.0"}, "junk"],
      "SourceDetails": {"Name": "winget", "Type": "Microsoft.PreIndexed.Package"}},
     {"Packages": [{"PackageIdentifier": "9NBLGGH4NNS1"}], "SourceDetails": {"Name": "msstore"}},
-    {"Packages": [{"PackageIdentifier": "Corp.Tool"}], "SourceDetails": {"Name": "corp-repo"}}
+    {"Packages": [{"PackageIdentifier": "Corp.Tool"}], "SourceDetails": {"Name": "corp-repo"}},
+    {"Packages": [{"PackageIdentifier": "No.Source"}]}
   ]
 }"""
 
@@ -994,7 +995,9 @@ _EXPORT_TEXT = """\ufeff{
 def test_parse_winget_export_keeps_order_drops_duplicates_and_unsafe_ids():
     assert winget_updates.parse_winget_export(_EXPORT_TEXT) == [
         StandardApp("Mozilla.Firefox", "winget"), StandardApp("7zip.7zip", "winget"),
-        StandardApp("9NBLGGH4NNS1", "msstore"), StandardApp("Corp.Tool", ""),
+        StandardApp("9NBLGGH4NNS1", "msstore"), StandardApp("Corp.Tool", "corp-repo"),
+        # No source named: winget, explicitly - never "search all sources".
+        StandardApp("No.Source", "winget"),
     ]
 
 
@@ -1020,11 +1023,22 @@ def test_apps_to_install_skips_installed_ids_case_insensitively():
     (StandardApp("7zip.7zip", "winget"), False, ["install", "--id", "7zip.7zip", "--exact", "--source", "winget"]),
     # The Store has no machine scope.
     (StandardApp("9NBLGGH4NNS1", "msstore"), True, ["install", "--id", "9NBLGGH4NNS1", "--exact", "--source", "msstore"]),
-    (StandardApp("Corp.Tool", ""), True, ["install", "--id", "Corp.Tool", "--exact", "--scope", "machine"]),
 ])
 def test_install_argv_per_package(app, machine, expected):
     tail = ["--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
     assert winget_updates.install_argv(app, machine_scope=machine) == expected + tail
+
+
+def test_an_unknown_source_is_never_installed(monkeypatch):
+    # Without --source winget searches every configured source, so a
+    # look-alike package on another one could be installed instead.
+    app = StandardApp("Corp.Tool", "corp-repo")
+    assert not app.supported
+    with pytest.raises(ValueError):
+        winget_updates.install_argv(app)
+    monkeypatch.setattr(winget_updates, "_run_winget", lambda *a, **k: pytest.fail("winget started"))
+    ok, output, code = winget_updates.install_package(app)
+    assert ok is False and code is None and "corp-repo" in output
 
 
 def test_install_package_retries_per_user_when_there_is_no_machine_installer(monkeypatch):
@@ -1049,7 +1063,7 @@ def test_install_package_reports_a_timeout(monkeypatch):
         raise subprocess.TimeoutExpired("winget", timeout)
 
     monkeypatch.setattr(winget_updates, "_run_winget", fake_run)
-    assert winget_updates.install_package(StandardApp("Fake.App")) == (False, "Install timed out.", None)
+    assert winget_updates.install_package(StandardApp("Fake.App", "winget")) == (False, "Install timed out.", None)
 
 
 def test_list_installed_ids_reads_the_export_file_even_on_a_nonzero_exit(monkeypatch):
@@ -1064,7 +1078,7 @@ def test_list_installed_ids_reads_the_export_file_even_on_a_nonzero_exit(monkeyp
 
     monkeypatch.setattr("portablefix.paths.run_bounded", fake_run)
     ids = winget_updates.list_installed_ids()
-    assert ids == {"mozilla.firefox", "7zip.7zip", "9nblggh4nns1", "corp.tool"}
+    assert ids == {"mozilla.firefox", "7zip.7zip", "9nblggh4nns1", "corp.tool", "no.source"}
     assert seen["args"][1:3] == ["export", "-o"] and seen["kwargs"]["stdin"] == subprocess.DEVNULL
 
 

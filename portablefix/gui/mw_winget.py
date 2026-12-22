@@ -299,9 +299,15 @@ class WingetPanelMixin:
             installed = installed_ids or set()
             missing = winget_updates.apps_to_install(apps, installed)
             for app in apps:
-                label = app.id if app in missing else f"{app.id}  –  {self._t('winget_std_installed_suffix')}"
+                label = f"{app.id}  ({app.source})"
+                if not app.supported:
+                    # Never installed (P-11 review): winget would search every source.
+                    label += f"  –  {self._t('winget_std_unsupported_suffix')}"
+                elif app not in missing:
+                    label += f"  –  {self._t('winget_std_installed_suffix')}"
                 add_row(app, label)
-                row_checkboxes[app.id].setChecked(app in missing)
+                row_checkboxes[app.id].setChecked(app.supported and app in missing)
+                row_checkboxes[app.id].setEnabled(app.supported)
             list_layout.addStretch(1)
             if installed_ids is None:
                 set_status(self._t("winget_std_check_failed"), "warn")
@@ -595,7 +601,7 @@ class WingetPanelMixin:
                 return
             if install:
                 warning_text = self._t("winget_std_confirm_text").format(
-                    count=len(selected_packages), packages=self._panel_confirm_list([p.id for p in selected_packages]),
+                    count=len(selected_packages), packages=self._panel_confirm_list([f"{p.id} ({p.source})" for p in selected_packages]),
                 )
             else:
                 warning_text = self._t("winget_update_confirm_text").format(
@@ -845,7 +851,7 @@ class WingetPanelMixin:
             runner.start()
 
         select_all_btn.clicked.connect(
-            lambda _checked=False: [cb.setChecked(True) for cb in row_checkboxes.values() if not cb.isHidden()]
+            lambda _checked=False: [cb.setChecked(True) for cb in row_checkboxes.values() if not cb.isHidden() and cb.isEnabled()]
         )
         select_none_btn.clicked.connect(lambda _checked=False: [cb.setChecked(False) for cb in row_checkboxes.values()])
         refresh_btn.clicked.connect(lambda _checked=False: start_scan())
