@@ -1,4 +1,6 @@
+import faulthandler
 import json
+import os
 import platform
 import sys
 import time
@@ -71,6 +73,65 @@ def write_crash_log(base_dir: Path, exc: BaseException, tb=None) -> None:
         pass
 
 
+def native_crash_log_path(base_dir: Path) -> Path:
+    return base_dir / "Logs" / "native_crash.log"
+
+
+def qt_log_path(base_dir: Path) -> Path:
+    return base_dir / "Logs" / "qt.log"
+
+
+_QT_LOG_MAX_BYTES = 512 * 1024
+_native_log = None  # kept open: faulthandler writes to its file descriptor
+
+
+def install_native_logging(base_dir: Path) -> None:
+    """P-8: a native crash (access violation in Qt or a driver DLL) and Qt's
+    own warnings, including the qFatal before an abort, left no trace in a
+    --noconsole build. The last session's crash trace is kept as
+    native_crash.prev.log; qt.log restarts once it passes the cap. Local
+    files only: nothing is sent anywhere."""
+    global _native_log
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+    native, qt_log = native_crash_log_path(base_dir), qt_log_path(base_dir)
+    try:
+        native.parent.mkdir(parents=True, exist_ok=True)
+        if native.is_file() and native.stat().st_size:
+            os.replace(native, native.with_name("native_crash.prev.log"))
+        _native_log = native.open("w", encoding="utf-8")
+        faulthandler.enable(file=_native_log, all_threads=True)
+        if qt_log.is_file() and qt_log.stat().st_size > _QT_LOG_MAX_BYTES:
+            qt_log.unlink()
+    except OSError:
+        return
+    written = 0
+    logged = (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
+
+    def handler(mode, context, message) -> None:
+        nonlocal written
+        if mode not in logged:
+            return
+        line = f"{datetime.now(timezone.utc).isoformat()} {mode.name}: {message}\n"
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write(line)  # what Qt's default handler would have shown (CI, a console run)
+            except (OSError, ValueError):
+                pass
+        if written + len(line) > _QT_LOG_MAX_BYTES and mode != QtMsgType.QtFatalMsg:
+            return
+        try:
+            # Opened per line: never held open, so a purge can delete it, and
+            # closed before a qFatal aborts right after this returns.
+            with qt_log.open("a", encoding="utf-8") as f:
+                f.write(line)
+            written += len(line)
+        except OSError:
+            pass
+
+    qInstallMessageHandler(handler)
+
+
 def build_bug_report_url(version: str) -> str:
     """GitHub issues are English-only by convention, so the pre-filled
     title/body stay untranslated regardless of the app's UI language."""
@@ -118,6 +179,11 @@ def collect_members(base_dir: Path, run_id: str | None = None) -> list[tuple[str
     if crash.is_file():
         text = crash.read_text(encoding="utf-8", errors="replace")
         members.append(("Logs/crash.log", redaction.redact_text(text, (), mask, hosts).encode("utf-8")))
+    for extra in (native_crash_log_path(base_dir), native_crash_log_path(base_dir).with_name("native_crash.prev.log"),
+                  qt_log_path(base_dir)):
+        if extra.is_file() and extra.stat().st_size:
+            text = extra.read_text(encoding="utf-8", errors="replace")
+            members.append((f"Logs/{extra.name}", redaction.redact_text(text, (), mask, hosts).encode("utf-8")))
     audit = audit_log_path(base_dir, run_id) if run_id else None
     if audit is not None and audit.is_file():
         members.append((f"Logs/{audit.name}", handoff._redacted_audit_log(audit, [], mask, hosts)))

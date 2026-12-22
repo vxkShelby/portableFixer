@@ -118,8 +118,9 @@ def test_cli_visits_paths_since_and_redaction(reports, tmp_path):
     code, lines = _cli(tmp_path, "--csv", str(dest), "--since", "2026-09-10")
     assert code == cli.EXIT_OK and len(lines) == 1 and not (reports / "visits.html").exists()
     assert dest.read_bytes().count(b"\r\n") == 2  # header + one visit
-    (tmp_path / "Data").mkdir()
-    (tmp_path / "Data" / "settings.json").write_text(json.dumps({"redact_for_client": True}), encoding="utf-8")
+    # Settings live in the app's own Data folder, not under --out (K7).
+    (tmp_path / "app" / "Data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app" / "Data" / "settings.json").write_text(json.dumps({"redact_for_client": True}), encoding="utf-8")
     _cli(tmp_path, "--csv", str(dest))
     text = dest.read_text(encoding="utf-8-sig")
     assert "<pc>" in text and "SHOP-PC" not in text and "Novák" not in text

@@ -75,6 +75,9 @@ def _fake_main_env(monkeypatch, base_dir, events):
         def setWindowIcon(self, *a):
             pass
 
+        def installTranslator(self, translator):
+            pass
+
         def exec(self):
             events.append("exec")
             return 0
@@ -94,6 +97,8 @@ def _fake_main_env(monkeypatch, base_dir, events):
     monkeypatch.setattr(main_module, "QMessageBox", message_box)
     monkeypatch.setattr(main_module, "get_base_dir", lambda: base_dir)
     monkeypatch.setattr(main_module, "install_excepthook", lambda *a: None)
+    monkeypatch.setattr(main_module, "install_native_logging", lambda *a: None)
+    monkeypatch.setattr(main_module.install_registry, "sync_display_version", lambda *a: 0)
     monkeypatch.setattr(main_module, "is_admin", lambda: False)
     monkeypatch.setattr(main_module, "MainWindow", MagicMock())
     monkeypatch.setattr(main_module, "IntegrityCheckRunner", MagicMock(return_value=runner))
@@ -682,3 +687,53 @@ def test_main_takes_the_single_instance_mutex_exactly_once(tmp_path, monkeypatch
 
     assert main_module.main() == 0
     assert calls == [1]
+
+
+def test_headless_run_puts_back_modules_stranded_by_an_interrupted_update(tmp_path, monkeypatch):
+    # K11: without this the CLI reports an empty catalog after a cut-short swap.
+    from portablefix import cli
+
+    events = []
+    main_module = _fake_main_env(monkeypatch, tmp_path, events)
+    (tmp_path / "Modules.old").mkdir()
+    monkeypatch.setattr(main_module.sys, "argv", ["PortableFix.exe", "--preset", "x"])
+    monkeypatch.setattr(cli, "run", lambda argv: events.append(sorted(p.name for p in tmp_path.iterdir())) or 0)
+
+    assert main_module.main() == 0
+    assert events[-1] == ["Modules"]
+
+
+def test_qt_button_texts_follow_the_ui_language():
+    # G8: Qt 6 asks for "&Yes" in the QPlatformTheme context, which
+    # qtbase_sk.qm only has under QDialogButtonBox.
+    from portablefix.settings import Settings
+
+    import main as main_module
+
+    settings = Settings(language="sk")
+    translator = main_module._QtTextTranslator(settings)
+    assert translator.translate("QPlatformTheme", "&Yes") == "Án&o"
+    assert translator.translate("QPlatformTheme", "Cancel") == "Zrušiť"
+    settings.language = "en"
+    assert translator.translate("QPlatformTheme", "&Yes") == "&Yes"
+
+
+def test_exit_gives_up_on_a_stuck_thread_without_letting_qt_abort(tmp_path, monkeypatch):
+    # G3: a QThread still running at interpreter exit aborts with 0xC0000409;
+    # the exit path waits a bounded time, then leaves through os._exit.
+    from unittest.mock import MagicMock
+
+    events = []
+    main_module = _fake_main_env(monkeypatch, tmp_path, events)
+    stuck = MagicMock()
+    stuck.wait.return_value = False
+    monkeypatch.setattr(main_module, "_ORPHANED_RUNNERS", [stuck])
+    monkeypatch.setattr(main_module, "_EXIT_THREAD_WAIT_SEC", 0.01)
+
+    def fake_exit(code):
+        raise SystemExit(("os._exit", code))
+
+    monkeypatch.setattr(main_module.os, "_exit", fake_exit)
+    with pytest.raises(SystemExit) as exc:
+        main_module.main()
+    assert exc.value.code == ("os._exit", 0) and stuck.wait.called

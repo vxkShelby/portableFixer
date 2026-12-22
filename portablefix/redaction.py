@@ -96,8 +96,25 @@ _KEY = re.compile(r"(?<![\w-])[A-Z0-9]{5}(?:-[A-Z0-9]{5})+(?![\w-])")
 # Also other machine identifiers (Dell "Service Tag", the SMBIOS UUID,
 # MachineGuid, a modem's IMEI) and the Slovak/Czech serial-number labels.
 _SERIAL = re.compile(
-    r"(?P<key>\b(?:[A-Za-z]*SerialNumber\w*|Serial Number|Serial|Service Tag|UUID|MachineGuid|IMEI"
+    r"(?P<key>\b(?:[A-Za-z]*SerialNumber\w*|Serial Number|Serial|Service Tag|UUID|MachineGuid|IMEI|ICCID"
     r"|IdentifyingNumber|Sériové číslo|Výrobné číslo|Výrobní číslo)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<value>[^\s\",;](?:[^\r\n\",;]*[^\s\",;])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
+    re.IGNORECASE,
+)
+
+# The instance part of a device path that is the device's own serial number
+# (PNPDeviceID : USBSTOR\DISK&VEN_X&PROD_Y\4C530001231122115142&0). Only
+# paths with a VEN_/VID_ part ("&" before the last "\") and a last part of 8+
+# characters: "\\.\PHYSICALDRIVE0" and PCI's "3&11583659&0&10" stay.
+_DEVICE_SERIAL = re.compile(
+    r"(?P<key>\b(?:PNPDeviceID|DeviceID|InstanceId)\"?[ \t]*[:=][ \t]*\"?[^\s\",;&]*&[^\s\",;]*\\{1,2})"
+    r"(?P<value>[A-Za-z0-9_.-]{8,})(?=(?:&\d+)?(?:[\s\",;]|$))",
+    re.IGNORECASE,
+)
+
+# The owner Windows was registered to (systeminfo, CurrentVersion).
+_REGISTERED_OWNER = re.compile(
+    r"(?P<key>\bRegistered ?Owner\"?[ \t]*[:=][ \t]*\"?)"
     r"(?P<value>[^\s\",;](?:[^\r\n\",;]*[^\s\",;])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
     re.IGNORECASE,
 )
@@ -159,7 +176,8 @@ _DOMAIN_USER = re.compile(
     r"(?P<user>[^\s\\\",;<>](?:[^\r\n\\\",;<>]*[^\s\\\",;<>])?)(?=[^\S\r\n]*(?:[\",;\r\n]|$))",
     re.IGNORECASE,
 )
-_BUILTIN_DOMAINS = {"builtin", "nt-autorität", "vordefiniert", "hklm", "hkcu", "hku", "hkcr", "hkcc", "registry"}
+# "Microsoft": a "Name : Microsoft\Edge Update" path, never an account domain.
+_BUILTIN_DOMAINS = {"builtin", "microsoft", "nt-autorität", "vordefiniert", "hklm", "hkcu", "hku", "hkcr", "hkcc", "registry"}
 
 
 def _account_parts(match: re.Match) -> tuple[str, str] | None:
@@ -187,7 +205,7 @@ _KEY_ID = re.compile(
 # 5x5 key shape is already caught by _KEY). Everything up to the end of the
 # line (XML: up to the closing tag) is the value, a passphrase may hold spaces.
 _SECRET_LABEL = re.compile(
-    r"(?P<key>(?:\b(?:Key Content|Kľúčový obsah|Obsah klíče|KeyMaterial|OA3xOriginalProductKey|RecoveryPassword)"
+    r"(?P<key>(?:\b(?:Key Content|Kľúčový obsah|Obsah kľúča|Obsah klíče|KeyMaterial|OA3xOriginalProductKey|RecoveryPassword)"
     r"\"?[ \t]*[:=][ \t]*\"?"
     r"|<keyMaterial>))(?P<value>[^\s<][^\r\n<]*)",
     re.IGNORECASE,
@@ -408,6 +426,8 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_SSID, text, kept, lambda m: m.group("key") + SSID)
     text = _sub(_DOMAIN, text, kept, domain)
     text = _sub(_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
+    text = _sub(_DEVICE_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
+    text = _sub(_REGISTERED_OWNER, text, (), lambda m: m.group("key") + USER)
     text = _sub(_PARTIAL_KEY, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_SECRET_LABEL, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_RECOVERY_PASSWORD, text, kept, lambda m: KEY)
@@ -456,7 +476,7 @@ class _Collected:
         self.hosts: set[str] = set()
 
     def add_from(self, text: str) -> None:
-        for pattern, placeholder in ((_SSID, SSID), (_SERIAL, SERIAL)):
+        for pattern, placeholder in ((_SSID, SSID), (_SERIAL, SERIAL), (_DEVICE_SERIAL, SERIAL)):
             for match in pattern.finditer(text):
                 value = match.group("value").strip()
                 if _worth_collecting(value):
@@ -473,6 +493,8 @@ class _Collected:
         for match in _USER_PATH.finditer(text):
             if match.group("name") is not None:
                 self.add_names((match.group("name"),))
+        for match in _REGISTERED_OWNER.finditer(text):
+            self.add_names((match.group("value"),))
         # The account of a DOMAIN\user value, printed elsewhere on its own.
         for pattern in (_AZUREAD_USER, _DOMAIN_USER):
             for match in pattern.finditer(text):

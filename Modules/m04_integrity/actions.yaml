@@ -13,6 +13,11 @@ actions:
     label_en: "Deep component store scan"
     risk: SAFE
     command: "DISM /Online /Cleanup-Image /ScanHealth; if ($LASTEXITCODE -eq 3010) { Write-Output 'Scan completed - restart required.'; exit 0 } else { exit $LASTEXITCODE }"
+    # M1: DISM redraws its progress only when the percentage changes and
+    # sits on one value for 10+ minutes on slow disks - the default 300 s
+    # inactivity watchdog would kill a healthy run.
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 7200
     description_sk: "Dôkladnejšie skenovanie úložiska komponentov (trvá dlhšie)."
     description_en: "More thorough component store scan (takes longer)."
   - id: dism_restorehealth
@@ -20,22 +25,51 @@ actions:
     label_en: "Repair component store"
     risk: REQUIRES_REBOOT
     command: "DISM /Online /Cleanup-Image /RestoreHealth; if ($LASTEXITCODE -eq 3010) { Write-Output 'Repair completed - restart required.'; exit 0 } else { exit $LASTEXITCODE }"
+    # M1: same silent stretches as ScanHealth, plus the download.
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 10800
     description_sk: "Opraví úložisko komponentov cez Windows Update. Po dokončení sa odporúča reštart pred spustením sfc /scannow."
     description_en: "Repairs the component store via Windows Update. A restart is recommended before running sfc /scannow afterward."
+  # Group A: the step between "DISM via Windows Update failed" (or Windows
+  # Update itself is broken) and a full in-place repair. Picks the image
+  # by EditionID and build number - numbers and fixed identifiers, never
+  # display text - and lets DISM use only that source (/LimitAccess).
+  - id: dism_restorehealth_from_source
+    label_sk: "Oprava úložiska komponentov z ISO"
+    label_en: "Repair component store from a mounted ISO"
+    risk: REQUIRES_REBOOT
+    command: "$cv = Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -EA SilentlyContinue; $edition = [string]$cv.EditionID; $build = [Environment]::OSVersion.Version.Build; Write-Output ('This Windows: EditionID ' + $edition + ', build ' + $build); $src = $null; foreach ($v in @(Get-Volume -EA SilentlyContinue | Where-Object { $_.DriveLetter -and (([string]$_.DriveLetter + ':') -ne $env:SystemDrive) })) { foreach ($n in 'install.wim', 'install.esd') { $p = [string]$v.DriveLetter + ':\\sources\\' + $n; if ($src -or -not (Test-Path -LiteralPath $p)) { continue }; $imgs = @(); try { $imgs = @(Get-WindowsImage -ImagePath $p -EA Stop) } catch { Write-Output ('Could not read ' + $p + ': ' + $_.Exception.Message); continue }; foreach ($i in $imgs) { $d = $null; try { $d = Get-WindowsImage -ImagePath $p -Index $i.ImageIndex -EA Stop } catch { continue }; $ib = -1; try { $ib = ([version][string]$d.Version).Build } catch { }; Write-Output ('Found ' + $p + ' index ' + $i.ImageIndex + ': EditionId ' + $d.EditionId + ', build ' + $ib); if (-not $src -and $edition -and [string]$d.EditionId -eq $edition -and $ib -eq $build) { $src = $n.Substring($n.Length - 3) + ':' + $p + ':' + $i.ImageIndex } } } }; if (-not $src) { Write-Output ('No mounted Windows image matches EditionID ' + $edition + ' build ' + $build + '. Mount an ISO of the same Windows version (double-click it in File Explorer) and run this again. Nothing was changed.'); exit 1 }; Write-Output ('Repairing from ' + $src + ' (Windows Update is not used).'); DISM /Online /Cleanup-Image /RestoreHealth ('/Source:' + $src) /LimitAccess; $rc = $LASTEXITCODE; if ($rc -eq 3010) { Write-Output 'Repair completed - restart required.'; exit 0 }; if ($rc -ne 0) { Write-Output ('DISM failed (exit ' + $rc + '). If the source does not hold the needed files, the next step is an in-place repair install (see In-place repair readiness).'); exit $rc }; Write-Output 'Component store repaired from the mounted image.'"
+    inactivity_timeout_sec: 3600
+    hard_cap_sec: 10800
+    description_sk: "Keď oprava cez Windows Update zlyhá alebo Windows Update nefunguje: nájde na pripojenom ISO (dvojklik na .iso v Prieskumníkovi) súbor sources\\install.wim alebo install.esd, vyberie edíciu zhodnú s týmto Windows (EditionID a číslo zostavy) a spustí DISM /RestoreHealth len z tohto zdroja (/LimitAccess). Ak sa zhodný obraz nenájde, nič nezmení. ISO musí byť rovnakej verzie Windows. Po dokončení sa odporúča reštart pred spustením sfc /scannow."
+    description_en: "For when the repair via Windows Update fails or Windows Update itself is broken: finds sources\\install.wim or install.esd on a mounted ISO (double-click the .iso in File Explorer), picks the edition matching this Windows (EditionID and build number) and runs DISM /RestoreHealth from that source only (/LimitAccess). Changes nothing when no matching image is found. The ISO must be the same Windows version. A restart is recommended before running sfc /scannow afterward."
   - id: sfc_scannow
     label_sk: "System File Checker (oprava)"
     label_en: "System File Checker (repair)"
     risk: MODERATE
-    command: "sfc /scannow"
-    description_sk: "Skontroluje a opraví chránené systémové súbory."
-    description_en: "Scans and repairs protected system files."
+    # M3: sfc's own text is localized UTF-16 that never reaches the report,
+    # and its exit code is undocumented. sfc still streams (its progress
+    # keeps the watchdog quiet); the verdict is then counted from the lines
+    # it wrote to CBS.log since the start. CBS.log is not localized: the
+    # [SR] tokens are the same on every Windows language (they are what
+    # Microsoft's own findstr /c:"[SR]" guidance searches for). The log is
+    # opened with full sharing because TrustedInstaller keeps it open, and
+    # CbsPersist_*.log is read too in case it rotated during the scan.
+    command: "$start = (Get-Date).AddSeconds(-1); sfc /scannow; $rc = $LASTEXITCODE; $inv = [Globalization.CultureInfo]::InvariantCulture; $sr = 0; $fixed = 0; $failed = 0; $bad = 0; foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Logs\\CBS') -Filter '*.log' -EA SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start -and ($_.Name -eq 'CBS.log' -or $_.Name -like 'CbsPersist_*') })) { $rd = $null; try { $rd = New-Object IO.StreamReader((New-Object IO.FileStream($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)))); while ($null -ne ($l = $rd.ReadLine())) { $isSr = $l.Contains('[SR]'); if (-not $isSr -and -not $l.Contains('Hashes for file member')) { continue }; $t = [datetime]::MinValue; if ($l.Length -lt 19 -or -not [datetime]::TryParseExact($l.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $inv, [Globalization.DateTimeStyles]::None, [ref]$t) -or $t -lt $start) { continue }; if (-not $isSr) { $bad++ } else { $sr++; if ($l.Contains('[SR] Repairing corrupted file')) { $fixed++ } elseif ($l.Contains('[SR] Cannot repair member file') -or $l.Contains('[SR] Could not reproject corrupted file')) { $failed++ } } } } catch { Write-Output ('Could not read ' + $f.FullName + ': ' + $_.Exception.Message) } finally { if ($rd) { $rd.Dispose() } } }; Write-Output ('SFC exit code: ' + $rc + '; CBS.log since the start: ' + $sr + ' [SR] line(s), ' + $fixed + ' file(s) repaired, ' + $failed + ' not repaired, ' + $bad + ' hash mismatch(es).'); if ($sr -eq 0) { Write-Output 'VERDICT: UNKNOWN - SFC wrote no result to CBS.log (not elevated, or another servicing operation is running).'; exit 1 }; if ($failed -gt 0) { Write-Output ('VERDICT: NOT REPAIRED - ' + $failed + ' file(s) could not be repaired. Run Repair component store (DISM RestoreHealth), restart, then run SFC again.'); exit 1 }; if ($fixed -gt 0) { Write-Output ('VERDICT: REPAIRED - ' + $fixed + ' corrupted file(s) repaired. Restart the PC.'); exit 0 }; Write-Output 'VERDICT: OK - no integrity violations found.'"
+    inactivity_timeout_sec: 1800
+    description_sk: "Skontroluje a opraví chránené systémové súbory. Na konci vypíše verdikt (OK, REPAIRED, NOT REPAIRED alebo UNKNOWN) spočítaný zo záznamov, ktoré SFC zapísal do CBS.log, takže výsledok je aj v reporte. Ak niektoré súbory nedokáže opraviť, akcia zlyhá a odporučí opravu úložiska komponentov (DISM)."
+    description_en: "Scans and repairs protected system files. Ends with a verdict (OK, REPAIRED, NOT REPAIRED or UNKNOWN) counted from the entries SFC wrote to CBS.log, so the result also lands in the report. Fails and points to the component store repair (DISM) when some files cannot be repaired."
   - id: sfc_verifyonly
     label_sk: "System File Checker (len overenie)"
     label_en: "System File Checker (verify only)"
     risk: SAFE
-    command: "sfc /verifyonly"
-    description_sk: "Len overí integritu systémových súborov, nič nemení."
-    description_en: "Only verifies system file integrity, changes nothing."
+    # Same CBS.log reader as sfc_scannow; nothing is repaired, so a hash
+    # mismatch is the "violation found" signal. A finding is still exit 0
+    # (a diagnosis that ran) - only an unreadable result fails.
+    command: "$start = (Get-Date).AddSeconds(-1); sfc /verifyonly; $rc = $LASTEXITCODE; $inv = [Globalization.CultureInfo]::InvariantCulture; $sr = 0; $failed = 0; $bad = 0; foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Logs\\CBS') -Filter '*.log' -EA SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start -and ($_.Name -eq 'CBS.log' -or $_.Name -like 'CbsPersist_*') })) { $rd = $null; try { $rd = New-Object IO.StreamReader((New-Object IO.FileStream($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)))); while ($null -ne ($l = $rd.ReadLine())) { $isSr = $l.Contains('[SR]'); if (-not $isSr -and -not $l.Contains('Hashes for file member')) { continue }; $t = [datetime]::MinValue; if ($l.Length -lt 19 -or -not [datetime]::TryParseExact($l.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $inv, [Globalization.DateTimeStyles]::None, [ref]$t) -or $t -lt $start) { continue }; if (-not $isSr) { $bad++ } else { $sr++; if ($l.Contains('[SR] Cannot repair member file') -or $l.Contains('[SR] Could not reproject corrupted file')) { $failed++ } } } } catch { Write-Output ('Could not read ' + $f.FullName + ': ' + $_.Exception.Message) } finally { if ($rd) { $rd.Dispose() } } }; Write-Output ('SFC exit code: ' + $rc + '; CBS.log since the start: ' + $sr + ' [SR] line(s), ' + $bad + ' hash mismatch(es).'); if ($sr -eq 0) { Write-Output 'VERDICT: UNKNOWN - SFC wrote no result to CBS.log (not elevated, or another servicing operation is running).'; exit 1 }; if ($bad + $failed -gt 0) { Write-Output ('VERDICT: VIOLATIONS FOUND - ' + ($bad + $failed) + ' damaged file entr(y/ies). Run System File Checker (repair).') } else { Write-Output 'VERDICT: OK - no integrity violations found.' }"
+    inactivity_timeout_sec: 1800
+    description_sk: "Len overí integritu systémových súborov, nič nemení. Na konci vypíše verdikt (OK, VIOLATIONS FOUND alebo UNKNOWN) spočítaný zo záznamov SFC v CBS.log."
+    description_en: "Only verifies system file integrity, changes nothing. Ends with a verdict (OK, VIOLATIONS FOUND or UNKNOWN) counted from SFC's entries in CBS.log."
   - id: appx_reregister
     label_sk: "Opätovná registrácia aplikácií Windows Store"
     label_en: "Re-register Windows Store apps"
@@ -44,6 +78,9 @@ actions:
     # only, so the listing is the target user's and a different signed-in
     # user (over-the-shoulder elevation) is refused rather than given the
     # technician's registrations. Frameworks/resource packages are not apps.
+    # M1: prints only at the end; a profile with many apps takes > 5 min.
+    inactivity_timeout_sec: 1800
+    hard_cap_sec: 3600
     command: "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($__pfUserSid -and $__pfUserSid -ne $me) { Write-Output 'Signed-in user differs from the elevated account - Add-AppxPackage -Register can only re-register apps for the account PortableFix runs as. Run PortableFix from the user''s own administrator account.'; exit 1 }; $sid = if ($__pfUserSid) { $__pfUserSid } else { $me }; $pkgs = Get-AppxPackage -User $sid | Where-Object { $_.InstallLocation -and -not $_.IsFramework -and -not $_.IsResourcePackage }; $ok = 0; $failed = 0; foreach ($p in $pkgs) { try { Add-AppxPackage -DisableDevelopmentMode -Register \"$($p.InstallLocation)\\AppXManifest.xml\" -EA Stop } catch { $failed++; continue }; $ok++ }; Write-Output (\"Re-registered: \" + $ok + \", failed: \" + $failed)"
     description_sk: "Znovu zaregistruje nainštalované UWP aplikácie pre prihláseného používateľa (nie frameworky ani jazykové balíky). Preskočí balíky bez inštalačnej cesty. Ak je prihlásený iný používateľ než účet, pod ktorým beží PortableFix, akcia odmietne bežať."
     description_en: "Re-registers the installed UWP apps for the signed-in user (frameworks and resource packages are skipped). Skips packages without an install path. Refuses to run when the signed-in user differs from the account PortableFix runs as."
@@ -65,10 +102,13 @@ actions:
     label_sk: "Záchrana WMI repozitára"
     label_en: "Salvage WMI repository"
     risk: DESTRUCTIVE
-    command: "winmgmt /salvagerepository"
-    undo_command: "$bk = \"$env:ProgramData\\PortableFix\\wmi_backup.bin\"; if (Test-Path $bk) { winmgmt /restore $bk 1; Write-Output 'WMI repository restored from backup.' } else { Write-Output 'No WMI backup found - nothing to restore.' }"
-    description_sk: "Pokúsi sa opraviť poškodený WMI repozitár. Spúšťajte len po zálohe (akcia wmi_backup) - môžu sa stratiť vlastné WMI rozšírenia. Undo obnoví repozitár zo zálohy, ak existuje."
-    description_en: "Attempts to repair a corrupted WMI repository. Only after a backup (the wmi_backup action) - may lose custom WMI extensions. Undo restores from the backup, if one exists."
+    # M13: takes a fresh backup first (into a temp name, so a failed backup
+    # of a broken repository never overwrites an older good one); without
+    # any backup it refuses. Exit codes of winmgmt are checked both ways.
+    command: "$bk = \"$env:ProgramData\\PortableFix\\wmi_backup.bin\"; New-Item -ItemType Directory -Force -Path (Split-Path $bk) | Out-Null; $tmp = $bk + '.new'; winmgmt /backup $tmp; if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp)) { Move-Item -LiteralPath $tmp -Destination $bk -Force; Write-Output ('Fresh WMI backup saved to ' + $bk) } else { Remove-Item -LiteralPath $tmp -Force -EA SilentlyContinue; if (-not (Test-Path -LiteralPath $bk)) { Write-Output 'Could not back up the WMI repository and no earlier backup exists - salvage refused so that undo has something to restore. Nothing was changed.'; exit 1 }; Write-Output ('WARNING: a fresh WMI backup failed - undo will restore the older backup from ' + (Get-Item -LiteralPath $bk).LastWriteTime.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) + '.') }; winmgmt /salvagerepository; $rc = $LASTEXITCODE; if ($rc -ne 0) { Write-Output ('winmgmt /salvagerepository failed (exit ' + $rc + ').'); exit 1 }; Write-Output 'WMI repository salvaged.'"
+    undo_command: "$bk = \"$env:ProgramData\\PortableFix\\wmi_backup.bin\"; if (Test-Path -LiteralPath $bk) { winmgmt /restore $bk 1; $rc = $LASTEXITCODE; if ($rc -ne 0) { Write-Output ('WMI restore from ' + $bk + ' failed (winmgmt exit ' + $rc + ').'); exit 1 }; Write-Output 'WMI repository restored from backup.' } else { Write-Output 'No WMI backup found - nothing to restore.' }"
+    description_sk: "Pokúsi sa opraviť poškodený WMI repozitár - môžu sa stratiť vlastné WMI rozšírenia. Pred opravou sám vytvorí čerstvú zálohu (rovnaký súbor ako akcia wmi_backup); ak sa záloha nepodarí a žiadna staršia neexistuje, nič nezmení. Undo obnoví repozitár zo zálohy a ohlási chybu, ak obnovenie zlyhá."
+    description_en: "Attempts to repair a corrupted WMI repository - may lose custom WMI extensions. Takes a fresh backup first (the same file as the wmi_backup action); if that fails and no earlier backup exists, nothing is changed. Undo restores from the backup and reports a failure when the restore fails."
   - id: search_index_rebuild
     label_sk: "Znovuvytvorenie indexu vyhľadávania"
     label_en: "Rebuild Windows Search index"
