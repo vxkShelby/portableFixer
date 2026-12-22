@@ -380,6 +380,7 @@ def test_run_bounded_returns_when_the_process_ends_although_a_child_keeps_the_pi
     pid_file = tmp_path / "orphan.pid"
     code = (
         "import subprocess, sys; "
+        "print('table before exit', flush=True); "
         "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdout=sys.stdout); "
         f"open({str(pid_file)!r}, 'w').write(str(c.pid))"
     )
@@ -388,6 +389,8 @@ def test_run_bounded_returns_when_the_process_ends_although_a_child_keeps_the_pi
         result = run_bounded(_py(code), timeout=60, capture_output=True, text=True,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert result.returncode == 0
+        # C2-2: what came before the held pipe is kept, and flagged as maybe cut short.
+        assert "table before exit" in result.stdout and result.pipe_held
         # Well short of the orphan's 120 s (slack for a loaded machine).
         assert time.monotonic() - started < 60
     finally:
@@ -412,6 +415,11 @@ def test_run_bounded_returns_output_like_run():
                          timeout=60, capture_output=True, text=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert (result.returncode, result.stdout.strip(), result.stderr.strip()) == (3, "out", "err")
+    assert result.pipe_held is False
+    # Binary mode, nothing printed: b"", never None (C2-2).
+    silent = run_bounded(_py("pass"), timeout=60, capture_output=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (silent.stdout, silent.stderr) == (b"", b"")
 
 
 def test_every_powershell_gets_the_same_flags(monkeypatch):

@@ -495,6 +495,13 @@ def execute_plan(plan: UninstallPlan, timeout_sec: int | None, run=None) -> Unin
     return UninstallResult(ok, "\n".join(line for line in lines if line), result.returncode, outcome)
 
 
+def program_key(program) -> str:
+    """What rows, plans and results are keyed by: the registry entry, not
+    its DisplayName - two entries can share one (HKLM and WOW6432Node, or
+    one the client named like a machine-wide program, C2-9)."""
+    return f"{program.registry_hive}\\{program.registry_path}"
+
+
 def split_queues(programs: list, plans: dict) -> tuple[list, list]:
     """(interactive, silent) in run order, each keeping the given order.
 
@@ -504,6 +511,6 @@ def split_queues(programs: list, plans: dict) -> tuple[list, list]:
     silent queue - it only reports "no uninstall command" (or, refused,
     "unsafe command").
     """
-    interactive = [p for p in programs if plans[p.name].kind == KIND_INTERACTIVE]
-    silent = [p for p in programs if plans[p.name].kind != KIND_INTERACTIVE]
+    interactive = [p for p in programs if plans[program_key(p)].kind == KIND_INTERACTIVE]
+    silent = [p for p in programs if plans[program_key(p)].kind != KIND_INTERACTIVE]
     return interactive, silent

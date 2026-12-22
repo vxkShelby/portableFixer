@@ -494,7 +494,11 @@ class _Collected:
             if match.group("name") is not None:
                 self.add_names((match.group("name"),))
         for match in _REGISTERED_OWNER.finditer(text):
-            self.add_names((match.group("value"),))
+            # One phrase, no per-word split: "Utilisateur Windows" or a shop
+            # name made every later "Windows" <user> (C2-8).
+            value = match.group("value")
+            if _worth_collecting_name(value):
+                self.names.add(value.strip().lower())
         # The account of a DOMAIN\user value, printed elsewhere on its own.
         for pattern in (_AZUREAD_USER, _DOMAIN_USER):
             for match in pattern.finditer(text):

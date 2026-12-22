@@ -4057,6 +4057,28 @@ def test_uninstaller_dry_run_previews_the_command_and_logs_without_uninstalling(
     assert _panel_checkbox(card, "Ghost Tool").isChecked()
 
 
+def test_uninstaller_two_entries_with_one_name_each_get_their_own_row(qtbot, tmp_path, monkeypatch):
+    # C2-9: rows were keyed by DisplayName - ticking the first of two
+    # same-named entries did nothing.
+    from PySide6.QtWidgets import QCheckBox
+
+    from portablefix import uninstaller
+
+    base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    first = _fake_installed_program("7-Zip", quiet="first.exe /S", registry_path=base + r"\7-Zip")
+    second = _fake_installed_program("7-Zip", quiet="second.exe /S", registry_path=base + r"\7-Zip-copy")
+    monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
+    window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_twins", [first, second], dry_run=True)
+
+    boxes = [cb for cb in card.findChildren(QCheckBox) if cb.text().startswith("7-Zip")]
+    assert len(boxes) == 2
+    boxes[0].setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+
+    console_text = _panel_console_text(card)
+    assert "first.exe /S" in console_text and "second.exe /S" not in console_text
+
+
 def test_uninstaller_declined_confirmation_uninstalls_nothing_and_logs_the_decline(qtbot, tmp_path, monkeypatch):
     from portablefix import uninstaller
 

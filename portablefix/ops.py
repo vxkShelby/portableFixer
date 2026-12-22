@@ -473,13 +473,19 @@ _ENGINE = [
     "return ((pfWhat $o) + ' is already ' + $(if ($o.t -eq 'reg_set') { pfShow $o.k $o.v } elseif ($o.t -eq 'service_start_type') { pfStart $o.st $o.dl } elseif ($o.en) { 'enabled' } else { 'disabled' }) + ' - unchanged.') }",
 ]
 
+# System32 tools by absolute path from GetSystemDirectory, not
+# $env:SystemRoot (a per-user value can redirect it, K10/C2-11) and never a
+# bare name. tests/ops_rig.py swaps exactly these texts.
+SC_EXE_CALL = "& (Join-Path ([Environment]::SystemDirectory) 'sc.exe')"
+REG_EXE_CALL = "& (Join-Path ([Environment]::SystemDirectory) 'reg.exe')"
+
 _APPLY = [
     "function pfApply($o, $e) { if ($o.t -eq 'reg_set') { if (-not (Test-Path -LiteralPath $o.p)) { New-Item -Path $o.p -Force | Out-Null }; "
     "New-ItemProperty -LiteralPath $o.p -Name $o.n -Value $o.v -PropertyType $o.k -Force | Out-Null } "
     "elseif ($o.t -eq 'reg_delete') { Remove-ItemProperty -LiteralPath $o.p -Name $o.n } "
     # sc.exe, not Set-Service: Windows PowerShell 5.1 cannot set a delayed
     # start. Only its exit code is read - its text is localized.
-    "elseif ($o.t -eq 'service_start_type') { $null = & sc.exe config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) { throw ('sc.exe config ' + $o.n + ' failed with exit code ' + $LASTEXITCODE) }; "
+    f"elseif ($o.t -eq 'service_start_type') {{ $null = {SC_EXE_CALL} config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) {{ throw ('sc.exe config ' + $o.n + ' failed with exit code ' + $LASTEXITCODE) }}; "
     # Read back what the service manager stored: exit code 0 alone does
     # not prove the delayed flag followed.
     "$after = pfCap $o 0; if (-not ((pfStart $after.start $after.delayed) -eq (pfStart $o.st $o.dl))) { throw ('the start type of ' + $o.n + ' is ' + (pfStart $after.start $after.delayed) + ' after sc.exe config') } } "
@@ -489,8 +495,6 @@ _APPLY = [
 _IDENTITY = "[Security.Principal.WindowsIdentity]::GetCurrent()"
 
 
-# reg.exe by absolute path (S1); tests/ops_rig.py swaps exactly this text.
-REG_EXE_CALL = "& (Join-Path $env:SystemRoot 'System32\\reg.exe')"
 _PROFILE_LIST = "Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\"
 
 # K2: a user hive that is not loaded (its owner signed out) is loaded from
@@ -505,6 +509,10 @@ _HIVE_FUNCS = [
     f"$null = {REG_EXE_CALL} load ('HKU\\' + $n) $f 2>&1; "
     "if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $n))) { throw ('reg.exe load HKU\\' + $n + ' failed with exit code ' + $LASTEXITCODE) } }",
     "function pfHivesOpen($sid, $need, $loaded) { foreach ($n in @($need)) { if (-not (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $n))) { pfHiveLoad $sid $n; [void]$loaded.Add($n) } } }",
+    # A read-only preview / check never loads: taskkill /F (timeout, Cancel)
+    # skips the finally, and a hive left loaded can give the user a
+    # temporary profile at the next sign-in (C2-10).
+    "function pfHivesLoaded($need) { foreach ($n in @($need)) { if (-not (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $n))) { throw ('HKU\\' + $n + ' is not loaded (the user is signed out) - a preview or check does not load it') } } }",
     # Open key handles keep a hive in use: collect them first, retry a few times.
     "function pfHivesClose($loaded) { $ErrorActionPreference = 'Continue'; foreach ($n in @($loaded)) { $ok = $false; for ($t = 0; ($t -lt 3) -and -not $ok; $t++) { "
     f"[GC]::Collect(); [GC]::WaitForPendingFinalizers(); $null = {REG_EXE_CALL} unload ('HKU\\' + $n) 2>&1; $ok = ($LASTEXITCODE -eq 0); if (-not $ok) {{ Start-Sleep -Milliseconds 500 }} }}; "
@@ -519,11 +527,12 @@ def _uses_classes(op_list) -> bool:
     )
 
 
-def _user_hive(op_list, on_no_sid: str, on_fail: str) -> list[str]:
+def _user_hive(op_list, on_no_sid: str, on_fail: str, load: bool = True) -> list[str]:
     """$pfSid / $pfName / $pfHK / $pfHKC: whose hive HKCU ops use. The
     target user from the prelude ($__pfUserSid, research G25) - the signed-in
     client over the shoulder - else the account PortableFix runs as."""
     need = "@($pfSid, ($pfSid + '_Classes'))" if _uses_classes(op_list) else "@($pfSid)"
+    open_hives = f"pfHivesOpen $pfSid {need} $pfLoadedHives" if load else f"pfHivesLoaded {need}"
     return _HIVE_FUNCS + [
         f"$pfId = $null; try {{ $pfId = {_IDENTITY} }} catch {{ }}; $pfSid = $null; $pfName = ''; "
         "if ($__pfUserSid) { $pfSid = [string]$__pfUserSid; $pfName = $pfSid; "
@@ -532,7 +541,7 @@ def _user_hive(op_list, on_no_sid: str, on_fail: str) -> list[str]:
         "if ($pfId -and $pfSid -and ([string]$pfId.User.Value -eq $pfSid)) { $pfName = [string]$pfId.Name }",
         "$pfLoadedHives = New-Object System.Collections.ArrayList",
         "if ($pfSid) { $pfHK = 'Registry::HKEY_USERS\\' + $pfSid; $pfHKC = $pfHK + '_Classes'; "
-        f"try {{ pfHivesOpen $pfSid {need} $pfLoadedHives }} catch {{ $pfE = $_; pfHivesClose $pfLoadedHives; {on_fail} }} }} "
+        f"try {{ {open_hives} }} catch {{ $pfE = $_; pfHivesClose $pfLoadedHives; {on_fail} }} }} "
         f"else {{ {on_no_sid} }}",
     ]
 
@@ -555,13 +564,13 @@ def _ops_list(op_list) -> str:
     return "$pfOps = @(" + ", ".join(_ps_op(op) for op in op_list) + ")"
 
 
-def _with_user_hive(op_list, head: list[str], body: list[str], on_no_sid: str, on_fail: str) -> str:
+def _with_user_hive(op_list, head: list[str], body: list[str], on_no_sid: str, on_fail: str, load: bool = True) -> str:
     """head + body; with HKCU ops the hive is opened between them and body
     runs in try/finally, so a hive this script loaded is unloaded on every
     exit path (finally also runs on `exit`)."""
     if not uses_hkcu(op_list):
         return "; ".join(head + body)
-    head = head + _user_hive(op_list, on_no_sid, on_fail)
+    head = head + _user_hive(op_list, on_no_sid, on_fail, load)
     return "; ".join(head) + "; try { " + "; ".join(body) + " } finally { pfHivesClose $pfLoadedHives }"
 
 
@@ -642,7 +651,11 @@ def preview_script(op_list) -> str:
     body.append(
         "Write-Output 'The current values would be saved first, so undo.ps1 could restore exactly this state.'"
     )
-    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, _hive_fail("Nothing would be changed."))
+    on_fail = (
+        "Write-Output ('Could not read the registry hive of ' + $pfName + ' (' + $pfSid + '): ' + (pfErr $pfE) + "
+        "'. Nothing would be changed; the real run loads it.'); exit 1"
+    )
+    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, on_fail, load=False)
 
 
 def check_script(op_list) -> str:
@@ -657,8 +670,8 @@ def check_script(op_list) -> str:
         "$pfTodo = 0; for ($i = 0; $i -lt $pfOps.Count; $i++) { if ($null -ne (pfPlan $pfOps[$i] $pfEntries[$i])) { $pfTodo++ } }; "
         "if ($pfTodo -eq 0) { Write-Output 'APPLIED' } else { Write-Output 'NOT_APPLIED' }",
     ]
-    on_fail = "Write-Output ('Could not load the registry hive of ' + $pfSid + ' ' + (pfErr $pfE)); Write-Output 'UNKNOWN'; exit 0"
-    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, on_fail)
+    on_fail = "Write-Output ('Could not read the registry hive of ' + $pfSid + ' ' + (pfErr $pfE)); Write-Output 'UNKNOWN'; exit 0"
+    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, on_fail, load=False)
 
 
 # --- state file and undo -----------------------------------------------------
@@ -769,7 +782,7 @@ def _undo_service(op, entry) -> list[str]:
     # The delayed flag only means something with Start = 2.
     delayed_check = f" -or ($pfDl -ne {_ps_bool(delayed)})" if start == 2 else ""
     return [
-        f"$null = & sc.exe config {ps_str(op.name)} start= {arg}",
+        f"$null = {SC_EXE_CALL} config {ps_str(op.name)} start= {arg}",
         f"if ($LASTEXITCODE -ne 0) {{ throw ('sc.exe config failed with exit code ' + $LASTEXITCODE) }}",
         # Read back, as the command does: exit code 0 alone does not prove
         # the delayed flag followed.
@@ -898,6 +911,10 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
     if per_user and hive_sid:
         need = [hive_sid] + ([hive_sid + "_Classes"] if _uses_classes(op_list) else [])
         lines.extend(_HIVE_FUNCS)
+        # Accepted residual risk (C2-10): killed while it holds a hive it
+        # loaded, the finally below is skipped and the hive stays loaded
+        # until the PC restarts.
+        lines.append(f"# If this script is stopped while HKU\\{hive_sid} is loaded, it stays loaded until a restart.")
         lines.append(
             "$pfLoadedHives = New-Object System.Collections.ArrayList; $pfOpen = $false; "
             f"try {{ pfHivesOpen {ps_str(hive_sid)} @({', '.join(ps_str(n) for n in need)}) $pfLoadedHives; $pfOpen = $true }} "

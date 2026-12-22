@@ -116,7 +116,7 @@ def provider(path: str) -> str:
 
 
 def with_identity_stub(script: str) -> str:
-    stubbed = script.replace(IDENTITY_CALL, "(Pf-WindowsIdentity)").replace(ops.REG_EXE_CALL, "& Pf-Reg")
+    stubbed = script.replace(IDENTITY_CALL, "(Pf-WindowsIdentity)").replace(ops.REG_EXE_CALL, "& Pf-Reg").replace(ops.SC_EXE_CALL, "& sc.exe")
     assert "WindowsIdentity]" not in stubbed and "System32\\reg.exe" not in stubbed
     return stubbed
 

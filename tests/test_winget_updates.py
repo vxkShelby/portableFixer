@@ -1,5 +1,7 @@
+import io
 import os
 import subprocess
+import sys
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -81,18 +83,17 @@ def test_update_package_includes_unknown_version_packages():
     # such package fails with "This package's version number cannot be
     # determined" even though the scan found a real update for it.
     package = OutdatedPackage(name="Some App", id="Some.Package", installed_version="1", available_version="2", source="winget")
-    with patch("portablefix.winget_updates.subprocess.Popen") as mock_popen:
-        mock_popen.return_value.communicate.return_value = ("", None)
-        mock_popen.return_value.returncode = 0
+    with patch("portablefix.winget_updates.subprocess.Popen", return_value=_fake_process(0, "")) as mock_popen:
         update_package(package)
     args = mock_popen.call_args[0][0]
     assert "--include-unknown" in args
 
 
 def _fake_process(returncode: int, output: str) -> MagicMock:
+    # What run_bounded reads: a text stdout, stderr merged into it, wait().
     process = MagicMock()
-    process.communicate.return_value = (output, None)
-    process.returncode = returncode
+    process.stdout, process.stderr = io.StringIO(output), None
+    process.wait.return_value = process.returncode = returncode
     return process
 
 
@@ -155,9 +156,9 @@ def test_run_winget_upgrade_kills_process_tree_on_timeout():
     # to reap the whole tree instead of relying on subprocess's own
     # single-process kill.
     package = OutdatedPackage(name="Slow App", id="Slow.App", installed_version="1", available_version="2", source="winget")
-    process = MagicMock()
+    process = _fake_process(None, "")
     process.pid = 4242
-    process.communicate.side_effect = subprocess.TimeoutExpired(cmd="winget", timeout=1)
+    process.wait.side_effect = subprocess.TimeoutExpired(cmd="winget", timeout=1)
     with patch("portablefix.winget_updates.subprocess.Popen", return_value=process), \
          patch("portablefix.winget_updates.subprocess.run") as mock_taskkill:
         ok, output, _ = update_package(package, timeout_sec=1)
@@ -165,7 +166,6 @@ def test_run_winget_upgrade_kills_process_tree_on_timeout():
     assert output == "Update timed out."
     taskkill_args = mock_taskkill.call_args[0][0]
     assert taskkill_args == [system_tool("taskkill"), "/F", "/T", "/PID", "4242"]
-    assert mock_taskkill.call_args[1]["timeout"] == 30
 
 
 def test_winget_update_runner_request_stop_skips_remaining_packages():
@@ -639,9 +639,7 @@ def test_update_uses_the_winget_the_scan_found(monkeypatch):
     monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: exe)
     # Linux has no CREATE_NEW_PROCESS_GROUP; the flag value is irrelevant here.
     monkeypatch.setattr(winget_updates.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
-    with patch("portablefix.winget_updates.subprocess.Popen") as mock_popen:
-        mock_popen.return_value.communicate.return_value = ("", None)
-        mock_popen.return_value.returncode = 0
+    with patch("portablefix.winget_updates.subprocess.Popen", return_value=_fake_process(0, "")) as mock_popen:
         update_package(package)
     assert mock_popen.call_args[0][0][0] == exe
 
@@ -854,21 +852,23 @@ def _packages(*names):
 
 
 class _BlockedWinget:
-    """A winget process that sits in communicate() until its tree is killed."""
+    """A winget process that sits in wait() until its tree is killed."""
 
     pid = 777
+    stderr = None
 
     def __init__(self, output="half-way output", exit_code=1):
         self.killed = threading.Event()
         self.started = threading.Event()
         self.returncode = None
-        self._output, self._exit_code = output, exit_code
+        self.stdout = io.StringIO(output)
+        self._exit_code = exit_code
 
-    def communicate(self, timeout=None):
+    def wait(self, timeout=None):
         self.started.set()
         assert self.killed.wait(10), "winget was never killed"
         self.returncode = self._exit_code
-        return self._output, None
+        return self.returncode
 
 
 def test_cancel_ends_the_running_winget_tree_and_raises_cancelled():
@@ -911,15 +911,49 @@ def test_cancel_does_not_retry_with_install_location():
 
 
 def test_cancel_landing_after_winget_exited_zero_still_reports_success():
-    process = MagicMock()
-    process.communicate.return_value = ("Successfully installed", None)
-    process.returncode = 0
+    process = _fake_process(0, "Successfully installed")
     canceller = ProcessCanceller()
     canceller.cancelled = True
     with patch("portablefix.winget_updates.subprocess.Popen", return_value=process), \
          patch.object(executor, "kill_process_tree"):
         ok, output, code = update_package(_packages("A")[0], canceller=canceller)
     assert (ok, output, code) == (True, "Successfully installed", 0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pipe inheritance")
+def test_winget_that_exits_while_its_child_holds_the_pipe_returns_its_output(monkeypatch, tmp_path):
+    # C2-1: an updater the installer started inherits stdout and outlives
+    # winget; communicate() waited for it up to the whole hour.
+    import time
+
+    pid_file = tmp_path / "child.pid"
+    monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: sys.executable)
+    code = (
+        "import subprocess, sys; print('Successfully installed', flush=True); "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdout=sys.stdout); "
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid))"
+    )
+    started = time.monotonic()
+    try:
+        ok, output, exit_code = winget_updates._run_winget(["-c", code], 600)
+    finally:
+        if pid_file.exists():
+            subprocess.run([system_tool("taskkill"), "/F", "/PID", pid_file.read_text()], capture_output=True)
+    assert time.monotonic() - started < 60
+    assert (ok, output, exit_code) == (True, "Successfully installed", 0)
+
+
+def test_scan_whose_pipe_stayed_held_is_not_an_all_clear(monkeypatch):
+    # C2-2: winget exited 0 but its output may be cut short - not "no updates".
+    def fake_run(args, **_):
+        result = subprocess.CompletedProcess(args, 0, "", "")
+        result.pipe_held = True
+        return result
+
+    monkeypatch.setattr("portablefix.paths.run_bounded", fake_run)
+    with pytest.raises(WingetScanError) as info:
+        winget_updates._scan_with_cli(r"C:\winget.exe", 10)
+    assert info.value.reason == "failed"
 
 
 def _run_collecting(runner):

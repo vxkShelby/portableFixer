@@ -797,3 +797,22 @@ def test_json_escaped_names_in_the_text_fallbacks_are_masked_whole(tmp_path):
     log.write_bytes(b'{"output": "C:\\\\Users\\\\Ji\\u0159\\u00ed\\\\x"' + b"\n")
     out = handoff._redacted_audit_log(log, [], []).decode("utf-8")
     assert "0159" not in out and f"{USER}" in out
+
+
+def test_redacted_audit_log_re_hashes_the_metric_device_ids(tmp_path):
+    # C2-7: the ids are sha256('PortableFix:' + serial) - the same disk had
+    # the same id in every shop's bundle.
+    import json
+
+    from portablefix import handoff, report
+
+    log = tmp_path / "run.jsonl"
+    entry = {"run_id": "R1", "metrics": [{"name": "disk_wear", "device": "0123456789abcdef", "value": 3}]}
+    log.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    out = json.loads(handoff._redacted_audit_log(log, [], []).decode("utf-8"))
+    device = out["metrics"][0]["device"]
+    assert device != "0123456789abcdef" and len(device) == 16
+    # The same id as the client report of that run gets.
+    metrics = [{"device": "0123456789abcdef"}]
+    report.rehash_device_ids(metrics, "R1")
+    assert metrics[0]["device"] == device

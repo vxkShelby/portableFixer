@@ -1,3 +1,4 @@
+import io
 import os
 import subprocess
 import sys
@@ -262,16 +263,32 @@ def run_bounded(args, *, timeout: float | None, capture_output: bool = False, ca
     PROCESS, the timeout ends the whole tree, and the pipes get at most
     PIPE_DRAIN_SEC after that. Raises OSError / TimeoutExpired like run().
     canceller: an executor.ProcessCanceller another thread may cancel() to
-    end the tree early; the result is then whatever the killed tree left."""
+    end the tree early; the result is then whatever the killed tree left.
+    Output is read as it arrives, so what came before a held pipe is kept;
+    a captured stream is "" / b"", never None. result.pipe_held is True
+    when a pipe had not reached EOF, so the output may be incomplete."""
     if capture_output:
         popen_kwargs["stdout"] = popen_kwargs["stderr"] = subprocess.PIPE
     process = subprocess.Popen(args, **popen_kwargs)
     if canceller is not None:
         canceller.attach(process)
-    outputs: dict[str, object] = {}
+    outputs: dict[str, list] = {}
 
     def drain(name, pipe):
-        outputs[name] = pipe.read()
+        chunks = outputs[name] = []
+        # Text pipes by line, binary ones by whatever one read returns: a
+        # single read() would only return at EOF, i.e. never while held (C2-2).
+        if isinstance(pipe, io.TextIOBase):
+            read_one, end = pipe.readline, ""
+        else:
+            read_one, end = (lambda: getattr(pipe, "read1", pipe.read)(65536)), b""
+        for chunk in iter(read_one, end):
+            chunks.append(chunk)
+
+    def joined(name, pipe):
+        if pipe is None:
+            return None
+        return ("" if isinstance(pipe, io.TextIOBase) else b"").join(list(outputs.get(name, ())))
 
     # shortcut: a reader blocked on a pipe an orphan holds is left behind as
     # a daemon thread (with its handle) - fine for the few calls a run makes.
@@ -290,12 +307,18 @@ def run_bounded(args, *, timeout: float | None, capture_output: bool = False, ca
         except subprocess.TimeoutExpired:
             pass
         _join_all(readers)
-        raise subprocess.TimeoutExpired(args, timeout, outputs.get("stdout"), outputs.get("stderr")) from None
+        raise subprocess.TimeoutExpired(
+            args, timeout, joined("stdout", process.stdout), joined("stderr", process.stderr),
+        ) from None
     finally:
         if canceller is not None:
             canceller.detach()
     _join_all(readers)
-    return subprocess.CompletedProcess(args, process.returncode, outputs.get("stdout"), outputs.get("stderr"))
+    result = subprocess.CompletedProcess(
+        args, process.returncode, joined("stdout", process.stdout), joined("stderr", process.stderr),
+    )
+    result.pipe_held = any(reader.is_alive() for reader in readers)
+    return result
 
 
 def kill_process_tree(process: subprocess.Popen, timeout: float = 15) -> None:

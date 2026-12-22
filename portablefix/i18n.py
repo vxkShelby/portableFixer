@@ -779,6 +779,8 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "záznam používateľa – zapísal ho účet klienta",
         "uninstaller_user_entry_refused": "záznam používateľa s príkazom, ktorý PortableFix s právami správcu nespustí (MSI, systémový nástroj alebo znaky & | < > ^ %) - odinštalujte ho v relácii klienta",
         "uninstaller_user_entry_confirm": "Program {name} je záznam z registra používateľa {user} – tento záznam mohol zapísať ktorýkoľvek program bežiaci pod jeho účtom.\n\nSpustí sa tento príkaz S PRÁVAMI SPRÁVCU:\n\n{command}\n\nSpustite ho, len ak príkazu dôverujete. Spustiť?",
+        # C2-3 (core review 2)
+        "uninstaller_user_entry_runs_as_technician": "Odinštalátor pobeží pod účtom technika, nie pod účtom {user}: odkazy a záznam v registri tohto používateľa môžu zostať. Zostávajúci záznam sa potom môže zobraziť vo vyčistení zvyškov.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1560,6 +1562,8 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "per-user entry, written by the client user",
         "uninstaller_user_entry_refused": "per-user entry whose command PortableFix will not run as administrator (MSI, a system tool or & | < > ^ % characters) - uninstall it from the client's own session",
         "uninstaller_user_entry_confirm": "{name} is an entry from the registry of the user {user} - any program running under that account could have written it.\n\nThis command will run WITH ADMINISTRATOR RIGHTS:\n\n{command}\n\nOnly run it if you trust this command. Run it?",
+        # C2-3 (core review 2)
+        "uninstaller_user_entry_runs_as_technician": "The uninstaller runs as the technician's account, not as {user}: that user's shortcuts and registry entry may stay behind. A remaining entry may then show up in the leftover cleanup.",
     },
 }
 

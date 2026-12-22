@@ -126,7 +126,7 @@ def _get_ram_speed_and_disk_health() -> tuple[int | None, str | None]:
             "(Get-PhysicalDisk | ForEach-Object { \"$($_.FriendlyName): $($_.HealthStatus)\" }) -join [char]10",
             _PS_TIMEOUT_SEC,
         )
-        speed_part, _, health_part = result.stdout.partition("---PF_SEP---")
+        speed_part, _, health_part = (result.stdout or "").partition("---PF_SEP---")
         speed_part, health_part = speed_part.strip(), health_part.strip()
         speed = int(speed_part) if speed_part else None
         # Some builds print the enum's number.
@@ -457,7 +457,7 @@ def check_vpn_status() -> str | None:
     )
     try:
         result = run_powershell(_UTF8_PREFIX + script, _PS_TIMEOUT_SEC)
-        return result.stdout.strip()
+        return (result.stdout or "").strip()
     except (OSError, subprocess.TimeoutExpired, ValueError):
         # ValueError covers UnicodeDecodeError: VpnStatusRunner must emit.
         return None

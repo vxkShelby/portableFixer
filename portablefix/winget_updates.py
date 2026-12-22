@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from . import elevation, paths
-from .executor import ProcessCanceller, kill_process_tree
+from .executor import ProcessCanceller
 
 _SCAN_TIMEOUT_SEC = 60
 # The PowerShell module is only a first try - it gets a slice of the scan
@@ -472,6 +472,10 @@ def _scan_with_cli(winget_exe: str, timeout_sec: float, canceller: ProcessCancel
         # The alias exists but App Installer is not registered for this
         # account (ERROR_CANT_ACCESS_FILE and friends).
         raise WingetScanError("unavailable", "cannot_start", detail=str(exc)) from None
+    if getattr(result, "pipe_held", False):
+        # Something winget started still held the pipe: the table may be cut
+        # short, so "no updates" from it would be a false all-clear (C2-2).
+        raise WingetScanError("error", "failed", detail=_output_tail(result.stdout or ""))
     stdout = result.stdout or ""
     code = result.returncode & 0xFFFFFFFF
     table_found, packages, unreadable = _parse_upgrade_table(stdout)
@@ -566,29 +570,21 @@ def _run_winget(winget_args: list[str], timeout_sec: int,
     # winget writes UTF-8 (like the scan path); decoded as the ANSI code page
     # with strict errors, its progress bar killed the reader thread and the
     # output came back empty.
-    process = subprocess.Popen(
+    # run_bounded, not communicate(): an updater the installer started can
+    # inherit the pipe and outlive winget - communicate() then waited out
+    # the whole hour and Cancel (which kills winget's gone tree) did nothing
+    # (C2-1). The timeout kills the whole tree (taskkill /T).
+    result = paths.run_bounded(
         args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        timeout=timeout_sec, canceller=canceller,
     )
-    if canceller is not None:
-        canceller.attach(process)
-    try:
-        output, _ = process.communicate(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        # winget can spawn a child installer/MSI that outlives winget.exe
-        # itself - a plain process.kill() (what subprocess.run's own timeout
-        # handling does) only kills winget.exe, leaving that child running
-        # and possibly holding a file lock. taskkill /T reaps the whole tree.
-        kill_process_tree(process, timeout=30)
-        raise
-    finally:
-        if canceller is not None:
-            canceller.detach()
-    if canceller is not None and canceller.cancelled and process.returncode != 0:
+    output = (result.stdout or "").strip()
+    if canceller is not None and canceller.cancelled and result.returncode != 0:
         # A cancel that lands just after winget exited 0 is not a cancel:
         # the update happened and is reported as such.
-        raise UpdateCancelled((output or "").strip())
-    return process.returncode == 0, (output or "").strip(), process.returncode
+        raise UpdateCancelled(output)
+    return result.returncode == 0, output, result.returncode
 
 
 def _needs_install_location(process_returncode) -> bool:
@@ -775,7 +771,8 @@ class WingetScanRunner(QThread):
                 self.scan_failed.emit(exc)
             return
         except Exception as exc:  # an escaped crash left the panel on "scanning..." forever
-            self.scan_failed.emit(WingetScanError("error", "failed", detail=f"{type(exc).__name__}: {exc}"))
+            if not self._canceller.cancelled:
+                self.scan_failed.emit(WingetScanError("error", "failed", detail=f"{type(exc).__name__}: {exc}"))
             return
         if not self._canceller.cancelled:
             self.scan_finished.emit(result)

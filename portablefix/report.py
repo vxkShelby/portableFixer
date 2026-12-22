@@ -1848,13 +1848,20 @@ def redact_report_data(data: dict, mask: list[str] | None = None) -> dict:
     # P-12: the device ids are hashes of serial numbers - re-hashed with a
     # per-report salt, so the client copy cannot be matched to a serial or to
     # another report.
-    salt = f"client:{data.get('run_id', '')}:"
-    for metric in [m for a in redacted.get("actions") or [] if isinstance(a, dict)
-                   for m in a.get("metrics") or []] + list(redacted.get("trends") or []):
-        if isinstance(metric, dict) and isinstance(metric.get("device"), str):
-            metric["device"] = hashlib.sha256((salt + metric["device"]).encode("utf-8")).hexdigest()[:16]
+    rehash_device_ids([m for a in redacted.get("actions") or [] if isinstance(a, dict)
+                       for m in a.get("metrics") or []] + list(redacted.get("trends") or []), data.get("run_id", ""))
     redacted["redacted"] = True
     return redacted
+
+
+def rehash_device_ids(metrics, run_id) -> None:
+    """P-12: re-hashes metric device ids (hashes of serial numbers) in place
+    with a per-run salt; also used for the handoff / diagnostics audit log
+    copies (C2-7), so the same run's ids still match between the two."""
+    salt = f"client:{run_id}:"
+    for metric in metrics if isinstance(metrics, list) else []:
+        if isinstance(metric, dict) and isinstance(metric.get("device"), str):
+            metric["device"] = hashlib.sha256((salt + metric["device"]).encode("utf-8")).hexdigest()[:16]
 
 
 def render_report_html(data: dict) -> str:

@@ -695,6 +695,13 @@ def test_a_signed_out_users_hive_is_loaded_for_the_run_and_unloaded_again(tmp_pa
     )
     op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2), reg_set(clsid, "(default)", "String", ""))
     prelude = f"$__pfUserSid = '{OTHER[1]}'; "
+    # C2-10: the read-only preview and check never load the hive - a killed
+    # one would leave it loaded until the PC restarts.
+    preview = machine.run(prelude + ops.preview_script(op_list))
+    assert preview.returncode == 1 and "is not loaded (the user is signed out)" in preview.stdout
+    check = machine.run(prelude + ops.check_script(op_list))
+    assert check.returncode == 0 and check.stdout.split()[-1] == "UNKNOWN"
+    assert not any(c.startswith("reg ") for c in machine.calls())
     result = machine.run(prelude + command_with_state(ops.apply_script("a1", op_list), state_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "not signed in, loaded from the profile for this run" in result.stdout
@@ -894,3 +901,14 @@ def test_executor_passes_the_state_file_path_as_a_literal(tmp_path):
     assert plan.argv[-1].startswith(f"$__pfOpsState = {ops.ps_str(str(weird))}; ")
     plain = build_execution_plan("Write-Output x", dry_run=False)
     assert "__pfOpsState" not in plain.argv[-1]
+
+
+def test_scripts_start_system_tools_by_their_resolved_path():
+    # C2-11: $env:SystemRoot can be redirected by a per-user value; a bare
+    # sc.exe is looked up in the working directory first.
+    op_list = _op_list(
+        reg_set("HKCU\\Software\\App", "V", "DWord", 2), {"service_start_type": {"name": "WSearch", "start_type": "manual"}},
+    )
+    for script in (ops.apply_script("a1", op_list), ops.preview_script(op_list), ops.check_script(op_list)):
+        assert "SystemRoot" not in script and "& sc.exe" not in script
+    assert ops.SC_EXE_CALL in ops.apply_script("a1", op_list)
