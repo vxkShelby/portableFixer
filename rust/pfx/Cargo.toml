@@ -1,0 +1,14 @@
+[package]
+name = "pfx"
+description = "PortableFix headless CLI (Rust port, phase 1: catalog, plan, verify - never executes)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pfx-core = { path = "../pfx-core" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
