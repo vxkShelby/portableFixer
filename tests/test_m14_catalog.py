@@ -954,6 +954,30 @@ def test_remove_offline_printers_with_none_offline_writes_no_backup(tmp_path):
     assert not (program_data / "PortableFix" / "printers_removed_backup.json").exists()
 
 
+def test_remove_offline_printers_rerun_merges_the_visits_backup_and_undo_consumes_it(tmp_path):
+    # Review M6: a second run overwrote the list, so undo could no longer
+    # re-add the printers the first run removed.
+    action = _action(OFFLINE_ID)
+    env = {"ProgramData": str(tmp_path / "ProgramData")}
+    bk = tmp_path / "ProgramData" / "PortableFix" / "printers_removed_backup.json"
+    _run_ps(tmp_path, _offline_stubs(remove_fails=()), OFFLINE_NAMES, action.command, extra_env=env)
+    later = [dict(OFFLINE_PRINTERS[0], PrinterStatus="Offline")]  # the other two are gone now
+    again, _ = _run_ps(tmp_path, _offline_stubs(printers=later, remove_fails=()), OFFLINE_NAMES, action.command,
+                       extra_env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == [
+        "Stara Kyocera", "Zaseknuta", "Kancelaria HP"]
+    undo, calls = _run_ps(tmp_path, _offline_stubs(), OFFLINE_NAMES, action.undo_command, extra_env=env)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert len(calls) == 3 and not bk.exists()
+    # a list older than 12 h is from an earlier visit: replaced, not merged
+    _run_ps(tmp_path, _offline_stubs(remove_fails=()), OFFLINE_NAMES, action.command, extra_env=env)
+    stamp = bk.stat().st_mtime - 13 * 3600
+    os.utime(bk, (stamp, stamp))
+    _run_ps(tmp_path, _offline_stubs(printers=later, remove_fails=()), OFFLINE_NAMES, action.command, extra_env=env)
+    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == ["Kancelaria HP"]
+
+
 def test_remove_offline_printers_exits_non_zero_when_every_removal_failed(tmp_path):
     program_data = tmp_path / "ProgramData"
     program_data.mkdir()

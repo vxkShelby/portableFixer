@@ -141,10 +141,13 @@ def test_m13_enable_feature_undo_follows_the_saved_prior_state(tmp_path, aid, fe
             capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert result.returncode == 0, result.stdout + result.stderr
+        if script == action.command:
+            backup = tmp_path / "PortableFix" / f"{aid}_backup.json"
+            assert json.loads(backup.read_text(encoding="utf-8-sig"))["State"] == prior
     calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
     expected = ([f"ENABLE {feature}"] if enables else []) + ([f"DISABLE {feature}"] if undo_disables else [])
     assert calls == expected
-    assert json.loads((tmp_path / "PortableFix" / f"{aid}_backup.json").read_text(encoding="utf-8-sig"))["State"] == prior
+    assert not backup.exists()  # review M6: a successful undo consumes it
 
 
 def test_m1_dotnet35_declares_a_long_inactivity_timeout():
@@ -245,3 +248,51 @@ def test_m19_catalog_powershell_v2_lookup_errors_run(tmp_path, lookup_error, exp
     assert result.returncode == expected_exit, result.stdout + result.stderr
     assert expected_text in result.stdout
     assert not log.exists()  # never tried to disable anything
+
+
+@pytest.mark.parametrize("aid, feature, before, after, undo_call", [
+    ("feature_enable_dotnet35", "NetFx3", "Disabled", "Enabled", "DISABLE NetFx3"),
+    ("feature_enable_sandbox", "Containers-DisposableClientVM", "Disabled", "EnablePending",
+     "DISABLE Containers-DisposableClientVM"),
+    ("feature_disable_powershell_v2", "MicrosoftWindowsPowerShellV2Root", "Enabled", "Disabled",
+     "ENABLE MicrosoftWindowsPowerShellV2Root"),
+])
+def test_m6_feature_rerun_keeps_the_visits_backup_and_undo_consumes_it(tmp_path, aid, feature, before, after, undo_call):
+    # Review M6: a second run saved the already-changed state, so undo left
+    # the feature as the first run set it.
+    exe = _powershell_or_skip()
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == aid)
+    log = tmp_path / "calls.log"
+    bk = tmp_path / "PortableFix" / f"{aid}_backup.json"
+
+    def run(script, state):
+        prelude = (
+            f"$env:ProgramData = '{tmp_path}'; "
+            f"function Get-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName) [pscustomobject]@{{ State = '{state}' }} }}; "
+            f"function Enable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart) "
+            f"Add-Content -Path '{log}' -Value ('ENABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
+            f"function Disable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$NoRestart) "
+            f"Add-Content -Path '{log}' -Value ('DISABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
+            "foreach ($n in 'Get-WindowsOptionalFeature', 'Enable-WindowsOptionalFeature', 'Disable-WindowsOptionalFeature') { "
+            "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
+        )
+        result = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-Command", prelude + script],
+            capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result
+
+    run(action.command, before)
+    assert "kept for undo" in run(action.command, after).stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == before
+    log.unlink()
+    run(action.undo_command, after)
+    assert log.read_text(encoding="utf-8-sig").splitlines() == [undo_call]
+    assert not bk.exists()
+    # a backup older than 12 h belongs to an earlier visit: replaced
+    run(action.command, before)
+    stamp = bk.stat().st_mtime - 13 * 3600
+    os.utime(bk, (stamp, stamp))
+    assert "kept for undo" not in run(action.command, after).stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == after
