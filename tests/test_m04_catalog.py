@@ -50,11 +50,11 @@ def _run_ps(tmp_path: Path, stubs: list, names: list, command: str, env: dict | 
     return result, log.read_text(encoding="utf-8-sig").splitlines()
 
 
-def test_m04_catalog_loads_14_actions_in_repair_category():
+def test_m04_catalog_loads_15_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m04_integrity"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 14
+    assert len(module.actions) == 15
 
 
 def test_m04_catalog_risk_distribution():
@@ -65,7 +65,7 @@ def test_m04_catalog_risk_distribution():
     assert len(by_risk[RiskLevel.SAFE]) == 7
     assert len(by_risk[RiskLevel.MODERATE]) == 5
     assert len(by_risk[RiskLevel.DESTRUCTIVE]) == 1
-    assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 1
+    assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 2
 
 
 def test_m04_catalog_covers_expected_ids():
@@ -75,6 +75,7 @@ def test_m04_catalog_covers_expected_ids():
         "dism_checkhealth",
         "dism_scanhealth",
         "dism_restorehealth",
+        "dism_restorehealth_from_source",
         "sfc_scannow",
         "sfc_verifyonly",
         "appx_reregister",
@@ -258,3 +259,200 @@ def test_perf_counters_rebuild_also_runs_the_32_bit_lodctr():
     wow = command.index("$wow /R")
     assert "Test-Path -LiteralPath $wow" in command[:wow]
     assert "$wowExit -eq 0" in command
+
+
+# --- M1: silent long runners declare a longer inactivity timeout -------------
+
+def test_silent_long_runners_raise_the_inactivity_timeout():
+    for action_id in ("dism_scanhealth", "dism_restorehealth", "dism_restorehealth_from_source", "sfc_scannow",
+                      "sfc_verifyonly", "appx_reregister"):
+        assert _action(action_id).inactivity_timeout_sec >= 1800, action_id
+    assert _action("dism_restorehealth").hard_cap_sec == 10800
+
+
+# --- M3: SFC verdict from CBS.log ----------------------------------------------
+#
+# sfc is a stub that appends [SR] lines stamped "now" to a fake
+# %WINDIR%\Logs\CBS\CBS.log; an old line proves that only what was written
+# after the start counts.
+
+OLD_FAILURE = "2020-01-01 10:00:00, Info  CSI  00000001 [SR] Cannot repair member file [l:10]'old.dll'"
+
+
+def _run_sfc(tmp_path, action_id, lines, sfc_exit=0, write_log=True):
+    windir = tmp_path / "Windows"
+    cbs = windir / "Logs" / "CBS"
+    cbs.mkdir(parents=True)
+    (cbs / "CBS.log").write_text(OLD_FAILURE + "\n", encoding="utf-8")
+    body = "; ".join(
+        "Add-Content -LiteralPath (Join-Path $env:WINDIR 'Logs\\CBS\\CBS.log') -Value ("
+        "(Get-Date).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) + "
+        f"{_ps_quote(', Info  CSI  00000002 ' + line)})"
+        for line in (lines if write_log else [])
+    )
+    stub = f"function sfc {{ Write-Output 'Overenie: 100 %'; {body}; $global:LASTEXITCODE = {sfc_exit} }}"
+    return _run_ps(tmp_path, [stub], ["sfc"], _action(action_id).command, {"WINDIR": str(windir)})[0]
+
+
+def _sfc_verdict(stdout):
+    lines = [line for line in stdout.splitlines() if line.startswith("VERDICT: ")]
+    assert len(lines) == 1, stdout
+    return lines[0]
+
+
+def test_sfc_scannow_clean_run_is_ok(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_scannow", ["[SR] Verifying 100 components", "[SR] Verify complete"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: OK")
+    assert "Overenie: 100 %" in result.stdout  # sfc's own output still streams
+
+
+def test_sfc_scannow_repaired_files_are_counted(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_scannow", [
+        "[SR] Verifying 100 components",
+        "Hashes for file member [l:8]'a.dll' do not match actual file",
+        "[SR] Repairing corrupted file [l:8]'a.dll' from store",
+        "[SR] Repairing corrupted file [l:8]'b.dll' from store",
+    ])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout) == "VERDICT: REPAIRED - 2 corrupted file(s) repaired. Restart the PC."
+
+
+def test_sfc_scannow_unrepaired_files_fail_and_point_to_dism(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_scannow", [
+        "[SR] Verifying 100 components",
+        "[SR] Cannot repair member file [l:8]'c.dll'",
+        "[SR] Repairing corrupted file [l:8]'d.dll' from store",
+    ])
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: NOT REPAIRED - 1 file(s)")
+    assert "DISM RestoreHealth" in result.stdout
+
+
+def test_sfc_without_new_log_lines_is_unknown_and_fails(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_scannow", [], write_log=False)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: UNKNOWN")
+    assert "0 not repaired" in result.stdout  # the 2020 failure is not counted
+
+
+def test_sfc_verifyonly_reports_violations_without_failing(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_verifyonly", [
+        "[SR] Verifying 100 components",
+        "Hashes for file member [l:8]'a.dll' do not match actual file",
+    ])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: VIOLATIONS FOUND - 1 damaged")
+
+
+def test_sfc_verifyonly_clean_run_is_ok(tmp_path):
+    result = _run_sfc(tmp_path, "sfc_verifyonly", ["[SR] Verifying 100 components"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _sfc_verdict(result.stdout).startswith("VERDICT: OK")
+
+
+# --- M13: wmi_salvage backs up first and checks winmgmt's exit codes ----------
+
+def _run_wmi(tmp_path, field, backup_exit=0, salvage_exit=0, restore_exit=0, existing_backup=False):
+    program_data = tmp_path / "ProgramData"
+    (program_data / "PortableFix").mkdir(parents=True)
+    if existing_backup:
+        (program_data / "PortableFix" / "wmi_backup.bin").write_bytes(b"old")
+    stub = (
+        "function winmgmt { Add-Content -LiteralPath $global:PfLog -Value ('winmgmt ' + ($args -join ' ')); "
+        f"if ($args[0] -eq '/backup') {{ if ({backup_exit} -eq 0) {{ Set-Content -LiteralPath $args[1] -Value 'new' }}; "
+        f"$global:LASTEXITCODE = {backup_exit} }} elseif ($args[0] -eq '/salvagerepository') {{ "
+        f"$global:LASTEXITCODE = {salvage_exit} }} else {{ $global:LASTEXITCODE = {restore_exit} }} }}"
+    )
+    command = getattr(_action("wmi_salvage"), field)
+    return _run_ps(tmp_path, [stub], ["winmgmt"], command, {"ProgramData": program_data}) + (program_data,)
+
+
+def test_wmi_salvage_takes_a_fresh_backup_before_salvaging(tmp_path):
+    result, calls, program_data = _run_wmi(tmp_path, "command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c.split(" ")[1] for c in calls] == ["/backup", "/salvagerepository"]
+    assert (program_data / "PortableFix" / "wmi_backup.bin").read_text().strip() == "new"
+    assert not (program_data / "PortableFix" / "wmi_backup.bin.new").exists()
+
+
+def test_wmi_salvage_refuses_without_any_backup(tmp_path):
+    result, calls, _ = _run_wmi(tmp_path, "command", backup_exit=1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert [c.split(" ")[1] for c in calls] == ["/backup"]
+    assert "Nothing was changed" in result.stdout
+
+
+def test_wmi_salvage_keeps_the_older_backup_when_a_fresh_one_fails(tmp_path):
+    result, calls, program_data = _run_wmi(tmp_path, "command", backup_exit=1, existing_backup=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARNING: a fresh WMI backup failed" in result.stdout
+    assert (program_data / "PortableFix" / "wmi_backup.bin").read_bytes() == b"old"
+
+
+def test_wmi_salvage_failure_is_reported(tmp_path):
+    result, _, _ = _run_wmi(tmp_path, "command", salvage_exit=5)
+    assert result.returncode == 1
+    assert "failed (exit 5)" in result.stdout
+
+
+def test_wmi_salvage_undo_fails_when_the_restore_fails(tmp_path):
+    result, _, _ = _run_wmi(tmp_path, "undo_command", restore_exit=4, existing_backup=True)
+    assert result.returncode == 1
+    assert "winmgmt exit 4" in result.stdout
+    assert "restored from backup" not in result.stdout
+
+
+# --- Group A: DISM repair from a mounted ISO ---------------------------------
+
+def _run_from_source(tmp_path, images, dism_exit=0, edition="Professional"):
+    """images: {letter: [(index, EditionId, Version)]} - each letter gets a
+    real sources\\install.wim file under tmp_path, mapped by a Test-Path
+    stub; everything else is stubbed."""
+    table = "; ".join(
+        f"'{letter}' = @(" + ", ".join(f"@{{ i = {i}; e = '{e}'; v = '{v}' }}" for i, e, v in imgs) + ")"
+        for letter, imgs in images.items()
+    )
+    stubs = [
+        f"$global:PfImgs = @{{ {table} }}",
+        "function Get-ItemProperty { [CmdletBinding()] param([string] $LiteralPath) "
+        f"[pscustomobject]@{{ EditionID = {_ps_quote(edition)} }} }}",
+        "function Get-Volume { [CmdletBinding()] param() "
+        "@('C') + @($global:PfImgs.Keys) | ForEach-Object { [pscustomobject]@{ DriveLetter = [char]$_ } } }",
+        "function Test-Path { [CmdletBinding()] param([string] $LiteralPath) "
+        "$global:PfImgs.ContainsKey($LiteralPath.Substring(0, 1)) -and $LiteralPath.EndsWith('install.wim') }",
+        "function Get-WindowsImage { [CmdletBinding()] param([string] $ImagePath, [int] $Index) "
+        "$all = $global:PfImgs[$ImagePath.Substring(0, 1)]; foreach ($x in $all) { if (-not $Index -or $x.i -eq $Index) "
+        "{ [pscustomobject]@{ ImageIndex = $x.i; EditionId = $x.e; Version = $x.v } } } }",
+        "function DISM { Add-Content -LiteralPath $global:PfLog -Value ('DISM ' + ($args -join ' ')); "
+        f"$global:LASTEXITCODE = {dism_exit} }}",
+    ]
+    names = ["Get-ItemProperty", "Get-Volume", "Test-Path", "Get-WindowsImage", "DISM"]
+    return _run_ps(tmp_path, stubs, names, _action("dism_restorehealth_from_source").command, {"SystemDrive": "C:"})
+
+
+def _build():
+    import sys
+
+    return sys.getwindowsversion().build
+
+
+def test_from_source_picks_the_matching_edition_and_build(tmp_path):
+    b = _build()
+    result, calls = _run_from_source(tmp_path, {"E": [(1, "Core", f"10.0.{b}.1"), (6, "Professional", f"10.0.{b}.1")]})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["DISM /Online /Cleanup-Image /RestoreHealth /Source:wim:E:\\sources\\install.wim:6 /LimitAccess"]
+
+
+def test_from_source_refuses_another_build_and_changes_nothing(tmp_path):
+    result, calls = _run_from_source(tmp_path, {"E": [(6, "Professional", "10.0.1.1")]})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "No mounted Windows image matches" in result.stdout
+    assert calls == []
+
+
+def test_from_source_reports_a_dism_failure(tmp_path):
+    b = _build()
+    result, _ = _run_from_source(tmp_path, {"E": [(1, "Professional", f"10.0.{b}.1")]}, dism_exit=0x800F081F - 2**32)
+    assert result.returncode != 0
+    assert "DISM failed" in result.stdout

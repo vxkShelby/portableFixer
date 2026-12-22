@@ -763,3 +763,32 @@ def test_m23_catalog_scripts_parse_without_powershell_7_only_syntax(tmp_path):
     )
     assert "PARSE_DONE" in result.stdout, result.stdout + result.stderr
     assert [line for line in result.stdout.splitlines() if line.startswith("ERR")] == []
+
+
+# --- M1: the quick scan runs as a job with a heartbeat, like the full scan ---
+
+QUICKSCAN_ID = "sec_defender_quickscan"
+
+
+def test_quickscan_runs_as_job_prints_a_heartbeat_per_minute_and_succeeds(tmp_path):
+    result, calls = _run_fullscan(tmp_path, waits=3, command=_action(QUICKSCAN_ID).command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _called(calls, "Start-MpScan") == ["Start-MpScan AsJob=True ScanType=QuickScan"]
+    assert len(re.findall(r"Quick scan still running - \d+ min elapsed", result.stdout)) == 2
+    assert "Quick scan finished in 0 min. Detections during the scan: 0." in result.stdout
+    assert _action(QUICKSCAN_ID).inactivity_timeout_sec == 1800
+    assert _action(QUICKSCAN_ID).hard_cap_sec == 3600
+
+
+@pytest.mark.parametrize("final", ["Failed", "Stopped"])
+def test_quickscan_job_that_does_not_complete_fails(tmp_path, final):
+    result, _ = _run_fullscan(tmp_path, final=final, command=_action(QUICKSCAN_ID).command)
+    assert result.returncode == 1
+    assert f"The quick scan did not finish (job state: {final}" in result.stdout
+
+
+@pytest.mark.parametrize("status,code", [(_status("Passive Mode"), 3), (_status("throw"), 2)])
+def test_quickscan_refuses_when_defender_is_not_the_active_antivirus(tmp_path, status, code):
+    result, calls = _run_fullscan(tmp_path, status=status, command=_action(QUICKSCAN_ID).command)
+    assert result.returncode == code, result.stdout + result.stderr
+    assert _called(calls, "Start-MpScan") == []
