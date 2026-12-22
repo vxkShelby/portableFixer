@@ -9,6 +9,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import uninstall_plan
 from .paths import system_tool
+from .target_user import is_valid_sid
 
 _UNINSTALL_REG_PATHS = (
     (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -19,10 +20,11 @@ _UNINSTALL_REG_PATHS = (
 # real, user-facing "program" (a patch/hotfix has no sensible standalone
 # uninstall flow here) - filtered out alongside SystemComponent=1 entries.
 _NON_PROGRAM_RELEASE_TYPES = {"Update", "Hotfix", "Security Update", "ServicePack"}
-# reg.exe's names for the only hives _UNINSTALL_REG_PATHS reads.
+# reg.exe's names for the only hives reg_paths_for reads.
 _HIVE_REG_NAMES = {
     winreg.HKEY_LOCAL_MACHINE: "HKLM",
     winreg.HKEY_CURRENT_USER: "HKCU",
+    winreg.HKEY_USERS: "HKU",
 }
 _REG_EXPORT_TIMEOUT_SEC = 30
 # Per silent uninstall (research G15). Interactive ones - the uninstaller's
@@ -87,6 +89,20 @@ def _format_install_date(raw: object) -> str | None:
     if len(text) == 8 and text.isdigit():
         return f"{text[0:4]}-{text[4:6]}-{text[6:8]}"
     return None
+
+
+def reg_paths_for(target) -> tuple:
+    """K2: over the shoulder (target_user.TargetUser.differs) the per-user
+    installs are the signed-in client's - HKEY_USERS\\<sid>, not the
+    elevated account's HKCU. DIFFERENT means the client owns the desktop,
+    so their hive is loaded; if it is not, that root is simply skipped."""
+    sid = getattr(target, "target_sid", None)
+    if not getattr(target, "differs", False) or not is_valid_sid(sid):
+        return _UNINSTALL_REG_PATHS
+    return tuple(
+        (winreg.HKEY_USERS, f"{sid}\\{path}") if hive == winreg.HKEY_CURRENT_USER else (hive, path)
+        for hive, path in _UNINSTALL_REG_PATHS
+    )
 
 
 def list_installed_programs(reg_paths=_UNINSTALL_REG_PATHS) -> list[InstalledProgram]:

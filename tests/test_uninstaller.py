@@ -392,3 +392,30 @@ def test_uninstall_runner_uses_the_timeout_only_for_the_silent_queue(qtbot, monk
         ("Busy", uninstaller.UNINSTALL_TIMEOUT_SEC, uninstall_plan.KIND_MSI),
     ]
     assert finished == [("Clicky", True, "", "ok"), ("Busy", False, "", "busy_retry")]
+
+
+# --- K2: per-user installs of the signed-in client -------------------------------
+
+def test_reg_paths_for_reads_the_target_users_hive_only_over_the_shoulder():
+    from portablefix.target_user import DIFFERENT, SAME, TargetUser
+
+    sid = "S-1-5-21-1000-2000-3000-1002"
+    over = uninstaller.reg_paths_for(TargetUser(status=DIFFERENT, process_sid="S-1-5-21-1-2-3-500", target_sid=sid))
+    assert (winreg.HKEY_USERS, f"{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall") in over
+    assert all(hive != winreg.HKEY_CURRENT_USER for hive, _ in over)
+    assert [p for p in over if p[0] == winreg.HKEY_LOCAL_MACHINE] == list(uninstaller._UNINSTALL_REG_PATHS[:2])
+    for target in (None, TargetUser(), TargetUser(status=SAME, process_sid=sid, target_sid=sid),
+                   TargetUser(status=DIFFERENT, target_sid="S-1-5'; x")):
+        assert uninstaller.reg_paths_for(target) == uninstaller._UNINSTALL_REG_PATHS
+    assert uninstaller.registry_key_name(winreg.HKEY_USERS, f"{sid}\\X") == f"HKU\\{sid}\\X"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the Windows registry")
+def test_list_installed_programs_reads_a_hive_under_hkey_users():
+    from portablefix.target_user import Win32Api
+
+    sid = Win32Api().process_sid()
+    _make_entry("UserApp", DisplayName="Per-user App")
+    programs = uninstaller.list_installed_programs(reg_paths=((winreg.HKEY_USERS, f"{sid}\\{_TEST_BASE}"),))
+    assert [(p.name, p.registry_hive) for p in programs] == [("Per-user App", winreg.HKEY_USERS)]
+    assert uninstaller.registry_key_still_exists(programs[0])

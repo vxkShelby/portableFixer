@@ -106,7 +106,7 @@ class UninstallerPanelMixin:
         list_status_label.setVisible(False)
         card_layout.addWidget(list_status_label)
 
-        programs = uninstaller.list_installed_programs()
+        programs = uninstaller.list_installed_programs(uninstaller.reg_paths_for(self.target_user))
         app_dir = str(paths.get_base_dir())
         # name -> PROTECTED_* code (research G01): shown, never uninstallable.
         protected: dict[str, str] = {}
@@ -214,7 +214,7 @@ class UninstallerPanelMixin:
                 item = cleanup_layout.takeAt(0)
                 if item.widget():
                     item.widget().deleteLater()
-            orphans = uninstaller.find_orphaned_uninstall_entries()
+            orphans = uninstaller.find_orphaned_uninstall_entries(uninstaller.reg_paths_for(self.target_user))
             if not orphans:
                 cleanup_container.setVisible(False)
                 return

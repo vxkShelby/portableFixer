@@ -39,7 +39,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-STATE_VERSION = 1
+# 2 (K2): HKCU ops go to HKEY_USERS\<sid> of the target user ($__pfUserSid,
+# else the process's own); "sid"/"hive" name it and undo writes there.
+# 1: HKCU of the process; its undo still runs only as that same user.
+STATE_VERSION = 2
+_READABLE_STATE_VERSIONS = (1, 2)
 
 # Target of the per-run state file; the executor defines this variable in
 # front of the generated command (see executor.build_execution_plan).
@@ -311,11 +315,40 @@ def check_message(message) -> str:
 
 # --- paths -------------------------------------------------------------------
 
-def _provider_path(path: str) -> str:
+_CLASSES = "software\\classes"
+
+
+def _user_rest(rest: str) -> tuple[str, str]:
+    """("" or "_Classes", rest below that hive) for a path below HKCU.
+    HKCU\\Software\\Classes is the user's UsrClass.dat, loaded as
+    HKEY_USERS\\<sid>_Classes - a hive loaded by hand has no link to it."""
+    lower = rest.lower()
+    if lower == _CLASSES:
+        return "_Classes", ""
+    if lower.startswith(_CLASSES + "\\"):
+        return "_Classes", rest[len(_CLASSES) + 1:]
+    return "", rest
+
+
+def _provider_path(path: str, sid: str | None = None) -> str:
     hive, _, rest = path.partition("\\")
     # Registry:: paths reach all four hives (the HKLM:/HKCU: drives do not
     # cover HKU and HKCR) and are never wildcard-expanded with -LiteralPath.
+    if hive == "HKCU" and sid:
+        suffix, below = _user_rest(rest)
+        return f"Registry::HKEY_USERS\\{sid}{suffix}" + (f"\\{below}" if below else "")
     return f"Registry::{HIVES[hive]}\\{rest}"
+
+
+def _ps_path(path: str) -> str:
+    """PowerShell expression for the provider path. HKCU paths are built at
+    run time on $pfHK / $pfHKC, the target user's hives (_user_hive)."""
+    hive, _, rest = path.partition("\\")
+    if hive != "HKCU":
+        return ps_str(_provider_path(path))
+    suffix, below = _user_rest(rest)
+    root = "$pfHKC" if suffix else "$pfHK"
+    return f"({root} + {ps_str(chr(92) + below)})" if below else root
 
 
 def _ancestors(path: str) -> list[str]:
@@ -368,11 +401,11 @@ def _ps_op(op) -> str:
         fields = [
             f"t = '{op_kind(op)}'",
             f"d = {ps_str(op.path)}",
-            f"p = {ps_str(_provider_path(op.path))}",
+            f"p = {_ps_path(op.path)}",
             f"n = {ps_str(op.name)}",
             f"vn = {ps_str('' if op.name == DEFAULT_VALUE_NAME else op.name)}",
             "anc = @(" + ",".join(
-                f"@{{ p = {ps_str(_provider_path(a))}; d = {ps_str(a)} }}" for a in _ancestors(op.path)
+                f"@{{ p = {_ps_path(a)}; d = {ps_str(a)} }}" for a in _ancestors(op.path)
             ) + ")",
         ]
         if isinstance(op, RegSet):
@@ -456,8 +489,80 @@ _APPLY = [
 _IDENTITY = "[Security.Principal.WindowsIdentity]::GetCurrent()"
 
 
-def _prelude(op_list) -> list[str]:
-    return ["$pfOps = @(" + ", ".join(_ps_op(op) for op in op_list) + ")"] + _ENGINE
+# reg.exe by absolute path (S1); tests/ops_rig.py swaps exactly this text.
+REG_EXE_CALL = "& (Join-Path $env:SystemRoot 'System32\\reg.exe')"
+_PROFILE_LIST = "Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\"
+
+# K2: a user hive that is not loaded (its owner signed out) is loaded from
+# the profile for the run and unloaded again - only the ones this script
+# loaded. $n is "<sid>" (NTUSER.DAT) or "<sid>_Classes" (UsrClass.dat).
+# Only reg.exe's exit code counts; its text is localized.
+_HIVE_FUNCS = [
+    "function pfHiveLoad($sid, $n) { $ErrorActionPreference = 'Continue'; $pp = $null; "
+    f"try {{ $pp = [string](Get-Item -LiteralPath ('{_PROFILE_LIST}' + $sid) -EA Stop).GetValue('ProfileImagePath') }} catch {{ }}; "
+    "if (-not $pp) { throw ('the profile folder of ' + $sid + ' is not in ProfileList') }; "
+    "$f = Join-Path $pp 'NTUSER.DAT'; if ($n -ne $sid) { $f = Join-Path $pp 'AppData\\Local\\Microsoft\\Windows\\UsrClass.dat' }; "
+    f"$null = {REG_EXE_CALL} load ('HKU\\' + $n) $f 2>&1; "
+    "if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $n))) { throw ('reg.exe load HKU\\' + $n + ' failed with exit code ' + $LASTEXITCODE) } }",
+    "function pfHivesOpen($sid, $need, $loaded) { foreach ($n in @($need)) { if (-not (Test-Path -LiteralPath ('Registry::HKEY_USERS\\' + $n))) { pfHiveLoad $sid $n; [void]$loaded.Add($n) } } }",
+    # Open key handles keep a hive in use: collect them first, retry a few times.
+    "function pfHivesClose($loaded) { $ErrorActionPreference = 'Continue'; foreach ($n in @($loaded)) { $ok = $false; for ($t = 0; ($t -lt 3) -and -not $ok; $t++) { "
+    f"[GC]::Collect(); [GC]::WaitForPendingFinalizers(); $null = {REG_EXE_CALL} unload ('HKU\\' + $n) 2>&1; $ok = ($LASTEXITCODE -eq 0); if (-not $ok) {{ Start-Sleep -Milliseconds 500 }} }}; "
+    "if (-not $ok) { Write-Output ('Could not unload HKU\\' + $n + ', which PortableFix loaded - it stays loaded until the PC restarts.') } }; $loaded.Clear() }",
+]
+
+
+def _uses_classes(op_list) -> bool:
+    return any(
+        isinstance(op, (RegSet, RegDelete)) and op.path.startswith("HKCU\\") and _user_rest(op.path[5:])[0]
+        for op in op_list
+    )
+
+
+def _user_hive(op_list, on_no_sid: str, on_fail: str) -> list[str]:
+    """$pfSid / $pfName / $pfHK / $pfHKC: whose hive HKCU ops use. The
+    target user from the prelude ($__pfUserSid, research G25) - the signed-in
+    client over the shoulder - else the account PortableFix runs as."""
+    need = "@($pfSid, ($pfSid + '_Classes'))" if _uses_classes(op_list) else "@($pfSid)"
+    return _HIVE_FUNCS + [
+        f"$pfId = $null; try {{ $pfId = {_IDENTITY} }} catch {{ }}; $pfSid = $null; $pfName = ''; "
+        "if ($__pfUserSid) { $pfSid = [string]$__pfUserSid; $pfName = $pfSid; "
+        "try { $pfName = [string](New-Object Security.Principal.SecurityIdentifier($pfSid)).Translate([Security.Principal.NTAccount]).Value } catch { } } "
+        "elseif ($pfId) { $pfSid = [string]$pfId.User.Value }; "
+        "if ($pfId -and $pfSid -and ([string]$pfId.User.Value -eq $pfSid)) { $pfName = [string]$pfId.Name }",
+        "$pfLoadedHives = New-Object System.Collections.ArrayList",
+        "if ($pfSid) { $pfHK = 'Registry::HKEY_USERS\\' + $pfSid; $pfHKC = $pfHK + '_Classes'; "
+        f"try {{ pfHivesOpen $pfSid {need} $pfLoadedHives }} catch {{ $pfE = $_; pfHivesClose $pfLoadedHives; {on_fail} }} }} "
+        f"else {{ {on_no_sid} }}",
+    ]
+
+
+_NO_SID_FALLBACK = "$pfHK = 'Registry::HKEY_CURRENT_USER'; $pfHKC = $pfHK + '\\Software\\Classes'"
+_ANNOUNCE = (
+    "if ($pfSid) { Write-Output ('HKCU = registry hive of ' + $pfName + ' (' + $pfSid + ')' + "
+    "$(if ($pfLoadedHives.Count) { ' - not signed in, loaded from the profile for this run.' } else { '.' })) }"
+)
+
+
+def _hive_fail(nothing_changed: str) -> str:
+    return (
+        "Write-Output ('The registry hive of ' + $pfName + ' (' + $pfSid + ') is not loaded and could not be loaded '"
+        f" + (pfErr $pfE) + '. {nothing_changed}'); exit 1"
+    )
+
+
+def _ops_list(op_list) -> str:
+    return "$pfOps = @(" + ", ".join(_ps_op(op) for op in op_list) + ")"
+
+
+def _with_user_hive(op_list, head: list[str], body: list[str], on_no_sid: str, on_fail: str) -> str:
+    """head + body; with HKCU ops the hive is opened between them and body
+    runs in try/finally, so a hive this script loaded is unloaded on every
+    exit path (finally also runs on `exit`)."""
+    if not uses_hkcu(op_list):
+        return "; ".join(head + body)
+    head = head + _user_hive(op_list, on_no_sid, on_fail)
+    return "; ".join(head) + "; try { " + "; ".join(body) + " } finally { pfHivesClose $pfLoadedHives }"
 
 
 def _capture_all(nothing_changed: str) -> str:
@@ -468,51 +573,32 @@ def _capture_all(nothing_changed: str) -> str:
     )
 
 
-def _identity(required: bool) -> str:
-    # HKCU is the hive of whoever PortableFix runs as - which is not the
-    # signed-in customer when the technician elevated with their own
-    # account. The SID goes into the state file so undo never writes these
-    # values into a different user's hive.
-    fail = (
-        "Write-Output 'Could not identify the user PortableFix runs as - HKCU values could not be tied to a user. "
-        "Nothing was changed.'; exit 1"
-        if required else "$pfWho = $null"
-    )
-    return (
-        f"$pfWho = $null; try {{ $pfId = {_IDENTITY}; $pfWho = @([string]$pfId.Name, [string]$pfId.User.Value) }} catch {{ }}; "
-        f"if (-not ($pfWho -and $pfWho[1])) {{ {fail} }} "
-        "else { Write-Output ('HKCU = registry hive of ' + $pfWho[0] + ' (' + $pfWho[1] + ') - the user PortableFix runs as.') }"
-    )
-
-
 def apply_script(action_id: str, op_list, message: str = "") -> str:
     """The action's command: capture everything, save it, then apply."""
     hkcu = uses_hkcu(op_list)
-    statements = [
+    head = [
         f"if (-not {STATE_VARIABLE}) {{ Write-Output 'No state file was given, so the previous values could not be "
         "recorded for undo. Nothing was changed.'; exit 1 }"
-    ]
-    statements += _prelude(op_list) + _APPLY
-    if hkcu:
-        statements.append(_identity(required=True))
-    statements.append(_capture_all("Nothing was changed."))
-    who = "$pfWho[0]" if hkcu else "$null"
-    sid = "$pfWho[1]" if hkcu else "$null"
-    statements.append(
+    ] + _ENGINE + _APPLY
+    body = ([_ANNOUNCE] if hkcu else []) + [_ops_list(op_list), _capture_all("Nothing was changed.")]
+    # The SID goes into the state file so undo writes these values back into
+    # the same user's hive, whoever runs undo.ps1.
+    who = "$pfName; sid = $pfSid; hive = $pfHK" if hkcu else "$null; sid = $null; hive = $null"
+    body.append(
         # Remove-TypeData: Windows PowerShell 5.1 otherwise writes a wrapped
         # array (the entries, a Binary or MultiString value) as
         # {"value": [...], "Count": n}, which read_state rejects.
         "try { Remove-TypeData -TypeName System.Array -EA SilentlyContinue; "
         "[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName(" + STATE_VARIABLE + ")); "
         f"$pfJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{{ version = {STATE_VERSION}; action = {ps_str(action_id)}; "
-        f"user = {who}; sid = {sid}; entries = @($pfEntries) }}); "
+        f"user = {who}; entries = @($pfEntries) }}); "
         f"[IO.File]::WriteAllText({STATE_VARIABLE}, $pfJson, (New-Object Text.UTF8Encoding($false))) }} "
         f"catch {{ Write-Output ('Could not save the previous state to ' + {STATE_VARIABLE} + ' ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }}"
     )
     # The saved capture stays the pre-run state undo restores, but whether
     # an op has anything to do is decided on a fresh read: an earlier op of
     # this same action may have changed the same value, service or task.
-    statements.append(
+    body.append(
         "for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $null; $pl = $null; "
         "try { $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) { pfApply $o $e } } "
         "catch { Write-Output ('FAILED: ' + (pfWhat $o) + ' ' + (pfErr $_)); "
@@ -522,11 +608,15 @@ def apply_script(action_id: str, op_list, message: str = "") -> str:
         "Write-Output ((pfWhat $o) + ': ' + $pl[0] + ' -> ' + $pl[1] + $created) }"
     )
     if message:
-        statements.append(f"Write-Output {ps_str(message)}")
-    statements.append(
+        body.append(f"Write-Output {ps_str(message)}")
+    body.append(
         f"Write-Output ('Previous state saved to ' + {STATE_VARIABLE} + ' - undo.ps1 restores exactly this state.')"
     )
-    return "; ".join(statements)
+    no_sid = (
+        "Write-Output 'Could not identify the user PortableFix runs as - HKCU values could not be tied to a user. "
+        "Nothing was changed.'; exit 1"
+    )
+    return _with_user_hive(op_list, head, body, no_sid, _hive_fail("Nothing was changed."))
 
 
 def build(action_id: str, op_list, message: str = "") -> tuple[str, str]:
@@ -542,37 +632,33 @@ def build(action_id: str, op_list, message: str = "") -> tuple[str, str]:
 
 def preview_script(op_list) -> str:
     """The DRY-RUN preview: the same capture, printed, nothing written."""
-    statements = _prelude(op_list)
-    if uses_hkcu(op_list):
-        statements.append(_identity(required=False))
-    statements.append(_capture_all("Nothing would be changed."))
-    statements.append(
+    body = ([_ANNOUNCE] if uses_hkcu(op_list) else []) + [_ops_list(op_list), _capture_all("Nothing would be changed.")]
+    body.append(
         "for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $pfEntries[$i]; $pl = pfPlan $o $e; "
         "if ($null -eq $pl) { Write-Output ('Would skip: ' + (pfSkip $o $e)); continue }; "
         "$created = ''; if (($o.t -eq 'reg_set') -and $e.missing_from) { $created = ' (would create key ' + $e.missing_from + ')' }; "
         "Write-Output ('Would change ' + (pfWhat $o) + ' from ' + $pl[0] + ' to ' + $pl[1] + $created) }"
     )
-    statements.append(
+    body.append(
         "Write-Output 'The current values would be saved first, so undo.ps1 could restore exactly this state.'"
     )
-    return "; ".join(statements)
+    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, _hive_fail("Nothing would be changed."))
 
 
 def check_script(op_list) -> str:
     """The generated "already applied?" check (research G09): the same read
     as the preview, answering APPLIED when no op has anything left to do,
     NOT_APPLIED otherwise and UNKNOWN when the state cannot be read."""
-    statements = _prelude(op_list)
-    statements.append(
+    body = [
+        _ops_list(op_list),
         "$pfEntries = New-Object System.Collections.ArrayList; "
         "try { for ($i = 0; $i -lt $pfOps.Count; $i++) { [void]$pfEntries.Add((pfCap $pfOps[$i] $i)) } } "
-        "catch { Write-Output ('Could not read the current state ' + (pfErr $_)); Write-Output 'UNKNOWN'; exit 0 }"
-    )
-    statements.append(
+        "catch { Write-Output ('Could not read the current state ' + (pfErr $_)); Write-Output 'UNKNOWN'; exit 0 }",
         "$pfTodo = 0; for ($i = 0; $i -lt $pfOps.Count; $i++) { if ($null -ne (pfPlan $pfOps[$i] $pfEntries[$i])) { $pfTodo++ } }; "
-        "if ($pfTodo -eq 0) { Write-Output 'APPLIED' } else { Write-Output 'NOT_APPLIED' }"
-    )
-    return "; ".join(statements)
+        "if ($pfTodo -eq 0) { Write-Output 'APPLIED' } else { Write-Output 'NOT_APPLIED' }",
+    ]
+    on_fail = "Write-Output ('Could not load the registry hive of ' + $pfSid + ' ' + (pfErr $pfE)); Write-Output 'UNKNOWN'; exit 0"
+    return _with_user_hive(op_list, list(_ENGINE), body, _NO_SID_FALLBACK, on_fail)
 
 
 # --- state file and undo -----------------------------------------------------
@@ -649,8 +735,8 @@ def _flat(text: str) -> str:
     return " ".join(str(text).split())
 
 
-def _undo_reg(op, entry) -> list[str]:
-    p = ps_str(_provider_path(op.path))
+def _undo_reg(op, entry, sid: str | None) -> list[str]:
+    p = ps_str(_provider_path(op.path, sid))
     what = f"{op.path}\\{op.name}"
     if entry["existed"]:
         kind = entry.get("kind")
@@ -725,7 +811,7 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
     """undo.ps1 step restoring exactly what `state` (the parsed state file)
     captured. Raises OpsStateError when the state does not belong to this
     action's ops - then no undo is better than a wrong one."""
-    if not isinstance(state, dict) or state.get("version") != STATE_VERSION:
+    if not isinstance(state, dict) or state.get("version") not in _READABLE_STATE_VERSIONS:
         raise OpsStateError("unknown state file format")
     if state.get("action") != action_id:
         raise OpsStateError(f"state file belongs to {state.get('action')!r}, not {action_id!r}")
@@ -738,6 +824,9 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
     if hkcu and (not isinstance(sid, str) or not _SID_RE.match(sid)):
         raise OpsStateError(f"invalid user SID {sid!r}")
     user = _flat(user)[:200] if isinstance(user, str) else "?"
+    # Version 1 wrote to the process's HKCU: its undo keeps the same-user
+    # check. Version 2 names the hive, so undo writes to HKEY_USERS\<sid>.
+    hive_sid = sid if hkcu and state["version"] >= 2 else None
 
     plain: list[str] = []
     per_user: list[str] = []
@@ -755,7 +844,7 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
             # has to agree with them but never supplies them.
             if entry.get("key") != op.path or entry.get("name") != op.name:
                 raise OpsStateError(f"entry {index} is for another value")
-            lines = _undo_reg(op, entry)
+            lines = _undo_reg(op, entry, hive_sid)
             missing_from = entry.get("missing_from")
             if isinstance(op, RegSet) and missing_from is not None:
                 if (
@@ -787,7 +876,9 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
     # Keys the run created go last, deepest first, and only while empty:
     # anything written there since belongs to someone else and stays.
     for key in sorted(created.values(), key=lambda k: k.count("\\"), reverse=True):
-        p = ps_str(_provider_path(key))
+        if hive_sid and key.lower() == "hkcu\\" + _CLASSES:
+            continue  # the root of <sid>_Classes, never removable
+        p = ps_str(_provider_path(key, hive_sid))
         removal = [
             f"if (Test-Path -LiteralPath {p}) {{ $k = Get-Item -LiteralPath {p}; "
             f"if ((@($k.GetValueNames()).Count -eq 0) -and ([int]$k.SubKeyCount -eq 0)) {{ Remove-Item -LiteralPath {p}; "
@@ -804,7 +895,20 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
         "$ErrorActionPreference = 'Stop'",
     ]
     lines.extend(plain)
-    if per_user:
+    if per_user and hive_sid:
+        need = [hive_sid] + ([hive_sid + "_Classes"] if _uses_classes(op_list) else [])
+        lines.extend(_HIVE_FUNCS)
+        lines.append(
+            "$pfLoadedHives = New-Object System.Collections.ArrayList; $pfOpen = $false; "
+            f"try {{ pfHivesOpen {ps_str(hive_sid)} @({', '.join(ps_str(n) for n in need)}) $pfLoadedHives; $pfOpen = $true }} "
+            f"catch {{ $pfE = $_; pfHivesClose $pfLoadedHives; Write-Output ({ps_str('Skipped the HKCU values of ' + user + ' (' + hive_sid + '): the registry hive is not loaded and could not be loaded (')} "
+            "+ $pfE.Exception.Message + '). Run undo.ps1 as an administrator.') }"
+        )
+        lines.append("if ($pfOpen) { try {")
+        lines.extend(per_user)
+        # $k: the last key handle a removal opened - released before unloading.
+        lines.append("} finally { $k = $null; pfHivesClose $pfLoadedHives } }")
+    elif per_user:
         lines.append(
             f"$pfSame = $false; try {{ $pfSame = ([string]({_IDENTITY}.User.Value) -eq {ps_str(sid)}) }} catch {{ }}"
         )

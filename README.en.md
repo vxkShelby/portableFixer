@@ -1065,11 +1065,11 @@ alone (`python -m pytest tests/test_gui_main_window.py::test_name`).
 
 - Only some actions use the signed-in user's hive (`$__pfUserHive`): M13,
   M07, M12 *proxy reset*, M16 (add-ins, Outlook profile), M08 *restore
-  Task Manager and Regedit*, M17 and M09 *Storage Sense*. HKCU in other
+  Task Manager and Regedit*, M17, M09 *Storage Sense*, every `ops:` action
+  and the uninstaller's per-user programs. HKCU in other
   modules still means the account PortableFix runs as: the reports in
   M01, M05 (ESU), M22, the autostart inventory in the before/after
-  snapshot (new entries since the last visit), the M18 backup folders and
-  the other M09 tweaks (ESU at least prints whose profile it uses). AppX
+  snapshot (new entries since the last visit), the M18 backup folders (ESU at least prints whose profile it uses). AppX
   removal in M13 applies to the process's account. The M16 add-in action
   disables the signed-in user's add-ins only, not machine-wide (HKLM)
   ones. M02 per-user cache actions refuse in the over-the-shoulder case
