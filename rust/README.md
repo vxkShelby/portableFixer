@@ -78,7 +78,7 @@ Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
 |---|---|---|
 | `serde`, `serde_json` | YAML into one typed value tree; JSON output and the oracle | - |
 | `serde-saphyr` (feature `deserialize` only) | maintained, pure-safe-Rust YAML parser with serde support, duplicate-key detection and a parse budget | `serde_yaml` (archived), `serde_yaml_ng`/`serde_norway` (unsafe-libyaml, a C port) |
-| `ed25519-dalek` 2 (`std` only) | verifies the release signature (`verify_strict`) | ring/openssl (C, larger) |
+| `ed25519-dalek` 3 (no default features) | verifies the release signature (`verify_strict`); 3.x because 2.x pulls curve25519-dalek 4 (RUSTSEC-2026-0620) | ring/openssl (C, larger) |
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 
