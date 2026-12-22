@@ -710,13 +710,39 @@ def test_restart_as_admin_passes_no_args_when_frozen(qtbot, tmp_path, monkeypatc
     qtbot.addWidget(window)
 
     monkeypatch.setattr(sys_module, "frozen", True, raising=False)
+    monkeypatch.setattr(elevation, "elevation_blockers", lambda base_dir, should_stop=None: [])
     calls = []
     monkeypatch.setattr(elevation, "relaunch_as_admin", lambda *a, **k: calls.append(a) or 42)
     monkeypatch.setattr(window, "close", lambda: None)
 
     window._on_restart_as_admin()
 
+    qtbot.waitUntil(lambda: bool(calls), timeout=5000)
     assert calls[0][1] == []
+
+
+def test_restart_as_admin_refuses_when_the_files_do_not_match_the_manifest(qtbot, tmp_path, monkeypatch):
+    # S6: the frozen app re-hashes App/, Modules/, Vendor/ before UAC; a
+    # changed file means no elevation and a "re-copy the stick" message.
+    import sys as sys_module
+
+    base_dir = _make_base_dir(tmp_path)
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=False, run_id="testrun")
+    qtbot.addWidget(window)
+    monkeypatch.setattr(sys_module, "frozen", True, raising=False)
+    checked = []
+    monkeypatch.setattr(
+        elevation, "elevation_blockers", lambda base_dir, should_stop=None: checked.append(base_dir) or ["App/PortableFix.exe"]
+    )
+    calls, warnings = [], []
+    monkeypatch.setattr(elevation, "relaunch_as_admin", lambda *a, **k: calls.append(a) or 42)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+
+    window._on_restart_as_admin()
+
+    qtbot.waitUntil(lambda: bool(warnings), timeout=5000)
+    assert calls == [] and checked == [Path(base_dir)]
+    assert "App/PortableFix.exe" in warnings[0][2] and "again" in warnings[0][2]
 
 
 def test_restart_as_admin_makes_the_new_instance_wait_for_this_one(qtbot, tmp_path, monkeypatch):
@@ -6055,6 +6081,7 @@ def _patch_network_runners(monkeypatch, frozen: bool = True) -> list:
         # The test tree has no signed Data/SHA256SUMS: frozen, load_catalog
         # would block every module (research G32, tested in test_module_engine).
         monkeypatch.setattr(module_engine, "blocked_module_dirs", lambda base_dir: set())
+        monkeypatch.setattr(module_engine.elevation, "is_admin", lambda: False)  # CI runs elevated (S6)
     else:
         monkeypatch.delattr(sys_module, "frozen", raising=False)
     return log

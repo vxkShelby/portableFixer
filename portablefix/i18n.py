@@ -779,6 +779,9 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "záznam používateľa – zapísal ho účet klienta",
         "uninstaller_user_entry_refused": "záznam používateľa s príkazom, ktorý PortableFix s právami správcu nespustí (MSI, systémový nástroj alebo znaky & | < > ^ %) - odinštalujte ho v relácii klienta",
         "uninstaller_user_entry_confirm": "Program {name} je záznam z registra používateľa {user} – tento záznam mohol zapísať ktorýkoľvek program bežiaci pod jeho účtom.\n\nSpustí sa tento príkaz S PRÁVAMI SPRÁVCU:\n\n{command}\n\nSpustite ho, len ak príkazu dôverujete. Spustiť?",
+        # --- S6: verify before elevating ---
+        "elevation_checking": "Overujem súbory PortableFix pred reštartom ako administrátor…",
+        "elevation_refused_integrity": "PortableFix sa nereštartuje ako administrátor: tieto súbory nezodpovedajú podpísanému zoznamu Data\\SHA256SUMS a s právami správcu by sa spustil zmenený kód.\n\n{files}\n\nSkopírujte PortableFix na kľúč znova z čistého vydania (ZIP z GitHubu) alebo ho preinštalujte a potom to skúste znova.",
         # --- G2-6: Ctrl+A refused outside the action list ---
         "select_all_shortcut_refused": "Ctrl+A označí všetky akcie len zo zoznamu akcií alebo z bočného panela – kliknite najprv do zoznamu.",
     },
@@ -1562,6 +1565,9 @@ _STRINGS = {
         "uninstaller_user_entry_marker": "per-user entry, written by the client user",
         "uninstaller_user_entry_refused": "per-user entry whose command PortableFix will not run as administrator (MSI, a system tool or & | < > ^ % characters) - uninstall it from the client's own session",
         "uninstaller_user_entry_confirm": "{name} is an entry from the registry of the user {user} - any program running under that account could have written it.\n\nThis command will run WITH ADMINISTRATOR RIGHTS:\n\n{command}\n\nOnly run it if you trust this command. Run it?",
+        # --- S6: verify before elevating ---
+        "elevation_checking": "Checking PortableFix files before restarting as administrator…",
+        "elevation_refused_integrity": "PortableFix will not restart as administrator: these files do not match the signed Data\\SHA256SUMS list, so changed code would run with administrator rights.\n\n{files}\n\nCopy PortableFix to the stick again from a clean release (the ZIP from GitHub) or reinstall it, then try again.",
         # --- G2-6: Ctrl+A refused outside the action list ---
         "select_all_shortcut_refused": "Ctrl+A selects all actions only from the action list or the sidebar - click into the list first.",
     },

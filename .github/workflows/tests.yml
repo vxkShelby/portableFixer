@@ -71,7 +71,8 @@ jobs:
           name: pip-freeze
           path: ${{ runner.temp }}/pip-freeze.txt
 
-      - name: Run non-GUI test suite
+      - &unit-suite
+        name: Run non-GUI test suite
         run: python -m pytest tests/ --deselect tests/test_gui_main_window.py --deselect tests/test_gui_target_user.py --deselect tests/test_executor.py --deselect tests/test_update_spawn_windows.py --deselect tests/test_frozen_update_e2e.py -q --timeout=300 "--junitxml=$env:RUNNER_TEMP\junit-unit.xml"
 
       # A skip is a test that did not run. Today's skips each have a reason
@@ -94,7 +95,8 @@ jobs:
       # evidence behind the auto-update root cause (DETACHED_PROCESS). Then
       # the real hand-off end to end: hostile paths, an app started in App\,
       # and a kill-on-close Job Object.
-      - name: Real PowerShell spawn and update hand-off
+      - &spawn-tests
+        name: Real PowerShell spawn and update hand-off
         # One flaky step must not hide the others' results.
         if: success() || failure()
         run: python -m pytest tests/test_update_spawn_windows.py -s -q --timeout=240 "--basetemp=$env:RUNNER_TEMP\pt" "--junitxml=$env:RUNNER_TEMP\junit-spawn.xml"
@@ -109,7 +111,8 @@ jobs:
       # above makes the next one print its message. Until it is fixed: run
       # each test in its own process, retry once only if the process crashed
       # (a plain test failure fails on its first try).
-      - name: Run GUI/executor tests individually (crash-workaround)
+      - &gui-tests
+        name: Run GUI/executor tests individually (crash-workaround)
         if: success() || failure()
         timeout-minutes: 60
         shell: pwsh
@@ -259,6 +262,33 @@ jobs:
           name: test-failure-evidence
           path: ${{ runner.temp }}/evidence
           if-no-files-found: ignore
+
+  # Review P-13 steps 1-2: the same tests on Python 3.14, the planned next
+  # runtime. Non-blocking (continue-on-error) until the release that flips
+  # python-version everywhere. requirements-dev.lock resolves to the same
+  # pins and hashes for 3.14 (every package ships a cp314 or abi3 wheel), so
+  # no separate lock is needed; recheck with the lock header's command and
+  # --python-version 3.14 when the lock changes. The steps are the test job's
+  # own (YAML anchors), so the test selection cannot drift.
+  test-py314:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install dependencies
+        run: pip install --require-hashes -r requirements-dev.lock
+
+      - *unit-suite
+      - *spawn-tests
+      - *gui-tests
 
   # A PyInstaller-built probe (tests/frozen/probe_app.py) updates itself from
   # v1 to v2 and v2 relaunches - the one test that covers the frozen app's

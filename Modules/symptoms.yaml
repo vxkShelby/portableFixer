@@ -831,7 +831,7 @@ symptoms:
       - wifi passwords before reinstall
       - windows product key before reinstall
     diagnostics: [backup_list_existing, largest_folders_report, disk_health_verdict, backup_onedrive_state, backup_bitlocker_state]
-    fixes: [backup_user_data_external, backup_user_folders, backup_wifi_profiles, backup_oem_product_key, system_protection_enable]
+    fixes: [backup_user_data_external, backup_user_folders, backup_wifi_profiles, backup_oem_product_key, system_protection_enable, backup_restore_from_other_pc]
 
   - id: security_checkup
     title_sk: Kontrola zabezpečenia počítača

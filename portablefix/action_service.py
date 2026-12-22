@@ -15,11 +15,15 @@ the same undo.ps1 steps:
 Qt-free: the CLI imports it before any QApplication exists.
 """
 
+import atexit
+import hashlib
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import elevation, ops, paths, pfjson, signing
 from . import items as items_mod
-from . import ops, paths, pfjson
 from .audit_log import AuditEntry, make_entry
 from .executor import (
     CHECK_HARD_CAP_SEC,
@@ -30,6 +34,7 @@ from .executor import (
     parse_check_state,
 )
 from .models import ActionDef, RiskLevel
+from .sha256sums import parse_sha256sums_text
 from .target_user import TargetUser
 
 USER_TEMP_ID = "user_temp"
@@ -104,6 +109,42 @@ def check_state(action: ActionDef, target_user: TargetUser | None, holder: list 
 
 SCANNERS_LIB_VARIABLE = "__pfScannersLib"
 SCANNER_CACHE_DIR = "ScannerCache"
+SCANNERS_LIB_REL = "Modules/m24_scanners/scanners.ps1"
+# app_dir -> the verified copy this process made (S6 G4); one per process.
+_verified_scanners_lib: dict[str, str] = {}
+
+
+def _verified_scanners_copy(app_dir: Path) -> str:
+    """S6 (G4): an elevated process on a user-writable install must not
+    dot-source the stick's scanners.ps1 by path - it can change after the
+    load-time check. Its bytes are read once, checked against the signed
+    Data/SHA256SUMS, and those same bytes run from a copy in the Windows
+    Temp folder, whose files a standard user can neither read nor change.
+    Raises OSError when the file does not match."""
+    cached = _verified_scanners_lib.get(str(app_dir))
+    if cached:
+        return cached
+    body = signing.verified_body((app_dir / "Data" / "SHA256SUMS").read_bytes())
+    expected = parse_sha256sums_text(body.decode("utf-8", "replace")).get(SCANNERS_LIB_REL) if body else None
+    data = (app_dir / SCANNERS_LIB_REL).read_bytes()
+    if expected is None or hashlib.sha256(data).hexdigest() != expected:
+        raise OSError(f"{SCANNERS_LIB_REL} does not match the signed Data/SHA256SUMS - not run as administrator")
+    temp_root = paths.resolve_windir_temp_root()
+    if temp_root is None:
+        raise OSError("the Windows Temp folder was not found")
+    fd, copy = tempfile.mkstemp(prefix="PortableFix-scanners-", suffix=".ps1", dir=temp_root)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    atexit.register(_remove_quietly, copy)
+    _verified_scanners_lib[str(app_dir)] = copy
+    return copy
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def scanner_job_dir(state_dir: Path, run_id: str, action_id: str) -> Path:
@@ -121,8 +162,11 @@ def scanner_variables(action: ActionDef, state_dir: Path, run_id: str, app_dir: 
     if not any("$" + SCANNERS_LIB_VARIABLE in s for s in scripts):
         return {}
     app_dir = app_dir or paths.get_base_dir()
+    lib = str(app_dir / SCANNERS_LIB_REL)
+    if elevation.must_verify_elevated(app_dir):
+        lib = _verified_scanners_copy(app_dir)
     return {
-        SCANNERS_LIB_VARIABLE: str(app_dir / "Modules" / "m24_scanners" / "scanners.ps1"),
+        SCANNERS_LIB_VARIABLE: lib,
         "__pfScannerCache": str(Path(state_dir) / SCANNER_CACHE_DIR),
         "__pfJobDir": str(scanner_job_dir(state_dir, run_id, action.id)),
     }

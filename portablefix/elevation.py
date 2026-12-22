@@ -1,6 +1,11 @@
 import ctypes
 import os
 import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from . import paths
 
 
 def is_admin() -> bool:
@@ -8,6 +13,26 @@ def is_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except OSError:
         return False
+
+
+def elevation_blockers(base_dir: Path, should_stop: Callable[[], bool] | None = None) -> list[str]:
+    """S6: what keeps "Restart as administrator" from elevating - every file
+    under App/, Modules/, Vendor/ that does not match the signed
+    Data/SHA256SUMS (or the manifest itself). Re-hashed now: the start-up
+    check is stale by the time UAC is asked. From source: [] (no manifest)."""
+    if not getattr(sys, "frozen", False):
+        return []
+    from .integrity import check_integrity
+
+    return check_integrity(Path(base_dir), should_stop, required=True)
+
+
+def must_verify_elevated(base_dir: Path) -> bool:
+    """S6 (G2-G4): the shipped app runs as administrator from a folder a
+    standard user can write (a stick, a per-user install). It then trusts
+    only files the signed manifest covers - not UserModules/, not
+    allow_modified_modules from Data/settings.json."""
+    return bool(getattr(sys, "frozen", False)) and is_admin() and not paths.is_protected_install(base_dir)
 
 
 def relaunch_as_admin(executable: str, args: list[str] | None = None, wait_pids: list[int] | None = None) -> int:

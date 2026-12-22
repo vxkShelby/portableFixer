@@ -130,16 +130,37 @@ def check_integrity(
     return mismatches
 
 
+def signed_hashes(base_dir: Path) -> dict[str, str]:
+    """rel path -> sha256 from the signed part of Data/SHA256SUMS; {} when it
+    is missing or not signed by a release key."""
+    try:
+        body = signing.verified_body((Path(base_dir) / MANIFEST).read_bytes())
+    except OSError:
+        return {}
+    return parse_sha256sums_text(body.decode("utf-8", "replace")) if body else {}
+
+
 def blocked_module_dirs(base_dir: Path) -> set[str]:
     """Research G32: the Modules/ folder names whose files do not match the
     signed manifest, or {ALL_MODULES} when the manifest itself cannot be
     trusted or a file outside a module folder (Vendor/, Modules/symptoms.yaml)
     is off - those are shared by every module. UserModules/ is never in the
-    manifest and never blocked."""
+    manifest and not blocked here (see blocked_user_module_dirs)."""
+    return _blocked_dirs(base_dir, "Modules", BLOCKING_DIRS)
+
+
+def blocked_user_module_dirs(base_dir: Path) -> set[str]:
+    """S6 (G3): the UserModules/ folder names the signed manifest does not
+    cover - in practice all of them, a release lists none. Only applied in
+    an elevated process on a user-writable install."""
+    return _blocked_dirs(base_dir, "UserModules", ("UserModules",))
+
+
+def _blocked_dirs(base_dir: Path, folder: str, dirs: tuple[str, ...]) -> set[str]:
     blocked: set[str] = set()
-    for rel_path in check_integrity(base_dir, dirs=BLOCKING_DIRS, required=True):
+    for rel_path in check_integrity(base_dir, dirs=dirs, required=True):
         parts = rel_path.split("/")
-        if parts[0] != "Modules" or len(parts) < 3:
+        if parts[0] != folder or len(parts) < 3:
             return {ALL_MODULES}
         blocked.add(parts[1])
     return blocked
@@ -152,13 +173,16 @@ class IntegrityCheckRunner(QThread):
 
     check_finished = Signal(list)
 
-    def __init__(self, base_dir: Path, parent=None):
+    def __init__(self, base_dir: Path, parent=None, check: Callable[..., list[str]] | None = None):
         super().__init__(parent)
         self._base_dir = base_dir
+        # Another check with check_integrity's (base_dir, should_stop=) call,
+        # e.g. elevation.elevation_blockers before "Restart as administrator".
+        self._check = check or check_integrity
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
-        mismatches = check_integrity(self._base_dir, should_stop=self.isInterruptionRequested)
+        mismatches = self._check(self._base_dir, should_stop=self.isInterruptionRequested)
         if not self.isInterruptionRequested():
             self.check_finished.emit(mismatches)
 
