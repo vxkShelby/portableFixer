@@ -305,12 +305,9 @@ pub fn undo_step(undo_command: &str, target_user: Option<&TargetUser>) -> String
     let mut step = String::new();
     if undo_command.contains("$__pfUser") {
         // undo.ps1 may run later as someone else: restore the same profile.
-        let prelude = target_user.map(TargetUser::prelude).unwrap_or_default();
-        step += if prelude.is_empty() {
-            "Remove-Variable __pfUserHive,__pfUserSid -EA SilentlyContinue; "
-        } else {
-            &prelude
-        };
+        // Always clear what an earlier step left in undo.ps1's one scope (M22).
+        step += "Remove-Variable __pfUserHive,__pfUserSid,__pfUserProfile,__pfUserAdminProt -EA SilentlyContinue; ";
+        step += &target_user.map(TargetUser::prelude).unwrap_or_default();
     }
     step + &helpers_for(undo_command) + undo_command
 }
