@@ -751,6 +751,11 @@ _STRINGS = {
         "trend_field_full_charge_mwh": "plná kapacita (mWh)",
         "trend_field_design_mwh": "menovitá kapacita (mWh)",
         "trend_field_cycle_count": "nabíjacie cykly",
+        # --- console, purge, uninstaller (W5 block) ---
+        "a11y_console": "Výstup akcií",
+        "a11y_category_list": "Kategórie akcií",
+        "a11y_batch_progress": "Priebeh dávky",
+        "a11y_uninstaller_console": "Výstup odinštalovania",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1504,6 +1509,11 @@ _STRINGS = {
         "trend_field_full_charge_mwh": "full charge capacity (mWh)",
         "trend_field_design_mwh": "design capacity (mWh)",
         "trend_field_cycle_count": "charge cycles",
+        # --- console, purge, uninstaller (W5 block) ---
+        "a11y_console": "Action output",
+        "a11y_category_list": "Action categories",
+        "a11y_batch_progress": "Batch progress",
+        "a11y_uninstaller_console": "Uninstall output",
     },
 }
 

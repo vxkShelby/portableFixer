@@ -98,6 +98,7 @@ class UninstallerPanelMixin:
         search_box = QLineEdit()
         search_box.setObjectName("searchBox")
         search_box.setPlaceholderText(self._t("uninstaller_search_placeholder"))
+        search_box.setAccessibleName(self._t("uninstaller_search_placeholder").rstrip(".…"))
         card_layout.addWidget(search_box)
 
         list_status_label = QLabel("")
@@ -191,6 +192,7 @@ class UninstallerPanelMixin:
 
         console = QPlainTextEdit()
         console.setObjectName("console")
+        console.setAccessibleName(self._t("a11y_uninstaller_console"))
         console.setReadOnly(True)
         console.setMaximumHeight(140)
         console.setVisible(False)
@@ -489,7 +491,9 @@ class UninstallerPanelMixin:
                         irreversible += " - exit 1"
                     self._irreversible_actions.append(irreversible)
                     self._write_undo_script()
-                if outcome == uninstall_plan.OUTCOME_BUSY_RETRY:
+                if outcome == uninstall_plan.OUTCOME_BUSY_RETRY or not ok:
+                    # G19: a failed uninstall is probably still installed -
+                    # keep its row for another try.
                     keep_rows.add(name)
                 status = self._t("status_ok") if ok else self._t("status_failed")
                 console.appendPlainText(f"[{status}] {name}")

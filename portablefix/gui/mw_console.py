@@ -82,7 +82,21 @@ class ConsoleMixin:
         if self._console_window is None and self._console_collapsed:
             self._on_console_collapse_toggled()
 
+    def _refill_console(self, text: str) -> None:
+        """Puts saved console text back line by line, so every line gets its
+        severity colour of the current theme again (G21: a plain-text copy
+        dropped the colours; a theme switch kept the old theme's)."""
+        self.console.clear()
+        for line in text.splitlines():
+            self._append_console(line)
+        bar = self.console.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
     def _on_console_fullscreen_toggled(self) -> None:
+        if self._console_window is not None:
+            # G9: popped out, the main window has no console to enlarge -
+            # going full screen would only hide the action list.
+            return
         self._show_console()
         if self._console_fullscreen:
             sizes = self._console_splitter_sizes or [3, 1]
@@ -101,6 +115,8 @@ class ConsoleMixin:
             self._console_window.activateWindow()
             return
         self._show_console()
+        if self._console_fullscreen:
+            self._on_console_fullscreen_toggled()
         window = QDialog(self)
         window.setWindowTitle(self._t("console_popout_title"))
         window.setStyleSheet(style.stylesheet())
@@ -112,6 +128,10 @@ class ConsoleMixin:
         window.finished.connect(lambda _result=0: self._reattach_console())
         self._console_window = window
         self.console_collapse_button.setEnabled(False)
+        self.console_fullscreen_button.setEnabled(False)
+        # G9: only the toolbar row is left here - fold the empty panel to it.
+        self._console_popout_sizes = self._main_splitter.sizes()
+        self._console_panel.setMaximumHeight(self._console_panel.minimumSizeHint().height())
         window.show()
 
     def _reattach_console(self) -> None:
@@ -119,4 +139,7 @@ class ConsoleMixin:
             return
         self._console_container_layout.addWidget(self.console)
         self._console_window = None
+        self._console_panel.setMaximumHeight(16777215)
+        self._main_splitter.setSizes(self._console_popout_sizes)
         self.console_collapse_button.setEnabled(True)
+        self.console_fullscreen_button.setEnabled(True)

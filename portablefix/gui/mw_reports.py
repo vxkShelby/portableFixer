@@ -473,6 +473,8 @@ class ReportsMixin:
         days = QSpinBox()
         days.setRange(0, 3650)
         days.setValue(30)
+        # G16: rescan once the number is typed, not on every keystroke.
+        days.setKeyboardTracking(False)
         filters.addWidget(days)
         this_pc = QCheckBox(self._t("purge_this_pc").format(pc=pc))
         filters.addWidget(this_pc)
@@ -523,6 +525,7 @@ class ReportsMixin:
         close_button.clicked.connect(dialog.reject)
         refresh()
         dialog.exec()
+        dialog.deleteLater()  # G16: one dialog per opening piled up until exit
 
     def _report_write_failure(self) -> None:
         """An audit/report write failed (USB full or pulled): the client

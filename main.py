@@ -108,6 +108,16 @@ def _update_status_message(install_dir, language: str) -> str | None:
     return i18n.translate(key, language).format(log_dir=updater.update_log_dir() or "%TEMP%\\PortableFixUpdate")
 
 
+def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardButton.Ok):
+    """A box with no parent window, styled itself: there is no app-wide
+    stylesheet (review G10). kind: "question" or "warning". Returns the
+    StandardButton value clicked (Esc = No / Ok)."""
+    icon = QMessageBox.Icon.Question if kind == "question" else QMessageBox.Icon.Warning
+    box = QMessageBox(icon, title, text, buttons)
+    box.setStyleSheet(style.stylesheet())
+    return box.exec()
+
+
 def _offer_resume(base_dir: Path, language: str) -> "batch_resume.PendingBatch | None":
     """A batch that stopped for a restart (research G03): offered, never
     run by itself - "Yes" only opens the review screen for what was left,
@@ -122,8 +132,8 @@ def _offer_resume(base_dir: Path, language: str) -> "batch_resume.PendingBatch |
         count=len(pending.action_ids),
         actions=", ".join(pending.action_ids),
     )
-    answer = QMessageBox.question(
-        None, i18n.translate("app_title", language), text, QMessageBox.Yes | QMessageBox.No,
+    answer = _styled_box(
+        "question", i18n.translate("app_title", language), text, QMessageBox.Yes | QMessageBox.No,
     )
     if answer == QMessageBox.Yes:
         return pending
@@ -362,11 +372,13 @@ def main() -> int:
         style.set_theme(settings.theme)
         # Windows' "Text size" slider: the stylesheet's pt sizes follow it.
         style.set_text_scale(style.system_text_scale())
-        app.setStyleSheet(style.stylesheet())
+        # No app.setStyleSheet (review G10): it doubled the window build
+        # time. The window, its dialogs and the parentless boxes below
+        # (_styled_box) each carry the sheet themselves.
 
         if used_fallback:
-            QMessageBox.warning(
-                None,
+            _styled_box(
+                "warning",
                 i18n.translate("app_title", settings.language),
                 # The fallback isn't always %TEMP% any more (see
                 # resolve_writable_base_dir), so name the real folder.

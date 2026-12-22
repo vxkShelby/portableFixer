@@ -5,7 +5,6 @@ from pathlib import Path
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -242,14 +241,13 @@ class SettingsMixin:
     def _apply_theme(self) -> None:
         style.set_theme(self.settings.theme)
         sheet = style.stylesheet()
-        app = QApplication.instance()
-        # Review G10: an app-wide sheet repolishes every widget a second time
-        # (window build ~1.5 s CPU -> ~2.7 s); keep one in step only if start-up set it.
-        if app is not None and app.styleSheet():
-            app.setStyleSheet(sheet)
+        # Review G10: no app-wide sheet (it repolished every widget twice) -
+        # the window's own sheet reaches its menus, tooltips and child boxes.
         self.setStyleSheet(sheet)
         if self._console_window is not None:
             self._console_window.setStyleSheet(sheet)
+        # G21: lines already printed take the new theme's colours too.
+        self._refill_console(self.console.toPlainText())
 
     def _set_redact_for_client(self, checked: bool) -> None:
         if checked == self.settings.redact_for_client:
@@ -433,7 +431,9 @@ class SettingsMixin:
     def _show_custom_preset_menu(self, button: QPushButton, name: str, pos) -> None:
         menu = QMenu(self)
         delete_action = menu.addAction(self._t("preset_delete").format(name=name))
-        if menu.exec(button.mapToGlobal(pos)) is delete_action:
+        chosen = menu.exec(button.mapToGlobal(pos))
+        menu.deleteLater()  # G21: one leaked menu per right-click
+        if chosen is delete_action:
             self._delete_custom_preset(name)
 
     def _delete_custom_preset(self, name: str) -> None:
@@ -475,6 +475,10 @@ class SettingsMixin:
         ))
 
     def _on_toggle_language(self) -> None:
+        if self._batch_active:
+            # G17: the ⚙ menu entry, like the disabled language button and
+            # Ctrl+L - a rebuild mid-batch loses the finished rows' status.
+            return
         if self._language_toggle_busy():
             self.statusBar().showMessage(self._t("language_busy"))
             return
@@ -501,9 +505,7 @@ class SettingsMixin:
             if checkbox is not None:
                 checkbox.setChecked(True)
         if saved_console:
-            self.console.setPlainText(saved_console)
-            bar = self.console.verticalScrollBar()
-            bar.setValue(bar.maximum())
+            self._refill_console(saved_console)
         self.search_box.setText(saved_search)
         self.symptom_box.setText(saved_symptom)
         self._refresh_dashboard()
