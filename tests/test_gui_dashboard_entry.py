@@ -286,7 +286,7 @@ def no_winget_scan(monkeypatch):
     # Every window build starts a real winget scan otherwise (review G4).
     from portablefix import winget_updates
 
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
 
 
 def _window_with(qtbot, tmp_path, actions_yaml, **settings):

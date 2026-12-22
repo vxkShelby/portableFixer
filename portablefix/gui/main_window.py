@@ -639,6 +639,9 @@ class MainWindow(
                 pass
         if self._winget_update_runner is not None:
             self._winget_update_runner.request_stop()
+        # A read-only scan is simply ended (G6), not waited out.
+        if _thread_running(self._winget_scan_runner):
+            self._winget_scan_runner.request_cancel()
         if self._uninstall_runner is not None:
             try:
                 self._uninstall_runner.requestInterruption()
@@ -706,7 +709,9 @@ class MainWindow(
             # silently fail: the swap script waits ~15s for this PID to
             # exit, gives up, and relaunches the still-old exe.
             (self._winget_scan_runner, 65_000),
-            (self._winget_update_runner, winget_updates._UPDATE_TIMEOUT_SEC * 1000 + 10_000),
+            # Capped (K4): a package may now run up to an hour; past this the
+            # runner is orphaned below, never destroyed while running.
+            (self._winget_update_runner, 310_000),
         )
         for runner, timeout_ms in quick_runners + slow_runners:
             if runner is None:

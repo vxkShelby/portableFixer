@@ -369,7 +369,7 @@ def _completed(returncode: int, stdout: str = "", stderr: str = "") -> subproces
 def cli_only(monkeypatch):
     """winget found, no Microsoft.WinGet.Client module - the CLI path."""
     monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
-    monkeypatch.setattr(winget_updates, "_scan_with_powershell_module", lambda timeout: None)
+    monkeypatch.setattr(winget_updates, "_scan_with_powershell_module", lambda timeout, canceller=None: None)
 
 
 def _scan_with(monkeypatch, result=None, side_effect=None):
@@ -482,7 +482,7 @@ def test_scan_decodes_winget_output_as_utf8(monkeypatch, cli_only):
 
 def test_scan_prefers_the_winget_client_module_when_it_answers(monkeypatch):
     monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
-    monkeypatch.setattr(winget_updates, "_scan_with_powershell_module", lambda timeout: _EXPECTED[:1])
+    monkeypatch.setattr(winget_updates, "_scan_with_powershell_module", lambda timeout, canceller=None: _EXPECTED[:1])
     calls = _scan_with(monkeypatch, _completed(0, _FIXTURE_EN))
     assert list_outdated_packages() == _EXPECTED[:1]
     assert calls == []
@@ -494,13 +494,13 @@ def test_scan_budget_stays_inside_the_close_wait(monkeypatch):
     seen = {}
     clock = {"now": 1000.0}
 
-    def module(timeout):
+    def module(timeout, canceller=None):
         # A module that hangs until its own timeout kills it.
         seen["module"] = timeout
         clock["now"] += timeout
         return None
 
-    def cli(exe, timeout):
+    def cli(exe, timeout, canceller=None):
         seen["cli"] = timeout
         return []
 
@@ -663,7 +663,7 @@ def test_scan_runner_emits_scan_failed_for_an_unavailable_winget(monkeypatch):
 
 
 def test_scan_runner_turns_an_unexpected_crash_into_a_failed_scan(monkeypatch):
-    def boom():
+    def boom(**_):
         raise ValueError("bad")
 
     monkeypatch.setattr(winget_updates, "list_outdated_packages", boom)
@@ -675,7 +675,7 @@ def test_scan_runner_turns_an_unexpected_crash_into_a_failed_scan(monkeypatch):
 
 
 def test_scan_runner_emits_the_packages_on_success(monkeypatch):
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: _EXPECTED)
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: _EXPECTED)
     runner = WingetScanRunner()
     got = _collect_runner_signals(runner)
     runner.run()
@@ -972,3 +972,149 @@ def test_runner_plain_stop_does_not_report_cancelled():
         seen = _run_collecting(runner)
     mock_update.assert_not_called()
     assert seen["cancelled"] == [] and seen["done"] == [True]
+
+
+# --- P-11: standard app set -------------------------------------------------
+
+from portablefix.winget_updates import StandardApp  # noqa: E402
+
+_EXPORT_TEXT = """\ufeff{
+  "$schema": "https://aka.ms/winget-packages.schema.2.0.json",
+  "Sources": [
+    {"Packages": [{"PackageIdentifier": "Mozilla.Firefox"}, {"PackageIdentifier": "7zip.7zip"},
+                  {"PackageIdentifier": "mozilla.firefox"}, {"PackageIdentifier": "--source"},
+                  {"PackageIdentifier": "Bad Id"}, {"Version": "1.0"}, "junk"],
+     "SourceDetails": {"Name": "winget", "Type": "Microsoft.PreIndexed.Package"}},
+    {"Packages": [{"PackageIdentifier": "9NBLGGH4NNS1"}], "SourceDetails": {"Name": "msstore"}},
+    {"Packages": [{"PackageIdentifier": "Corp.Tool"}], "SourceDetails": {"Name": "corp-repo"}},
+    {"Packages": [{"PackageIdentifier": "No.Source"}]}
+  ]
+}"""
+
+
+def test_parse_winget_export_keeps_order_drops_duplicates_and_unsafe_ids():
+    assert winget_updates.parse_winget_export(_EXPORT_TEXT) == [
+        StandardApp("Mozilla.Firefox", "winget"), StandardApp("7zip.7zip", "winget"),
+        StandardApp("9NBLGGH4NNS1", "msstore"), StandardApp("Corp.Tool", "corp-repo"),
+        # No source named: winget, explicitly - never "search all sources".
+        StandardApp("No.Source", "winget"),
+    ]
+
+
+@pytest.mark.parametrize("text", ["[]", '{"Sources": {}}', "not json"])
+def test_parse_winget_export_rejects_other_files(text):
+    with pytest.raises(ValueError):
+        winget_updates.parse_winget_export(text)
+
+
+def test_standard_apps_live_in_the_data_folder(tmp_path):
+    assert winget_updates.standard_apps_path(tmp_path) == tmp_path / "Data" / "standard_apps.json"
+
+
+def test_apps_to_install_skips_installed_ids_case_insensitively():
+    apps = [StandardApp("Mozilla.Firefox", "winget"), StandardApp("7zip.7zip", "winget")]
+    assert winget_updates.apps_to_install(apps, {"mozilla.firefox"}) == [apps[1]]
+    assert winget_updates.apps_to_install(apps, set()) == apps
+
+
+@pytest.mark.parametrize("app, machine, expected", [
+    (StandardApp("7zip.7zip", "winget"), True,
+     ["install", "--id", "7zip.7zip", "--exact", "--source", "winget", "--scope", "machine"]),
+    (StandardApp("7zip.7zip", "winget"), False, ["install", "--id", "7zip.7zip", "--exact", "--source", "winget"]),
+    # The Store has no machine scope.
+    (StandardApp("9NBLGGH4NNS1", "msstore"), True, ["install", "--id", "9NBLGGH4NNS1", "--exact", "--source", "msstore"]),
+])
+def test_install_argv_per_package(app, machine, expected):
+    tail = ["--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
+    assert winget_updates.install_argv(app, machine_scope=machine) == expected + tail
+
+
+def test_an_unknown_source_is_never_installed(monkeypatch):
+    # Without --source winget searches every configured source, so a
+    # look-alike package on another one could be installed instead.
+    app = StandardApp("Corp.Tool", "corp-repo")
+    assert not app.supported
+    with pytest.raises(ValueError):
+        winget_updates.install_argv(app)
+    monkeypatch.setattr(winget_updates, "_run_winget", lambda *a, **k: pytest.fail("winget started"))
+    ok, output, code = winget_updates.install_package(app)
+    assert ok is False and code is None and "corp-repo" in output
+
+
+def test_install_package_retries_per_user_when_there_is_no_machine_installer(monkeypatch):
+    calls = []
+
+    def fake_run(argv, timeout, canceller=None):
+        calls.append(argv)
+        return (False, "no applicable installer", 0x8A150010) if len(calls) == 1 else (True, "ok", 0)
+
+    monkeypatch.setattr(winget_updates, "_run_winget", fake_run)
+    assert winget_updates.install_package(StandardApp("Fake.App", "winget")) == (True, "ok", 0)
+    assert "--scope" in calls[0] and "--scope" not in calls[1]
+
+
+def test_install_package_counts_already_installed_as_done(monkeypatch):
+    monkeypatch.setattr(winget_updates, "_run_winget", lambda argv, timeout, canceller=None: (False, "", 0x8A150061))
+    assert winget_updates.install_package(StandardApp("Fake.App", "winget"))[0] is True
+
+
+def test_install_package_reports_a_timeout(monkeypatch):
+    def fake_run(argv, timeout, canceller=None):
+        raise subprocess.TimeoutExpired("winget", timeout)
+
+    monkeypatch.setattr(winget_updates, "_run_winget", fake_run)
+    assert winget_updates.install_package(StandardApp("Fake.App", "winget")) == (False, "Install timed out.", None)
+
+
+def test_list_installed_ids_reads_the_export_file_even_on_a_nonzero_exit(monkeypatch):
+    monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"], seen["kwargs"] = args, kwargs
+        with open(args[3], "w", encoding="utf-8") as handle:
+            handle.write(_EXPORT_TEXT)
+        return subprocess.CompletedProcess(args, 0x8A150015, "", "")
+
+    monkeypatch.setattr("portablefix.paths.run_bounded", fake_run)
+    ids = winget_updates.list_installed_ids()
+    assert ids == {"mozilla.firefox", "7zip.7zip", "9nblggh4nns1", "corp.tool", "no.source"}
+    assert seen["args"][1:3] == ["export", "-o"] and seen["kwargs"]["stdin"] == subprocess.DEVNULL
+
+
+def test_list_installed_ids_without_a_file_is_a_failed_scan(monkeypatch):
+    monkeypatch.setattr(winget_updates, "find_winget_executable", lambda: r"C:\winget.exe")
+    monkeypatch.setattr("portablefix.paths.run_bounded", lambda args, **_: subprocess.CompletedProcess(args, 1, "boom", ""))
+    with pytest.raises(WingetScanError) as info:
+        winget_updates.list_installed_ids()
+    assert info.value.reason == "failed" and "boom" in info.value.detail
+
+
+def test_scan_runner_runs_the_given_scan_and_a_cancelled_one_emits_nothing():
+    runner = WingetScanRunner(scan=lambda canceller: {"a.b"})
+    got = _collect_runner_signals(runner)
+    runner.run()
+    assert got == {"finished": [["a.b"]], "failed": []}
+
+    def cancelled_scan(canceller):
+        canceller.cancel()
+        raise WingetScanError("error", "failed")
+
+    runner = WingetScanRunner(scan=cancelled_scan)
+    got = _collect_runner_signals(runner)
+    runner.run()
+    assert got == {"finished": [], "failed": []}
+
+
+def test_update_runner_in_install_mode_installs(monkeypatch):
+    done = []
+    monkeypatch.setattr(winget_updates, "install_package", lambda app, canceller=None: done.append(app.id) or (True, "", 0))
+    monkeypatch.setattr(winget_updates, "update_package", lambda *a, **k: pytest.fail("update_package called"))
+    runner = WingetUpdateRunner([StandardApp("A.A"), StandardApp("B.B")], install=True)
+    runner.run()
+    assert done == ["A.A", "B.B"]
+
+
+def test_update_timeout_allows_long_installers():
+    # K4: Office or Visual Studio need far more than 5 minutes.
+    assert winget_updates._UPDATE_TIMEOUT_SEC >= 30 * 60

@@ -432,3 +432,17 @@ def test_no_bare_name_system_tool_launches_in_the_package():
     pattern = re.compile(r"subprocess\.(?:Popen|run|check_output|call)\(\s*\[\s*[\"']")
     hits = [p.name for p in root.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8"))]
     assert hits == []
+
+
+def test_run_bounded_canceller_ends_the_process_early():
+    import threading
+
+    from portablefix.executor import ProcessCanceller
+    from portablefix.paths import run_bounded
+
+    canceller = ProcessCanceller()
+    threading.Timer(0.5, canceller.cancel).start()
+    started = time.monotonic()
+    result = run_bounded(_py("import time; time.sleep(60)"), timeout=60,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), canceller=canceller)
+    assert time.monotonic() - started < 30 and result.returncode != 0

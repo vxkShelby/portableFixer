@@ -270,7 +270,7 @@ def _no_real_winget_scan(request, monkeypatch):
         return
     from portablefix import winget_updates
 
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
 
 
 def pytest_sessionfinish(session, exitstatus):
