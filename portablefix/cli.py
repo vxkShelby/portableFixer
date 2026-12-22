@@ -210,6 +210,7 @@ class _Run:
         self.failed = False
         self.warned = False
         self.reboot_pending = False
+        self.last_skipped = False
         self._actions = {a.id: (m, a) for m in modules for a in m.actions}
 
     def say(self, line: str) -> None:
@@ -389,7 +390,12 @@ class _Run:
             check_plan=action_service.check_plan(action, dry_run=self.dry_run, target_user=self.target),
         )
         started = time.monotonic()
-        code = run.run(self.say)
+        try:
+            code = run.run(self.say)
+        except BaseException:
+            run.cancel()  # Ctrl+C: never leave the PowerShell child running
+            raise
+        self.last_skipped = run.skipped_applied
         duration = time.monotonic() - started
         entry = action_service.audit_entry(
             module.module_id, action, code, run.captured_output, dry_run=self.dry_run, run_id=self.run_id,
@@ -450,7 +456,7 @@ class _Run:
                 continue
             if code != 0:
                 self.failed = True
-            elif not self.dry_run and (action.restart_before_next or action.risk == RiskLevel.REQUIRES_REBOOT):
+            elif not self.dry_run and not self.last_skipped and (action.restart_before_next or action.risk == RiskLevel.REQUIRES_REBOOT):
                 self.reboot_pending = True
                 if action.restart_before_next and queue:
                     # Research G03: the rest must not run before the restart.
@@ -558,12 +564,13 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
         if deps.running_from_temp(assets_dir):
             out("[PortableFix] Refusing to run from the temp folder - copy PortableFix elsewhere first.")
             return EXIT_FROM_TEMP
+        # Settings (presets, redaction, branding) always come from the app's
+        # own Data folder; --out only moves Reports, Logs and Backups.
+        state_dir, storage_fallback = paths.resolve_writable_base_dir(assets_dir)
+        settings = load_settings(state_dir)
         if args.out:
             state_dir, storage_fallback = Path(args.out), False
             state_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            state_dir, storage_fallback = paths.resolve_writable_base_dir(assets_dir)
-        settings = load_settings(state_dir)
         if args.export_preset:
             name, dest = args.export_preset
             out(f"[PortableFix] Preset saved: {export_preset(name, Path(dest), settings)}")
@@ -597,6 +604,9 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
         return code
     except CliError as exc:
         out(f"[PortableFix] {exc}")
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        out("[PortableFix] Interrupted.")
         return EXIT_ERROR
     except OSError as exc:
         out(f"[PortableFix] {exc}")

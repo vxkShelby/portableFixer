@@ -7,16 +7,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QLibraryInfo, QThread, QTranslator
 from PySide6.QtGui import QFontDatabase, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from portablefix import batch_resume, i18n, update_swap, updater
+from portablefix import batch_resume, i18n, install_registry, update_swap, updater
 from portablefix.audit_log import append_entry, make_entry
-from portablefix.diagnostics import install_excepthook, set_gui_notifier, write_crash_log
+from portablefix.diagnostics import install_excepthook, install_native_logging, set_gui_notifier, write_crash_log
 from portablefix.elevation import is_admin
 from portablefix.gui import style
-from portablefix.gui.main_window import MainWindow
+from portablefix.gui.main_window import _ORPHANED_RUNNERS, MainWindow
 from portablefix.integrity import IntegrityCheckRunner, check_integrity, format_mismatches
 from portablefix.paths import (
     app_icon_path,
@@ -26,6 +26,37 @@ from portablefix.paths import (
     resolve_writable_base_dir,
 )
 from portablefix.settings import load_settings, save_settings
+from portablefix.version import APP_VERSION
+
+# How long the exit path waits for worker threads before it gives up on them.
+_EXIT_THREAD_WAIT_SEC = 30.0
+
+
+class _QtTextTranslator(QTranslator):
+    """Qt's own texts - the standard Yes/No/Retry/Cancel buttons, "Show
+    Details..." - in the UI language (G8). Follows settings.language on every
+    lookup, so the language toggle needs no hook. Qt 6 asks for the button
+    texts in the "QPlatformTheme" context, which qtbase_sk.qm (Qt 5 era) lacks;
+    its "QDialogButtonBox" context holds the same strings."""
+
+    def __init__(self, settings, parent=None) -> None:
+        super().__init__(parent)
+        self._settings = settings
+        self._sk = QTranslator(self)
+        if not self._sk.load("qtbase_sk", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+            # Frozen build: PyInstaller puts the .qm files next to the Qt DLLs.
+            import PySide6
+
+            self._sk.load("qtbase_sk", str(Path(PySide6.__file__).parent / "translations"))
+
+    def translate(self, context, source_text, disambiguation=None, n=-1):
+        if self._settings.language == "sk":
+            text = self._sk.translate(context, source_text, disambiguation, n)
+            if not text and context == "QPlatformTheme":
+                text = self._sk.translate("QDialogButtonBox", source_text, disambiguation, n)
+            if text:
+                return text
+        return source_text
 
 
 def _write_startup_diagnostics(raw_base_dir, base_dir, used_fallback: bool, run_id: str, dry_run: bool) -> None:
@@ -269,6 +300,8 @@ def _main_cli() -> int:
     if not _acquire_single_instance_lock():
         cli.say("[PortableFix] PortableFix is already running.")
         return cli.EXIT_ERROR
+    # As the window does: a swap cut short can leave Modules\ as Modules.old.
+    updater.recover_interrupted_swap(get_base_dir())
     return cli.run(sys.argv)
 
 
@@ -319,7 +352,10 @@ def main() -> int:
         base_dir, used_fallback = resolve_writable_base_dir(raw_base_dir)
         crash_log_dir = base_dir
         install_excepthook(base_dir)
+        install_native_logging(base_dir)
         settings = load_settings(base_dir)
+        qt_texts = _QtTextTranslator(settings)  # a local: must outlive app.exec()
+        app.installTranslator(qt_texts)
         # style.stylesheet(), not style.STYLE: empty under Windows High
         # Contrast so the user's system colors win (see style.py). Applied
         # once the theme setting (auto/light/dark) is known.
@@ -363,6 +399,8 @@ def main() -> int:
         )
         # A slot that raises would otherwise vanish in this --noconsole build.
         set_gui_notifier(window.internal_error.emit)
+        target = window.target_user
+        install_registry.sync_display_version(raw_base_dir, APP_VERSION, target.target_sid if target.differs else None)
         if window.prefer_maximized:
             window.showMaximized()
         else:
@@ -395,11 +433,16 @@ def main() -> int:
 
         exit_code = app.exec()
         integrity_runner.stop()
-        # Last resort: a QThread child still running when `window` goes out
-        # of scope aborts the process (qFatal) - wait for every one of them.
-        for thread in window.findChildren(QThread):
+        # Last resort: a QThread still running when it is destroyed aborts
+        # the process (qFatal, 0xC0000409) - the window's children and the
+        # runners closeEvent orphaned (G3). Bounded: a hung DNS lookup or
+        # winget scan must not keep an invisible process alive for good.
+        deadline = time.monotonic() + _EXIT_THREAD_WAIT_SEC
+        stuck = False
+        for thread in [*window.findChildren(QThread), *_ORPHANED_RUNNERS]:
             try:
-                thread.wait()
+                if not thread.wait(max(0, int((deadline - time.monotonic()) * 1000))):
+                    stuck = True
             except RuntimeError:
                 pass
         try:
@@ -410,6 +453,10 @@ def main() -> int:
             # must not be reported as "Startup failed" for a session that
             # actually completed successfully.
             pass
+        if stuck:
+            # Skip the interpreter's teardown, which would destroy the
+            # running QThread and abort; the OS ends the stuck thread.
+            os._exit(exit_code)
         return exit_code
     except Exception as exc:
         if crash_log_dir is not None:
