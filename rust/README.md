@@ -261,8 +261,6 @@ goes on, and the differential test lists the cases):
   `ipaddress` (none is trusted either way; only the reason can differ).
 - **Size caps** on the files `update-verify` reads.
 - **Links** in an extracted package are refused (zipfile never makes one).
-- `Path.resolve()` is `canonicalize` without the `\\?\` prefix; a path that
-  does not exist stays absolute (Python resolves its existing part).
 
 ## Threat notes
 

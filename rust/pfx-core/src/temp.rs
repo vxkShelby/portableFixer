@@ -16,12 +16,20 @@ pub const USER_TEMP_ID: &str = "user_temp";
 pub const SYSTEM_TEMP_ID: &str = "system_temp";
 
 /// `Path.resolve()` (non-strict): links and 8.3 names resolved by the OS,
-/// without the `\\?\` prefix Rust's `canonicalize` adds; the absolute path
-/// when it does not exist.
+/// without the `\\?\` prefix Rust's `canonicalize` adds. A path that does
+/// not exist: its longest existing ancestor resolved, the rest appended, as
+/// `realpath(strict=False)` does - else an 8.3 prefix would not match the
+/// resolved temp root and the protection would be skipped.
 pub fn resolve(path: &Path) -> Option<PathBuf> {
-    match std::fs::canonicalize(path) {
-        Ok(p) => Some(strip_verbatim(p)),
-        Err(_) => std::path::absolute(path).ok(),
+    let abs = std::path::absolute(path).ok()?;
+    let mut rest = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if let Ok(p) = std::fs::canonicalize(cur) {
+            return Some(rest.iter().rev().fold(strip_verbatim(p), |acc, c| acc.join(c)));
+        }
+        rest.push(cur.file_name()?.to_owned());
+        cur = cur.parent()?;
     }
 }
 
@@ -104,6 +112,13 @@ pub fn temp_protection(action_id: &str, app_dir: &Path) -> Result<Option<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_path_keeps_its_resolved_existing_prefix() {
+        let tmp = std::env::temp_dir();
+        let got = resolve(&tmp.join("pfx-no-such-dir").join("x")).unwrap();
+        assert_eq!(got, resolve(&tmp).unwrap().join("pfx-no-such-dir").join("x"));
+    }
 
     #[test]
     fn the_child_holding_the_app_is_protected() {
