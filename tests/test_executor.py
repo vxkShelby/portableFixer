@@ -525,6 +525,23 @@ def test_cleanup_command_gets_the_same_prelude_as_its_command():
     assert plan.cleanup_argv[-1] == prelude + "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Remove-Item y"
 
 
+def test_a_command_gets_the_shared_helpers_it_calls_and_shows_without_them():
+    # Review A1: one copy of each helper (portablefix/ps_helpers.py), put in
+    # front of the commands that call it - display and DRY-RUN stay the
+    # catalog text.
+    from portablefix.ps_helpers import HELPERS
+
+    command = "$v = Get-PfVal 'HKLM:\\X' 'Y'"
+    plan = build_execution_plan(command, dry_run=False, temp_protect=Path("C:/PF"))
+    assert plan.argv[-1] == (
+        "$__pfProtect = 'C:\\PF'; " + HELPERS["Get-PfVal"] + "; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command
+    )
+    assert plan.display_command == command
+    assert build_execution_plan(command, dry_run=True).display_command == command
+    cleanup = build_execution_plan("x", dry_run=False, cleanup_command="$null = Remove-PfSafe $p")
+    assert HELPERS["Remove-PfSafe"] in cleanup.cleanup_argv[-1]
+
+
 def test_a_second_cancel_ends_a_running_cleanup(monkeypatch):
     # C2-12: the cleanup ran for up to 120 s with no way to stop it.
     import sys

@@ -15,6 +15,7 @@ from .backup_acl import HARDEN_PS, references_backup_dir
 from .items import ITEMS_VARIABLE
 from .items import prelude as items_prelude
 from .ops import STATE_VARIABLE, ps_str
+from .ps_helpers import helpers_for
 
 # Live in paths.py so the Qt-free updater core can use them; re-exported
 # here for the modules and tests that have always imported them from here.
@@ -91,6 +92,8 @@ def build_execution_plan(
     for name, value in (variables or {}).items():
         # Paths PortableFix owns (the m24 scanner folders, research G28).
         prefix += f"${name} = {ps_str(value)}; "
+    # The shared helper functions the command (or its cleanup) calls (A1).
+    prefix += helpers_for(command + "\n" + (cleanup_command or ""))
     utf8_command = f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"
     cleanup_argv = None
     if cleanup_command:

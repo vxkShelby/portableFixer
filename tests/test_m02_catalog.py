@@ -7,6 +7,7 @@ import pytest
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 from portablefix.preflight import is_long_action
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m02_cleanup" / "actions.yaml"
 
@@ -120,7 +121,8 @@ def test_shadow_copies_and_windows_old_commands_avoid_interactive_prompts():
     assert "/quiet" in by_id["shadow_copies_oldest"].command
     # takeown only prompts (Y/N per folder it cannot list) with /R, which
     # the command no longer uses - see the next test.
-    assert "takeown /F $p /A |" in by_id["windows_old_removal"].command
+    command = by_id["windows_old_removal"].command
+    assert "takeown /F $p /A |" in helpers_for(command) + command
 
 
 def test_windows_old_and_upgrade_leftovers_never_take_ownership_recursively():
@@ -135,7 +137,7 @@ def test_windows_old_and_upgrade_leftovers_never_take_ownership_recursively():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     for action_id in ("windows_old_removal", "windows_upgrade_leftovers"):
-        command = by_id[action_id].command
+        command = helpers_for(by_id[action_id].command) + by_id[action_id].command
         assert re.search(r"(?i)takeown[^;|]*\s/R\b", command) is None, action_id
         assert re.search(r"(?i)icacls[^;|]*\s/T\b", command) is None, action_id
         assert "icacls $p /reset /L /C /Q" in command, action_id
@@ -163,9 +165,10 @@ def test_windows_old_and_upgrade_leftovers_declare_long_timeouts_and_print_progr
         assert action.inactivity_timeout_sec == 3600, action_id
         assert action.hard_cap_sec == 21600, action_id
         assert is_long_action(action), action_id
-        assert "' folder(s) so far...'" in action.command, action_id
+        script = helpers_for(action.command) + action.command
+        assert "' folder(s) so far...'" in script, action_id
         # The walk (not only the end of it) writes the progress line.
-        walk = action.command[action.command.index("function Grant-PfAdminTree") : action.command.index("$trusted = ")]
+        walk = script[script.index("function Grant-PfAdminTree") : script.index("$trusted = ")]
         assert "($done % 1000 -eq 0) -or ($sw.Elapsed.TotalSeconds -ge 10)" in walk, action_id
 
 def test_stale_user_profiles_excludes_null_lastusetime_and_loaded_profiles():
@@ -454,7 +457,7 @@ def _run_m02(tmp_path: Path, stubs: list, names: list, command: str, env: dict |
     prelude += [f"$env:{k} = {_ps_quote(str(v))}" for k, v in (env or {}).items()]
     result = _subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-         "; ".join(prelude + stubs + guard + [command])],
+         helpers_for(command) + "; ".join(prelude + stubs + guard + [command])],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         creationflags=getattr(_subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -744,7 +747,7 @@ def _run_browser_ps(tmp_path: Path, script: str, local, roaming, running=()):
     cwd.mkdir(exist_ok=True)
     result = _subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-         "; ".join(prelude) + "; " + script],
+         helpers_for(script) + "; ".join(prelude) + "; " + script],
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         creationflags=getattr(_subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -787,8 +790,9 @@ def test_browser_cache_sweep_preview_uses_the_same_enumeration_as_the_command():
     # enumeration (profile walk, link checks, browser table, running check,
     # target list) is one shared text in both.
     action = _sweep_action()
-    shared = action.command[action.command.index("function Test-PfRealDir") : action.command.index("$swept = 0;")]
+    shared = action.command[action.command.index("$la = $env:LOCALAPPDATA") : action.command.index("$swept = 0;")]
     assert shared in action.preview_command
+    assert helpers_for(action.preview_command) == helpers_for(shared)
     size_fn = re.search(r"function Get-PfSize.*?return @\(\$s, \$f\) \}", action.command).group(0)
     assert action.preview_command.startswith(size_fn + "; ")
 
@@ -1031,8 +1035,9 @@ def test_thirdparty_app_caches_is_safe_never_closes_an_app_and_preview_shares_th
         assert "Stop-Process" not in script and "taskkill" not in script.lower()
         for proc in ("'Teams'", "'ms-teams'", "'Discord'", "'Spotify'"):
             assert proc in script, proc
-    shared = action.command[action.command.index("function Test-PfRealDir") : action.command.index("$skipped = 0;")]
+    shared = action.command[action.command.index("$la = $env:LOCALAPPDATA") : action.command.index("$skipped = 0;")]
     assert shared in action.preview_command
+    assert helpers_for(action.preview_command) == helpers_for(shared)
     assert "Remove-PfSafe" not in action.preview_command
 
 
