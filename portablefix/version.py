@@ -1,4 +1,4 @@
-APP_VERSION = "1.23.0"
+APP_VERSION = "1.24.0"
 
 
 def parse_version(v: str) -> tuple[int, ...]:
