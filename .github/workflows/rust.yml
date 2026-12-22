@@ -153,7 +153,8 @@ jobs:
           foreach ($cmd in @('run os_info', 'check tune_sticky_keys_disable', 'run net_flush_dns --apply', 'run user_temp', 'run tune_sticky_keys_disable --apply')) {
             $n++
             $lines += ('"{0}" {1} --root "{2}" --state-dir "{3}" > "{4}\out{5}.txt" 2>&1' -f $pfx, $cmd, $root, $st, $out, $n)
-            $lines += ('echo %errorlevel%> "{0}\code{1}.txt"' -f $out, $n)
+            # Redirection first: "echo 2> file" would redirect stderr, not write "2".
+            $lines += ('> "{0}\code{1}.txt" echo %errorlevel%' -f $out, $n)
           }
           $lines += ('echo done> "{0}\done.txt"' -f $out)
           $bat = Join-Path $out 'run.cmd'
@@ -165,8 +166,12 @@ jobs:
             Start-Sleep -Seconds 2
           }
           Get-Content (Join-Path $out 'groups.txt') | Select-String 'Administrators'
-          $codes = 1..$n | ForEach-Object { [int](Get-Content (Join-Path $out "code$_.txt")).Trim() }
-          1..$n | ForEach-Object { "--- $_ (exit $($codes[$_ - 1]))"; Get-Content (Join-Path $out "out$_.txt") }
+          1..$n | ForEach-Object { "--- $_ (exit $(Get-Content (Join-Path $out "code$_.txt")))"; Get-Content (Join-Path $out "out$_.txt") }
+          $codes = 1..$n | ForEach-Object {
+            $text = "$(Get-Content (Join-Path $out "code$_.txt"))".Trim()
+            if ($text -notmatch '^-?\d+$') { throw "exit code file code$_.txt holds '$text', not a number" }
+            [int]$text
+          }
           if (Select-String -Path (Join-Path $out 'out*.txt') -Pattern 'this process is elevated' -Quiet) { throw 'pfx still saw an elevated token' }
           # os_info, the check, a SAFE --apply and the user_temp DRY-RUN succeed (2 = a finding above ok);
           # a MODERATE --apply is refused.
