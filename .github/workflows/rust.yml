@@ -77,9 +77,12 @@ jobs:
           git diff --exit-code -- rust/pfx-core/resources/ps_text.json
           python scripts/rust_oracle.py oracle "$RUNNER_TEMP/oracle.json"
           echo "PFX_ORACLE=$RUNNER_TEMP/oracle.json" >> "$GITHUB_ENV"
+          # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
+          python scripts/rust_update_oracle.py "$RUNNER_TEMP/update.json" "$RUNNER_TEMP/update-trees"
+          echo "PFX_UPDATE_ORACLE=$RUNNER_TEMP/update.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
-      - name: Python executor, live (read-only checks, previews, SAFE reads)
+      - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
         if: runner.os == 'Windows'
         working-directory: .
         run: |
@@ -103,7 +106,7 @@ jobs:
         run: |
           pfx=./target/release/pfx.exe
           st="$RUNNER_TEMP/pfx-state"
-          # Above SAFE is refused in phase 2a whatever the token.
+          # Above SAFE is refused whatever the token.
           if $pfx run tune_sticky_keys_disable --apply --root .. --state-dir "$st"; then
             echo "--apply ran a MODERATE action"; exit 1
           fi
@@ -124,3 +127,49 @@ jobs:
             test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
             echo "elevated runner: every pfx command that starts PowerShell refused, as it must"
           fi
+          # update-verify reads files only; a test-key package is not signed by the release key.
+          if ./target/release/pfx.exe update-verify "$RUNNER_TEMP/none.json" "$RUNNER_TEMP/none.sha256" --current 1.0; then
+            echo "update-verify accepted missing files"; exit 1
+          fi
+
+      # Hosted runners are elevated, so the step above only ever sees the
+      # refusals. Here the same binary runs under a SAFER "Basic User" token
+      # (runas /trustlevel:0x20000: Administrators deny-only, privileges
+      # removed) - the non-elevated success path a technician's standard
+      # session takes. runas starts the batch file detached; it writes
+      # done.txt last, which this step waits for.
+      - name: pfx run / check without elevation (runas /trustlevel)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $pfx = (Resolve-Path rust/target/release/pfx.exe).Path
+          $root = (Get-Location).Path
+          $out = Join-Path $env:RUNNER_TEMP 'deelevated'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $st = Join-Path $out 'state'
+          $lines = @('@echo off', 'whoami /groups > "{0}\groups.txt"' -f $out)
+          $n = 0
+          foreach ($cmd in @('run os_info', 'check tune_sticky_keys_disable', 'run net_flush_dns --apply', 'run user_temp', 'run tune_sticky_keys_disable --apply')) {
+            $n++
+            $lines += ('"{0}" {1} --root "{2}" --state-dir "{3}" > "{4}\out{5}.txt" 2>&1' -f $pfx, $cmd, $root, $st, $out, $n)
+            $lines += ('echo %errorlevel%> "{0}\code{1}.txt"' -f $out, $n)
+          }
+          $lines += ('echo done> "{0}\done.txt"' -f $out)
+          $bat = Join-Path $out 'run.cmd'
+          Set-Content -Path $bat -Value $lines -Encoding ascii
+          runas /trustlevel:0x20000 "$bat"
+          $deadline = (Get-Date).AddMinutes(4)
+          while (-not (Test-Path (Join-Path $out 'done.txt'))) {
+            if ((Get-Date) -gt $deadline) { Get-ChildItem $out; throw 'the de-elevated batch did not finish' }
+            Start-Sleep -Seconds 2
+          }
+          Get-Content (Join-Path $out 'groups.txt') | Select-String 'Administrators'
+          $codes = 1..$n | ForEach-Object { [int](Get-Content (Join-Path $out "code$_.txt")).Trim() }
+          1..$n | ForEach-Object { "--- $_ (exit $($codes[$_ - 1]))"; Get-Content (Join-Path $out "out$_.txt") }
+          if (Select-String -Path (Join-Path $out 'out*.txt') -Pattern 'this process is elevated' -Quiet) { throw 'pfx still saw an elevated token' }
+          # os_info, the check, a SAFE --apply and the user_temp DRY-RUN succeed (2 = a finding above ok);
+          # a MODERATE --apply is refused.
+          foreach ($i in 0..3) { if ($codes[$i] -notin 0, 2) { throw "command $($i + 1) failed" } }
+          if ($codes[4] -ne 1) { throw 'a MODERATE --apply was not refused' }
+          Get-ChildItem (Join-Path $st 'Logs') -Filter *.jsonl | ForEach-Object { python scripts/rust_oracle.py check-audit $_.FullName; if ($LASTEXITCODE) { throw "audit $($_.Name)" } }
