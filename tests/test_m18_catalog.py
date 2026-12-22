@@ -758,6 +758,25 @@ def test_f5_quick_backup_counts_online_only_files_and_does_not_copy_them(tmp_pat
     assert "/XA:O" in call and "/XJ" in call
 
 
+def test_m18_quick_backup_with_a_folder_redirected_off_the_profile_is_incomplete(tmp_path):
+    # Documents on a data partition is skipped by the containment check, which
+    # stays; the run must not end in "Backup complete".
+    box = Box(tmp_path)
+    _quick_setup(box)
+    elsewhere = tmp_path / "D" / "Documents"
+    _write(elsewhere / "a.txt", b"a")
+    result = box.run(_action("backup_user_folders").command, usf={"Personal": str(elsewhere)})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"Documents = {elsewhere} : SKIPPED, outside the user's profile folder" in result.stdout
+    assert "Backup INCOMPLETE - not backed up: Documents" in result.stdout
+    assert not any(str(elsewhere) in c for c in box.calls("robocopy "))
+
+
+def test_m18_quick_backup_declares_long_timeouts():
+    action = _action("backup_user_folders")
+    assert action.inactivity_timeout_sec >= 1800 and action.hard_cap_sec > 7200
+
+
 def test_f5_quick_backup_with_nothing_to_copy_fails_instead_of_looking_done(tmp_path):
     box = Box(tmp_path)
     result = box.run(_action("backup_user_folders").command, usf=None)
@@ -882,7 +901,12 @@ def test_c1_backups_skip_folders_outside_the_profile_or_behind_a_junction(tmp_pa
     # A OneDrive root in the client's (writable) Environment key widens nothing.
     result = box.run(_action(aid).command, usf=usf, user_env={"OneDrive": str(secret.parent)})
     out = result.stdout
-    assert result.returncode == 0, out + result.stderr
+    if aid == "backup_user_folders":
+        # M18: a skipped folder is not a complete backup.
+        assert result.returncode == 1, out + result.stderr
+        assert "Backup INCOMPLETE - not backed up: Desktop, Pictures" in out and "Backup complete" not in out
+    else:
+        assert result.returncode == 0, out + result.stderr
     assert "outside the user's profile folder" in out
     assert "behind a junction or link" in out
     assert not any(str(secret.parent) in c or "Obrazky" in c for c in box.calls("robocopy ")), box.calls("robocopy ")

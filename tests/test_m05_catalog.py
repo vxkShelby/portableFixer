@@ -290,10 +290,19 @@ def _esu_command():
     return next(a for a in load_module(CATALOG_PATH).actions if a.id == ESU_ID).command
 
 
+# M8: the only clock read that decides "Consumer ESU has ended". The harness
+# pins it (the install-age math keeps the real clock); None keeps the real one.
+ESU_ENDED_EXPR = "$ended = $now -ge [DateTime]::new(2026, 10, 14, 0, 0, 0, [DateTimeKind]::Utc)"
+CLIENT_HIVE = "Registry::HKEY_USERS\\S-1-5-21-1-2-3-1002"
+
+
 def _run_esu(tmp_path, cv=WIN10, rollups=(), hkcu=None, hklm=None, wu_history=None, patch_service=False,
-             patch_uninstall=None, who=("PC\\technik", "S-1-5-21-1-2-3-1001"), console=None, dll=True):
+             patch_uninstall=None, who=("PC\\technik", "S-1-5-21-1-2-3-1001"), console=None, dll=True,
+             esu_ended=False, user_hive=None):
     """rollups: (package name, CurrentState, days ago). wu_history: None = WUA
-    unavailable, else (operation, result code, days ago, [category ids])."""
+    unavailable, else (operation, result code, days ago, [category ids]).
+    user_hive: values of the client's ConsumerESU key, handed over through
+    the $__pfUserHive prelude (hkcu then stands for the technician's)."""
     windows = tmp_path / "Windows"
     (windows / "System32").mkdir(parents=True, exist_ok=True)
     if dll:
@@ -314,6 +323,14 @@ def _run_esu(tmp_path, cv=WIN10, rollups=(), hkcu=None, hklm=None, wu_history=No
         reg.append(f"{_ps_quote(ESU_HKCU)} = {_ps_obj(hkcu)}")
     if hklm is not None:
         reg.append(f"{_ps_quote(ESU_HKLM)} = {_ps_obj(hklm)}")
+    if user_hive is not None:
+        reg.append(f"{_ps_quote(CLIENT_HIVE + ESU_HKCU[len('HKCU:'):])} = {_ps_obj(user_hive)}")
+    command = with_identity_stub(_esu_command())
+    if esu_ended is not None:
+        assert ESU_ENDED_EXPR in command
+        command = command.replace(ESU_ENDED_EXPR, "$ended = " + ("$true" if esu_ended else "$false"))
+    if user_hive is not None:
+        command = f"$__pfUserHive = {_ps_quote(CLIENT_HIVE)}; $__pfUserSid = 'S-1-5-21-1-2-3-1002'; " + command
     if patch_uninstall:
         path = UNINSTALL_KEY + "\\{0PATCH}"
         kids.append(f"{_ps_quote(UNINSTALL_KEY)} = @([pscustomobject]@{{ PSChildName = '{{0PATCH}}'; PSPath = {_ps_quote(path)} }})")
@@ -341,7 +358,7 @@ def _run_esu(tmp_path, cv=WIN10, rollups=(), hkcu=None, hklm=None, wu_history=No
            f"$global:SVC = {'$true' if patch_service else '$false'}",
            "foreach ($n in 'Get-ItemProperty', 'Get-ChildItem', 'New-Object', 'Get-Service', 'Pf-WindowsIdentity', 'Get-CimInstance') { "
            f"if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') {{ exit {STUB_GUARD_EXIT} }} }}",
-           with_identity_stub(_esu_command())]
+           command]
     )
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -529,6 +546,34 @@ def test_esu_warns_when_hkcu_is_not_the_signed_in_users(tmp_path):
     assert "WARNING: the signed-in user is PC\\zakaznik, but PortableFix runs as PC\\technik" in result.stdout
     result = _run_esu(tmp_path, rollups=[(ROLLUP, 112, 10.5)], who=None, console="PC\\zakaznik")
     assert "identity lookup failed, name unknown" in result.stdout
+
+
+def test_m8_esu_reads_the_signed_in_users_hive_from_the_prelude(tmp_path):
+    # The technician's HKCU says enrolled; the client's hive says eligible only.
+    result = _run_esu(tmp_path, rollups=[(ROLLUP, 112, 60.5)], hkcu=ENROLLED,
+                      user_hive={"ESUEligibility": 2, "ESUEligibilityResult": 1}, console="PC\\zakaznik")
+    out = result.stdout
+    assert f"User registry hive read: {CLIENT_HIVE}" in out
+    assert f"{CLIENT_HIVE}\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\ConsumerESU: ESUEligibility = 2" in out
+    assert "WARNING: the signed-in user" not in out and "HKCU:" not in out
+    assert _verdict(out).startswith("VERDICT: UNPATCHED")
+
+
+@pytest.mark.parametrize("hkcu", [ENROLLED, {"ESUEligibility": 4, "ESUEligibilityResult": 1},
+                                  {"ESUEligibility": 13, "ESUEligibilityResult": 14}])
+def test_m8_esu_after_the_end_date_an_enrolled_pc_is_out_of_support(tmp_path, hkcu):
+    result = _run_esu(tmp_path, rollups=[(ROLLUP, 112, 10.5)], hkcu=hkcu, esu_ended=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert _verdict(out).startswith("VERDICT: OUT OF SUPPORT - Consumer ESU ended on 2026-10-13")
+    assert "Consumer ESU end date (Microsoft): 2026-10-13. It has ended" in out
+    assert "Consumer ESU until" not in out and "2) commercial ESU - organisations only" in out
+
+
+def test_m8_esu_after_the_end_date_a_recent_esu_update_without_enrollment_is_commercial(tmp_path):
+    result = _run_esu(tmp_path, rollups=[(ROLLUP, 112, 10.5)], hklm={"ESUEligibility": 1, "ESUEligibilityResult": 12},
+                      esu_ended=True)
+    assert _verdict(result.stdout).startswith("VERDICT: PATCHED - no Consumer ESU enrollment recorded here")
 
 
 def test_esu_missing_component_and_pre_22h2_build(tmp_path):

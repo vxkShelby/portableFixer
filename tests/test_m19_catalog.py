@@ -114,6 +114,44 @@ def test_m19_catalog_sandbox_failure_exits_nonzero():
     assert "exit 1" in catch
 
 
+@pytest.mark.parametrize("aid, feature", [
+    ("feature_enable_dotnet35", "NetFx3"), ("feature_enable_sandbox", "Containers-DisposableClientVM"),
+])
+@pytest.mark.parametrize("prior, enables, undo_disables", [
+    ("Disabled", True, True), ("Enabled", False, False), ("EnablePending", False, False),
+])
+def test_m13_enable_feature_undo_follows_the_saved_prior_state(tmp_path, aid, feature, prior, enables, undo_disables):
+    # M13: undo used to disable the feature even when it was on before the run.
+    exe = _powershell_or_skip()
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == aid)
+    log = tmp_path / "calls.log"
+    prelude = (
+        f"$env:ProgramData = '{tmp_path}'; "
+        f"function Get-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName) [pscustomobject]@{{ State = '{prior}' }} }}; "
+        f"function Enable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$All, [switch]$NoRestart) "
+        f"Add-Content -Path '{log}' -Value ('ENABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
+        f"function Disable-WindowsOptionalFeature {{ [CmdletBinding()] param([switch]$Online, $FeatureName, [switch]$NoRestart) "
+        f"Add-Content -Path '{log}' -Value ('DISABLE ' + $FeatureName); [pscustomobject]@{{ RestartNeeded = $true }} }}; "
+        "foreach ($n in 'Get-WindowsOptionalFeature', 'Enable-WindowsOptionalFeature', 'Disable-WindowsOptionalFeature') { "
+        "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
+    )
+    for script in (action.command, action.undo_command):
+        result = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-Command", prelude + script],
+            capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    expected = ([f"ENABLE {feature}"] if enables else []) + ([f"DISABLE {feature}"] if undo_disables else [])
+    assert calls == expected
+    assert json.loads((tmp_path / "PortableFix" / f"{aid}_backup.json").read_text(encoding="utf-8-sig"))["State"] == prior
+
+
+def test_m1_dotnet35_declares_a_long_inactivity_timeout():
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "feature_enable_dotnet35")
+    assert action.inactivity_timeout_sec >= 1800
+
+
 def test_m19_catalog_undos_never_exit_0_early():
     # undo.ps1 concatenates every recorded undo_command into one script, so
     # an `exit 0` in one step would silently skip every undo step after it.

@@ -661,11 +661,12 @@ def test_print_reset_clears_the_spool_folder_without_following_links(tmp_path, k
     result, calls = _run(
         tmp_path,
         _command("m14_printing", "print_reset_print_system"),
-        {"WINDIR": windir},
+        # ProgramData too: the reset saves the removed printers there first.
+        {"WINDIR": windir, "ProgramData": tmp_path / "ProgramData"},
         stubs=("Stop-Service", "Start-Service", "Get-Printer", "Remove-Printer"),
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "All printers removed and spool queue cleared." in result.stdout
+    assert "Removed 0 printer(s) and cleared the spool queue" in result.stdout
     assert calls[:2] == ["Stop-Service -Name Spooler -Force -EA Stop", "Start-Service -Name Spooler -EA Stop"]
     _assert_victim_intact(victim)
     for p in planted:
