@@ -1,0 +1,96 @@
+"""PowerShell helper functions shared by several catalog actions (review A1).
+
+They used to be pasted, byte for byte, at the start of every command that
+needed them. Now there is one copy here and helpers_for() puts the ones a
+script calls in front of it - in executor.build_execution_plan (command,
+preview, check, item listing, cleanup) and in undo.ps1 (action_service).
+Only the helpers a script names are added, so a command line is no longer
+than it was with the inlined copies (CreateProcess caps it at 32767 chars).
+
+Rules: Windows PowerShell 5.1 syntax, one line each, only helpers that two
+or more actions use. Grant-PfAdminTree reads the caller's $trusted.
+"""
+
+import re
+
+HELPERS: dict[str, str] = {
+    "Remove-PfSafe": (
+        "function Remove-PfSafe([string]$Path) { $n = 0; $i = Get-Item -LiteralPath $Path -Force -EA SilentlyContinue; "
+        "if (-not $i) { return $n }; $ro = [IO.FileAttributes]::ReadOnly; $rp = [IO.FileAttributes]::ReparsePoint; "
+        "$dir = [IO.FileAttributes]::Directory; $dirs = New-Object System.Collections.Generic.List[string]; "
+        "$todo = New-Object System.Collections.Generic.Stack[string]; $todo.Push($i.FullName); "
+        "while ($todo.Count -gt 0) { $p = $todo.Pop(); "
+        "try { $a = [IO.File]::GetAttributes($p) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue } catch { $n++; "
+        "continue }; if (($a -band $dir) -and -not ($a -band $rp)) { $dirs.Add($p); "
+        "try { foreach ($c in [IO.Directory]::GetFileSystemEntries($p)) { $todo.Push($c) } } catch { $n++ }; "
+        "continue }; "
+        "try { if ($a -band $rp) { if ($a -band $dir) { [IO.Directory]::Delete($p) } else { [IO.File]::Delete($p) } } else { if ($a -band $ro) { [IO.File]::SetAttributes($p, ($a -bxor $ro)) }; "
+        "[IO.File]::Delete($p) } } catch { $n++ } }; for ($k = $dirs.Count - 1; $k -ge 0; $k--) { $d = $dirs[$k]; "
+        "$ok = $false; for ($t = 0; $t -lt 3 -and -not $ok; $t++) { if ($t -gt 0) { Start-Sleep -Milliseconds 200 }; "
+        "try { $a = [IO.File]::GetAttributes($d); "
+        "if (($a -band $ro) -and -not ($a -band $rp)) { [IO.File]::SetAttributes($d, ($a -bxor $ro)) }; "
+        "[IO.Directory]::Delete($d); "
+        "$ok = $true } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $ok = $true } catch { } }; "
+        "if (-not $ok) { $left = 1; try { $left = @([IO.Directory]::GetFileSystemEntries($d)).Count } catch { }; "
+        "if ($left -eq 0) { $n++ } } }; "
+        "if ($n -eq 0 -and (Get-Item -LiteralPath $i.FullName -Force -EA SilentlyContinue)) { $n++ }; return $n }"
+    ),
+    "Get-PfOwnerSid": (
+        "function Get-PfOwnerSid([string]$Path) { try { return [string](Get-Acl -LiteralPath $Path -EA Stop).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return '' } }"
+    ),
+    "Grant-PfAdminTree": (
+        "function Grant-PfAdminTree([string]$Root) { $rp = [IO.FileAttributes]::ReparsePoint; "
+        "$dir = [IO.FileAttributes]::Directory; $todo = New-Object System.Collections.Generic.Stack[string]; "
+        "$todo.Push($Root); $done = 0; $foreign = 0; $sw = [Diagnostics.Stopwatch]::StartNew(); "
+        "while ($todo.Count -gt 0) { $p = $todo.Pop(); try { $a = [IO.File]::GetAttributes($p) } catch { continue }; "
+        "if ((-not ($a -band $dir)) -or ($a -band $rp)) { continue }; "
+        "if ($trusted -notcontains (Get-PfOwnerSid $p)) { $foreign++; continue }; takeown /F $p /A | Out-Null; "
+        "icacls $p /reset /L /C /Q | Out-Null; $done++; try { $a = [IO.File]::GetAttributes($p) } catch { continue }; "
+        "if ($a -band $rp) { continue }; "
+        "try { foreach ($c in [IO.Directory]::GetDirectories($p)) { $todo.Push($c) } } catch { }; "
+        "if (($done % 1000 -eq 0) -or ($sw.Elapsed.TotalSeconds -ge 10)) { Write-Output ('Ownership/permission reset: ' + $done + ' folder(s) so far...'); "
+        "$sw.Restart() } }; "
+        "Write-Output ('Ownership/permission reset: ' + $done + ' folder(s) done, ' + $foreign + ' folder(s) not owned by SYSTEM, TrustedInstaller or Administrators left unchanged. Deleting ' + $Root + ' ...') }"
+    ),
+    "Test-PfRealDir": (
+        "function Test-PfRealDir([string]$Base, [string]$Rel) { $p = $Base; "
+        "$segs = @('') + @(\"$Rel\".Split('\\') | Where-Object { $_ }); "
+        "foreach ($s in $segs) { if ($s) { $p = Join-Path $p $s }; "
+        "$i = Get-Item -LiteralPath $p -Force -EA SilentlyContinue; if (-not $i) { return '' }; "
+        "if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return ('LINK:' + $i.FullName) }; "
+        "if (-not $i.PSIsContainer) { return '' } }; return $i.FullName }"
+    ),
+    "Get-PfProfiles": (
+        "function Get-PfProfiles([string]$Root, [bool]$Opera) { $rp = [IO.FileAttributes]::ReparsePoint; $out = @(); "
+        "if ($Opera -and (Test-Path -LiteralPath (Join-Path $Root 'Preferences') -PathType Leaf)) { $out += '' }; "
+        "foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory -Force -EA SilentlyContinue)) { if ($d.Attributes -band $rp) { continue }; "
+        "if ($d.Name -eq 'Default' -or (Test-Path -LiteralPath (Join-Path $d.FullName 'Preferences') -PathType Leaf)) { $out += $d.Name } }; "
+        "if ($Opera) { $side = Test-PfRealDir $Root '_side_profiles'; "
+        "if ($side -and $side -notlike 'LINK:*') { foreach ($d in @(Get-ChildItem -LiteralPath $side -Directory -Force -EA SilentlyContinue)) { if ($d.Attributes -band $rp) { continue }; "
+        "if (Test-Path -LiteralPath (Join-Path $d.FullName 'Preferences') -PathType Leaf) { $out += ('_side_profiles\\' + $d.Name) } } } }; "
+        "return $out }"
+    ),
+    "Get-PfVal": (
+        "function Get-PfVal([string]$Key, [string]$Name) { $i = Get-ItemProperty -LiteralPath $Key -Name $Name -EA SilentlyContinue; "
+        "if ($i) { $i.$Name } else { $null } }"
+    ),
+    "Test-PfReparse": (
+        "function Test-PfReparse([string]$p) { (Test-Path -LiteralPath $p) -and (([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0) }"
+    ),
+}
+
+_USES = {name: re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", re.IGNORECASE) for name in HELPERS}
+
+
+def helpers_for(script: str) -> str:
+    """The definitions `script` calls, each followed by "; ", including the
+    helpers those call (Get-PfProfiles -> Test-PfRealDir); "" for none."""
+    needed: set[str] = set()
+    todo = [script]
+    while todo:
+        text = todo.pop()
+        for name, body in HELPERS.items():
+            if name not in needed and _USES[name].search(text):
+                needed.add(name)
+                todo.append(body)
+    return "".join(body + "; " for name, body in HELPERS.items() if name in needed)

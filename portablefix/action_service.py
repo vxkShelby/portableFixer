@@ -34,6 +34,7 @@ from .executor import (
     parse_check_state,
 )
 from .models import ActionDef, RiskLevel
+from .ps_helpers import helpers_for
 from .sha256sums import parse_sha256sums_text
 from .target_user import TargetUser
 
@@ -280,7 +281,7 @@ def undo_outcome(
         # Research G05: one step per item the command reported as changed.
         if action.undo_command:
             records = items_mod.undo_records(payloads, item_ids or [])
-            prelude = _user_prelude(action.undo_command, target_user)
+            prelude = _user_prelude(action.undo_command, target_user) + helpers_for(action.undo_command)
             steps = [
                 items_mod.undo_step(action.id, action.undo_command, item_id, prior, user_prelude=prelude)
                 for item_id, prior in records
@@ -306,7 +307,9 @@ def undo_outcome(
             return UndoOutcome(irreversible=_irreversible_text(
                 action, language, exit_code, "failed, so its undo step was not added",
             ))
-        return UndoOutcome(steps=[_user_prelude(action.undo_command, target_user) + action.undo_command])
+        return UndoOutcome(steps=[
+            _user_prelude(action.undo_command, target_user) + helpers_for(action.undo_command) + action.undo_command,
+        ])
     if action.risk != RiskLevel.SAFE:
         return UndoOutcome(irreversible=_irreversible_text(action, language, exit_code))
     return UndoOutcome()

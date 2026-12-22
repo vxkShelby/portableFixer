@@ -8,6 +8,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m09_tuning" / "actions.yaml"
 
@@ -82,7 +83,7 @@ def test_m09_clear_working_sets_calls_empty_working_set(tmp_path):
         + action.command
     )
     result = subprocess.run(
-        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -311,7 +312,7 @@ class _StorageSenseRig:
         prelude = "\n".join(f"$env:{k} = {_ps_quote(v)}" for k, v in env_vars.items())
         script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + prelude + "\n" + SS_STUBS + "\n" + with_identity_stub(command)
         result = subprocess.run(
-            [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
             env=dict(os.environ), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -910,7 +911,7 @@ def _power_run(tmp_path, command, active, plans, set_fails=False):
     )
     script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + stub + command
     result = subprocess.run(
-        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
         env=dict(os.environ, ProgramData=str(program_data)), capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

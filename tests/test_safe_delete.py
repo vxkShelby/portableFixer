@@ -8,9 +8,9 @@ plants `%WINDIR%\\Temp\\x -> C:\\Windows\\System32` (or pre-creates C:\\NVIDIA a
 junction) turns an administrator's cleanup into deleting System32 or another
 user's files - the CVE-2026-55567 class that BleachBit fixed in 2026.
 
-Every catalog command that deletes a folder tree therefore inlines one shared
-helper, Remove-PfSafe (commands are standalone one-liners, so it cannot be
-imported). It walks the tree itself, reads each entry's *own* attributes
+Every catalog command that deletes a folder tree therefore calls one shared
+helper, Remove-PfSafe, which PortableFix puts in front of the command
+(portablefix/ps_helpers.py, review A1). It walks the tree itself, reads each entry's *own* attributes
 ([IO.File]::GetAttributes does not follow links), deletes a reparse point as
 the link only (non-recursive [IO.Directory]::Delete / [IO.File]::Delete, which
 remove the link and never touch the target) and never descends through one.
@@ -78,12 +78,13 @@ from pathlib import Path
 import pytest
 
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import HELPERS, helpers_for
 
 MODULES_DIR = Path(__file__).resolve().parent.parent / "Modules"
 STUB_GUARD_EXIT = 97
 
-# The canonical helper, inlined verbatim at the start of every command that
-# uses it. One line, Windows PowerShell 5.1 syntax. Notes on the choices:
+# The canonical helper, pinned here so a change to the shared copy in
+# portablefix/ps_helpers.py is a deliberate one. One line, Windows PowerShell 5.1 syntax. Notes on the choices:
 # - iterative (explicit stack + post-order directory list), not recursive:
 #   PowerShell's call depth limit would abort on deep node_modules trees;
 # - a vanished entry is not a failure (another process cleaned it first);
@@ -218,18 +219,19 @@ def test_no_catalog_command_uses_a_raw_recursive_delete():
     assert offenders == [], "use the inlined Remove-PfSafe helper instead:\n" + "\n".join(offenders)
 
 
-def test_every_copy_of_the_helper_is_the_canonical_one_at_the_start():
+def test_every_user_gets_the_one_shared_copy_of_the_helper():
     # A drifted copy (someone "fixing" one action only) would silently lose
-    # the guarantee this file tests, so all copies must be byte-identical.
+    # the guarantee this file tests: no action defines its own, and the
+    # shared one is the canonical text.
+    assert HELPERS["Remove-PfSafe"] == SAFE_DELETE_HELPER
     users = set()
     for module_id, action_id, field, script in _all_catalog_scripts():
         if "Remove-PfSafe" not in script:
             continue
         users.add((module_id, action_id))
         assert field == "command", (module_id, action_id, field)
-        assert script.startswith(SAFE_DELETE_HELPER + "; "), (module_id, action_id)
-        assert script.count("function Remove-PfSafe") == 1, (module_id, action_id)
-        assert "Remove-PfSafe" in script[len(SAFE_DELETE_HELPER) :], (module_id, action_id)
+        assert "function Remove-PfSafe" not in script, (module_id, action_id)
+        assert helpers_for(script).startswith(SAFE_DELETE_HELPER + "; "), (module_id, action_id)
     assert users == SAFE_DELETE_ACTIONS
 
 
@@ -257,8 +259,10 @@ def _powershell_or_skip() -> str:
 
 
 def _command(module_dir: str, action_id: str) -> str:
+    # With the shared helpers in front, as build_execution_plan runs it.
     module = load_module(MODULES_DIR / module_dir / "actions.yaml")
-    return next(a for a in module.actions if a.id == action_id).command
+    command = next(a for a in module.actions if a.id == action_id).command
+    return helpers_for(command) + command
 
 
 def _ps_quote(value: str) -> str:

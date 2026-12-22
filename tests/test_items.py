@@ -196,6 +196,18 @@ def test_undo_outcome_of_a_per_item_action_is_one_step_per_reported_item():
     assert plain.irreversible == "[MODERATE] Pick (pick) - items: a, b"
 
 
+def test_undo_steps_carry_the_shared_helpers_their_undo_command_calls():
+    # Review A1: undo.ps1 runs later on its own - it needs the helper too.
+    from portablefix.ps_helpers import HELPERS
+
+    undo = "if (Test-PfReparse $f) { exit 1 }"
+    plain = ActionDef(id="p", label_sk="P", label_en="P", risk=RiskLevel.MODERATE, command="x", undo_command=undo)
+    assert action_service.undo_outcome(plain, 0, language="en").steps == [HELPERS["Test-PfReparse"] + "; " + undo]
+    per_item = _items_action(undo_command=undo)
+    steps = action_service.undo_outcome(per_item, 0, language="en", item_ids=["a"], payloads=[{"undo": {"id": "a"}}]).steps
+    assert len(steps) == 1 and steps[0].index(HELPERS["Test-PfReparse"] + "; ") < steps[0].index(undo)
+
+
 def test_undo_outcome_of_a_failed_plain_action_with_undo_command_is_listed_not_dropped():
     # Review C3: a failed, cancelled or timed-out run may have changed part of
     # the system - undo.ps1 must say so, with the exit code.

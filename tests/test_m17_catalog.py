@@ -2,6 +2,7 @@ from pathlib import Path
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m17_browser_deep" / "actions.yaml"
 
@@ -168,11 +169,13 @@ def test_m17_reports_share_the_cache_sweep_profile_enumeration():
     # One enumeration for the whole app: the reports cannot drift from the
     # sweep (a browser or profile layout added to one but not the other).
     sweep = next(a for a in load_module(M02_PATH).actions if a.id == "browser_cache_sweep").command
-    shared = sweep[sweep.index("function Test-PfRealDir") : sweep.index("$cacheRels = ")]
-    assert "function Get-PfProfiles" in shared and "$browsers = @(" in shared
+    # The helpers (Test-PfRealDir, Get-PfProfiles) are the shared prelude's.
+    shared = sweep[sweep.index("$la = $env:LOCALAPPDATA") : sweep.index("$cacheRels = ")]
+    assert "$browsers = @(" in shared
     for action_id in ("browser_extensions_report", "browser_homepage_search_report"):
         command = _m17(action_id).command
         assert command.startswith(shared), action_id
+        assert "Get-PfProfiles" in helpers_for(command), action_id
         assert "User Data\\Default" not in command, action_id
         # Windows PowerShell 5.1 reads a BOM-less file as ANSI - non-ASCII
         # extension names and homepages would come out garbled.
@@ -335,7 +338,7 @@ def _run_policy_clear(tmp_path, field="command", keys=POLICY_KEYS, export_fail=F
         POLICY_STUBS, getattr(_m17("browser_clear_policy_keys"), field),
     ])
     result = subprocess.run(
-        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -8,6 +8,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m06_network" / "actions.yaml"
 
@@ -290,7 +291,7 @@ def _run_ps(tmp_path: Path, stubs: list, stubbed_names: list, command: str):
          f"$env:ProgramData = {_ps_quote(str(program_data))}"] + stubs + [guard, command]
     )
     result = subprocess.run(
-        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
         env=dict(os.environ), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

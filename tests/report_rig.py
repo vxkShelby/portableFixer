@@ -15,6 +15,8 @@ import subprocess
 
 import pytest
 
+from portablefix.ps_helpers import helpers_for
+
 STUB_GUARD_EXIT = 97
 
 
@@ -62,7 +64,7 @@ def run_ps(command: str, stubs=(), names=("Get-ItemProperty",)):
         *stubs, guard, command,
     ])
     result = subprocess.run(
-        [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
