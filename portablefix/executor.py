@@ -94,7 +94,9 @@ def build_execution_plan(
     utf8_command = f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"
     cleanup_argv = None
     if cleanup_command:
-        cleanup_argv = POWERSHELL_PREFIX + [f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {cleanup_command}"]
+        # The same prelude: a cleanup sees $__pfUserProfile, $__pfProtect,
+        # the variables... exactly as its command did (C2-12).
+        cleanup_argv = POWERSHELL_PREFIX + [f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {cleanup_command}"]
     return ExecutionPlan(
         mode="run", display_command=command, argv=POWERSHELL_PREFIX + [utf8_command], cleanup_argv=cleanup_argv,
     )
@@ -108,12 +110,15 @@ def _clean_line(raw_line: str) -> str:
 _LINE_END = re.compile(r"\r*\n|\r+")
 
 
-def _looks_utf16(chunk: bytes) -> bool:
+def _looks_utf16(chunk: bytes, utf16: bool = False) -> bool:
     """sfc.exe (and a few other console tools) write UTF-16LE into a pipe.
     Every ASCII character (spaces, digits, punctuation, Latin letters) then
     carries a NUL byte - UTF-8 output has none. 10 % still catches mostly
-    Cyrillic text (research M3)."""
-    return len(chunk) >= 2 and chunk.count(0) * 10 >= len(chunk)
+    Cyrillic text (research M3); a UTF-16 space or newline catches the rest
+    (a Russian sfc line has 8.8 %, C2-6). Once in UTF-16, any NUL keeps it."""
+    if utf16:
+        return 0 in chunk or len(chunk) < 2
+    return len(chunk) >= 2 and (chunk.count(0) * 10 >= len(chunk) or b" \x00" in chunk or b"\n\x00" in chunk)
 
 
 def _iter_output_segments(fd: int):
@@ -138,7 +143,7 @@ def _iter_output_segments(fd: int):
         chunk = os.read(fd, READ_CHUNK_SIZE)
         if not chunk:
             break
-        if len(chunk) >= 2 and _looks_utf16(chunk) != utf16:
+        if _looks_utf16(chunk, utf16) != utf16:
             utf16 = not utf16
             buf += decoder.decode(b"", final=True)
             decoder = codecs.getincrementaldecoder("utf-16-le" if utf16 else "utf-8")("replace")
@@ -234,6 +239,7 @@ class PlanRun:
         self._plan = plan
         self._check_plan = check_plan
         self._check_run: "PlanRun | None" = None
+        self._cleanup_canceller: ProcessCanceller | None = None
         self.check_state: str | None = None
         self.skipped_applied = False
         self.captured_output: list[str] = []
@@ -253,6 +259,8 @@ class PlanRun:
         self.cancel_requested = True
         if self._check_run is not None:
             self._check_run.cancel()
+        if self._cleanup_canceller is not None:
+            self._cleanup_canceller.cancel()
         if self.process is not None:
             kill_process_tree(self.process)
 
@@ -315,25 +323,32 @@ class PlanRun:
             try:
                 item = segments.get(timeout=0.5)
             except queue.Empty:
-                if process.poll() is None:
-                    continue
-                exited_at = exited_at or time.monotonic()
-                if time.monotonic() - exited_at >= PIPE_DRAIN_SEC:
-                    return
-                continue
+                item = ()
             if item is None:
                 return
             if isinstance(item, BaseException):
                 raise item
-            yield item
+            if item:
+                yield item
+            # Checked on every pass, not only when the pipe is quiet: an
+            # orphan that keeps writing must not keep the run alive (C2-5).
+            if process.poll() is not None:
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at >= PIPE_DRAIN_SEC:
+                    return
 
     def _cleanup(self, emit) -> None:
         if not self._plan.cleanup_argv:
             return
+        # Said first, so a cancelled action that waits here does not look stuck.
+        emit(f"[PortableFix] Cleaning up after termination (at most {CLEANUP_TIMEOUT_SEC} s)...")
+        # A cancel() that comes now (a second click, the app closing) ends the cleanup too.
+        self._cleanup_canceller = ProcessCanceller()
         try:
             result = run_bounded(
                 self._plan.cleanup_argv, timeout=CLEANUP_TIMEOUT_SEC, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                canceller=self._cleanup_canceller,
             )
             emit(f"[PortableFix] Cleanup after termination finished (exit {result.returncode}).")
         except (OSError, subprocess.SubprocessError):

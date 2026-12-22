@@ -7,8 +7,10 @@ unknown never blocks, because a check that fails on some odd machine must
 not lock the technician out of the tool.
 """
 
+import re
 import shutil
 import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -362,6 +364,35 @@ def _windows_disk_health() -> list[DiskVerdict] | None:
     return disk_health.windows_probe()
 
 
+# run_preflight runs on the GUI thread; a stuck WMI service (a typical
+# patient) must not freeze the window at the review step (C2-4).
+COM_PROBE_TIMEOUT_SEC = 4
+
+
+def _bounded_com(probe: Callable):
+    """probe() on its own COM-initialized thread for at most
+    COM_PROBE_TIMEOUT_SEC; None (unknown) on a timeout or an error. A probe
+    still stuck is left behind as a daemon thread."""
+    result = []
+
+    def work():
+        try:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            try:
+                result.append(probe())
+            finally:
+                pythoncom.CoUninitialize()
+        except Exception:  # noqa: BLE001 - any probe failure means "unknown"
+            pass
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(COM_PROBE_TIMEOUT_SEC)
+    return result[0] if result else None
+
+
 def _windows_internet() -> bool | None:
     # Windows' own Network List Manager verdict (NCSI): no traffic of ours,
     # no timeout to wait for. A proxy-only network can read as offline -
@@ -384,6 +415,8 @@ def _windows_bitlocker_on() -> bool | None:
     import win32com.client
 
     drive = os.environ.get("SystemDrive") or "C:"
+    if not re.fullmatch(r"[A-Za-z]:", drive):  # it goes into the WQL text
+        return None
     wmi = win32com.client.GetObject(r"winmgmts:\\.\root\CIMV2\Security\MicrosoftVolumeEncryption")
     for volume in wmi.ExecQuery(f"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter='{drive}'"):
         status = volume.ProtectionStatus
@@ -403,6 +436,6 @@ def system_probes(
         is_admin=is_admin,
         busy_tasks=busy_tasks,
         disk_health=_windows_disk_health,
-        internet=_windows_internet,
-        bitlocker_on=_windows_bitlocker_on,
+        internet=lambda: _bounded_com(_windows_internet),
+        bitlocker_on=lambda: _bounded_com(_windows_bitlocker_on),
     )

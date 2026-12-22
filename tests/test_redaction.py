@@ -662,6 +662,14 @@ def test_a_labelled_domain_account_is_masked_elsewhere_too():
     # K15 leftovers: the registered owner, also where else it is printed.
     ("RegisteredOwner : Jan Novak\nOwner of Jan Novak's PC", f"RegisteredOwner : {USER}\nOwner of {USER}'s PC"),
     ("Registered Owner:          Jan Novak", f"Registered Owner:          {USER}"),
+    # C2-8: generic words of a default owner ("Windows") are not masked
+    # alone; the whole owner and a real surname still are.
+    ("RegisteredOwner : Utilisateur Windows\nOS Name: Microsoft Windows 11 Pro\nC:\\Windows\\System32",
+     f"RegisteredOwner : {USER}\nOS Name: Microsoft Windows 11 Pro\nC:\\Windows\\System32"),
+    ("RegisteredOwner : Windows User\nWindows Update by Windows User",
+     f"RegisteredOwner : {USER}\nWindows Update by {USER}"),
+    ("RegisteredOwner : Jane Doe\nsigned Jane Doe", f"RegisteredOwner : {USER}\nsigned {USER}"),
+    ("RegisteredOwner : Jan Novakova\nfile of Novakova", f"RegisteredOwner : {USER}\nfile of {USER}"),
     # The serial inside a device instance path, not the rest of the path.
     (r"PNPDeviceID : USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA&REV_1.00\4C530001231122115142&0",
      rf"PNPDeviceID : USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA&REV_1.00\{SERIAL}&0"),

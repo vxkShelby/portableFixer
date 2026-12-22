@@ -1244,7 +1244,7 @@ def test_report_sentences_match_what_main_window_logs():
     assert '"Registry hive backup saved: ' in source
     assert '"Registry hive backup failed: ' in source and '"Registry hive backup failed."' in source
     assert f'" {report._HIVE_REQUESTED} before the first DESTRUCTIVE action."' in source
-    assert '"Uninstall refused - protected program ({protected[program.name]})."' in source
+    assert '"Uninstall refused - protected program ({protected[key_of(program)]})."' in source
     for prefix in (report._UNINSTALL_SUBJECT, report._LEFTOVER_SUBJECT, report._WINGET_SUBJECT):
         assert f'f"{prefix}' in source
 
