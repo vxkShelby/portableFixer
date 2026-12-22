@@ -178,6 +178,7 @@ def audit_entry(
         module_id, action.id, action.command, exit_code, "\n".join(output_lines), dry_run, run_id,
         risk=action.risk.value, warned=bool(warning_text), elevated=elevated, warning_text=warning_text,
         decision=decision, items=list(item_ids or []), findings=pfjson.findings(payloads),
+        metrics=pfjson.metrics(payloads),
         **(target_user.audit_fields() if target_user is not None else {}),
     )
 

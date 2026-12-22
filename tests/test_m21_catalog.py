@@ -353,6 +353,33 @@ def test_battery_percentages_ignore_the_display_culture(tmp_path):
     assert "health 75.2 % (wear 24.8 %)" in result.stdout
 
 
+def _metrics(stdout: str) -> list:
+    from portablefix import pfjson
+
+    return pfjson.metrics([pfjson.parse_line(line) for line in stdout.splitlines() if pfjson.is_pfjson(line)])
+
+
+def test_battery_prints_a_metrics_record_per_battery_with_a_hashed_id(tmp_path):
+    import hashlib
+
+    report = _report(_battery(full="45123", cycles="312"), _battery(design="100", full="70", relative="1", cycles="0", battery_id="EXT"))
+    result, _, _ = _run_battery(tmp_path, report=report, culture="sk-SK")
+    assert result.returncode == 0, result.stdout + result.stderr
+    first, second = _metrics(result.stdout)
+    assert first == {
+        "kind": "battery", "device": hashlib.sha256(b"PortableFix:SMP|DELL 1VX1H|1234").hexdigest()[:16],
+        "name": "SMP DELL 1VX1H", "wear_pct": 24.8, "full_charge_mwh": 45123, "design_mwh": 60000, "cycle_count": 312,
+    }
+    # Relative units are no mWh, and an unknown cycle count is left out.
+    assert second["wear_pct"] == 30 and set(second) == {"kind", "device", "name", "wear_pct"}
+    assert second["device"] != first["device"]
+
+
+def test_battery_without_usable_capacities_prints_no_metrics(tmp_path):
+    result, _, _ = _run_battery(tmp_path, report=_report(_battery(design="0")))
+    assert _metrics(result.stdout) == []
+
+
 # --- mem_test_schedule (and its preview and undo) -----------------------------
 
 OTHER_GUID = "{466f5a88-0af2-4f76-9038-095b170dc21c}"
