@@ -323,10 +323,11 @@ def test_onefile_build_does_not_bundle_modules_or_data():
     import re
 
     root = Path(__file__).resolve().parent.parent
-    build_script = (root / "scripts" / "build.ps1").read_text(encoding="utf-8")
-    bundled = re.findall(r'--add-data\s+"[^";]*;([^"]*)"', build_script)
-    assert bundled  # the pattern still matches the script's syntax
-    assert "Modules" not in bundled and "Data" not in bundled
+    spec = (root / "scripts" / "PortableFix.spec").read_text(encoding="utf-8")
+    datas = re.search(r"^\s*datas=\[(.*)\],\s*$", spec, re.M)
+    assert datas  # the pattern still matches the spec's syntax
+    assert "Modules" not in datas.group(1) and "Data" not in datas.group(1)
+    assert "portablefix.ico" in datas.group(1)
     # If anything ever starts reading from the bundle, this must change too.
     # The updater only scrubs the bundle's traces out of the environment it
     # hands to the swap and the relaunched exe - it never reads from it.

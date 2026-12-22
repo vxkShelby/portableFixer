@@ -53,6 +53,8 @@ class AuditEntry:
     # Structured findings the action reported (research G02,
     # portablefix/pfjson.py), already validated.
     findings: list[dict] = field(default_factory=list)
+    # Device metrics for the trends across visits (P-12, pfjson.metrics).
+    metrics: list[dict] = field(default_factory=list)
     # Wall-clock seconds the action ran (research #17), set by the runner
     # after make_entry like `command`. None = not timed (_system events,
     # logs written before the field existed).
@@ -81,6 +83,7 @@ def make_entry(
     target_user_status: str = "",
     items: list[str] | None = None,
     findings: list[dict] | None = None,
+    metrics: list[dict] | None = None,
 ) -> AuditEntry:
     return AuditEntry(
         timestamp=datetime.now(timezone.utc).isoformat(),
@@ -106,6 +109,7 @@ def make_entry(
         target_user_status=target_user_status,
         items=list(items or []),
         findings=list(findings or []),
+        metrics=list(metrics or []),
     )
 
 

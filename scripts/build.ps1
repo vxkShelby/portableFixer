@@ -243,33 +243,13 @@ VSVersionInfo(
 # actual app code lived in a separate _internal/PYZ-00.pyz next to a
 # thin bootloader .exe, so swapping only the .exe would have left stale
 # code running.
-# Modules/ and Data/ are deliberately NOT bundled: the app reads them from
-# the drive next to App/ (paths.get_base_dir, never sys._MEIPASS), so an
-# embedded copy was only extracted to %TEMP% on every launch and never
-# read - and Data/ would have baked the build machine's settings.json in.
-# _cffi_backend: PyNaCl (portablefix/signing.py, research G32) loads it only
-# through its cffi bindings; without it the frozen app dies on import. Today
-# pyinstaller-hooks-contrib's nacl/cffi hooks pull it in (hooks-contrib
-# 2026.7: a build without this flag ran fine) - naming it keeps the release
-# from depending on that hook even across a hooks-contrib bump.
-# The app imports only QtCore, QtGui and QtWidgets (grep PySide6 in main.py and
-# portablefix\); the Qml/Quick/Pdf/VirtualKeyboard modules would only add
-# megabytes. tests.yml (build-smoke) starts the frozen exe, so a wrongly
-# excluded module shows up on the PR.
+# What goes in (and the Qt DLLs, plugins and translations left out) is in
+# scripts\PortableFix.spec; check_exe_budget.py then fails the build when the
+# exe grows past its size budget or a banned file is back in the archive.
 Invoke-Step "PyInstaller" {
-    & $Python -m PyInstaller --onefile --noconsole --noconfirm --distpath $distStage --workpath "$root\build" --specpath "$root\build" `
-      --add-data "$root\portablefix.ico;." `
-      --hidden-import _cffi_backend `
-      --noupx `
-      --exclude-module PySide6.QtQml `
-      --exclude-module PySide6.QtQuick `
-      --exclude-module PySide6.QtPdf `
-      --exclude-module PySide6.QtVirtualKeyboard `
-      --version-file $versionFile `
-      --icon "$root\portablefix.ico" `
-      --name PortableFix `
-      "$root\main.py"
+    & $Python -m PyInstaller --noconfirm --distpath $distStage --workpath "$root\build" "$root\scripts\PortableFix.spec"
 }
+Invoke-Step "Exe size budget" { & $Python "$root\scripts\check_exe_budget.py" "$distStage\PortableFix.exe" }
 
 # 4.
 Invoke-Signing "$distStage\PortableFix.exe"
