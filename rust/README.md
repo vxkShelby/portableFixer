@@ -63,7 +63,9 @@ the state check before and after a real run, the audit entry in
 `<state>/Backups/<run_id>/` after a real one. `--state-dir` defaults to
 `--root` (Python's state dir is the app folder; its %TEMP% fallback is not
 ported). Exit codes: 0 OK, 1 failed or refused, 2 skipped or a finding above
-"ok". `--apply` refusals in phase 2a: risk above SAFE, an elevated process,
+"ok". An elevated process is refused for every command that starts
+PowerShell (run, DRY-RUN, check), and `--verified` for actions that load
+scanners.ps1 (see Threat notes). `--apply` refusals in phase 2a: risk above SAFE,
 `restarts_pc`, and `user_temp` / `system_temp` (their %TEMP% self-protection
 is not ported). `--user` takes the target user explicitly (detection is not
 ported); the audit entry then records its SID with an empty status.
@@ -234,9 +236,23 @@ Phase 2a:
 - The executable is System32's powershell.exe from GetSystemDirectoryW
   (S6 G5: %SystemRoot%/%WINDIR% can be per-user values); the arguments are
   the plan's, never re-quoted by hand (Rust's std quoting = MSVC rules).
-- `--apply` in phase 2a: SAFE only, never elevated - a bug here cannot
-  reach anything a standard user could not already do. Elevation is read
-  from the token; a failed query counts as elevated (refuses).
+- An elevated process runs **nothing** in phase 2a: `pfx run` (DRY-RUN and
+  preview included), `pfx check` and the item listing refuse before any
+  PowerShell starts (`exec_refusal` in `pfx/src/main.rs`). `--apply` is SAFE
+  only on top of that - a bug here cannot reach anything a standard user
+  could not already do. Elevation is read from the token; a failed query
+  counts as elevated (refuses).
+- **scanners.ps1** (`$__pfScannersLib`) is dot-sourced from the app folder.
+  Python, when elevated, first copies it from bytes hashed against the
+  signed SHA256SUMS into an admin-only folder; that copy is not ported, so
+  `--verified` refuses every action that references the variable (the
+  catalog is verified, scanners.ps1 would not be). Without `--verified` and
+  not elevated, the file is read with the user's own rights - the same
+  trust as any script the user could run. Residual: port the verified copy
+  before the broker (phase 2b, S6 G4).
+- `--redact` masks every console line derived from command output or
+  PFJSON findings (one redaction closure for the shown lines and the
+  `Finding` lines); the audit log keeps the full record, as in Python.
 - undo.ps1 is only written, never run. Its ACL step is the same
   `backup_acl` text Python uses (no `icacls` grants anywhere); `ops:` undo
   takes keys, value names, services and tasks only from the catalog and

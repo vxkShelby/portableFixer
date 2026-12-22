@@ -7,9 +7,9 @@
 //!     pfx undo <run-id> [--state-dir DIR]
 //!     pfx verify [--root DIR]
 //!
-//! `run` is a DRY-RUN unless `--apply`; phase 2a applies SAFE actions only
-//! and only from a process that is NOT elevated (the elevated broker comes
-//! later). Every run writes the audit log Python writes; a real run also
+//! `run` is a DRY-RUN unless `--apply`; phase 2a applies SAFE actions only.
+//! An elevated process runs nothing at all (no run, dry-run or check; the
+//! elevated broker comes later). Every run writes the audit log Python writes; a real run also
 //! writes undo.ps1 like Python. Processes start only in `pfx_core::exec`.
 
 use pfx_core::audit::{self, AuditEntry};
@@ -21,6 +21,7 @@ use pfx_core::integrity::{
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::plan::{self, RunContext, TargetUser, POWERSHELL_EXE};
 use pfx_core::symptoms;
+use pfx_core::value::Value;
 use pfx_core::{output, redaction, undo};
 use serde_json::json;
 use std::collections::HashMap;
@@ -259,6 +260,35 @@ fn apply_refusal(action: &ActionDef, elevated: bool) -> Option<String> {
     None
 }
 
+/// Why pfx must not start this action's PowerShell at all (dry-run, check
+/// and item listing included), checked before every `exec::run`.
+fn exec_refusal(action: &ActionDef, elevated: bool, verified: bool) -> Option<String> {
+    if elevated {
+        return Some(
+            "this process is elevated - phase 2a runs nothing as an administrator \
+             (elevated execution comes with the broker phase)"
+                .into(),
+        );
+    }
+    let marker = format!("${}", plan::SCANNERS_LIB_VARIABLE);
+    let texts = [Some(&action.command), action.preview_command.as_ref(), action.check_command.as_ref()];
+    if verified && texts.into_iter().flatten().chain(action.items_command.as_ref()).any(|t| t.contains(&marker)) {
+        // Python copies scanners.ps1 from verified bytes; that copy is not ported.
+        return Some(format!(
+            "{} loads scanners.ps1, which --verified cannot vouch for yet (the verified copy is phase 2b)",
+            action.id
+        ));
+    }
+    None
+}
+
+/// The console line for one finding, masked like the command output.
+fn finding_line(finding: &Value, redact: Option<exec::Redact>) -> String {
+    let text = |k: &str| finding.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+    let line = format!("[PortableFix] Finding {}: {} - {}", text("id"), text("severity"), text("msg_en"));
+    redact.map_or(line.clone(), |r| r(&line))
+}
+
 /// `cli._Run.choose_items` for one action: the given ids still listed now.
 fn listed_items(action: &ActionDef, user: Option<&TargetUser>, wanted: Vec<String>) -> Result<Vec<String>, String> {
     let listing =
@@ -296,6 +326,9 @@ fn run_cmd(args: &Args) -> Result<ExitCode, String> {
     let user = target_user(args)?;
     let dry_run = !args.apply;
     let elevated = is_elevated();
+    if let Some(why) = exec_refusal(&action, elevated, args.verified) {
+        return Err(format!("refused: {why}"));
+    }
     if args.apply {
         if let Some(why) = apply_refusal(&action, elevated) {
             return Err(format!("refused: {why}"));
@@ -373,8 +406,7 @@ fn run_cmd(args: &Args) -> Result<ExitCode, String> {
         failed = true;
     }
     for finding in &entry.findings {
-        let text = |k: &str| finding.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-        out(&format!("[PortableFix] Finding {}: {} - {}", text("id"), text("severity"), text("msg_en")));
+        out(&finding_line(finding, opts.redact));
     }
     if !dry_run && !result.skipped_applied {
         let ops_state =
@@ -415,6 +447,9 @@ fn run_cmd(args: &Args) -> Result<ExitCode, String> {
 fn check_cmd(args: &Args) -> Result<ExitCode, String> {
     let (_, action) = find_action(args)?;
     let user = target_user(args)?;
+    if let Some(why) = exec_refusal(&action, is_elevated(), args.verified) {
+        return Err(format!("refused: {why}"));
+    }
     let check = action.check_command.as_deref().ok_or("this action has no check_command")?;
     let check = plan::read_only_plan(check, user.as_ref()).map_err(|e| e.to_string())?;
     let opts = RunOptions {
@@ -495,5 +530,48 @@ fn main() -> ExitCode {
             eprintln!("pfx: unknown command {other}\n\n{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pfx_core::catalog::{load_all_modules, LoadPolicy};
+
+    fn action(pick: impl Fn(&ActionDef) -> bool) -> ActionDef {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Modules");
+        let (modules, _) = load_all_modules(&root, None, &LoadPolicy::default());
+        modules.into_iter().flat_map(|m| m.actions).find(|a| pick(a)).expect("such an action in the catalog")
+    }
+
+    #[test]
+    fn an_elevated_process_runs_nothing() {
+        let a = action(|a| a.id == "os_info");
+        assert!(exec_refusal(&a, true, false).unwrap().contains("elevated"));
+        assert!(exec_refusal(&a, true, true).is_some());
+        assert_eq!(exec_refusal(&a, false, false), None);
+        assert_eq!(exec_refusal(&a, false, true), None);
+    }
+
+    #[test]
+    fn verified_refuses_actions_that_load_scanners_ps1() {
+        let a = action(|a| a.command.contains("$__pfScannersLib"));
+        assert!(exec_refusal(&a, false, true).unwrap().contains("scanners.ps1"));
+        assert_eq!(exec_refusal(&a, false, false), None);
+    }
+
+    #[test]
+    fn finding_lines_are_redacted() {
+        let finding: Value = pfx_core::pyjson::loads(
+            r#"{"id": "net.ip", "severity": "attention", "msg_en": "C:\\Users\\jnovak at 192.168.1.10 SerialNumber : 5CD1234XYZ"}"#,
+        )
+        .unwrap();
+        let redact = |l: &str| redaction::redact_text(l, &[], &[], &[]);
+        let line = finding_line(&finding, Some(&redact));
+        for secret in ["jnovak", "192.168.1.10", "5CD1234XYZ"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        assert!(line.starts_with("[PortableFix] Finding net.ip: attention - "));
+        assert!(finding_line(&finding, None).contains("jnovak"));
     }
 }

@@ -98,24 +98,29 @@ jobs:
           echo "### pfx.exe (release): $size bytes - not shipped" >> "$GITHUB_STEP_SUMMARY"
           ./target/release/pfx.exe plan user_temp --root .. --mode dry-run > /dev/null
 
-      - name: pfx run / check / undo (DRY-RUN, refusals, audit log read by Python)
+      - name: pfx run / check / undo (refusals; DRY-RUN and audit log when not elevated)
         if: runner.os == 'Windows'
         run: |
           pfx=./target/release/pfx.exe
           st="$RUNNER_TEMP/pfx-state"
-          $pfx run os_info --root .. --state-dir "$st"
-          $pfx run tune_sticky_keys_disable --root .. --state-dir "$st"   # MODERATE: DRY-RUN runs its preview
-          $pfx check tune_sticky_keys_disable --root ..
           # Above SAFE is refused in phase 2a whatever the token.
           if $pfx run tune_sticky_keys_disable --apply --root .. --state-dir "$st"; then
             echo "--apply ran a MODERATE action"; exit 1
           fi
-          # SAFE: refused when elevated (hosted runners usually are), else it runs.
-          if $pfx run net_flush_dns --apply --root .. --state-dir "$st" 2> "$RUNNER_TEMP/apply.err"; then
-            echo "net_flush_dns --apply ran (this runner token is not elevated)"
-          else
-            grep -q "refused: this process is elevated" "$RUNNER_TEMP/apply.err" || { cat "$RUNNER_TEMP/apply.err"; exit 1; }
-            echo "net_flush_dns --apply refused in the elevated runner, as it must be"
-          fi
           if $pfx undo ../evil --state-dir "$st"; then echo "undo took a path as run id"; exit 1; fi
-          for log in "$st"/Logs/*.jsonl; do python ../scripts/rust_oracle.py check-audit "$log"; done
+          if $pfx run os_info --root .. --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then
+            # Not elevated: DRY-RUNs, a check, SAFE --apply, and Python reads the audit log.
+            $pfx run tune_sticky_keys_disable --root .. --state-dir "$st"
+            $pfx check tune_sticky_keys_disable --root ..
+            $pfx run net_flush_dns --apply --root .. --state-dir "$st"
+            for log in "$st"/Logs/*.jsonl; do python ../scripts/rust_oracle.py check-audit "$log"; done
+          else
+            # Elevated (hosted runners are): every command that starts PowerShell must refuse.
+            grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
+            for cmd in "check tune_sticky_keys_disable" "run tune_sticky_keys_disable" "run net_flush_dns --apply"; do
+              if $pfx $cmd --root .. --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then echo "$cmd ran elevated"; exit 1; fi
+              grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
+            done
+            test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
+            echo "elevated runner: every pfx command that starts PowerShell refused, as it must"
+          fi
