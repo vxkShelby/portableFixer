@@ -252,17 +252,22 @@ def _join_all(threads: list[threading.Thread]) -> None:
         thread.join(max(0.0, deadline - time.monotonic()))
 
 
-def run_bounded(args, *, timeout: float | None, capture_output: bool = False, **popen_kwargs) -> subprocess.CompletedProcess:
+def run_bounded(args, *, timeout: float | None, capture_output: bool = False, canceller=None,
+                **popen_kwargs) -> subprocess.CompletedProcess:
     """subprocess.run's drop-in for commands that may leave a child behind
     (research K3/K5). run() waits for the output pipes to close, so an
     uninstaller that re-launches itself from %TEMP% and exits kept it
     waiting forever - also after its timeout, when it kills only the
     direct child and drains again with no limit. Here the wait is for the
     PROCESS, the timeout ends the whole tree, and the pipes get at most
-    PIPE_DRAIN_SEC after that. Raises OSError / TimeoutExpired like run()."""
+    PIPE_DRAIN_SEC after that. Raises OSError / TimeoutExpired like run().
+    canceller: an executor.ProcessCanceller another thread may cancel() to
+    end the tree early; the result is then whatever the killed tree left."""
     if capture_output:
         popen_kwargs["stdout"] = popen_kwargs["stderr"] = subprocess.PIPE
     process = subprocess.Popen(args, **popen_kwargs)
+    if canceller is not None:
+        canceller.attach(process)
     outputs: dict[str, object] = {}
 
     def drain(name, pipe):
@@ -286,6 +291,9 @@ def run_bounded(args, *, timeout: float | None, capture_output: bool = False, **
             pass
         _join_all(readers)
         raise subprocess.TimeoutExpired(args, timeout, outputs.get("stdout"), outputs.get("stderr")) from None
+    finally:
+        if canceller is not None:
+            canceller.detach()
     _join_all(readers)
     return subprocess.CompletedProcess(args, process.returncode, outputs.get("stdout"), outputs.get("stderr"))
 

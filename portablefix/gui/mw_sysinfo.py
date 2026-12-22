@@ -66,6 +66,8 @@ class SysinfoMixin:
             tip = self._t("sysinfo_expand") if collapsed else self._t("sysinfo_collapse")
             self.sysinfo_toggle_button.setToolTip(tip)
             self.sysinfo_toggle_button.setAccessibleName(tip)
+            # A folded panel shows no values, so it polls nothing (G12).
+            self._apply_polling_state()
 
         self.sysinfo_toggle_button.toggled.connect(apply_collapsed)
         self.sysinfo_toggle_button.setChecked(bool(self.settings.sysinfo_collapsed))
@@ -224,13 +226,13 @@ class SysinfoMixin:
 
     def _apply_polling_state(self) -> None:
         """Starts or stops each sysinfo timer to match the window and quiet
-        mode: nothing polls while minimized (nobody sees the values, and the
+        mode: nothing polls while minimized or folded (nobody sees the values, and the
         sensor and VPN checks spawn processes), and the network ones (ping,
         VPN) never run on their own in quiet mode. The winget auto-check
         timer follows the same rules."""
         if self._closed:
             return
-        visible = not self._window_minimized
+        visible = not self._window_minimized and not self.settings.sysinfo_collapsed
         network = visible and not self.settings.quiet_mode
         for timer, tick, active in (
             (self._sysinfo_timer, self._on_sysinfo_tick, visible),

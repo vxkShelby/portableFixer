@@ -37,6 +37,7 @@ class WingetPanelMixin:
         search_box = QLineEdit()
         search_box.setObjectName("searchBox")
         search_box.setPlaceholderText(self._t("winget_search_placeholder"))
+        search_box.setAccessibleName(self._t("a11y_winget_search"))
         panel_layout.addWidget(search_box)
 
         search_status_label = QLabel("")
@@ -91,6 +92,9 @@ class WingetPanelMixin:
         manage_ignored_btn = QPushButton(self._t("winget_manage_ignored_button"))
         manage_ignored_btn.setObjectName("selectionBtn")
         refresh_row.addWidget(manage_ignored_btn)
+        standard_btn = QPushButton(self._t("winget_std_button"))
+        standard_btn.setObjectName("selectionBtn")
+        refresh_row.addWidget(standard_btn)
         refresh_row_widget = QWidget()
         refresh_row_widget.setLayout(refresh_row)
         panel_layout.addWidget(refresh_row_widget)
@@ -100,6 +104,7 @@ class WingetPanelMixin:
         self.winget_auto_check_checkbox = auto_check_checkbox
         auto_check_row.addWidget(auto_check_checkbox)
         auto_check_interval = QComboBox()
+        auto_check_interval.setAccessibleName(self._t("a11y_winget_interval"))
         _AUTO_CHECK_MINUTES = [15, 30, 60, 120]
         for minutes in _AUTO_CHECK_MINUTES:
             auto_check_interval.addItem(f"{minutes} min", minutes)
@@ -140,6 +145,7 @@ class WingetPanelMixin:
 
         console = QPlainTextEdit()
         console.setObjectName("console")
+        console.setAccessibleName(self._t("a11y_winget_console"))
         console.setReadOnly(True)
         console.setMinimumHeight(200)
         console.setMaximumHeight(260)
@@ -156,6 +162,9 @@ class WingetPanelMixin:
         # that follows a run, which rebuilds every row: without it a finished
         # run left the same list, nothing checked and no trace of what failed.
         last_results: dict[str, bool] = {}
+        # True while the list holds the standard set (P-11) instead of the
+        # outdated packages: the run button then installs.
+        mode = {"install": False}
 
         def add_manual_button(row_widget: QWidget, package) -> None:
             def open_app(_checked=False, name=package.name) -> None:
@@ -246,7 +255,7 @@ class WingetPanelMixin:
                 packages, set(self.settings.winget_ignored_ids), self.settings.winget_updated_unknown,
             )
 
-        def populate(packages: list) -> None:
+        def clear_rows(install: bool) -> None:
             while list_layout.count():
                 item = list_layout.takeAt(0)
                 if item.widget():
@@ -256,6 +265,56 @@ class WingetPanelMixin:
             row_ignore_buttons.clear()
             row_widgets.clear()
             package_by_id.clear()
+            mode["install"] = install
+            update_btn.setText(self._t("winget_std_install_button" if install else "winget_update_selected_button"))
+
+        def add_row(package, label: str) -> QWidget:
+            row_widget = QWidget()
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            row.addWidget(self._make_avatar(package.name))
+            checkbox = QCheckBox(label)
+            checkbox.setToolTip(package.id)
+            checkbox.stateChanged.connect(lambda _state=0: update_button_state())
+            row.addWidget(checkbox, 1)
+            progress = QProgressBar()
+            progress.setObjectName("batchProgress")
+            progress.setFixedWidth(70)
+            progress.setMaximumHeight(10)
+            progress.setTextVisible(False)
+            progress.setRange(0, 0)
+            progress.setVisible(False)
+            row.addWidget(progress)
+            row_checkboxes[package.id] = checkbox
+            row_progress[package.id] = progress
+            row_widgets[package.id] = row_widget
+            package_by_id[package.id] = package
+            list_layout.addWidget(row_widget)
+            return row_widget
+
+        def populate_standard(apps: list, installed_ids) -> None:
+            # installed_ids None: the check failed, so every app is ticked.
+            clear_rows(True)
+            installed = installed_ids or set()
+            missing = winget_updates.apps_to_install(apps, installed)
+            for app in apps:
+                label = app.id if app in missing else f"{app.id}  –  {self._t('winget_std_installed_suffix')}"
+                add_row(app, label)
+                row_checkboxes[app.id].setChecked(app in missing)
+            list_layout.addStretch(1)
+            if installed_ids is None:
+                set_status(self._t("winget_std_check_failed"), "warn")
+            else:
+                set_status(
+                    self._t("winget_std_listed").format(count=len(apps), installed=len(apps) - len(missing)), "ok",
+                )
+            list_scroll.setVisible(True)
+            select_row_widget.setVisible(True)
+            update_button_state()
+
+        def populate(packages: list) -> None:
+            clear_rows(False)
             for package in packages:
                 known_packages[package.id] = package
             visible_packages = shown(packages)
@@ -274,36 +333,15 @@ class WingetPanelMixin:
                     # never compare, so it lists the package forever.
                     note = "winget_row_still_listed" if attempted_ok else "winget_row_failed"
                     label += f"  –  {self._t(note)}"
-                row_widget = QWidget()
-                row = QHBoxLayout(row_widget)
-                row.setContentsMargins(0, 0, 0, 0)
-                row.setSpacing(8)
-                row.addWidget(self._make_avatar(package.name))
-                checkbox = QCheckBox(label)
-                checkbox.setToolTip(package.id)
-                checkbox.stateChanged.connect(lambda _state=0: update_button_state())
-                row.addWidget(checkbox, 1)
-                progress = QProgressBar()
-                progress.setObjectName("batchProgress")
-                progress.setFixedWidth(70)
-                progress.setMaximumHeight(10)
-                progress.setTextVisible(False)
-                progress.setRange(0, 0)
-                progress.setVisible(False)
-                row.addWidget(progress)
+                row_widget = add_row(package, label)
                 ignore_btn = QPushButton(self._t("winget_ignore_button"))
                 ignore_btn.setObjectName("selectionBtn")
                 ignore_btn.setAccessibleName(self._t("a11y_winget_ignore").format(name=package.name))
                 ignore_btn.clicked.connect(lambda _checked=False, pid=package.id: ignore_package(pid))
-                row.addWidget(ignore_btn)
-                row_checkboxes[package.id] = checkbox
-                row_progress[package.id] = progress
+                row_widget.layout().addWidget(ignore_btn)
                 row_ignore_buttons[package.id] = ignore_btn
-                row_widgets[package.id] = row_widget
-                package_by_id[package.id] = package
                 if attempted_ok is False:
                     add_manual_button(row_widget, package)
-                list_layout.addWidget(row_widget)
             list_layout.addStretch(1)
             list_scroll.setVisible(True)
             select_row_widget.setVisible(True)
@@ -340,15 +378,60 @@ class WingetPanelMixin:
                 text += " " + self._t("winget_scan_partial")
             set_status(text, "warn", error.detail)
 
-        def start_scan() -> None:
-            set_status(self._t("winget_scanning"), "ok")
+        # One scan at a time (G5): Refresh during a scan used to start a
+        # second and third one, and closeEvent waits for only one. Cleared
+        # when the result arrives - the thread may still be winding down.
+        scan_state = {"busy": False}
+
+        def start_scan_runner(on_finished, on_failed, scan=None) -> bool:
+            if scan_state["busy"]:
+                return False
+            scan_state["busy"] = True
             list_scroll.setVisible(False)
             select_row_widget.setVisible(False)
-            runner = winget_updates.WingetScanRunner(parent=self)
+            refresh_btn.setEnabled(False)
+            standard_btn.setEnabled(False)
+
+            def done(handler):
+                def wrapped(result) -> None:
+                    scan_state["busy"] = False
+                    if not _thread_running(self._winget_update_runner):
+                        refresh_btn.setEnabled(True)
+                        standard_btn.setEnabled(True)
+                    handler(result)
+                return wrapped
+
+            runner = winget_updates.WingetScanRunner(parent=self, **({"scan": scan} if scan else {}))
             self._winget_scan_runner = runner
-            runner.scan_finished.connect(_ignore_deleted(populate))
-            runner.scan_failed.connect(_ignore_deleted(on_scan_failed))
+            runner.scan_finished.connect(_ignore_deleted(done(on_finished)))
+            runner.scan_failed.connect(_ignore_deleted(done(on_failed)))
             runner.start()
+            return True
+
+        def start_scan() -> None:
+            if not scan_state["busy"]:
+                set_status(self._t("winget_scanning"), "ok")
+            start_scan_runner(populate, on_scan_failed)
+
+        def open_standard_set() -> None:
+            path = winget_updates.standard_apps_path(self.state_dir)
+            if not path.is_file():
+                set_status(self._t("winget_std_missing").format(path=path), "warn")
+                return
+            try:
+                apps = winget_updates.load_standard_apps(path)
+            except (OSError, ValueError) as exc:
+                set_status(self._t("winget_std_invalid").format(path=path), "warn", str(exc))
+                return
+            if not apps:
+                set_status(self._t("winget_std_empty").format(path=path), "warn")
+                return
+            if start_scan_runner(
+                lambda ids: populate_standard(apps, {str(i).lower() for i in ids}),
+                lambda _error: populate_standard(apps, None),
+                scan=winget_updates.list_installed_ids,
+            ):
+                set_status(self._t("winget_std_checking"), "ok")
 
         def export_list() -> None:
             packages = list(package_by_id.values())
@@ -409,7 +492,8 @@ class WingetPanelMixin:
             # A scan mid-batch would clear row_checkboxes/row_progress/
             # row_widgets out from under the update in progress (populate()
             # rebuilds them from scratch), visibly resetting the panel.
-            if confirm_state["open"]:
+            # Nor while the standard set is listed for the technician to tick.
+            if confirm_state["open"] or mode["install"]:
                 return
             # A scan started now would be a long task the update hand-off
             # has to refuse, or one the closing app has to wait for.
@@ -457,6 +541,10 @@ class WingetPanelMixin:
                 "--accept-package-agreements --accept-source-agreements --disable-interactivity"
             )
 
+        def winget_install_command(package_id: str) -> str:
+            # The per-user retry (no machine installer) shows up in the output.
+            return " ".join(["winget", *winget_updates.install_argv(package_by_id[package_id])])
+
         # The Cancel button's state for the current run: "cancelled" is also
         # what lets the restore point's callback tell a click from a failure.
         cancel_state = {"cancelled": False}
@@ -486,16 +574,18 @@ class WingetPanelMixin:
                 self.statusBar().showMessage(self._t("winget_update_blocked_by_app_update"))
                 return
             # Installs a newer version with no way back - a MODERATE change
-            # by the catalog's own yardstick, confirmed like one.
+            # by the catalog's own yardstick, confirmed like one. So does
+            # installing the standard set.
             risk = RiskLevel.MODERATE.value
-            upgrade_command = winget_upgrade_command
+            install = mode["install"]
+            upgrade_command = winget_install_command if install else winget_upgrade_command
 
             if self.settings.dry_run:
                 # Nothing is started: DRY-RUN must never install anything,
                 # so this only shows (and logs) what would have run.
                 console.setVisible(True)
                 self._show_console()
-                console.appendPlainText(self._t("winget_update_dry_run_notice"))
+                console.appendPlainText(self._t("winget_std_dry_run_notice" if install else "winget_update_dry_run_notice"))
                 for package in selected_packages:
                     command = upgrade_command(package.id)
                     console.appendPlainText(f"[DRY-RUN] {command}")
@@ -503,12 +593,17 @@ class WingetPanelMixin:
                 return
             if self._panel_refused_without_admin(console):
                 return
-            warning_text = self._t("winget_update_confirm_text").format(
-                count=len(selected_packages),
-                packages=self._panel_confirm_list(
-                    [f"{p.name}  {p.installed_version} → {p.available_version}" for p in selected_packages]
-                ),
-            )
+            if install:
+                warning_text = self._t("winget_std_confirm_text").format(
+                    count=len(selected_packages), packages=self._panel_confirm_list([p.id for p in selected_packages]),
+                )
+            else:
+                warning_text = self._t("winget_update_confirm_text").format(
+                    count=len(selected_packages),
+                    packages=self._panel_confirm_list(
+                        [f"{p.name}  {p.installed_version} → {p.available_version}" for p in selected_packages]
+                    ),
+                )
             confirm_state["open"] = True
             try:
                 # Default No, like the uninstaller's: the installers run silently.
@@ -528,9 +623,10 @@ class WingetPanelMixin:
                 return
             # An installer replacing files of a running program fails, asks
             # for a reboot or kills it with unsaved work (research G01).
+            # A new install replaces nothing.
             confirm_state["open"] = True
             try:
-                closed = self._confirm_programs_closed(
+                closed = install or self._confirm_programs_closed(
                     self._t("category_winget"), self._winget_running_targets(selected_packages),
                     [f"_winget/{p.id}" for p in selected_packages], risk,
                     "Technician cancelled the winget update - the program was still running, package not updated.",
@@ -545,6 +641,7 @@ class WingetPanelMixin:
                 select_all_btn.setEnabled(enabled)
                 select_none_btn.setEnabled(enabled)
                 refresh_btn.setEnabled(enabled)
+                standard_btn.setEnabled(enabled)
 
             def after_restore_point(proceed: bool) -> None:
                 confirm_state["open"] = False
@@ -584,15 +681,17 @@ class WingetPanelMixin:
 
         def run_update(selected_packages: list, warning_text: str) -> None:
             risk = RiskLevel.MODERATE.value
-            upgrade_command = winget_upgrade_command
+            install = mode["install"]
+            upgrade_command = winget_install_command if install else winget_upgrade_command
             update_btn.setEnabled(False)
             select_all_btn.setEnabled(False)
             select_none_btn.setEnabled(False)
             refresh_btn.setEnabled(False)
+            standard_btn.setEnabled(False)
             console.setVisible(True)
             self._show_console()
-            console.appendPlainText(self._t("winget_updating"))
-            runner = winget_updates.WingetUpdateRunner(selected_packages, parent=self)
+            console.appendPlainText(self._t("winget_std_installing" if install else "winget_updating"))
+            runner = winget_updates.WingetUpdateRunner(selected_packages, parent=self, install=install)
             self._winget_update_runner = runner
 
             # A single winget call can legitimately take minutes with only a
@@ -619,7 +718,7 @@ class WingetPanelMixin:
                 # Without this, a slow (or hung) winget call left the panel
                 # showing nothing at all until it finished or timed out -
                 # easy to mistake for the app having frozen.
-                console.appendPlainText(self._t("winget_updating_one").format(name=name))
+                console.appendPlainText(self._t("winget_std_installing_one" if install else "winget_updating_one").format(name=name))
                 progress = row_progress.get(package_id)
                 if progress is not None:
                     progress.setVisible(True)
@@ -666,7 +765,7 @@ class WingetPanelMixin:
                         text += self._t("winget_exit_code_suffix").format(code=winget_updates.format_exit_code(code))
                     if text:
                         console.appendPlainText(f"  → {text.strip()}")
-                if ok and package is not None and winget_updates.has_unknown_installed_version(package):
+                if ok and not install and package is not None and winget_updates.has_unknown_installed_version(package):
                     # winget cannot read this package's installed version, so
                     # it will offer the same update again on every scan.
                     self.settings.winget_updated_unknown[package_id] = package.available_version
@@ -682,7 +781,7 @@ class WingetPanelMixin:
                     progress = row_progress.get(package_id)
                     if progress is not None:
                         progress.setVisible(False)
-                    if row_widget is not None and package is not None:
+                    if row_widget is not None and package is not None and not install:
                         add_manual_button(row_widget, package)
 
             def on_package_cancelled(package_id: str, output: str, started: bool) -> None:
@@ -724,12 +823,14 @@ class WingetPanelMixin:
                 select_all_btn.setEnabled(True)
                 select_none_btn.setEnabled(True)
                 refresh_btn.setEnabled(True)
+                standard_btn.setEnabled(True)
                 # The run used to end on the last package's output with no
                 # word that it was over - it read as a queue that had stopped.
-                summary = self._t("winget_update_summary").format(ok=counts["ok"], failed=counts["failed"])
+                summary_key = "winget_std_summary" if install else "winget_update_summary"
+                summary = self._t(summary_key).format(ok=counts["ok"], failed=counts["failed"])
                 if counts["cancelled"]:
                     summary += " " + self._t("winget_update_summary_cancelled").format(cancelled=counts["cancelled"])
-                if counts["failed"]:
+                if counts["failed"] and not install:
                     summary += " " + self._t("winget_update_summary_failed_hint")
                 if counts["hidden"]:
                     summary += " " + self._t("winget_unknown_hidden").format(count=counts["hidden"])
@@ -752,6 +853,7 @@ class WingetPanelMixin:
         cancel_btn.clicked.connect(lambda _checked=False: cancel_update())
         export_btn.clicked.connect(lambda _checked=False: export_list())
         import_btn.clicked.connect(lambda _checked=False: import_list())
+        standard_btn.clicked.connect(lambda _checked=False: open_standard_set())
         manage_ignored_btn.clicked.connect(lambda _checked=False: ignored_panel.setVisible(not ignored_panel.isVisible()))
 
         if self.settings.quiet_mode:

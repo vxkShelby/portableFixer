@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -13,16 +14,18 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from . import elevation
+from . import elevation, paths
 from .executor import ProcessCanceller, kill_process_tree
-from .paths import run_powershell
 
 _SCAN_TIMEOUT_SEC = 60
 # The PowerShell module is only a first try - it gets a slice of the scan
 # budget so a hung module still leaves the CLI fallback time to run, and the
 # whole scan stays inside the 65 s closeEvent waits for it.
 _MODULE_SCAN_TIMEOUT_SEC = 25
-_UPDATE_TIMEOUT_SEC = 300
+# Wall-clock limit per package (K4): a big installer (Office, Visual Studio)
+# can need well over 5 minutes, and the tree kill at the limit leaves it
+# half-installed. The Cancel button ends a stuck one sooner.
+_UPDATE_TIMEOUT_SEC = 3600
 
 # winget reports failures as HRESULTs in its exit code (docs: winget-cli
 # doc/windows/package-manager/winget/returnCodes.md). Only the ones that
@@ -34,6 +37,10 @@ _INVALID_CL_ARGUMENTS = 0x8A150002
 # APPINSTALLER_CLI_ERROR_INSTALL_LOCATION_REQUIRED (returnCodes.md): the
 # package needs --location; matched by code, never by the localized text.
 _INSTALL_LOCATION_REQUIRED = 0x8A15005F
+# No installer fits the request - with --scope machine: the package only
+# has a per-user installer, so the install is retried without the scope.
+_NO_APPLICABLE_INSTALLER = 0x8A150010
+_PACKAGE_ALREADY_INSTALLED = 0x8A150061
 _SOURCE_ERROR_CODES = {
     0x8A15000B,  # SOURCES_INVALID
     0x8A15000F,  # SOURCE_DATA_MISSING
@@ -403,9 +410,14 @@ _MODULE_SCAN_SCRIPT = (
 )
 
 
-def _scan_with_powershell_module(timeout_sec: float) -> list[OutdatedPackage] | None:
+def _scan_with_powershell_module(timeout_sec: float, canceller: ProcessCanceller | None = None) -> list[OutdatedPackage] | None:
     try:
-        result = run_powershell(_MODULE_SCAN_SCRIPT, timeout_sec)
+        # paths.run_powershell plus the canceller (G6).
+        result = paths.run_bounded(
+            paths.powershell_argv("-Command", _MODULE_SCAN_SCRIPT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
+            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), canceller=canceller,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -440,17 +452,19 @@ def _output_tail(text: str, max_lines: int = 4) -> str:
     return "\n".join(lines[-max_lines:])[:400]
 
 
-def _scan_with_cli(winget_exe: str, timeout_sec: float) -> list[OutdatedPackage]:
+def _scan_with_cli(winget_exe: str, timeout_sec: float, canceller: ProcessCanceller | None = None) -> list[OutdatedPackage]:
     try:
         # winget writes UTF-8 even when the console code page is 1250/852;
         # decoding it as the ANSI code page mangled every accented header or
         # program name and shifted all the columns after it.
         # No stdin: a prompt winget still shows (a new source's terms) must
         # fail at once instead of waiting out the timeout for an answer.
-        result = subprocess.run(
+        # run_bounded: an installer-like child winget leaves behind can no
+        # longer hold the pipe (and the scan) past the timeout.
+        result = paths.run_bounded(
             [winget_exe, "upgrade", "--include-unknown", "--accept-source-agreements"],
             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
-            stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+            stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW, canceller=canceller,
         )
     except subprocess.TimeoutExpired:
         raise WingetScanError("error", "timeout") from None
@@ -487,7 +501,7 @@ def _scan_with_cli(winget_exe: str, timeout_sec: float) -> list[OutdatedPackage]
     raise WingetScanError("error", reason, exit_code=code, detail=detail, packages=packages)
 
 
-def list_outdated_packages() -> list[OutdatedPackage]:
+def list_outdated_packages(canceller: ProcessCanceller | None = None) -> list[OutdatedPackage]:
     """Outdated packages, or WingetScanError when the answer is unknown.
 
     Never returns an empty list for a scan that did not really run - an
@@ -497,10 +511,10 @@ def list_outdated_packages() -> list[OutdatedPackage]:
     winget_exe = find_winget_executable()
     if winget_exe is None:
         raise WingetScanError("unavailable", "not_found")
-    packages = _scan_with_powershell_module(_MODULE_SCAN_TIMEOUT_SEC)
+    packages = _scan_with_powershell_module(_MODULE_SCAN_TIMEOUT_SEC, canceller)
     if packages is not None:
         return packages
-    return _scan_with_cli(winget_exe, max(10.0, deadline - time.monotonic()))
+    return _scan_with_cli(winget_exe, max(10.0, deadline - time.monotonic()), canceller)
 
 
 def _find_install_location(package_name: str) -> str | None:
@@ -529,6 +543,18 @@ class UpdateCancelled(Exception):
 def _run_winget_upgrade(package_id: str, timeout_sec: int,
                         extra_args: list[str] | None = None,
                         canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
+    args = [
+        "upgrade", "--id", package_id, "--silent", "--include-unknown",
+        "--accept-package-agreements", "--accept-source-agreements",
+        "--disable-interactivity",
+    ]
+    if extra_args:
+        args.extend(extra_args)
+    return _run_winget(args, timeout_sec, canceller)
+
+
+def _run_winget(winget_args: list[str], timeout_sec: int,
+                canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
     # Same lookup as the scan: a winget the scan found outside PATH must
     # not then fail to update with "file not found". No bare "winget"
     # fallback: past PATH, CreateProcess would only find one planted in the
@@ -536,13 +562,7 @@ def _run_winget_upgrade(package_id: str, timeout_sec: int,
     winget = find_winget_executable()
     if not winget:
         raise FileNotFoundError("winget was not found")
-    args = [
-        winget, "upgrade", "--id", package_id, "--silent", "--include-unknown",
-        "--accept-package-agreements", "--accept-source-agreements",
-        "--disable-interactivity",
-    ]
-    if extra_args:
-        args.extend(extra_args)
+    args = [winget, *winget_args]
     # winget writes UTF-8 (like the scan path); decoded as the ANSI code page
     # with strict errors, its progress bar killed the reader thread and the
     # output came back empty.
@@ -594,25 +614,161 @@ def update_package(package: OutdatedPackage, timeout_sec: int = _UPDATE_TIMEOUT_
         return False, str(exc), None
 
 
+# --- P-11: the shop's standard app set ---------------------------------------
+
+STANDARD_APPS_FILE = "standard_apps.json"
+# winget ids are Publisher.Package (msstore: a 12-character code). Each one
+# ends up as an argv value, so a leading "-" (read as a flag) never passes.
+_PACKAGE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
+_KNOWN_SOURCES = ("winget", "msstore")
+_INSTALLED_LIST_TIMEOUT_SEC = 60
+
+
+@dataclass
+class StandardApp:
+    id: str
+    # "winget", "msstore", or "" (another source: winget then searches all)
+    source: str = ""
+
+    @property
+    def name(self) -> str:
+        # A winget export has no display names; the panel and the runner
+        # read .name like an OutdatedPackage's.
+        return self.id
+
+
+def standard_apps_path(state_dir) -> Path:
+    return Path(state_dir) / "Data" / STANDARD_APPS_FILE
+
+
+def parse_winget_export(text: str) -> list[StandardApp]:
+    """The packages of a `winget export` file, in file order, duplicates and
+    ids that are not plain package ids dropped. ValueError when the text is
+    not such a file."""
+    data = json.loads(text.lstrip("\ufeff"))
+    if not isinstance(data, dict) or not isinstance(data.get("Sources"), list):
+        raise ValueError("not a winget export file (no Sources list)")
+    apps: list[StandardApp] = []
+    seen: set[str] = set()
+    for source in data["Sources"]:
+        if not isinstance(source, dict):
+            continue
+        details = source.get("SourceDetails")
+        source_name = details.get("Name") if isinstance(details, dict) else None
+        source_name = source_name if source_name in _KNOWN_SOURCES else ""
+        packages = source.get("Packages")
+        for item in packages if isinstance(packages, list) else []:
+            package_id = item.get("PackageIdentifier") if isinstance(item, dict) else None
+            if isinstance(package_id, str) and _PACKAGE_ID_RE.fullmatch(package_id) and package_id.lower() not in seen:
+                seen.add(package_id.lower())
+                apps.append(StandardApp(package_id, source_name))
+    return apps
+
+
+def load_standard_apps(path: Path) -> list[StandardApp]:
+    return parse_winget_export(Path(path).read_text(encoding="utf-8"))
+
+
+def apps_to_install(apps: list[StandardApp], installed_ids: set[str]) -> list[StandardApp]:
+    """The apps not yet installed; installed_ids as list_installed_ids()
+    returns them (lower case - winget ids are case-insensitive)."""
+    return [app for app in apps if app.id.lower() not in installed_ids]
+
+
+def list_installed_ids(canceller: ProcessCanceller | None = None) -> set[str]:
+    """Lower-cased ids of the installed packages winget knows, from
+    `winget export` - JSON, so nothing localized is parsed. Raises
+    WingetScanError like the update scan."""
+    winget = find_winget_executable()
+    if winget is None:
+        raise WingetScanError("unavailable", "not_found")
+    with tempfile.TemporaryDirectory(prefix="pf-winget-", ignore_cleanup_errors=True) as folder:
+        out = Path(folder) / "installed.json"
+        try:
+            result = paths.run_bounded(
+                [winget, "export", "-o", str(out), "--accept-source-agreements"],
+                capture_output=True, encoding="utf-8", errors="replace", timeout=_INSTALLED_LIST_TIMEOUT_SEC,
+                stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                canceller=canceller,
+            )
+        except subprocess.TimeoutExpired:
+            raise WingetScanError("error", "timeout") from None
+        except OSError as exc:
+            raise WingetScanError("unavailable", "cannot_start", detail=str(exc)) from None
+        # Exits non-zero also when some installed package has no source, but
+        # still writes the list of the rest - the file decides.
+        try:
+            return {app.id.lower() for app in load_standard_apps(out)}
+        except (OSError, ValueError):
+            raise WingetScanError(
+                "error", "failed", exit_code=result.returncode & 0xFFFFFFFF,
+                detail=_output_tail((result.stdout or "") + "\n" + (result.stderr or "")),
+            ) from None
+
+
+def install_argv(app: StandardApp, machine_scope: bool = True) -> list[str]:
+    """winget's arguments (without the exe) for installing one app."""
+    args = ["install", "--id", app.id, "--exact"]
+    if app.source:
+        args += ["--source", app.source]
+    # PortableFix usually runs as another admin than the client: a per-user
+    # install would land in that admin's profile. Store apps have no
+    # machine scope.
+    if machine_scope and app.source != "msstore":
+        args += ["--scope", "machine"]
+    return args + [
+        "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity",
+    ]
+
+
+def install_package(app: StandardApp, timeout_sec: int = _UPDATE_TIMEOUT_SEC,
+                    canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
+    """Like update_package, for one app of the standard set. A package with
+    no machine-wide installer is installed per user (the only way it can)."""
+    try:
+        argv = install_argv(app)
+        ok, output, code = _run_winget(argv, timeout_sec, canceller)
+        if not ok and "--scope" in argv and isinstance(code, int) and code & 0xFFFFFFFF == _NO_APPLICABLE_INSTALLER:
+            ok, output, code = _run_winget(install_argv(app, machine_scope=False), timeout_sec, canceller)
+        if isinstance(code, int) and code & 0xFFFFFFFF == _PACKAGE_ALREADY_INSTALLED:
+            ok = True
+        return ok, output, code
+    except subprocess.TimeoutExpired:
+        return False, "Install timed out.", None
+    except OSError as exc:
+        return False, str(exc), None
+
+
 class WingetScanRunner(QThread):
     scan_finished = Signal(list)
     # WingetScanError - winget missing, broken, or the scan failed.
     scan_failed = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, scan=None):
         super().__init__(parent)
+        # list_outdated_packages, or list_installed_ids for the standard set
+        # (its set arrives as a list).
+        self._scan = scan
+        self._canceller = ProcessCanceller()
         self.finished.connect(self.deleteLater)
+
+    def request_cancel(self) -> None:
+        # The closing window (G6): ends winget's process tree instead of
+        # waiting out the scan. A cancelled scan emits nothing.
+        self._canceller.cancel()
 
     def run(self) -> None:
         try:
-            packages = list_outdated_packages()
+            result = list((self._scan or list_outdated_packages)(canceller=self._canceller))
         except WingetScanError as exc:
-            self.scan_failed.emit(exc)
+            if not self._canceller.cancelled:
+                self.scan_failed.emit(exc)
             return
         except Exception as exc:  # an escaped crash left the panel on "scanning..." forever
             self.scan_failed.emit(WingetScanError("error", "failed", detail=f"{type(exc).__name__}: {exc}"))
             return
-        self.scan_finished.emit(packages)
+        if not self._canceller.cancelled:
+            self.scan_finished.emit(result)
 
 
 class WingetUpdateRunner(QThread):
@@ -627,9 +783,11 @@ class WingetUpdateRunner(QThread):
     package_cancelled = Signal(str, str, bool)
     all_finished = Signal()
 
-    def __init__(self, packages: list[OutdatedPackage], parent=None):
+    def __init__(self, packages: list, parent=None, install: bool = False):
         super().__init__(parent)
         self._packages = packages
+        # install=True: StandardApps through install_package (P-11).
+        self._install = install
         self._stop_requested = False
         self._cancel_requested = False
         self._canceller = ProcessCanceller()
@@ -658,7 +816,8 @@ class WingetUpdateRunner(QThread):
                 break
             self.package_started.emit(package.id)
             try:
-                ok, output, code = update_package(package, canceller=self._canceller)
+                step = install_package if self._install else update_package
+                ok, output, code = step(package, canceller=self._canceller)
             except UpdateCancelled as exc:
                 self.package_cancelled.emit(package.id, exc.output, True)
                 self._emit_cancelled(self._packages[index + 1:])

@@ -3986,7 +3986,7 @@ def _uninstaller_window(qtbot, tmp_path, monkeypatch, run_id, programs, dry_run,
 
     monkeypatch.setattr(uninstaller, "list_installed_programs", lambda *a, **k: list(programs))
     monkeypatch.setattr(uninstaller, "find_orphaned_uninstall_entries", lambda *a, **k: list(orphans))
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(
         assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=dry_run),
@@ -4271,7 +4271,7 @@ def _winget_window(qtbot, tmp_path, monkeypatch, run_id, dry_run, package, is_ad
     from portablefix import winget_updates
     from portablefix.models import ModuleCategory
 
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [package])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [package])
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(
         assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=dry_run, **settings),
@@ -4398,7 +4398,7 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     monkeypatch.setattr(winget_updates, "update_package", lambda p, *a, **k: attempted.append(p.id) or results[p.id])
     window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_mixed", False, failing)
     # winget keeps offering both afterwards: one failed, the other has no readable installed version.
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [failing, unknown])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [failing, unknown])
 
     def rows():
         return {cb.toolTip(): cb for cb in card.findChildren(QCheckBox) if cb.toolTip() in results}
@@ -4481,7 +4481,7 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
     newer = winget_updates.OutdatedPackage(
         name="Fake Launcher", id="Fake.Launcher", installed_version="Unknown", available_version="3.0", source="winget",
     )
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [newer])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [newer])
     _panel_button(card, window._t("winget_refresh_button")).click()
     qtbot.waitUntil(lambda: bool(rows()), timeout=10000)
     assert "3.0" in rows()[0].text()
@@ -4538,7 +4538,7 @@ def _winget_failed_window(qtbot, tmp_path, monkeypatch, run_id, error, ignored_i
     from portablefix.gui.main_window import _thread_running
     from portablefix.models import ModuleCategory
 
-    def failing_scan():
+    def failing_scan(**_):
         raise error
 
     monkeypatch.setattr(winget_updates, "list_outdated_packages", failing_scan)
@@ -6002,7 +6002,7 @@ def test_quiet_mode_toggle_stops_and_restarts_network_timers_and_persists(qtbot,
     from portablefix.settings import load_settings
 
     log = _patch_network_runners(monkeypatch)
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(
         assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", winget_auto_check_minutes=15),
@@ -8317,7 +8317,7 @@ def test_language_toggle_is_refused_while_the_winget_scan_runs(qtbot, tmp_path, 
     release = threading.Event()
     started = threading.Event()
 
-    def blocking_scan():
+    def blocking_scan(**_):
         started.set()
         release.wait(10)
         return []
@@ -8414,7 +8414,7 @@ def test_dry_run_checkbox_is_locked_for_the_batch_and_the_mode_cannot_change_mid
 def test_window_minimum_size_fits_a_small_laptop_screen(qtbot, monkeypatch, language):
     from portablefix import winget_updates
 
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     # The real catalog: 274 actions, the longest labels and every panel.
     base_dir = Path(__file__).resolve().parent.parent
     window = MainWindow(
@@ -8861,7 +8861,7 @@ def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_can
 
     monkeypatch.setattr(winget_updates, "update_package", blocking_update)
     window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_cancel", False, first)
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda: [first, second])
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [first, second])
 
     def rows():
         return {cb.toolTip(): cb for cb in card.findChildren(QCheckBox) if cb.toolTip() in ("Fake.Editor", "Fake.Launcher")}

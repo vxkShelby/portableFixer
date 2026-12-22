@@ -242,7 +242,7 @@ def test_parse_ping_latency_ignores_statistics_lines_without_a_reply():
 def test_ping_once_parses_localized_ping_output(name, codepage, expected):
     fake = MagicMock()
     fake.stdout = _ping_fixture(name, codepage)
-    with patch("portablefix.sysinfo.subprocess.run", return_value=fake) as run:
+    with patch("portablefix.sysinfo.run_bounded", return_value=fake) as run:
         assert sysinfo.ping_once() == expected
     args, kwargs = run.call_args
     # Raw bytes: decoding the OEM code page as text could garble or raise.
@@ -252,12 +252,12 @@ def test_ping_once_parses_localized_ping_output(name, codepage, expected):
 
 
 def test_ping_once_returns_none_on_timeout():
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("ping", 2)):
+    with patch("portablefix.sysinfo.run_bounded", side_effect=__import__("subprocess").TimeoutExpired("ping", 2)):
         assert sysinfo.ping_once() is None
 
 
 def test_ping_once_returns_none_when_ping_is_missing():
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=FileNotFoundError("ping")):
+    with patch("portablefix.sysinfo.run_bounded", side_effect=FileNotFoundError("ping")):
         assert sysinfo.ping_once() is None
 
 

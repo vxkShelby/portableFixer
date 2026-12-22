@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from .paths import run_powershell, system_tool
+from .paths import run_bounded, run_powershell, system_tool
 
 
 @dataclass
@@ -361,17 +361,41 @@ def read_hardware_sensors(assets_dir: Path) -> dict:
     return result
 
 
+# The WMI query takes about 2 s; the sensor thread asks every 2.5 s (G12).
+_WMI_CLOCK_CACHE_SEC = 30
+_wmi_clock_cache: tuple[float, float | None] | None = None
+
+
 def _wmi_cpu_clock_mhz() -> float | None:
+    global _wmi_clock_cache
+    now = time.monotonic()
+    if _wmi_clock_cache is not None and now - _wmi_clock_cache[0] < _WMI_CLOCK_CACHE_SEC:
+        return _wmi_clock_cache[1]
+    value = None
     try:
+        import pythoncom
         import win32com.client
 
-        wmi = win32com.client.GetObject("winmgmts:")
-        for cpu in wmi.InstancesOf("Win32_Processor"):
-            if cpu.CurrentClockSpeed:
-                return float(cpu.CurrentClockSpeed)
+        # The sensor runner's thread has no COM apartment; GetObject failed
+        # there with "Invalid syntax", so the fallback always showed N/A.
+        try:
+            pythoncom.CoInitialize()
+            initialized = True
+        except pythoncom.com_error:  # already initialized in another mode
+            initialized = False
+        try:
+            wmi = win32com.client.GetObject("winmgmts:")
+            for cpu in wmi.InstancesOf("Win32_Processor"):
+                if cpu.CurrentClockSpeed:
+                    value = float(cpu.CurrentClockSpeed)
+                    break
+        finally:
+            if initialized:
+                pythoncom.CoUninitialize()
     except Exception:
         pass
-    return None
+    _wmi_clock_cache = (now, value)
+    return value
 
 
 # ping.exe's reply line is localized ("time=21ms", "čas=21ms", "Zeit=21ms",
@@ -397,7 +421,7 @@ def ping_once(host: str = "8.8.8.8", timeout_ms: int = 1000) -> float | None:
     # than starting PowerShell for Test-Connection on every tick. -4: an IPv6
     # reply has no "TTL=" to anchor on (a hostname can resolve to either).
     try:
-        result = subprocess.run(
+        result = run_bounded(
             [system_tool("ping"), "-4", "-n", "1", "-w", str(timeout_ms), host],
             capture_output=True, timeout=(timeout_ms / 1000) + 2,
             creationflags=subprocess.CREATE_NO_WINDOW,
