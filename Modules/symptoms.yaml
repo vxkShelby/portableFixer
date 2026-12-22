@@ -118,7 +118,7 @@ symptoms:
       - wifi not working
       - websites won't load
     diagnostics: [online_connectivity_ladder, net_adapter_status, net_ip_config_report, online_proxy_check, net_dns_cache_report]
-    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset, net_full_reset]
+    fixes: [net_flush_dns, net_dhcp_renew, online_proxy_reset, net_dns_reset_automatic, net_winsock_reset, net_tcpip_reset, net_full_reset]
 
   - id: slow_internet
     title_sk: Pomalý internet
@@ -209,7 +209,7 @@ symptoms:
       - crashes randomly
       - restarts by itself
       - shuts down randomly
-    diagnostics: [bsod_summary, crash_bugcheck_triage, whea_hardware_errors, crash_dump_evidence, reliability_history]
+    diagnostics: [bsod_summary, crash_bugcheck_triage, whea_hardware_errors, crash_dump_evidence, reliability_history, mem_test_result, disk_health_verdict]
     fixes: [drv_install_updates, mem_test_schedule, dism_restorehealth, sfc_scannow]
 
   - id: disk_failing
@@ -264,7 +264,7 @@ symptoms:
       - updates won't install
       - update error
     diagnostics: [wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report, inplace_repair_readiness]
-    fixes: [wu_reset_cache, wu_reregister_dlls, dism_restorehealth, wu_trigger_detection]
+    fixes: [wu_full_reset, wu_reset_cache, wu_reregister_dlls, dism_restorehealth, dism_restorehealth_from_source, wu_trigger_detection]
 
   - id: virus_suspected
     title_sk: Podozrenie na vírus, vyskakujú reklamy
@@ -281,7 +281,7 @@ symptoms:
       - pop up ads
       - malware infection
       - pc is infected
-    diagnostics: [sec_defender_status, sec_defender_threat_history, browser_extensions_report, autoruns_thirdparty_signed_view, sec_suspicious_scheduled_tasks]
+    diagnostics: [sec_defender_status, sec_defender_threat_history, browser_extensions_report, autoruns_thirdparty_signed_view, sec_suspicious_scheduled_tasks, sec_local_accounts_report]
     fixes: [sec_defender_update, sec_defender_quickscan, adwcleaner_scan, msert_scan]
 
   - id: browser_hijacked
@@ -320,7 +320,9 @@ symptoms:
       - can't print
       - print queue stuck
     diagnostics: [print_installed_printers_report, print_offline_ghost_printers_report, print_driver_class_report]
-    fixes: [print_reset_print_system, print_remove_offline_printers]
+    # Gentlest first (review M11): the queue purge, then the offline ghosts;
+    # the full wipe also removes Print to PDF, which the last fix brings back.
+    fixes: [net_print_spooler_reset, print_remove_offline_printers, print_reset_print_system, print_restore_virtual_printers]
 
   - id: no_sound
     title_sk: Nejde zvuk alebo mikrofón
@@ -403,7 +405,7 @@ symptoms:
       - laptop wakes from sleep on its own
       - computer wakes up randomly
     diagnostics: [wake_last_report, wake_timers_report, wake_armed_devices_report, sleep_blockers_report]
-    fixes: []
+    fixes: [wake_disarm_devices, wake_timers_disable]
 
   - id: wont_sleep
     title_sk: Počítač sa neuspí
@@ -421,7 +423,7 @@ symptoms:
       - computer stays awake
       - sleep mode not working
     diagnostics: [sleep_blockers_report, wake_timers_report, wake_armed_devices_report, tune_power_plan_report, modern_standby_report]
-    fixes: []
+    fixes: [wake_timers_disable]
 
   - id: drains_asleep
     title_sk: Batéria sa vybíja aj v spánku
@@ -500,7 +502,7 @@ symptoms:
       - missing dll
       - corrupted system files
     diagnostics: [dism_checkhealth, sfc_verifyonly, dism_scanhealth, inplace_repair_readiness]
-    fixes: [dism_restorehealth, sfc_scannow]
+    fixes: [dism_restorehealth, dism_restorehealth_from_source, sfc_scannow]
 
   - id: taskmgr_blocked
     title_sk: Správca úloh alebo Regedit je zakázaný
@@ -545,7 +547,7 @@ symptoms:
       - bootmgr is missing
       - no bootable device
     diagnostics: [boot_repair_guidance, boot_bcd_report, boot_winre_status, boot_bitlocker_status]
-    fixes: []
+    fixes: [boot_winre_enable]
 
   - id: windows_not_activated
     title_sk: Windows nie je aktivovaný
@@ -596,7 +598,7 @@ symptoms:
       - mouse not working
       - keyboard not working
     diagnostics: [drv_problem_devices, drv_third_party_list, eventlog_critical_7d]
-    fixes: [drv_restart_problem_devices, drv_install_updates]
+    fixes: [drv_restart_problem_devices, usb_selective_suspend_disable, drv_install_updates]
 
   - id: display_problems
     title_sk: Obrazovka bliká, zlé rozlíšenie, druhý monitor nejde
@@ -808,7 +810,7 @@ symptoms:
       - installation fails
       - winget not working
     diagnostics: [pending_reboot, winget_source_list]
-    fixes: [winget_source_reset]
+    fixes: [winget_app_installer_repair, winget_source_reset]
 
   - id: backup_before_reinstall
     title_sk: Záloha dát pred reinštaláciou alebo výmenou disku
@@ -829,7 +831,7 @@ symptoms:
       - wifi passwords before reinstall
       - windows product key before reinstall
     diagnostics: [backup_list_existing, largest_folders_report, disk_health_verdict, backup_onedrive_state, backup_bitlocker_state]
-    fixes: [backup_user_data_external, backup_user_folders, backup_wifi_profiles, backup_oem_product_key]
+    fixes: [backup_user_data_external, backup_user_folders, backup_wifi_profiles, backup_oem_product_key, system_protection_enable]
 
   - id: security_checkup
     title_sk: Kontrola zabezpečenia počítača
@@ -863,3 +865,39 @@ symptoms:
       - turn off widgets
     diagnostics: [debloat_list_installed]
     fixes: [debloat_disable_suggestions, debloat_disable_explorer_ads, debloat_disable_web_search, debloat_disable_widgets, debloat_disable_copilot]
+
+  - id: after_update_problem
+    title_sk: Problém začal po aktualizácii Windows
+    title_en: The problem started after a Windows update
+    why_sk: Zoznam posledných aktualizácií a história spoľahlivosti ukážu, čo sa zmenilo - odinštalovanie poslednej aktualizácie a pauza na 7 dní, aby sa hneď nevrátila.
+    why_en: The recent updates and the reliability history show what changed - uninstall the last update and pause updates for 7 days so it does not come straight back.
+    phrases_sk:
+      - po aktualizácii nefunguje
+      - po aktualizácii windows sa to pokazilo
+      - od aktualizácie je problém
+      - odinštalovať aktualizáciu
+    phrases_en:
+      - problem after windows update
+      - broke after an update
+      - stopped working after update
+      - uninstall last update
+    diagnostics: [recent_hotfixes, reliability_history]
+    fixes: [wu_uninstall_last_update, wu_pause_updates_7d]
+
+  - id: remote_help
+    title_sk: Vzdialená pomoc cez Rýchlu pomoc (Quick Assist)
+    title_en: Remote help with Quick Assist
+    why_sk: Zistí, či je Rýchla pomoc nainštalovaná, a spustí ju - klient potom zadá kód od technika; ak chýba, povie, ako ju získať z Microsoft Store.
+    why_en: Checks whether Quick Assist is installed and starts it - the client then enters the technician's code; if it is missing, says how to get it from the Microsoft Store.
+    phrases_sk:
+      - vzdialená pomoc
+      - rýchla pomoc
+      - pripojiť sa na diaľku
+      - potrebujem pomoc na diaľku
+    phrases_en:
+      - remote help
+      - quick assist
+      - remote assistance
+      - help me remotely
+    diagnostics: [quick_assist_launch]
+    fixes: []

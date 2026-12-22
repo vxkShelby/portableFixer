@@ -1,0 +1,146 @@
+"""P-10 hardware function tests reached from the hand-over form. CI runs
+this file in its main pytest process, like test_gui_intake.py."""
+
+import array
+import io
+import types
+import wave
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
+from PySide6.QtWidgets import QApplication
+
+from portablefix import i18n, intake
+from portablefix.gui import hw_tests, job_forms
+
+
+def _channels(data: bytes) -> tuple[list[int], list[int]]:
+    with wave.open(io.BytesIO(data)) as wav:
+        assert (wav.getnchannels(), wav.getsampwidth()) == (2, 2)
+        frames = array.array("h", wav.readframes(wav.getnframes()))
+    return list(frames[0::2]), list(frames[1::2])
+
+
+def test_tone_is_valid_stereo_wav_with_silence_on_the_other_channel():
+    left, right = _channels(hw_tests.make_tone_wav("left"))
+    assert max(map(abs, left)) > 5000 and not any(right)
+    left, right = _channels(hw_tests.make_tone_wav("right"))
+    assert max(map(abs, right)) > 5000 and not any(left)
+
+
+def test_speaker_test_plays_left_then_right(monkeypatch):
+    played = []
+    fake = types.SimpleNamespace(SND_MEMORY=4, PlaySound=lambda data, flags: played.append((data, flags)))
+    monkeypatch.setattr(hw_tests, "winsound", fake)
+    hw_tests._play_left_then_right()
+    assert [data for data, _ in played] == [hw_tests.make_tone_wav("left"), hw_tests.make_tone_wav("right")]
+    assert all(flags == fake.SND_MEMORY for _, flags in played)
+
+
+def test_key_presses_light_keys_and_esc_does_not_close(qtbot):
+    dialog = hw_tests.HwTestDialog("keyboard", "en")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    keyboard = dialog.content
+    for key in (Qt.Key.Key_A, Qt.Key.Key_Tab, Qt.Key.Key_Escape, Qt.Key.Key_Return):
+        qtbot.keyClick(keyboard, key)
+    assert keyboard.pressed == {"A", "Tab", "Esc", "Enter"}
+    assert "A" not in keyboard.missing() and "B" in keyboard.missing()
+    assert " B " in f" {keyboard.missing_label.text()} "
+    assert dialog.isVisible() and dialog.outcome == ""
+
+
+def test_scan_code_names_the_physical_key(qtbot):
+    # Slovak QWERTZ: the key Qt calls Y sits where the US map has Z.
+    keyboard = hw_tests.KeyboardMap("sk")
+    qtbot.addWidget(keyboard)
+    event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Y, Qt.KeyboardModifier.NoModifier, 0x2C, 0, 0, "y")
+    QApplication.sendEvent(keyboard, event)
+    assert keyboard.pressed == {"Z"}
+
+
+def test_every_key_pressed_says_so(qtbot):
+    keyboard = hw_tests.KeyboardMap("en")
+    qtbot.addWidget(keyboard)
+    for row in hw_tests.KEYBOARD_ROWS:
+        for _label, scan, qt_key in row:
+            QApplication.sendEvent(keyboard, QKeyEvent(
+                QEvent.Type.KeyPress, qt_key or Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, scan, 0, 0, ""))
+    assert keyboard.missing() == []
+    assert keyboard.missing_label.text() == i18n.translate("hw_test_keyboard_all", "en")
+
+
+def test_display_cycle_esc_leaves_full_screen(qtbot):
+    dialog = hw_tests.HwTestDialog("display", "en")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.start_display()
+    cycle = dialog.colour_cycle
+    assert cycle.isVisible() and cycle.isFullScreen()
+    assert cycle.screen() is dialog.screen()
+    qtbot.keyClick(cycle, Qt.Key.Key_Space)
+    assert cycle.index == 1
+    qtbot.keyClick(cycle, Qt.Key.Key_Escape)
+    assert not cycle.isVisible() and dialog.isVisible()
+
+
+def test_display_cycle_closes_after_the_last_colour(qtbot):
+    dialog = hw_tests.HwTestDialog("display", "en")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.start_display()
+    cycle = dialog.colour_cycle
+    for _ in hw_tests.DISPLAY_COLOURS[1:]:
+        qtbot.mouseClick(cycle, Qt.MouseButton.LeftButton)
+    assert cycle.isVisible() and cycle.index == len(hw_tests.DISPLAY_COLOURS) - 1
+    qtbot.mouseClick(cycle, Qt.MouseButton.LeftButton)
+    assert not cycle.isVisible()
+
+
+def test_touchpad_targets(qtbot):
+    targets = hw_tests.TouchpadTargets("en")
+    qtbot.addWidget(targets)
+    targets.show()
+    qtbot.mouseClick(targets, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(targets, Qt.MouseButton.RightButton)
+    qtbot.mouseDClick(targets, Qt.MouseButton.LeftButton)
+    for delta in (120, -120):
+        QApplication.sendEvent(targets, QWheelEvent(
+            QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    assert targets.done == set(hw_tests.TOUCHPAD_TARGETS)
+
+
+def test_pass_click_sets_the_form_field(qtbot):
+    forms = job_forms.FormsDialog("sk", None, intake.OuttakeForm(checks={"keyboard": "fail"}))
+    qtbot.addWidget(forms)
+    assert set(forms.test_buttons) == set(hw_tests.TESTS)
+    forms.test_buttons["keyboard"].click()
+    forms.hw_dialog.pass_button.click()
+    assert forms.check_combos["keyboard"].currentData() == intake.CHECK_PASS
+    assert forms.outtake_form().checks == {"keyboard": intake.CHECK_PASS}
+
+
+def test_fail_and_close_on_external_tests(qtbot, monkeypatch):
+    opened = []
+    monkeypatch.setattr(hw_tests.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    forms = job_forms.FormsDialog("en", None, None)
+    qtbot.addWidget(forms)
+    forms.test_buttons["camera"].click()
+    forms.hw_dialog.content.click()
+    assert opened == ["microsoft.windows.camera:"]
+    forms.hw_dialog.fail_button.click()
+    assert forms.check_combos["camera"].currentData() == intake.CHECK_FAIL
+    # Closed without a result: the field keeps what it had.
+    forms.test_buttons["microphone"].click()
+    forms.hw_dialog.reject()
+    assert forms.check_combos["microphone"].currentData() == ""
+
+
+def test_every_test_has_its_check_and_texts():
+    assert set(hw_tests.TESTS) <= set(intake.OUTTAKE_CHECKS)
+    keys = [f"hw_test_{kind}_{check}" for kind in ("title", "hint") for check in hw_tests.TESTS]
+    keys += [f"hw_test_touchpad_{target}" for target in hw_tests.TOUCHPAD_TARGETS]
+    keys += [f"hw_test_open_{check}" for check in hw_tests.EXTERNAL_URLS]
+    missing = [key for key in keys for lang in ("sk", "en") if key not in i18n._STRINGS[lang]]
+    assert missing == []
