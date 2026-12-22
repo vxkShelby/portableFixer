@@ -646,8 +646,16 @@ pub fn create_undo_script(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat())?;
+    std::fs::write(&path, undo_script_bytes(&text))?;
     Ok(path)
+}
+
+/// undo.ps1's bytes exactly as Python's `write_text(..., encoding="utf-8-sig")`
+/// writes `text`: a BOM, and text mode turns every "\n" into the OS line
+/// separator - CRLF on Windows (also inside a step), LF elsewhere.
+pub fn undo_script_bytes(text: &str) -> Vec<u8> {
+    let text = if cfg!(windows) { text.replace('\n', "\r\n") } else { text.to_owned() };
+    [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat()
 }
 
 #[cfg(test)]
@@ -764,5 +772,18 @@ mod tests {
         assert!(text.ends_with("step $env:ProgramData\\PortableFix\n"));
         assert!(undo_script_text(Path::new("C:\\S"), "R1", "PC", "T", &[], &[], &[])
             .ends_with("# No reversible changes were made in this run.\n"));
+    }
+
+    #[test]
+    fn undo_ps1_file_has_a_bom_and_the_os_line_separator() {
+        let dir = std::env::temp_dir().join(format!("pfx-undo-{}", std::process::id()));
+        let path = create_undo_script(&dir, "R1", &["a\nb".into()], &[], &[]).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(raw.starts_with(b"\xef\xbb\xbf"));
+        let text = String::from_utf8(raw[3..].to_vec()).unwrap();
+        let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert!(text.ends_with(&format!("a{eol}b{eol}")), "{text:?}");
+        assert_eq!(text.matches('\n').count(), text.matches(eol).count());
     }
 }

@@ -157,6 +157,8 @@ fn phase2_matches_python() {
             &strings(&case["irreversible"]),
             &hives,
         );
+        // Python's file bytes (BOM stripped, CRLF on Windows) against what Rust writes.
+        let got = String::from_utf8(undo::undo_script_bytes(&got)[3..].to_vec()).unwrap();
         m.eq(format!("undo.ps1 {}", case["run_id"]), text.to_owned(), got);
         m.eq("undo.ps1 BOM", true, case["bom"].as_bool().unwrap());
     }

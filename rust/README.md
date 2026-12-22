@@ -183,6 +183,9 @@ Phase 2a:
   Python.
 - **Exit codes** are Windows' unsigned DWORD like Python's (`exit -1` =
   4294967295).
+- **undo.ps1** is written byte for byte like Python's text-mode
+  `write_text`: BOM, CRLF on Windows (every `\n`, also inside a step), LF
+  on other systems (`undo::undo_script_bytes`).
 - No **Ctrl+C** handler yet: Python's CLI cancels the child on
   KeyboardInterrupt; `pfx` ends and the PowerShell child keeps running.
 - **JSON**: integers beyond 64 bits read as floats, `NaN`/`Infinity` are
