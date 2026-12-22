@@ -419,3 +419,23 @@ def test_list_installed_programs_reads_a_hive_under_hkey_users():
     programs = uninstaller.list_installed_programs(reg_paths=((winreg.HKEY_USERS, f"{sid}\\{_TEST_BASE}"),))
     assert [(p.name, p.registry_hive) for p in programs] == [("Per-user App", winreg.HKEY_USERS)]
     assert uninstaller.registry_key_still_exists(programs[0])
+
+
+def test_per_user_entry_with_chaining_characters_is_never_run():
+    import dataclasses
+
+    from portablefix import uninstall_plan
+
+    base = uninstaller.InstalledProgram(
+        name="X", publisher="", version="", estimated_size_kb=None, install_location=None, install_date=None,
+        uninstall_string=r'"C:\Apps\x\uninstall.exe" /remove & calc.exe', quiet_uninstall_string=None,
+        display_icon=None, registry_hive=winreg.HKEY_LOCAL_MACHINE, registry_path=r"SOFTWARE\X",
+    )
+    # An .exe takes "&" as a plain argument - allowed for machine-wide entries.
+    assert uninstaller.program_plan(base).kind == uninstall_plan.KIND_INTERACTIVE
+    user = dataclasses.replace(base, registry_hive=winreg.HKEY_USERS, registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\X")
+    assert uninstaller.is_user_hive_entry(user) and not uninstaller.is_user_hive_entry(base)
+    plan = uninstaller.program_plan(user)
+    assert plan.kind == uninstall_plan.KIND_UNSAFE and plan.command == ""
+    clean = dataclasses.replace(user, uninstall_string=r'"C:\Apps\x\uninstall.exe" /remove')
+    assert uninstaller.program_plan(clean).kind == uninstall_plan.KIND_INTERACTIVE

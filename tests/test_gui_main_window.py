@@ -4119,6 +4119,42 @@ def test_uninstaller_confirmed_run_logs_each_program_as_warned_and_irreversible(
     assert "NOT reversible" in undo_text and "Real App" in undo_text
 
 
+def test_uninstaller_per_user_entry_is_marked_and_needs_its_own_confirmation(qtbot, tmp_path, monkeypatch):
+    # K2: an entry from the client's hive (HKEY_USERS\<sid>) may have been
+    # planted by any of their processes and would run elevated.
+    import dataclasses
+
+    from portablefix import uninstaller
+
+    entry = dataclasses.replace(
+        _fake_installed_program("Client App", quiet="C:\\Users\\c\\AppData\\client-uninst.exe /S"),
+        registry_hive=uninstaller.winreg.HKEY_USERS,
+        registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Client App",
+    )
+    monkeypatch.setattr(uninstaller, "uninstall_program", _refuse_runner("uninstall_program"))
+    monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
+    window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_user", [entry], dry_run=False)
+    checkbox = _panel_checkbox(card, "Client App")
+    assert window._t("uninstaller_user_entry_marker") in checkbox.text()
+    shown = []
+
+    def answer(parent, title, text, buttons, default):
+        shown.append((text, default))
+        # Yes to the batch dialog, No to the per-entry one.
+        return QMessageBox.Yes if len(shown) == 1 else QMessageBox.No
+
+    monkeypatch.setattr(QMessageBox, "warning", answer)
+    checkbox.setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+
+    assert len(shown) == 2
+    text, default = shown[1]
+    # The exact command, even though it is in the silent queue; default No.
+    assert "C:\\Users\\c\\AppData\\client-uninst.exe /S" in text and default == QMessageBox.No
+    declined = _system_events(audit_log_path(tmp_path, "run_uninst_user"), "risk_declined")
+    assert [(e["subject"], e["warning_text"]) for e in declined] == [("_uninstaller/Client App", text)]
+
+
 def test_uninstall_without_admin_is_refused_before_any_confirmation(qtbot, tmp_path, monkeypatch):
     # A real uninstall (and the restore point it makes first) needs admin -
     # this panel runs outside the batch queue's preflight, so it must check

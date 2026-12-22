@@ -50,6 +50,8 @@ class UninstallerPanelMixin:
             parts.append(f"{program.estimated_size_kb / 1024:.1f} MB")
         if program.install_date:
             parts.append(program.install_date)
+        if uninstaller.is_user_hive_entry(program):
+            parts.append(f"[{self._t('uninstaller_user_entry_marker')}]")
         return "  |  ".join(parts)
 
     def _msi_log_dir(self) -> Path:
@@ -425,6 +427,26 @@ class UninstallerPanelMixin:
                         risk=risk, warned=True, warning_text=warning_text,
                         subject=f"_uninstaller/{program.name}", decision="declined",
                     )
+                return
+            # K2: an entry from the client's hive may be planted by any of
+            # their processes and runs elevated - one dialog per entry with
+            # the exact command, default No, silent queue included.
+            for program in [p for p in selected if uninstaller.is_user_hive_entry(p) and plans[p.name].command]:
+                entry_text = self._t("uninstaller_user_entry_confirm").format(
+                    name=program.name, user=self.target_user.target_user or self.target_user.target_sid or "?",
+                    command=plans[program.name].command,
+                )
+                if QMessageBox.warning(
+                    self, self._t("uninstaller_confirm_title"), entry_text,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                ) != QMessageBox.Yes:
+                    selected.remove(program)
+                    self._log_system_event(
+                        "risk_declined", None, "Technician declined the per-user uninstall entry - program not uninstalled.",
+                        risk=risk, warned=True, warning_text=entry_text,
+                        subject=f"_uninstaller/{program.name}", decision="declined",
+                    )
+            if not selected:
                 return
             # A running program's uninstaller fails half-way or leaves files
             # it could not delete (research G01) - ask to close it first.

@@ -191,8 +191,23 @@ def launch_program(program: InstalledProgram) -> bool:
         return False
 
 
+def is_user_hive_entry(program: InstalledProgram) -> bool:
+    """An entry from HKEY_USERS\\<sid> (reg_paths_for): written in the
+    client's own hive, so any process of that standard user could have
+    planted it - and PortableFix would run it elevated."""
+    return program.registry_hive == winreg.HKEY_USERS
+
+
 def program_plan(program: InstalledProgram, log_dir: Path | None = None) -> uninstall_plan.UninstallPlan:
-    return uninstall_plan.build_plan(program, log_dir)
+    plan = uninstall_plan.build_plan(program, log_dir)
+    # K2: a client-written command line (what CreateProcess gets) carries no
+    # chaining characters at all, whatever the program; MSI plans are our own.
+    if (
+        is_user_hive_entry(program) and plan.kind != uninstall_plan.KIND_MSI
+        and uninstall_plan.has_cmd_metachars([plan.command])
+    ):
+        return uninstall_plan.UninstallPlan(uninstall_plan.KIND_UNSAFE, (), False)
+    return plan
 
 
 def program_command(program: InstalledProgram, log_dir: Path | None = None) -> str | None:

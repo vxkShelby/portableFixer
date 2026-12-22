@@ -430,6 +430,13 @@ def build_plan(
     return UninstallPlan(KIND_NONE, (), False)
 
 
+def has_cmd_metachars(args) -> bool:
+    """Any cmd metacharacter (the same set _checked refuses for cmd-run
+    tails) in `args` - used on every argument of entries a standard user
+    could have written (K2, uninstaller.program_plan)."""
+    return any(ch in _CMD_METACHARS for arg in args for ch in arg)
+
+
 def _checked(plan: UninstallPlan, parsed: ParsedCommand) -> UninstallPlan:
     # Checked on the registry tail as run (our appended switches are plain).
     if _cmd_interpreted_with_metachars(parsed):
