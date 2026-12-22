@@ -10,7 +10,7 @@ settings). Their rules live in the Qt-free intake.py and branding.py.
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QDateTime, QTimer
+from PySide6.QtCore import QDateTime, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import style
+from . import hw_tests, style
 from .. import branding, i18n, intake
 
 # The format of OuttakeForm.handed_at - local time, as the technician sees it.
@@ -122,10 +122,24 @@ class FormsDialog(QDialog):
         page = QWidget()
         grid = QFormLayout(page)
         self.check_combos: dict[str, QComboBox] = {}
+        self.test_buttons: dict[str, QPushButton] = {}
+        self.hw_dialog: hw_tests.HwTestDialog | None = None
         for key in intake.OUTTAKE_CHECKS:
             combo = _combo(self._language, "outtake_result_", intake.CHECK_RESULTS, form.checks.get(key, ""))
             self.check_combos[key] = combo
-            grid.addRow(self._t(f"outtake_check_{key}"), combo)
+            if key not in hw_tests.TESTS:
+                grid.addRow(self._t(f"outtake_check_{key}"), combo)
+                continue
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(combo, 1)
+            test_button = QPushButton(self._t("hw_test_button"))
+            test_button.setObjectName("selectionBtn")
+            test_button.clicked.connect(lambda _checked=False, k=key: self.open_hw_test(k))
+            self.test_buttons[key] = test_button
+            row_layout.addWidget(test_button)
+            grid.addRow(self._t(f"outtake_check_{key}"), row)
         self.handed_to_edit = QLineEdit(form.handed_to)
         self.handed_to_edit.setObjectName("searchBox")
         self.handed_to_edit.setMaxLength(intake.MAX_NAME_LENGTH)
@@ -144,6 +158,21 @@ class FormsDialog(QDialog):
         when_layout.addWidget(now_button)
         grid.addRow(self._t("outtake_handed_at_label"), when_row)
         return page
+
+    def open_hw_test(self, key: str) -> None:
+        """Opens the hardware test for one check (P-10); its Pass / Fail
+        fills in that check's field. Window-modal, not exec(): the form
+        stays responsive and tests can click the result."""
+        self.hw_dialog = hw_tests.HwTestDialog(key, self._language, self)
+        self.hw_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog = self.hw_dialog
+
+        def done(_code: int) -> None:
+            combo = self.check_combos[key]
+            if dialog.outcome:
+                combo.setCurrentIndex(max(combo.findData(dialog.outcome), 0))
+        dialog.finished.connect(done)
+        dialog.open()
 
     def intake_form(self) -> intake.IntakeForm:
         return intake.IntakeForm.from_dict({
