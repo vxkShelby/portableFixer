@@ -1,0 +1,79 @@
+"""scripts/check_exe_budget.py: the onefile exe's size budget and the files
+scripts/PortableFix.spec leaves out of it (proposal P-5)."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import check_exe_budget  # noqa: E402
+from check_exe_budget import MAX_EXE_BYTES, MAX_UNPACKED_BYTES, check, is_banned  # noqa: E402
+
+
+@pytest.mark.parametrize("name", [
+    "PySide6\\opengl32sw.dll",
+    "PySide6\\Qt6Network.dll",
+    "PySide6\\plugins\\tls\\qopensslbackend.dll",
+    "PySide6\\plugins\\imageformats\\qwebp.dll",
+    "PySide6\\translations\\qtbase_de.qm",
+    "libcrypto-3-x64.dll",
+    "pythonwin\\win32ui.pyd",
+])
+def test_unused_qt_and_pywin32_files_are_banned(name):
+    assert is_banned(name)
+
+
+@pytest.mark.parametrize("name", [
+    "PySide6\\Qt6Core.dll",
+    "PySide6\\Qt6Gui.dll",
+    "PySide6\\Qt6Widgets.dll",
+    "PySide6\\plugins\\platforms\\qwindows.dll",
+    "PySide6\\plugins\\styles\\qmodernwindowsstyle.dll",
+    "PySide6\\plugins\\imageformats\\qico.dll",  # the window icon
+    "PySide6\\plugins\\imageformats\\qjpeg.dll",  # a JPEG branding logo
+    "PySide6\\translations\\qtbase_sk.qm",  # main._QtTextTranslator
+    "libcrypto-3.dll",  # Python's own, for urllib's HTTPS (the updater)
+    "libssl-3.dll",
+    "_ssl.pyd",
+    "nacl\\_sodium.pyd",
+    "_cffi_backend.cp312-win_amd64.pyd",
+    "pywin32_system32\\pythoncom312.dll",
+    "portablefix.ico",
+])
+def test_files_the_app_uses_are_kept(name):
+    assert not is_banned(name)
+
+
+def test_within_budget_and_clean_passes():
+    assert check(MAX_EXE_BYTES, {"PySide6\\Qt6Core.dll": MAX_UNPACKED_BYTES}) == []
+
+
+def test_over_budget_or_a_banned_file_fails():
+    problems = check(MAX_EXE_BYTES + 1, {"a.dll": MAX_UNPACKED_BYTES, "PySide6\\opengl32sw.dll": 1})
+    assert len(problems) == 3
+    assert any("exe is" in p for p in problems)
+    assert any("unpacked" in p for p in problems)
+    assert any("opengl32sw.dll" in p for p in problems)
+
+
+def test_main_reports_problems_with_exit_1(monkeypatch, tmp_path):
+    exe = tmp_path / "PortableFix.exe"
+    exe.write_bytes(b"x")
+    monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\opengl32sw.dll": 1})
+    assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 1
+    monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\Qt6Core.dll": 1})
+    assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 0
+
+
+def test_the_build_filters_and_checks_with_this_list():
+    spec = (ROOT / "scripts" / "PortableFix.spec").read_text(encoding="utf-8")
+    assert "from check_exe_budget import is_banned" in spec
+    assert "a.binaries = [entry for entry in a.binaries if not is_banned(entry[0])]" in spec
+    assert "a.datas = [entry for entry in a.datas if not is_banned(entry[0])]" in spec
+    # One file, no UPX (antivirus) - the updater swaps the single exe.
+    assert "upx=False" in spec and "COLLECT(" not in spec
+    build = (ROOT / "scripts" / "build.ps1").read_text(encoding="utf-8")
+    assert build.index("PortableFix.spec") < build.index("check_exe_budget.py") < build.index("generate_sha256sums.py")
