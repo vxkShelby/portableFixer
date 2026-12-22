@@ -44,7 +44,7 @@ def resolve_temp_root() -> Path | None:
 
 def resolve_windir_temp_root() -> Path | None:
     """Canonical %WINDIR%\\Temp root, or None if it can't be resolved."""
-    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+    windir = _windows_dir()
     if not windir:
         return None
     try:
@@ -121,7 +121,7 @@ def compute_windir_temp_protected_child(app_dir: Path) -> Path | None:
     rights to write to, so an app living there in practice is rare, but the
     protection shouldn't have a gap just because the case is unlikely.
     """
-    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+    windir = _windows_dir()
     if not windir:
         return None
     return _compute_protected_child(app_dir, Path(windir) / "Temp", resolve_windir_temp_root())
@@ -209,6 +209,59 @@ def _system32_dir() -> str | None:
             return buf.value
     system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
     return os.path.join(system_root, "System32") if system_root else None
+
+
+def _windows_dir() -> str | None:
+    """The Windows folder from GetSystemWindowsDirectoryW, for the same
+    reason as _system32_dir (research K10, S6 G5): %WINDIR% can be a
+    per-user value. The environment is only the fallback off Windows."""
+    if os.name == "nt":
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(buf, len(buf))
+        if 0 < length < len(buf):
+            return buf.value
+    return os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+
+
+def _program_files_dirs() -> list[str]:
+    """Program Files (both views) from HKLM, which a standard user cannot
+    change - not %ProgramFiles%, which comes from the user's environment."""
+    if os.name != "nt":
+        return []
+    import winreg
+
+    found = []
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            for name in ("ProgramFilesDir", "ProgramFilesDir (x86)"):
+                try:
+                    found.append(str(winreg.QueryValueEx(key, name)[0]))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return found
+
+
+def is_protected_install(directory: Path) -> bool:
+    """S6: True when directory is under Program Files or the Windows folder,
+    which a standard user cannot write. Unlike the updater's root list
+    (updater._PROTECTED_ROOT_ENV_VARS) never ProgramData - a standard user
+    may create folders there - and never the environment."""
+    try:
+        resolved = str(Path(directory).resolve()).casefold()
+    except OSError:
+        return False
+    for root in [*_program_files_dirs(), _windows_dir() or ""]:
+        root = root.rstrip("\\").casefold()
+        if root and (resolved == root or resolved.startswith(root + "\\")):
+            return True
+    return False
 
 
 def system_tool(name: str) -> str:

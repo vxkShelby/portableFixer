@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 
 from .. import elevation, paths, update_swap, updater
+from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
 from .mw_common import _UPDATE_PHASE_KEYS, _thread_running
 
@@ -310,6 +311,32 @@ class UpdatesMixin:
     def _on_restart_as_admin(self) -> None:
         # UAC would fire first and the close confirmation only afterwards.
         if self._long_running_tasks():
+            self.statusBar().showMessage(self._t("restart_admin_busy"))
+            return
+        if _thread_running(getattr(self, "_elevation_check_runner", None)):
+            return
+        if not getattr(sys, "frozen", False):
+            self._restart_as_admin_verified([])  # from source there is no manifest to verify
+            return
+        # S6: elevate only what the signed manifest still covers. Re-hashed
+        # off the GUI thread (1-3 s on USB 2); the start-up result is stale.
+        runner = IntegrityCheckRunner(Path(self.assets_dir), parent=self, check=elevation.elevation_blockers)
+        self._elevation_check_runner = runner
+        runner.check_finished.connect(self._restart_as_admin_verified)
+        self.statusBar().showMessage(self._t("elevation_checking"))
+        runner.start()
+
+    def _restart_as_admin_verified(self, blockers: list) -> None:
+        self.statusBar().clearMessage()
+        if blockers:
+            QMessageBox.warning(
+                self, self._t("app_title"),
+                self._t("elevation_refused_integrity").format(
+                    files=format_mismatches(blockers, self._t("integrity_more"))
+                ),
+            )
+            return
+        if self._long_running_tasks():  # a batch may have started during the check
             self.statusBar().showMessage(self._t("restart_admin_busy"))
             return
         # In a frozen build sys.executable IS the app - no args needed. In

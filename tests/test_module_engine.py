@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from portablefix import elevation, paths
 from portablefix.module_engine import ModuleLoadError, load_all_modules, load_module
 from portablefix.models import ModuleCategory, RiskLevel
 
@@ -491,6 +492,7 @@ def test_frozen_app_does_not_load_a_changed_built_in_module(tmp_path, monkeypatc
     from portablefix.module_engine import load_catalog
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)  # CI runs elevated (S6 is tested below)
     _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
     _write_catalog(tmp_path / "Modules", "m02_clean", "other_shipped")
     _sign_modules(tmp_path)
@@ -510,12 +512,73 @@ def test_frozen_app_without_a_signed_manifest_loads_only_user_modules(tmp_path, 
     from portablefix.module_engine import load_catalog
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)  # CI runs elevated (S6 is tested below)
     _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
     _write_catalog(tmp_path / "UserModules", "shop_tools", "shop_action")
     modules, errors = load_catalog(tmp_path)
     assert [m.module_id for m in modules] == ["shop_tools"]
     # One line, not one per module: the warning dialog must fit the screen.
     assert len(errors) == 1 and "no built-in module loaded" in errors[0] and "allow_modified_modules" in errors[0]
+
+
+def _elevated_on_a_stick(monkeypatch, protected=False):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    monkeypatch.setattr(paths, "is_protected_install", lambda d: protected)
+
+
+def test_elevated_on_a_user_writable_install_ignores_allow_modified_and_user_modules(tmp_path, monkeypatch):
+    # S6 (G2/G3): anyone on the PC can write Data/settings.json and
+    # UserModules/ of a stick - the elevated process trusts neither.
+    from portablefix.module_engine import load_catalog
+
+    _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
+    _write_catalog(tmp_path / "Modules", "m02_clean", "other_shipped")
+    _sign_modules(tmp_path)
+    _write_catalog(tmp_path / "UserModules", "shop_tools", "shop_action")
+    edited = tmp_path / "Modules" / "m02_clean" / "actions.yaml"
+    edited.write_text(edited.read_text(encoding="utf-8").replace("'x'", "'evil'"), encoding="utf-8")
+    _elevated_on_a_stick(monkeypatch)
+
+    modules, errors = load_catalog(tmp_path, allow_modified_modules=True)
+    assert {m.module_id for m in modules} == {"m01_diag"}
+    assert len(errors) == 3
+    assert "allow_modified_modules" in errors[0] and "ignored" in errors[0]
+    assert any("shop_tools" in e and "administrator" in e for e in errors)
+    assert any("m02_clean" in e for e in errors)
+
+
+def test_elevated_on_a_protected_install_behaves_as_before(tmp_path, monkeypatch):
+    from portablefix.module_engine import load_catalog
+
+    _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
+    _sign_modules(tmp_path)
+    _write_catalog(tmp_path / "UserModules", "shop_tools", "shop_action")
+    _elevated_on_a_stick(monkeypatch, protected=True)
+
+    modules, errors = load_catalog(tmp_path, allow_modified_modules=True)
+    assert {m.module_id for m in modules} == {"m01_diag", "shop_tools"} and errors == []
+
+
+def test_elevated_loads_a_user_module_the_signed_manifest_covers(tmp_path, monkeypatch):
+    from portablefix.module_engine import load_catalog
+
+    _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
+    _write_catalog(tmp_path / "UserModules", "shop_tools", "shop_action")
+    import hashlib
+
+    from signing_keys import sign_for_tests
+
+    lines = "".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(tmp_path).as_posix()}\n"
+        for p in sorted(tmp_path.rglob("*")) if p.is_file()
+    )
+    (tmp_path / "Data").mkdir()
+    (tmp_path / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+    _elevated_on_a_stick(monkeypatch)
+
+    modules, errors = load_catalog(tmp_path)
+    assert {m.module_id for m in modules} == {"m01_diag", "shop_tools"} and errors == []
 
 
 def test_from_source_a_changed_module_still_loads(tmp_path):

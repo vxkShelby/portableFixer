@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from portablefix import paths
 from portablefix.paths import (
     compute_temp_protected_child,
     compute_windir_temp_protected_child,
@@ -228,7 +229,7 @@ def test_compute_temp_protected_child_ignores_tmpdir_uses_temp(monkeypatch, tmp_
 def test_compute_windir_temp_protected_child_nested_ancestor(monkeypatch, tmp_path):
     windir_root = tmp_path / "fakewindir"
     (windir_root / "Temp").mkdir(parents=True)
-    monkeypatch.setenv("WINDIR", str(windir_root))
+    monkeypatch.setattr(paths, "_windows_dir", lambda: str(windir_root))
     app_dir = windir_root / "Temp" / "PortableFix"
     app_dir.mkdir()
 
@@ -238,7 +239,7 @@ def test_compute_windir_temp_protected_child_nested_ancestor(monkeypatch, tmp_pa
 def test_compute_windir_temp_protected_child_unrelated_app_dir_returns_none(monkeypatch, tmp_path):
     windir_root = tmp_path / "fakewindir"
     (windir_root / "Temp").mkdir(parents=True)
-    monkeypatch.setenv("WINDIR", str(windir_root))
+    monkeypatch.setattr(paths, "_windows_dir", lambda: str(windir_root))
     app_dir = tmp_path / "elsewhere" / "PortableFix"
     app_dir.mkdir(parents=True)
 
@@ -249,7 +250,7 @@ def test_compute_windir_temp_protected_child_app_dir_is_root_itself_returns_sent
     windir_root = tmp_path / "fakewindir"
     windir_temp = windir_root / "Temp"
     windir_temp.mkdir(parents=True)
-    monkeypatch.setenv("WINDIR", str(windir_root))
+    monkeypatch.setattr(paths, "_windows_dir", lambda: str(windir_root))
 
     result = compute_windir_temp_protected_child(windir_temp)
 
@@ -258,8 +259,7 @@ def test_compute_windir_temp_protected_child_app_dir_is_root_itself_returns_sent
 
 
 def test_compute_windir_temp_protected_child_missing_windir_env_returns_none(monkeypatch, tmp_path):
-    monkeypatch.delenv("WINDIR", raising=False)
-    monkeypatch.delenv("SystemRoot", raising=False)
+    monkeypatch.setattr(paths, "_windows_dir", lambda: None)
 
     assert compute_windir_temp_protected_child(tmp_path) is None
 
@@ -360,6 +360,26 @@ def test_system32_ignores_a_spoofed_systemroot(tmp_path, monkeypatch):
     monkeypatch.setenv("WINDIR", str(tmp_path))
     assert paths.system_tool("reg").lower().endswith(r"\system32\reg.exe")
     assert not paths.system_tool("reg").startswith(str(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetSystemWindowsDirectoryW / HKLM")
+def test_is_protected_install_ignores_a_spoofed_environment(tmp_path, monkeypatch):
+    # S6 (G5): Program Files and Windows come from HKLM and the API; a
+    # per-user value of the environment must not make the stick "protected".
+    import os
+
+    program_files = paths._program_files_dirs()[0]
+    local_appdata = os.environ["LOCALAPPDATA"]
+    program_data = os.environ["ProgramData"]  # a standard user may create folders there
+    for name in ("WINDIR", "SystemRoot", "ProgramFiles", "ProgramData"):
+        monkeypatch.setenv(name, str(tmp_path))
+    assert paths.is_protected_install(Path(program_files) / "PortableFix")
+    assert paths.is_protected_install(Path(paths._windows_dir()) / "Temp")
+    assert not paths.is_protected_install(Path(local_appdata) / "Programs" / "PortableFix")
+    assert not paths.is_protected_install(tmp_path)
+    assert not paths.is_protected_install(Path(program_data) / "PortableFix")
+    assert not paths.is_protected_install(Path(tmp_path.anchor))
+    assert paths.resolve_windir_temp_root() != (tmp_path / "Temp").resolve()
 
 
 def _py(code: str) -> list[str]:
