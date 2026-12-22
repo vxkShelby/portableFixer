@@ -182,8 +182,9 @@ def test_undo_step_without_a_known_target_clears_an_earlier_steps_hive(tmp_path,
     window._on_action_finished("m13_debloat", "user_tweak", "cmd", 0, runner)
 
     text = (tmp_path / "Backups" / RUN_ID / "undo.ps1").read_text(encoding="utf-8-sig")
-    assert "Remove-Variable __pfUserHive,__pfUserSid -EA SilentlyContinue; Remove-ItemProperty" in text
-    assert f"$__pfUserHive = '{CLIENT_HIVE}'; $__pfUserSid = '{CLIENT}'; Remove-ItemProperty" in text
+    clear = "Remove-Variable __pfUserHive,__pfUserSid,__pfUserProfile,__pfUserAdminProt -EA SilentlyContinue; "
+    assert clear + "Remove-ItemProperty" in text
+    assert f"{clear}$__pfUserHive = '{CLIENT_HIVE}'; $__pfUserSid = '{CLIENT}'; " in text
 
 
 def test_integrity_guard_entry_records_the_target(tmp_path, monkeypatch, make_window):

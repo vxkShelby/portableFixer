@@ -208,6 +208,25 @@ def test_undo_steps_carry_the_shared_helpers_their_undo_command_calls():
     assert len(steps) == 1 and steps[0].index(HELPERS["Test-PfReparse"] + "; ") < steps[0].index(undo)
 
 
+def test_undo_steps_do_not_inherit_an_earlier_steps_profile_or_admin_protection():
+    # Review M22: undo.ps1 runs every step in one scope. A step whose target
+    # has no profile path (or an unknown target) must not see the profile
+    # and admin-protection flag an earlier step's prelude set.
+    from portablefix.target_user import DIFFERENT, TargetUser
+
+    undo = "Write-Output ('P=' + $__pfUserProfile + ' A=' + $__pfUserAdminProt + ' H=' + $__pfUserHive)"
+    action = ActionDef(id="p", label_sk="P", label_en="P", risk=RiskLevel.MODERATE, command="x", undo_command=undo)
+    sid = "S-1-5-21-1111-2222-3333-1002"
+    full = TargetUser(status=DIFFERENT, target_sid=sid, profile="C:\\Users\\klient", admin_protection=True)
+    bare = TargetUser(status=DIFFERENT, target_sid=sid)
+    steps = [action_service.undo_outcome(action, 0, language="en", target_user=t).steps[0]
+             for t in (full, bare, TargetUser())]
+    result = _run_ps("; ".join(steps))
+    assert result.stdout.splitlines() == [
+        f"P=C:\\Users\\klient A=True H=Registry::HKEY_USERS\\{sid}", f"P= A= H=Registry::HKEY_USERS\\{sid}", "P= A= H=",
+    ], result.stdout + result.stderr
+
+
 def test_undo_outcome_of_a_failed_plain_action_with_undo_command_is_listed_not_dropped():
     # Review C3: a failed, cancelled or timed-out run may have changed part of
     # the system - undo.ps1 must say so, with the exit code.

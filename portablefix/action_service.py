@@ -250,11 +250,12 @@ def _user_prelude(step: str, target_user: TargetUser | None) -> str:
     if "$__pfUser" not in step:
         return ""
     # undo.ps1 runs later, maybe as someone else entirely - it must restore
-    # the same profile the change went to. Unknown target: no prelude, so
-    # clear what an earlier step's prelude left in undo.ps1's one shared
-    # scope - this step then falls back to HKCU: as it did at run time.
+    # the same profile the change went to. Always clear what an earlier
+    # step's prelude left in undo.ps1's one shared scope first (review M22):
+    # a prelude without a profile or admin protection must not inherit them,
+    # and an unknown target falls back to HKCU: as it did at run time.
     prelude = target_user.prelude() if target_user is not None else ""
-    return prelude or "Remove-Variable __pfUserHive,__pfUserSid -EA SilentlyContinue; "
+    return "Remove-Variable __pfUserHive,__pfUserSid,__pfUserProfile,__pfUserAdminProt -EA SilentlyContinue; " + prelude
 
 
 def undo_outcome(
