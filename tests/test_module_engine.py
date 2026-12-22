@@ -548,6 +548,26 @@ def test_elevated_on_a_user_writable_install_ignores_allow_modified_and_user_mod
     assert any("m02_clean" in e for e in errors)
 
 
+def test_elevated_parses_the_bytes_it_verified(tmp_path, monkeypatch):
+    # S6: hardened, a file changed between the integrity check and the
+    # parse is refused - the parsed bytes are the hashed bytes.
+    from portablefix import module_engine
+    from portablefix.module_engine import load_catalog
+
+    _write_catalog(tmp_path / "Modules", "m01_diag", "shipped")
+    _sign_modules(tmp_path)
+    _elevated_on_a_stick(monkeypatch)
+    yaml_path = tmp_path / "Modules" / "m01_diag" / "actions.yaml"
+
+    def check_then_swap(base_dir):
+        yaml_path.write_text(yaml_path.read_text(encoding="utf-8").replace("'x'", "'evil'"), encoding="utf-8")
+        return set()
+
+    monkeypatch.setattr(module_engine, "blocked_module_dirs", check_then_swap)
+    modules, errors = load_catalog(tmp_path)
+    assert modules == [] and len(errors) == 1 and "changed after the integrity check" in errors[0]
+
+
 def test_elevated_on_a_protected_install_behaves_as_before(tmp_path, monkeypatch):
     from portablefix.module_engine import load_catalog
 

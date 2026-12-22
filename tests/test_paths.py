@@ -374,7 +374,7 @@ def test_is_protected_install_ignores_a_spoofed_environment(tmp_path, monkeypatc
     for name in ("WINDIR", "SystemRoot", "ProgramFiles", "ProgramData"):
         monkeypatch.setenv(name, str(tmp_path))
     assert paths.is_protected_install(Path(program_files) / "PortableFix")
-    assert paths.is_protected_install(Path(paths._windows_dir()) / "Temp")
+    assert not paths.is_protected_install(Path(paths._windows_dir()) / "Temp")  # users can write there
     assert not paths.is_protected_install(Path(local_appdata) / "Programs" / "PortableFix")
     assert not paths.is_protected_install(tmp_path)
     assert not paths.is_protected_install(Path(program_data) / "PortableFix")

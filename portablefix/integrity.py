@@ -130,6 +130,16 @@ def check_integrity(
     return mismatches
 
 
+def signed_hashes(base_dir: Path) -> dict[str, str]:
+    """rel path -> sha256 from the signed part of Data/SHA256SUMS; {} when it
+    is missing or not signed by a release key."""
+    try:
+        body = signing.verified_body((Path(base_dir) / MANIFEST).read_bytes())
+    except OSError:
+        return {}
+    return parse_sha256sums_text(body.decode("utf-8", "replace")) if body else {}
+
+
 def blocked_module_dirs(base_dir: Path) -> set[str]:
     """Research G32: the Modules/ folder names whose files do not match the
     signed manifest, or {ALL_MODULES} when the manifest itself cannot be

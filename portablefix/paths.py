@@ -249,15 +249,16 @@ def _program_files_dirs() -> list[str]:
 
 
 def is_protected_install(directory: Path) -> bool:
-    """S6: True when directory is under Program Files or the Windows folder,
-    which a standard user cannot write. Unlike the updater's root list
-    (updater._PROTECTED_ROOT_ENV_VARS) never ProgramData - a standard user
-    may create folders there - and never the environment."""
+    """S6: True when directory is under Program Files, which a standard user
+    cannot write. Unlike the updater's root list (updater._PROTECTED_ROOT_ENV_VARS)
+    never ProgramData or the Windows folder - a standard user may write
+    subfolders of both (Temp, Tasks, debug...) - and never the environment.
+    Fails closed: anything unknown counts as user-writable."""
     try:
         resolved = str(Path(directory).resolve()).casefold()
     except OSError:
         return False
-    for root in [*_program_files_dirs(), _windows_dir() or ""]:
+    for root in _program_files_dirs():
         root = root.rstrip("\\").casefold()
         if root and (resolved == root or resolved.startswith(root + "\\")):
             return True

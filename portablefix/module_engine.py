@@ -1,3 +1,4 @@
+import hashlib
 import sys
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import yaml
 
 from . import elevation
 from . import ops as ops_engine
-from .integrity import ALL_MODULES, blocked_module_dirs, blocked_user_module_dirs
+from .integrity import ALL_MODULES, blocked_module_dirs, blocked_user_module_dirs, signed_hashes
 from .models import ActionDef, ModuleCategory, ModuleDef, RiskLevel
 
 # Plus exactly one of "command" and "ops" (research G10).
@@ -95,8 +96,11 @@ def _command_or_ops(path: Path, action_id: str, raw: dict, risk: RiskLevel, chan
     return command, preview_command, None, op_list
 
 
-def load_module(actions_yaml_path: Path) -> ModuleDef:
-    data = yaml.safe_load(actions_yaml_path.read_text(encoding="utf-8")) or {}
+def load_module(actions_yaml_path: Path, text: str | None = None) -> ModuleDef:
+    """text: the file's content when the caller already read (and verified) it."""
+    if text is None:
+        text = actions_yaml_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise ModuleLoadError(f"{actions_yaml_path}: top level must be a mapping")
     module_id = data.get("module_id")
@@ -238,15 +242,19 @@ def load_catalog(assets_dir: Path, allow_modified_modules: bool = False) -> tupl
                 "folder a standard user can change - start it without administrator rights to run an edited catalog"
             )
     modules, errors = load_all_modules(
-        assets_dir / "Modules", assets_dir / USER_MODULES_DIR, blocked=blocked, blocked_user=blocked_user
+        assets_dir / "Modules", assets_dir / USER_MODULES_DIR, blocked=blocked, blocked_user=blocked_user,
+        verified=(assets_dir, signed_hashes(assets_dir)) if hardened else None,
     )
     return modules, notes + errors
 
 
 def load_all_modules(
     modules_dir: Path, user_modules_dir: Path | None = None, *, blocked: set[str] = frozenset(),
-    blocked_user: set[str] = frozenset(),
+    blocked_user: set[str] = frozenset(), verified: tuple[Path, dict[str, str]] | None = None,
 ) -> tuple[list[ModuleDef], list[str]]:
+    """verified: (base_dir, the signed manifest's hashes) - S6: each
+    actions.yaml is then read once, and the bytes that match are the bytes
+    parsed, so a change after the integrity check cannot slip in."""
     modules: list[ModuleDef] = []
     errors: list[str] = []
     seen_action_ids: dict[str, Path] = {}
@@ -276,7 +284,13 @@ def load_all_modules(
             )
             continue
         try:
-            module = load_module(path)
+            text = None
+            if verified is not None:
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != verified[1].get(path.relative_to(verified[0]).as_posix()):
+                    raise ModuleLoadError("not loaded - changed after the integrity check (signed Data/SHA256SUMS)")
+                text = data.decode("utf-8")
+            module = load_module(path, text)
             module.custom = custom
             if module.module_id in seen_module_ids:
                 raise ModuleLoadError(f"module_id '{module.module_id}' already used by {seen_module_ids[module.module_id]}")

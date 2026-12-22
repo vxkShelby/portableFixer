@@ -6026,6 +6026,7 @@ def _patch_network_runners(monkeypatch, frozen: bool = True) -> list:
         # The test tree has no signed Data/SHA256SUMS: frozen, load_catalog
         # would block every module (research G32, tested in test_module_engine).
         monkeypatch.setattr(module_engine, "blocked_module_dirs", lambda base_dir: set())
+        monkeypatch.setattr(module_engine.elevation, "is_admin", lambda: False)  # CI runs elevated (S6)
     else:
         monkeypatch.delattr(sys_module, "frozen", raising=False)
     return log
