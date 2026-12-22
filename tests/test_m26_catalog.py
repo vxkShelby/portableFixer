@@ -1,5 +1,5 @@
 """m26_repair_tools (research P2/P4): in-place repair readiness, full network
-reset, icon cache rebuild and boot repair guidance.
+reset, icon cache rebuild, boot repair guidance and the Quick Assist launcher.
 
 The commands run in PowerShell against stubbed tools: every cmdlet or exe
 they would call is shadowed by a function, and the script exits 97 unless
@@ -18,7 +18,7 @@ from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m26_repair_tools" / "actions.yaml"
-IDS = ["inplace_repair_readiness", "net_full_reset", "icon_cache_rebuild", "boot_repair_guidance"]
+IDS = ["inplace_repair_readiness", "net_full_reset", "icon_cache_rebuild", "boot_repair_guidance", "quick_assist_launch"]
 STUB_GUARD_EXIT = 97
 OTHER_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 ESP_GUID = "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}"
@@ -45,6 +45,7 @@ def test_m26_catalog_risks_and_flags():
         "net_full_reset": RiskLevel.REQUIRES_REBOOT,
         "icon_cache_rebuild": RiskLevel.MODERATE,
         "boot_repair_guidance": RiskLevel.SAFE,
+        "quick_assist_launch": RiskLevel.SAFE,
     }
     for action in module.actions:
         assert action.label_sk and action.label_en and action.description_sk and action.description_en, action.id
@@ -164,7 +165,7 @@ def _logging_stub(name, body="", params="", exe=False):
 # --- in-place repair readiness ---------------------------------------------------
 
 def _readiness(tmp_path, *, build="26100", edition="Professional", itype="Client", free_gb=80,
-               cbs=None, dism=None, disabled=()):
+               cbs=None, dism=None, disabled=(), pending=False):
     win = tmp_path / "win"
     for rel, content in (("Logs/CBS/CBS.log", cbs), ("Logs/DISM/dism.log", dism)):
         if content is not None:
@@ -184,8 +185,12 @@ def _readiness(tmp_path, *, build="26100", edition="Professional", itype="Client
         _logging_stub("Get-Service", params="[string] $Name", body=(
             f"$st = 'Manual'; if ({services} -contains $Name) {{ $st = 'Disabled' }}; "
             "[pscustomobject]@{ Status = 'Running'; StartType = $st }")),
+        # The pending-restart keys: present only when the test says so.
+        _logging_stub("Get-Item", params="[string] $LiteralPath",
+                      body="if ($LiteralPath -like '*\\RebootPending') { [pscustomobject]@{ Name = 'RebootPending' } }"
+                      if pending else ""),
     ]
-    names = ["Get-ItemProperty", "Get-PSDrive", "Get-Service"]
+    names = ["Get-ItemProperty", "Get-PSDrive", "Get-Service", "Get-Item"]
     return _run(tmp_path, _action("inplace_repair_readiness").command, stubs, names,
                 env={"windir": str(win), "SystemDrive": "C:", "PROCESSOR_ARCHITEW6432": "AMD64"})
 
@@ -198,7 +203,8 @@ def test_readiness_on_a_healthy_windows_11_points_to_dism_and_sfc_first(tmp_path
     assert "VERDICT: an in-place repair is possible. The logs show no unrepaired corruption" in out
     assert "Fix problems using Windows Update" in out
     assert "language sk-SK and architecture AMD64" in out
-    assert "dism.log (repair source missing or blocked): no log" in out
+    assert "dism.log (last DISM run: repair source missing or blocked): no log" in out
+    assert "restart is pending" not in out
 
 
 def test_readiness_counts_corruption_markers_in_the_servicing_logs(tmp_path):
@@ -207,9 +213,33 @@ def test_readiness_counts_corruption_markers_in_the_servicing_logs(tmp_path):
            "2026-11-01 Info CBS ok\n")
     dism = "2026-11-01 Error DISM Failed to restore the image health. hr:0x800f081f\n"
     result, _ = _readiness(tmp_path, cbs=cbs, dism=dism)
-    assert "CBS.log (files SFC/DISM could not repair): 2 marker line(s)" in result.stdout
-    assert "dism.log (repair source missing or blocked): 1 marker line(s)" in result.stdout
+    assert "CBS.log (last SFC run: files it could not repair): 2 marker line(s)" in result.stdout
+    assert "dism.log (last DISM run: repair source missing or blocked): 1 marker line(s)" in result.stdout
     assert "logs show corruption DISM/SFC did not fix - it is the next step" in result.stdout
+
+
+def test_readiness_ignores_markers_of_earlier_runs(tmp_path):
+    # Review M12: a later clean SFC / DISM run supersedes the old failure lines.
+    cbs = ("2026-10-01 Info CSI 00000001 [SR] Beginning Verify and Repair transaction\n"
+           "2026-10-01 Info CSI 00000012 [SR] Cannot repair member file [l:10]'a.dll'\n"
+           "2026-11-01 Info CSI 00000020 [SR] Beginning Verify and Repair transaction\n"
+           "2026-11-01 Info CSI 00000021 [SR] Verify complete\n")
+    dism = ("2026-10-01 Info DISM DISM.EXE: <----- Starting Dism.exe session ----->\n"
+            "2026-10-01 Error DISM Failed to restore the image health. hr:0x800f081f\n"
+            "2026-11-01 Info DISM DISM.EXE: <----- Starting Dism.exe session ----->\n"
+            "2026-11-01 Info DISM The operation completed successfully.\n")
+    result, _ = _readiness(tmp_path, cbs=cbs, dism=dism)
+    assert "CBS.log (last SFC run: files it could not repair): 0 marker line(s)" in result.stdout
+    assert "dism.log (last DISM run: repair source missing or blocked): 0 marker line(s)" in result.stdout
+    assert "The logs show no unrepaired corruption" in result.stdout
+
+
+def test_readiness_names_a_pending_restart_and_old_windows_11_has_no_repair_button(tmp_path):
+    result, calls = _readiness(tmp_path, build="22621", pending=True)
+    assert "Get-Item" in calls
+    assert "NOTE: A restart is pending - restart the PC first" in result.stdout
+    assert "older than 23H2 and has no Windows Update repair button" in result.stdout
+    assert "Fix problems using Windows Update" not in result.stdout
 
 
 @pytest.mark.parametrize("kwargs, reason", [
@@ -235,10 +265,17 @@ def test_readiness_on_windows_10_with_disabled_update_service(tmp_path):
 
 # --- full network reset -----------------------------------------------------------
 
-def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0):
+def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0, wifi=0, wifi_export=True, reg_exit=0):
     pdata = tmp_path / "ProgramData"
     pdata.mkdir()
     (pdata / "PortableFix").mkdir()
+    store = pdata / "Microsoft" / "Wlansvc" / "Profiles" / "Interfaces" / "{11111111-2222-3333-4444-555555555555}"
+    store.mkdir(parents=True)
+    for n in range(wifi):
+        (store / f"{{AAAA000{n}-0000-0000-0000-000000000000}}.xml").write_text("<WLANProfile/>", encoding="utf-8")
+    export = ("$d = [string]($args | Where-Object { $_ -like 'folder=*' } | Select-Object -First 1); "
+              f"$d = $d.Substring(7); 1..{wifi} | ForEach-Object {{ Set-Content -LiteralPath (Join-Path $d ('Wi-Fi-Net' + $_ + '.xml')) -Value '<x/>' }}; "
+              "$global:LASTEXITCODE = 0") if wifi_export else "$global:LASTEXITCODE = 1"
     stubs = [
         _logging_stub("Get-NetAdapter", body=(
             "throw 'Prístup odmietnutý'" if adapters_throw else
@@ -259,9 +296,14 @@ def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0):
             "[pscustomobject]@{ InterfaceAlias = 'Ethernet'; InterfaceIndex = 7; DestinationPrefix = '192.168.1.0/24'; NextHop = '0.0.0.0' }")),
         _logging_stub("netcfg.exe", exe=True,
                       body=f"'Odstraňujú sa sieťové zariadenia.'; $global:LASTEXITCODE = {netcfg_exit}"),
+        _logging_stub("netsh.exe", exe=True, body=export),
+        _logging_stub("ipconfig.exe", exe=True, body="'Konfigurácia IP systému Windows'; $global:LASTEXITCODE = 0"),
+        _logging_stub("reg.exe", exe=True, body=(
+            f"if ({reg_exit} -eq 0) {{ Set-Content -LiteralPath $args[2] -Value 'Windows Registry Editor' }}; "
+            f"$global:LASTEXITCODE = {reg_exit}")),
     ]
     names = ["Get-NetAdapter", "Get-NetIPAddress", "Get-NetIPInterface", "Get-DnsClientServerAddress",
-             "Get-NetRoute", "netcfg.exe"]
+             "Get-NetRoute", "netcfg.exe", "netsh.exe", "ipconfig.exe", "reg.exe"]
     result, calls = _run(tmp_path, _action("net_full_reset").command, stubs, names,
                          env={"ProgramData": str(pdata)})
     return result, calls, pdata / "PortableFix"
@@ -284,10 +326,46 @@ def test_network_reset_saves_the_configuration_before_netcfg(tmp_path, netcfg_ex
     assert "enter them again after the restart" in result.stdout
     assert "Odstraňujú sa sieťové zariadenia." in result.stdout
     assert "RESTART NOW" in result.stdout
+    assert "No saved Wi-Fi networks found" in result.stdout
+    assert not any(c.startswith(("netsh", "ipconfig", "reg")) for c in calls)
+
+
+def test_network_reset_exports_the_wifi_networks_before_netcfg(tmp_path):
+    # Review M5: netcfg -d drops every saved Wi-Fi network with its password.
+    result, calls, root = _net(tmp_path, wifi=2)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [export] = [c for c in calls if c.startswith("netsh.exe")]
+    assert export.startswith("netsh.exe wlan export profile key=clear folder=")
+    assert calls.index(export) < calls.index("netcfg.exe -d")
+    [wifi_dir] = list(root.glob("NetworkReset_*/WiFi"))
+    assert len(list(wifi_dir.glob("*.xml"))) == 2
+    assert "Exported 2 saved Wi-Fi network(s) of 2 found, WITH THEIR PASSWORDS IN PLAIN TEXT" in result.stdout
+    assert f'for %f in ("{wifi_dir}\\*.xml") do netsh wlan add profile filename="%f" user=all' in result.stdout
+
+
+def test_network_reset_refuses_when_the_wifi_export_fails(tmp_path):
+    result, calls, _ = _net(tmp_path, wifi=1, wifi_export=False)
+    assert result.returncode == 1
+    assert "Could not export the 1 saved Wi-Fi network(s) (netsh wlan export, exit code 1)" in result.stdout
+    assert "the network was NOT reset" in result.stdout
+    assert not any(c.startswith("netcfg") for c in calls)
+
+
+def test_network_reset_falls_back_to_ipconfig_and_reg_export_when_cim_fails(tmp_path):
+    # Review M5: a broken network CIM provider must not block the reset.
+    result, calls, root = _net(tmp_path, adapters_throw=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [folder] = list(root.glob("NetworkReset_*"))
+    assert "Konfigurácia IP systému Windows" in (folder / "ipconfig_all.txt").read_text(encoding="utf-8-sig")
+    assert (folder / "tcpip_interfaces.reg").exists() and not (folder / "network_config.json").exists()
+    reg = next(c for c in calls if c.startswith("reg.exe"))
+    assert reg.startswith("reg.exe export HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces ")
+    assert calls[-1] == "netcfg.exe -d"
+    assert "they are in ipconfig_all.txt" in result.stdout
 
 
 def test_network_reset_does_nothing_when_the_backup_fails(tmp_path):
-    result, calls, _ = _net(tmp_path, adapters_throw=True)
+    result, calls, _ = _net(tmp_path, adapters_throw=True, reg_exit=1)
     assert result.returncode == 1
     assert "the network was NOT reset, nothing changed" in result.stdout
     assert not any(c.startswith("netcfg") for c in calls)
@@ -308,9 +386,14 @@ def test_network_reset_preview_changes_nothing(tmp_path):
         _logging_stub("Get-NetAdapter", body="[pscustomobject]@{ Name = 'Wi-Fi' }; [pscustomobject]@{ Name = 'Ethernet' }"),
         _logging_stub("Get-NetIPAddress", body="[pscustomobject]@{ PrefixOrigin = 'Dhcp' }"),
     ]
-    result, _ = _run(tmp_path, preview, stubs, ["Get-NetAdapter", "Get-NetIPAddress"])
+    store = tmp_path / "pd" / "Microsoft" / "Wlansvc" / "Profiles" / "Interfaces" / "{1}"
+    store.mkdir(parents=True)
+    (store / "{A}.xml").write_text("<WLANProfile/>", encoding="utf-8")
+    result, _ = _run(tmp_path, preview, stubs, ["Get-NetAdapter", "Get-NetIPAddress"],
+                     env={"ProgramData": str(tmp_path / "pd")})
     assert result.returncode == 0
     assert "Would save the configuration of 2 network adapter(s) (0 static IP address(es))" in result.stdout
+    assert "export the 1 saved Wi-Fi network(s) with their passwords in plain text" in result.stdout
 
 
 # --- icon cache rebuild -----------------------------------------------------------
@@ -325,16 +408,21 @@ def _icon_profile(tmp_path):
     return la, exp
 
 
-def _icon(tmp_path, body, prelude=""):
+def _icon(tmp_path, body, prelude="", winlogon_restarts=False):
     la, exp = _icon_profile(tmp_path)
+    # winlogon_restarts: the shell comes back by itself on the 2nd look after the stop.
+    back = "$global:__pfLooks++; if ($global:__pfLooks -ge 2) { $global:__pfUp = $true }; " if winlogon_restarts else ""
     stubs = [
-        # Explorer of this session (id 11) and of another user's session (id 22).
+        "$global:__pfUp = $true; $global:__pfLooks = -1",
+        # Explorer of this session (id 11, while it runs) and of another user's session (id 22).
         "function Get-Process { [CmdletBinding()] param([string] $Name) "
         "$me = [Diagnostics.Process]::GetCurrentProcess().SessionId; "
-        "[pscustomobject]@{ Id = 11; SessionId = $me }; [pscustomobject]@{ Id = 22; SessionId = $me + 1 } }",
+        f"if (-not $global:__pfUp) {{ {back} }}; "
+        "if ($global:__pfUp) { [pscustomobject]@{ Id = 11; SessionId = $me } }; [pscustomobject]@{ Id = 22; SessionId = $me + 1 } }",
         "function Stop-Process { [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)] $InputObject, [switch] $Force) "
-        "process { Add-Content -Path $__pfLog -Value ('Stop-Process ' + $InputObject.Id) } }",
-        _logging_stub("Start-Process", exe=True),
+        "process { Add-Content -Path $__pfLog -Value ('Stop-Process ' + $InputObject.Id); "
+        "if ($InputObject.Id -eq 11) { $global:__pfUp = $false; $global:__pfLooks = 0 } } }",
+        _logging_stub("Start-Process", exe=True, body="$global:__pfUp = $true"),
         "function Start-Sleep { param([int] $Milliseconds) }",
     ]
     names = ["Get-Process", "Stop-Process", "Start-Process", "Start-Sleep"]
@@ -353,6 +441,15 @@ def test_icon_cache_rebuild_deletes_only_the_icon_cache_files_of_this_profile(tm
     # Only this session's Explorer is stopped, then started again.
     assert calls == ["Stop-Process 11", "Start-Process explorer.exe"]
     assert "Deleted 3 of 3 icon cache file(s); in use, skipped: 0; Explorer restart: OK" in result.stdout
+
+
+def test_icon_cache_rebuild_does_not_start_a_second_explorer(tmp_path):
+    # Review M14: winlogon restarts the shell; another explorer.exe would open a window.
+    result, calls, la, _ = _icon(tmp_path, _action("icon_cache_rebuild").command, winlogon_restarts=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["Stop-Process 11"]
+    assert not (la / "IconCache.db").exists()
+    assert "Explorer restart: OK" in result.stdout
 
 
 @pytest.mark.parametrize("prelude, refusal", [
@@ -414,6 +511,7 @@ def test_boot_guidance_prints_uefi_bcdboot_steps_and_runs_nothing(tmp_path):
     assert "Windows partition: disk 0, partition 3 (C:)" in out
     assert "EFI system partition: disk 0, partition 1, 100 MB" in out
     assert "bcdboot C:\\Windows /s S: /f UEFI" in out and "mountvol S: /s" in out
+    assert "bcdedit /export C:\\bcd_backup" in out
     assert "WARNING" not in out and "NOTE" not in out
     assert calls == ["Get-ItemProperty", "Get-Partition"]  # never bcdboot, bcdedit or mountvol
 
@@ -430,3 +528,44 @@ def test_boot_guidance_for_bios_uses_the_bios_target(tmp_path):
     assert "Firmware: BIOS" in result.stdout
     assert "bcdboot C:\\Windows /s C: /f BIOS" in result.stdout
     assert "WARNING" not in result.stdout
+
+
+def test_boot_guidance_uses_the_real_system_drive(tmp_path):
+    # Review M17: no hard-coded C: in the bcdedit backup line.
+    stubs = [_logging_stub("Get-ItemProperty", params="[string] $LiteralPath, [string] $Name",
+                           body="[pscustomobject]@{ PEFirmwareType = 2 }"),
+             _logging_stub("Get-Partition", body="throw 'Prístup odmietnutý'")]
+    result, _ = _run(tmp_path, _action("boot_repair_guidance").command, stubs, ["Get-ItemProperty", "Get-Partition"],
+                     env={"SystemRoot": "D:\\Windows", "SystemDrive": "D:"})
+    assert "bcdedit /export D:\\bcd_backup" in result.stdout and "C:\\" not in result.stdout
+
+
+# --- Quick Assist launcher (proposal P-15) ------------------------------------------
+
+def _quick_assist(tmp_path, *, installed=True, prelude=""):
+    pkg = ("[pscustomobject]@{ Name = 'MicrosoftCorporationII.QuickAssist'; Version = '2.0.32.0' }"
+           if installed else "")
+    stubs = [
+        _logging_stub("Get-AppxPackage", params="[string] $Name, [string] $User",
+                      body=f"Add-Content -Path $__pfLog -Value ('user=' + $User + ' name=' + $Name); {pkg}"),
+        _logging_stub("Start-Process", exe=True),
+    ]
+    return _run(tmp_path, _action("quick_assist_launch").command, stubs, ["Get-AppxPackage", "Start-Process"],
+                prelude=prelude)
+
+
+def test_quick_assist_starts_when_installed_for_the_signed_in_user(tmp_path):
+    result, calls = _quick_assist(tmp_path, prelude=f"$__pfUserSid = '{OTHER_SID}'; ")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["Get-AppxPackage", f"user={OTHER_SID} name=MicrosoftCorporationII.QuickAssist",
+                     "Start-Process ms-quick-assist: -ErrorAction Stop"]
+    assert "Quick Assist is installed (version 2.0.32.0)" in result.stdout
+    assert "Quick Assist started" in result.stdout
+
+
+def test_quick_assist_missing_says_how_to_get_it_and_starts_nothing(tmp_path):
+    result, calls = _quick_assist(tmp_path, installed=False)
+    assert result.returncode == 1
+    assert not any(c.startswith("Start-Process") for c in calls)
+    assert "Quick Assist is NOT installed" in result.stdout
+    assert "Microsoft Store" in result.stdout and "9P7BP5VNWKX5" in result.stdout
