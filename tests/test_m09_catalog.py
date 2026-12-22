@@ -655,6 +655,21 @@ def test_storage_sense_enable_targets_the_signed_in_user_from_the_prelude(tmp_pa
     assert SS_KEY_CLIENT not in rig.state() and not rig.backup.exists()
 
 
+def test_storage_sense_report_reads_the_signed_in_users_hive(tmp_path):
+    # M9: the report read the technician's HKCU while enable wrote the client's.
+    reg = _reg({"01": ("DWord", 1)})
+    reg[CLIENT_HIVE] = {"values": {}, "sub": 1}
+    reg[SS_KEY_CLIENT] = {"values": {"01": {"kind": "DWord", "value": 0}}, "sub": 0}
+    rig = _StorageSenseRig(tmp_path, reg, console=CLIENT[0])
+    result = rig.run(_action("storage_sense_report").command, prelude=CLIENT_PRELUDE)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{CLIENT_HIVE} = registry hive of the signed-in user PC\\zakaznik ({CLIENT[1]})" in result.stdout
+    assert "WARNING" not in result.stdout
+    assert _verdict(result.stdout).startswith("VERDICT: OFF - ")
+    result = _StorageSenseRig(tmp_path, _reg()).run(_action("storage_sense_report").command, prelude=CLIENT_PRELUDE)
+    assert result.returncode == 1 and "Profile hive not loaded, skipped: " + CLIENT_HIVE in result.stdout
+
+
 def test_storage_sense_enable_skips_a_signed_out_user(tmp_path):
     rig = _StorageSenseRig(tmp_path, _reg())
     result = rig.run(_action("storage_sense_enable").command, prelude=CLIENT_PRELUDE)

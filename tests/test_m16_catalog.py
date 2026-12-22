@@ -526,3 +526,54 @@ def test_m16_machine_wide_undo_script_starts_with_the_backup_folder_hardening(tm
     text = undo.create_undo_script(tmp_path, "run1", steps=[step]).read_text(encoding="utf-8-sig")
     assert HARDEN_PS.rstrip() in text
     assert text.index(HARDEN_PS.rstrip()) < text.index(step)
+
+
+# --- M9 / M15: whose hive the reports read; repairs check what they started ---
+
+
+def test_m16_version_report_reads_the_machine_wide_click_to_run_key():
+    # ClickToRun\Configuration lives in HKLM; the HKCU read always said "not found".
+    command = _m16("office_version_channel_report").command
+    assert "HKLM:\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration" in command
+    assert "HKCU" not in command
+
+
+def test_m16_addins_report_reads_and_names_the_signed_in_users_hive():
+    target = _target(target_user.DIFFERENT, CLIENT_SID)
+    stubs = [
+        "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path) $true }",
+        "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path) "
+        "foreach ($p in $Path) { [Console]::Out.WriteLine('STUB Get-ItemProperty ' + $p) } }",
+    ]
+    result, ran = _run_stubbed(_m16("office_addins_report").command, stubs, ("Test-Path", "Get-ItemProperty"), target)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"User hive read: {target.hive} (signed-in user {CLIENT_SID})" in result.stdout
+    assert f"STUB Get-ItemProperty {target.hive}\\Software\\Microsoft\\Office\\Outlook\\Addins\\*" in ran
+    assert not any("HKCU" in line for line in ran), ran
+
+
+def _run_repair(action_id, running=False, exit_code=0):
+    stubs = [
+        "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path) $true }",
+        "function Get-Process { [CmdletBinding()] param($Name) " + ("[pscustomobject]@{ ProcessName = 'WINWORD' } }" if running else "}"),
+        "function Start-Process { [CmdletBinding()] param($FilePath, $ArgumentList, [switch] $Wait, [switch] $PassThru) "
+        f"[Console]::Out.WriteLine('STUB Start-Process ' + ($ArgumentList -join ' ')); [pscustomobject]@{{ ExitCode = {exit_code} }} }}",
+    ]
+    return _run_stubbed(_m16(action_id).command, stubs, ("Test-Path", "Get-Process", "Start-Process"))
+
+
+@pytest.mark.parametrize("action_id", ["office_quick_repair", "office_online_repair"])
+def test_m16_repairs_refuse_while_an_office_app_runs(action_id):
+    result, ran = _run_repair(action_id, running=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Nothing was started." in result.stdout and ran == []
+
+
+@pytest.mark.parametrize("action_id", ["office_quick_repair", "office_online_repair"])
+@pytest.mark.parametrize("code,expected", [(0, 0), (17, 1)])
+def test_m16_repairs_report_the_client_exit_code(action_id, code, expected):
+    result, ran = _run_repair(action_id, exit_code=code)
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert len(ran) == 1 and "scenario=Repair" in ran[0]
+    if code:
+        assert f"returned exit code {code}" in result.stdout

@@ -245,3 +245,53 @@ def test_m01_readiness_does_not_apply_on_windows_11():
 def test_m01_readiness_cpu_generation_heuristic(cpu, verdict):
     line = [l for l in _ready(tpm=GOOD_TPM, cpu=cpu).splitlines() if "CPU generation" in l][0]
     assert line.startswith(f"[{verdict}]"), line
+
+
+# --- M9: per-user parts read the signed-in user's hive and profile -------------
+
+CLIENT_HIVE = "Registry::HKEY_USERS\\S-1-5-21-1111-2222-3333-1002"
+
+
+def test_m01_installed_software_reads_the_signed_in_users_uninstall_key():
+    stub = ("function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] [string[]] $Path) "
+            "foreach ($p in $Path) { [Console]::Out.WriteLine('STUB ' + $p) } }")
+    result = run_ps(f"$__pfUserHive = '{CLIENT_HIVE}'; " + _action("installed_software").command, [stub])
+    assert result.returncode == 0, result.stderr
+    assert f"User hive read: {CLIENT_HIVE}" in result.stdout
+    assert f"STUB {CLIENT_HIVE}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*" in result.stdout
+    assert "HKCU" not in result.stdout
+
+
+def test_m01_full_snapshot_reads_the_signed_in_users_run_key_and_startup_folder():
+    command = _action("full_system_snapshot_report").command
+    assert "HKCU:\\" not in command and "$env:APPDATA" not in command
+    assert "($uh + '\\Software\\Microsoft\\Windows\\CurrentVersion\\Run')" in command
+    assert "$pfProf\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" in command
+    assert "Write-Output ('User hive read: ' + $uh + '; profile read: ' + $pfProf)" in command
+
+
+# --- recent_hotfixes: an empty history is not an error (QueryHistory(0, 0) throws 0x80240007)
+
+def _hotfix_stub(count: int, throw: bool = False) -> str:
+    query = "throw [Runtime.InteropServices.COMException]::new('x', -2145124345)" if throw else "@()"
+    return (
+        "function New-Object { [CmdletBinding()] param($ComObject) $s = [pscustomobject]@{}; "
+        "$s | Add-Member ScriptMethod CreateUpdateSearcher { $o = [pscustomobject]@{}; "
+        f"$o | Add-Member ScriptMethod GetTotalHistoryCount {{ {count} }}; "
+        "$o | Add-Member ScriptMethod QueryHistory { param($a, $b) [Console]::Out.WriteLine('STUB QueryHistory ' + $a + ',' + $b); "
+        f"{query} }}; $o }}; $s }}"
+    )
+
+
+def test_m01_recent_hotfixes_with_no_history_never_queries():
+    result = run_ps(_action("recent_hotfixes").command, [_hotfix_stub(0)], names=("New-Object",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No update history on this PC." in result.stdout
+    assert "STUB QueryHistory" not in result.stdout
+
+
+def test_m01_recent_hotfixes_reports_a_query_failure_without_failing():
+    result = run_ps(_action("recent_hotfixes").command, [_hotfix_stub(5, throw=True)], names=("New-Object",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "STUB QueryHistory 0,5" in result.stdout
+    assert "HRESULT 0x80240007" in result.stdout

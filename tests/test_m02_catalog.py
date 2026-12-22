@@ -23,8 +23,8 @@ def test_m02_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 13
-    assert len(by_risk[RiskLevel.MODERATE]) == 8
+    assert len(by_risk[RiskLevel.SAFE]) == 12
+    assert len(by_risk[RiskLevel.MODERATE]) == 9
     assert len(by_risk[RiskLevel.DESTRUCTIVE]) == 5
 
 
@@ -466,10 +466,12 @@ def _run_m02(tmp_path: Path, stubs: list, names: list, command: str, env: dict |
 
 EXPLORER_STUBS = [
     "$global:PfExplorer = $true",
+    "$global:PfAutoRestart = $false",
     "function Get-Process { [CmdletBinding()] param([string[]] $Name) "
-    "if ($global:PfExplorer) { [pscustomobject]@{ ProcessName = 'explorer'; Id = 100 } } }",
-    "function Stop-Process { [CmdletBinding()] param([string[]] $Name, [switch] $Force) "
-    "Add-Content -Path $global:PfLog -Value 'Stop-Process'; $global:PfExplorer = $false }",
+    "if ($global:PfExplorer) { [pscustomobject]@{ ProcessName = 'explorer'; Id = 100; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId } } "
+    "elseif ($global:PfAutoRestart) { $global:PfExplorer = $true } }",
+    "function Stop-Process { [CmdletBinding()] param([string[]] $Name, [Parameter(ValueFromPipeline=$true)] $InputObject, [switch] $Force) "
+    "process { Add-Content -Path $global:PfLog -Value 'Stop-Process'; $global:PfExplorer = $false } }",
     "function Start-Process { Add-Content -Path $global:PfLog -Value 'Start-Process'; $global:PfExplorer = $true }",
 ]
 EXPLORER_NAMES = ["Get-Process", "Stop-Process", "Start-Process"]
@@ -549,9 +551,9 @@ def test_wer_reports_clears_only_machine_wide_reports_for_another_signed_in_user
     for d in (machine, user):
         d.mkdir(parents=True)
         (d / "r.wer").write_bytes(b"x")
-    assert "C:\\ProgramData" in action.command
-    command = action.command.replace("C:\\ProgramData", str(tmp_path / "PD"))
-    env = {"LOCALAPPDATA": tmp_path / "Local"}
+    assert "C:\\" not in action.command + action.preview_command  # M17
+    command = action.command
+    env = {"LOCALAPPDATA": tmp_path / "Local", "ProgramData": tmp_path / "PD"}
     result, _ = _run_m02(tmp_path, [], [], OTHER_USER + command, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (machine / "r.wer").exists()
@@ -1201,7 +1203,7 @@ def test_profile_reports_print_whose_profile_they_read():
     # C2: every per-user report names the profile it read, and only falls
     # back to the process account's when the prelude has none.
     by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
-    for aid in ("largest_files_report", "downloads_aging_report", "hidden_large_data_report"):
+    for aid in ("largest_files_report", "largest_folders_report", "downloads_aging_report", "hidden_large_data_report"):
         command = by_id[aid].command
         assert command.startswith("$pfProf = $env:USERPROFILE; "), aid
         assert "if ($__pfUserProfile) { $pfProf = $__pfUserProfile" in command, aid
@@ -1239,7 +1241,8 @@ def test_per_user_actions_refuse_under_administrator_protection(tmp_path, action
     (wer / "r.wer").write_bytes(b"x")
     stubs = ["function Stop-Process { exit 96 }", "function Start-Process { exit 96 }", "function Get-Process { exit 96 }"]
     names = EXPLORER_NAMES if action_id == "thumbnail_cache" else []
-    command = action.command.replace("C:\\ProgramData", str(tmp_path / "PD"))
+    env["ProgramData"] = tmp_path / "PD"
+    command = action.command
     result, _ = _run_m02(tmp_path, stubs if names else [], names, ADMIN_PROTECTION + command, env)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Administrator Protection is on" in result.stdout
@@ -1248,7 +1251,7 @@ def test_per_user_actions_refuse_under_administrator_protection(tmp_path, action
     assert old.exists() and (wer / "r.wer").exists()
     assert (tmp_path / "Local" / "D3DSCache" / "shader.bin").exists()
     # the preview says so instead of promising a cleanup
-    preview = action.preview_command.replace("C:\\ProgramData", str(tmp_path / "PD"))
+    preview = action.preview_command
     result, _ = _run_m02(tmp_path, [], [], ADMIN_PROTECTION + preview, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Would refuse: Administrator Protection is on" in result.stdout
@@ -1275,3 +1278,74 @@ def test_the_administrator_protection_marker_does_not_change_plain_over_the_shou
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Signed-in user differs from the elevated account" in result.stdout
     assert "Administrator Protection" not in result.stdout
+
+
+# --- M14: thumbnail_cache leaves no stray Explorer window ---------------------
+
+
+def test_thumbnail_cache_does_not_start_a_second_explorer_when_windows_restarts_it(tmp_path):
+    # winlogon restarts the shell by itself; an unconditional Start-Process
+    # then opened a File Explorer window on the client's desktop.
+    command = _m02("thumbnail_cache").command
+    script = OWN_USER + "$global:PfAutoRestart = $true; " + command
+    result, calls = _run_m02(tmp_path, EXPLORER_STUBS, EXPLORER_NAMES, script, {"LOCALAPPDATA": tmp_path / "Local"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["Stop-Process"]
+    assert "Explorer restart: OK" in result.stdout
+
+
+def test_thumbnail_cache_only_touches_explorer_in_its_own_session():
+    command = _m02("thumbnail_cache").command
+    assert "$_.SessionId -eq $sess" in command
+    assert "Stop-Process -Name explorer" not in command
+    assert _m02("thumbnail_cache").risk == RiskLevel.MODERATE
+
+
+# --- M9 / M15: recycle_bin guards the account and checks what is left ----------
+
+RECYCLE_STUBS = [
+    "function Clear-RecycleBin { [CmdletBinding()] param([switch] $Force) Add-Content -Path $global:PfLog -Value 'Clear-RecycleBin'; "
+    "Write-Error 'empty bin' }",
+    "function New-Object { [CmdletBinding()] param($ComObject) $o = [pscustomobject]@{}; "
+    "$o | Add-Member ScriptMethod Namespace { param($n) $f = [pscustomobject]@{}; "
+    "$f | Add-Member ScriptMethod Items { [pscustomobject]@{ Count = [int]$env:PF_LEFT } }; $f }; $o }",
+]
+RECYCLE_NAMES = ["Clear-RecycleBin", "New-Object"]
+
+
+def test_recycle_bin_refuses_for_another_signed_in_user(tmp_path):
+    action = _m02("recycle_bin")
+    result, calls = _run_m02(tmp_path, RECYCLE_STUBS, RECYCLE_NAMES, OTHER_USER + action.command, {"PF_LEFT": 0})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Signed-in user differs from the elevated account" in result.stdout and calls == []
+    result, calls = _run_m02(tmp_path, RECYCLE_STUBS, RECYCLE_NAMES, ADMIN_PROTECTION + action.command, {"PF_LEFT": 0})
+    assert result.returncode == 1 and "Administrator Protection is on" in result.stdout and calls == []
+    result, _ = _run_m02(tmp_path, RECYCLE_STUBS, RECYCLE_NAMES, OTHER_USER + action.preview_command, {"PF_LEFT": 0})
+    assert result.returncode == 0 and "Would refuse" in result.stdout
+
+
+@pytest.mark.parametrize("left,code", [(0, 0), (3, 1)])
+def test_recycle_bin_verdict_is_what_is_left_not_the_error_count(tmp_path, left, code):
+    # Clear-RecycleBin errors on an already empty bin: that is not a failure.
+    action = _m02("recycle_bin")
+    result, calls = _run_m02(tmp_path, RECYCLE_STUBS, RECYCLE_NAMES, OWN_USER + action.command, {"PF_LEFT": left})
+    assert result.returncode == code, result.stdout + result.stderr
+    assert calls == ["Clear-RecycleBin"]
+    if left:
+        assert "Recycle Bin NOT emptied: 3 item(s) left" in result.stdout
+
+
+# --- M17: no hard-coded system drive ------------------------------------------
+
+
+@pytest.mark.parametrize("action_id", ["windows_old_removal", "shadow_copies_oldest", "windows_upgrade_leftovers", "wer_reports"])
+def test_system_drive_is_never_hard_coded(action_id):
+    action = _m02(action_id)
+    for text in (action.command, action.preview_command):
+        assert "C:" not in text, action_id
+
+
+def test_component_store_resetbase_declares_long_timeouts():
+    action = _m02("component_store_resetbase")
+    assert action.inactivity_timeout_sec == 3600
+    assert action.hard_cap_sec == 7200
