@@ -377,11 +377,12 @@ def test_uninstall_runner_uses_the_timeout_only_for_the_silent_queue(qtbot, monk
         return uninstall_plan.UninstallResult(not busy, "", 0, "busy_retry" if busy else "ok")
 
     monkeypatch.setattr(uninstaller, "uninstall_program", fake_uninstall)
+    clicky, busy = _program("Clicky"), _program("Busy")
     plans = {
-        "Clicky": uninstall_plan.UninstallPlan(uninstall_plan.KIND_INTERACTIVE, ("u.exe",), False),
-        "Busy": uninstall_plan.UninstallPlan(uninstall_plan.KIND_MSI, ("msiexec.exe",), True),
+        uninstall_plan.program_key(clicky): uninstall_plan.UninstallPlan(uninstall_plan.KIND_INTERACTIVE, ("u.exe",), False),
+        uninstall_plan.program_key(busy): uninstall_plan.UninstallPlan(uninstall_plan.KIND_MSI, ("msiexec.exe",), True),
     }
-    runner = uninstaller.UninstallRunner([_program("Clicky"), _program("Busy")], plans=plans)
+    runner = uninstaller.UninstallRunner([clicky, busy], plans=plans)
     finished = []
     runner.program_finished.connect(lambda *args: finished.append(args))
     with qtbot.waitSignal(runner.all_finished, timeout=10000):
@@ -391,7 +392,9 @@ def test_uninstall_runner_uses_the_timeout_only_for_the_silent_queue(qtbot, monk
         ("Clicky", None, uninstall_plan.KIND_INTERACTIVE),
         ("Busy", uninstaller.UNINSTALL_TIMEOUT_SEC, uninstall_plan.KIND_MSI),
     ]
-    assert finished == [("Clicky", True, "", "ok"), ("Busy", False, "", "busy_retry")]
+    assert finished == [
+        (uninstall_plan.program_key(clicky), True, "", "ok"), (uninstall_plan.program_key(busy), False, "", "busy_retry"),
+    ]
 
 
 # --- K2: per-user installs of the signed-in client -------------------------------
@@ -416,9 +419,10 @@ def test_list_installed_programs_reads_a_hive_under_hkey_users():
 
     sid = Win32Api().process_sid()
     # Control characters in client-written text are dropped (dialog lists).
-    _make_entry("UserApp", DisplayName="Per-user\r\nApp\x1b")
+    _make_entry("UserApp", DisplayName="Per-user\r\nApp\x1b", Publisher="Pub\nX", DisplayVersion="1\r\n2")
     programs = uninstaller.list_installed_programs(reg_paths=((winreg.HKEY_USERS, f"{sid}\\{_TEST_BASE}"),))
     assert [(p.name, p.registry_hive) for p in programs] == [("Per-userApp", winreg.HKEY_USERS)]
+    assert (programs[0].publisher, programs[0].version) == ("PubX", "12")
     assert uninstaller.registry_key_still_exists(programs[0])
 
 

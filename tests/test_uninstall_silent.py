@@ -240,12 +240,13 @@ def test_file_has_nsis_marker_finds_a_signature_split_across_chunks(tmp_path):
 
 
 def test_split_queues_puts_interactive_first_in_given_order():
-    programs = [SimpleNamespace(name=n) for n in ("A", "B", "C", "D")]
+    # Plans are keyed by the registry entry, not the name (C2-9).
+    programs = [SimpleNamespace(name=n, registry_hive=1, registry_path=n) for n in ("A", "B", "C", "D")]
     plans = {
-        "A": up.UninstallPlan(up.KIND_MSI, ("m",), True),
-        "B": up.UninstallPlan(up.KIND_INTERACTIVE, ("b",), False),
-        "C": up.UninstallPlan(up.KIND_NONE, (), False),
-        "D": up.UninstallPlan(up.KIND_INTERACTIVE, ("d",), False),
+        "1\\A": up.UninstallPlan(up.KIND_MSI, ("m",), True),
+        "1\\B": up.UninstallPlan(up.KIND_INTERACTIVE, ("b",), False),
+        "1\\C": up.UninstallPlan(up.KIND_NONE, (), False),
+        "1\\D": up.UninstallPlan(up.KIND_INTERACTIVE, ("d",), False),
     }
     interactive, silent = up.split_queues(programs, plans)
     assert [p.name for p in interactive] == ["B", "D"]

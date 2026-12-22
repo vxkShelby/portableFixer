@@ -136,15 +136,20 @@ def list_installed_programs(reg_paths=_UNINSTALL_REG_PATHS) -> list[InstalledPro
                         seen_paths.add((hive, full_path))
                         inno_setup, nsis_marker = _installer_hints(sk)
                         name = str(name)
+                        publisher = str(_query(sk, "Publisher") or "")
+                        version = str(_query(sk, "DisplayVersion") or "")
                         if hive == winreg.HKEY_USERS:
                             # K2: client-written text - no control characters
-                            # (line breaks) in what the dialogs list.
-                            name = "".join(c for c in name if ord(c) >= 32 and ord(c) != 127)
+                            # (line breaks) in what the rows and dialogs show.
+                            name, publisher, version = (
+                                "".join(c for c in text if ord(c) >= 32 and ord(c) != 127)
+                                for text in (name, publisher, version)
+                            )
                         programs.append(
                             InstalledProgram(
                                 name=name,
-                                publisher=str(_query(sk, "Publisher") or ""),
-                                version=str(_query(sk, "DisplayVersion") or ""),
+                                publisher=publisher,
+                                version=version,
                                 estimated_size_kb=_query(sk, "EstimatedSize"),
                                 install_location=_query(sk, "InstallLocation") or None,
                                 install_date=_format_install_date(_query(sk, "InstallDate")),
@@ -310,15 +315,15 @@ class UninstallRunner(QThread):
     # Uninstallers are blocking subprocess calls (some show their own UI
     # and wait for the user) - runs off the GUI thread so the window stays
     # responsive, mirroring sysinfo.py's runner pattern.
-    # (name, ok, output, outcome) - outcome is an uninstall_plan.OUTCOME_*
-    # code, "" when unknown.
+    # (uninstall_plan.program_key, ok, output, outcome) - outcome is an
+    # uninstall_plan.OUTCOME_* code, "" when unknown.
     program_finished = Signal(str, bool, str, str)
     all_finished = Signal()
 
     def __init__(self, programs: list[InstalledProgram], parent=None, plans: dict | None = None):
         super().__init__(parent)
         self._programs = programs
-        # name -> UninstallPlan, built once by the panel so what runs is
+        # program_key -> UninstallPlan, built once by the panel so what runs is
         # exactly what the confirmation showed and the audit records.
         self._plans = plans or {}
         self.finished.connect(self.deleteLater)
@@ -329,13 +334,13 @@ class UninstallRunner(QThread):
             # uninstaller already running, not for the whole list.
             if self.isInterruptionRequested():
                 break
-            plan = self._plans.get(program.name) or program_plan(program)
+            plan = self._plans.get(uninstall_plan.program_key(program)) or program_plan(program)
             # Research G15: the silent queue keeps the timeout; the
             # interactive one waits for the technician's clicks, however long.
             timeout = UNINSTALL_TIMEOUT_SEC if plan.silent else None
             result = uninstall_program(program, timeout_sec=timeout, plan=plan)
             outcome = getattr(result, "outcome", "") or ""
-            self.program_finished.emit(program.name, bool(result[0]), str(result[1]), outcome)
+            self.program_finished.emit(uninstall_plan.program_key(program), bool(result[0]), str(result[1]), outcome)
         self.all_finished.emit()
 
 

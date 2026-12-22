@@ -513,3 +513,78 @@ def test_build_execution_plan_carries_the_cleanup_command():
     plan = build_execution_plan("x", dry_run=False, cleanup_command="Remove-Item y")
     assert plan.cleanup_argv == POWERSHELL_PREFIX + ["[Console]::OutputEncoding=[Text.Encoding]::UTF8; Remove-Item y"]
     assert build_execution_plan("x", dry_run=True, cleanup_command="Remove-Item y").cleanup_argv is None
+
+
+def test_cleanup_command_gets_the_same_prelude_as_its_command():
+    # C2-12: a cleanup using $__pfProtect or a variable saw $null.
+    plan = build_execution_plan(
+        "x", dry_run=False, temp_protect=Path("C:/PF"), variables={"pfFolder": "C:/F"}, cleanup_command="Remove-Item y",
+    )
+    prelude = plan.argv[-1].split("[Console]::OutputEncoding")[0]
+    assert "$pfFolder = " in prelude and "$__pfProtect = " in prelude
+    assert plan.cleanup_argv[-1] == prelude + "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Remove-Item y"
+
+
+def test_a_second_cancel_ends_a_running_cleanup(monkeypatch):
+    # C2-12: the cleanup ran for up to 120 s with no way to stop it.
+    import sys
+    import threading
+
+    plan = executor_module.ExecutionPlan(
+        "run", "sleeper", [sys.executable, "-c", "import time; time.sleep(60)"],
+        cleanup_argv=[sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+    run = executor_module.PlanRun(plan)
+    lines = []
+
+    def cancel_twice():
+        while run.process is None:
+            time.sleep(0.05)
+        run.cancel()
+        while run._cleanup_canceller is None or run._cleanup_canceller._process is None:
+            time.sleep(0.05)
+        run.cancel()
+
+    threading.Thread(target=cancel_twice, daemon=True).start()
+    started = time.monotonic()
+    assert run.run(lines.append) == executor_module.CANCELLED_EXIT_CODE
+    assert time.monotonic() - started < 40
+    assert any("Cleaning up after termination" in line for line in lines)
+
+
+def test_russian_sfc_line_with_few_nul_bytes_is_still_utf16(monkeypatch):
+    # C2-6: 13 NULs in 148 bytes (8.8 %) fell under the 10 % rule.
+    line = "Начато сканирование системы.  Этот процесс может занять некоторое время.\r\r\n".encode("utf-16-le")
+    assert executor_module._looks_utf16(line)
+    assert not executor_module._looks_utf16("Prefix line, plain UTF-8 text\n".encode("utf-8"))
+    reads = ["Prefix\n".encode("utf-8"), line, "Проверка".encode("utf-16-le") + " 5 %\r\r\n".encode("utf-16-le"), b""]
+    monkeypatch.setattr(executor_module.os, "read", lambda fd, size: reads.pop(0))
+    assert list(executor_module._iter_output_segments(0)) == [
+        ("Prefix", True),
+        ("Начато сканирование системы.  Этот процесс может занять некоторое время.", True),
+        ("Проверка 5 %", True),
+    ]
+
+
+def test_run_ends_when_an_orphan_keeps_writing_to_the_pipe(tmp_path):
+    # C2-5: every line of the orphan refreshed the inactivity timer and the
+    # exit check only ran when the pipe was quiet - the run never ended.
+    import sys
+
+    pid_file = tmp_path / "orphan.pid"
+    chatter = 'import time\\nwhile True:\\n    print(\\"tick\\", flush=True)\\n    time.sleep(0.05)'
+    code = (
+        "import subprocess, sys; "
+        f"c = subprocess.Popen([sys.executable, '-c', '{chatter}'], stdout=sys.stdout); "
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid)); print('done', flush=True)"
+    )
+    run = executor_module.PlanRun(executor_module.ExecutionPlan("run", "orphan", [sys.executable, "-c", code]))
+    started = time.monotonic()
+    try:
+        assert run.run() == 0
+        assert time.monotonic() - started < 60
+        assert "done" in run.captured_output
+    finally:
+        if pid_file.exists():
+            subprocess.run(["taskkill", "/F", "/PID", pid_file.read_text()], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)

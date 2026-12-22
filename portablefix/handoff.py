@@ -642,6 +642,9 @@ def _redacted_audit_log(source: Path, keep: list[str], mask: list[str], hosts: l
     redacted = redaction.redact_data(
         [e for e in entries if not isinstance(e, str)], keep=keep, mask=mask, hosts=hosts,
     )
+    for entry in redacted:
+        if isinstance(entry, dict):
+            report.rehash_device_ids(entry.get("metrics"), entry.get("run_id", ""))
     out = []
     parsed = iter(redacted)
     for entry in entries:

@@ -409,3 +409,27 @@ def test_bitlocker_on_with_a_sensitive_action_gives_one_warning():
     result = run_preflight(profile_for([(module, module.actions[0])]), _healthy(bitlocker_on=lambda: True))
     assert _codes(result, WARNING) == ["bitlocker_on"] and not result.blockers
     assert "M18" in result.warnings[0].text("en")
+
+
+def test_a_stuck_com_probe_is_unknown_after_the_time_limit(monkeypatch):
+    # C2-4: a stuck WMI service froze the window at the review step.
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr(preflight, "COM_PROBE_TIMEOUT_SEC", 0.5)
+    started = time.monotonic()
+    assert preflight._bounded_com(lambda: release.wait(30)) is None
+    assert time.monotonic() - started < 10
+    release.set()
+    assert preflight._bounded_com(lambda: True) is True
+    assert preflight._bounded_com(lambda: 1 / 0) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="COM")
+def test_real_com_probes_answer_without_raising(monkeypatch):
+    probes = preflight.system_probes(lambda: False, lambda: [])
+    assert probes.internet() in (True, False, None)
+    assert probes.bitlocker_on() in (True, False, None)
+    monkeypatch.setenv("SystemDrive", "C:' OR 1=1 --")
+    assert preflight._windows_bitlocker_on() is None

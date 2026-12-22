@@ -255,3 +255,17 @@ def test_crash_log_and_report_less_runs_are_listed(tmp_path):
     (state / "Backups" / OLD).mkdir(parents=True)
     assert _names(retention.find_artefacts(state, now=NOW)) == [OLD, f"{OLD}.jsonl", "crash.log"]
     assert _names(retention.find_artefacts(state, pc="client-c", now=NOW)) == [OLD, f"{OLD}.jsonl"]
+
+
+def test_this_sessions_open_native_crash_log_is_not_listed(tmp_path, monkeypatch):
+    # C2-13: faulthandler holds it open - its purge could only fail.
+    from portablefix import diagnostics
+
+    logs = tmp_path / "state" / "Logs"
+    logs.mkdir(parents=True)
+    native = logs / "native_crash.log"
+    native.write_text("Fatal Python error", encoding="utf-8")
+    assert _names(retention.find_artefacts(tmp_path / "state", now=NOW)) == ["native_crash.log"]
+    with open(native, "a", encoding="utf-8") as held:
+        monkeypatch.setattr(diagnostics, "_native_log", held)
+        assert _names(retention.find_artefacts(tmp_path / "state", now=NOW)) == []

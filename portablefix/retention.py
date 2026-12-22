@@ -23,6 +23,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -125,7 +126,8 @@ def _run_hosts(reports: Path) -> dict[str, str]:
             continue
         try:
             with open(path, encoding="utf-8") as f:
-                host = json.loads(f.readline()).get("hostname")
+                # Bounded: a .jsonl with no newline would be read whole.
+                host = json.loads(f.readline(65536)).get("hostname")
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(host, str) and host:
@@ -145,10 +147,20 @@ def _mtime_artefacts(root: Path, names: tuple) -> list[Artefact]:
     found = []
     for name in names:
         path = root / name
-        # Empty: nothing to delete (and this session's native_crash.log is held open).
-        if _plain_file(path) and os.lstat(path).st_size:
+        # Empty: nothing to delete. This session's native_crash.log is held
+        # open, so its purge could only fail with "Access is denied".
+        if _plain_file(path) and os.lstat(path).st_size and not _held_open(path):
             found.append(Artefact(path, root, datetime.fromtimestamp(os.lstat(path).st_mtime, timezone.utc), "", 0))
     return found
+
+
+def _held_open(path: Path) -> bool:
+    # sys.modules, not an import: diagnostics pulls in Qt.
+    log = getattr(sys.modules.get(f"{__package__}.diagnostics"), "_native_log", None)
+    try:
+        return log is not None and not log.closed and os.path.samefile(log.name, path)
+    except OSError:
+        return False
 
 
 def _local(stamp: str) -> datetime | None:
