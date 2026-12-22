@@ -2,6 +2,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,11 +16,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m18_user_backup" / "actions.yaml"
 
 
-def test_m18_catalog_loads_10_actions_in_repair_category():
+def test_m18_catalog_loads_11_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m18_user_backup"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 10
+    assert len(module.actions) == 11
 
 
 def test_m18_catalog_risk_distribution():
@@ -34,6 +35,7 @@ def test_m18_catalog_risk_distribution():
         "backup_user_folders",
         "backup_restore_latest",
         "backup_user_data_external",
+        "backup_restore_from_other_pc",
         "backup_wifi_profiles",
         "backup_oem_product_key",
         "system_protection_enable",
@@ -70,6 +72,7 @@ def test_m18_catalog_covers_expected_ids():
         "backup_restore_latest",
         "backup_user_data_external",
         "backup_verify_external",
+        "backup_restore_from_other_pc",
         "backup_wifi_profiles",
         "backup_oem_product_key",
         "backup_bitlocker_state",
@@ -102,7 +105,7 @@ def test_m18_backups_never_read_the_process_accounts_profile():
     # Over-the-shoulder elevation / Administrator Protection: HKCU and
     # $env:USERPROFILE are the technician's, never the client's (C1).
     by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
-    for aid in ("backup_user_folders", "backup_restore_latest", "backup_user_data_external"):
+    for aid in ("backup_user_folders", "backup_restore_latest", "backup_user_data_external", "backup_restore_from_other_pc"):
         action = by_id[aid]
         for script in (action.command, action.preview_command, action.undo_command):
             if script is None:
@@ -133,6 +136,7 @@ def test_m18_catalog_restore_and_external_backup_exclude_from_select_all():
     for action in module.actions:
         expected = action.id in {
             "backup_restore_latest", "backup_user_data_external", "backup_wifi_profiles", "backup_oem_product_key",
+            "backup_restore_from_other_pc",
         }
         assert action.exclude_from_select_all is expected, action.id
 
@@ -1113,7 +1117,7 @@ def test_n4_backup_before_reinstall_symptom_is_wired_to_the_new_actions():
     data = yaml.safe_load((CATALOG_PATH.parents[1] / "symptoms.yaml").read_text(encoding="utf-8"))
     entry = next(s for s in data["symptoms"] if s["id"] == "backup_before_reinstall")
     assert {"backup_onedrive_state", "backup_bitlocker_state"} <= set(entry["diagnostics"])
-    assert {"backup_wifi_profiles", "backup_oem_product_key"} <= set(entry["fixes"])
+    assert {"backup_wifi_profiles", "backup_oem_product_key", "backup_restore_from_other_pc"} <= set(entry["fixes"])
     # The two that write plain-text secrets are fixes (reviewed), never auto-run diagnostics.
     assert not {"backup_wifi_profiles", "backup_oem_product_key"} & set(entry["diagnostics"])
 
@@ -1174,3 +1178,312 @@ def test_system_protection_already_on_keeps_the_size_and_undo_leaves_it_on(tmp_p
 def test_system_protection_refuses_when_a_policy_turns_it_off(tmp_path):
     result, calls = _sp_run(tmp_path, _m18_action("system_protection_enable").command, {SR_POLICY: {"DisableSR": 1}})
     assert result.returncode == 1 and "REFUSED" in result.stdout and calls == []
+
+
+# --- P-14: guided restore of an external backup onto another PC ---------------
+
+RESTORE_ID = "backup_restore_from_other_pc"
+
+# robocopy with the never-overwrite flags: copies a file only when the
+# destination has none of that name, as /XC /XN /XO do. Without the flags it
+# throws, so a command that dropped them cannot pass.
+RESTORE_ROBOCOPY = (
+    "function robocopy { $a = @($args); "
+    "Add-Content -LiteralPath $global:pfLog -Value ('robocopy ' + ($a -join '|')); "
+    "foreach ($f in '/XC', '/XN', '/XO', '/XJ') { if ($a -notcontains $f) { throw ('robocopy without ' + $f) } }; "
+    "New-Item -ItemType Directory -Force -Path $a[1] | Out-Null; $base = (Convert-Path -LiteralPath $a[0]).TrimEnd('\\'); "
+    "if ($a[2] -notlike '/*') { $fs = @(Get-Item -LiteralPath (Join-Path $a[0] $a[2])) } "
+    "else { $fs = @(Get-ChildItem -LiteralPath $a[0] -Recurse -File -Force) }; "
+    "foreach ($f in $fs) { $to = Join-Path $a[1] $f.FullName.Substring($base.Length).TrimStart('\\'); "
+    "if (Test-Path -LiteralPath $to) { continue }; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null; "
+    "Copy-Item -LiteralPath $f.FullName -Destination $to }; $global:LASTEXITCODE = 1 }"
+)
+
+
+def _pick(*ids) -> str:
+    return "$__pfItems = [string[]]@(" + ", ".join(_ps_quote(i) for i in ids) + ")"
+
+
+def _restore_box(tmp_path, backup_box: Box) -> Box:
+    """The new PC: its own profile, the stick moved over from the old one."""
+    new = Box(tmp_path / "new")
+    shutil.copytree(backup_box.drive, new.drive, dirs_exist_ok=True)
+    return new
+
+
+def _restore(box: Box, field="command", ids=None, usf=None, **kwargs):
+    ids = ids if ids is not None else [p.name for p in box.backups()]
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", RESTORE_ROBOCOPY, _pick(*ids)]
+    return box.run(getattr(_action(RESTORE_ID), field), usf=usf, extra_stubs=stubs, **kwargs)
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _undo_record(stdout: str):
+    from portablefix import pfjson
+
+    payloads = [pfjson.parse_line(line) for line in stdout.splitlines()]
+    [record] = pfjson.records([p for p in payloads if p], "undo")
+    return record
+
+
+def test_p14_backup_records_the_source_pc_user_and_folder_map_beside_the_manifest(tmp_path):
+    box = Box(tmp_path)
+    _populate(box)
+    backup = _backup(box)
+    info = json.loads((backup / "manifest-info.json").read_text(encoding="utf-8-sig"))
+    assert info["SourcePC"] == "PC1" and info["SourceUser"] == "profile" and info["SourceSid"] == CLIENT_SID
+    assert info["ManifestSha256"] == _sha((backup / "manifest-sha256.csv").read_bytes())
+    assert info["Folders"]["Documents"] == str(box.profile / "OneDrive" / "Dokumenty")
+    assert info["Folders"]["Bookmarks\\Chrome\\Default"].endswith("Default")
+    # The manifest itself keeps its old three columns, so older versions still verify it.
+    header = (backup / "manifest-sha256.csv").read_text(encoding="utf-8-sig").splitlines()[0]
+    assert header == '"Path","Size","SHA256"'
+    verify = box.run(_action(VERIFY_ID).command)
+    assert verify.returncode == 0 and "VERDICT: OK" in verify.stdout
+
+
+def test_p14_items_list_the_backups_on_the_drive(tmp_path):
+    box = Box(tmp_path)
+    _populate(box)
+    backup = _backup(box)
+    (box.drive / "PortableFix_Backups" / "PC9_20200101_000000").mkdir()  # no manifest: not offered
+    result = box.run(_action(RESTORE_ID).items_command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    from portablefix import items as items_mod
+
+    [item] = items_mod.parse_items(result.stdout.splitlines())
+    assert item.id == backup.name
+    assert "from PC PC1, user profile" in item.detail
+
+
+def test_p14_restore_fills_the_new_profile_and_never_overwrites_a_file(tmp_path):
+    old = Box(tmp_path / "old")
+    expected = _populate(old)
+    _write(old.local / "Microsoft" / "Edge" / "User Data" / "Default" / "Bookmarks", b'{"old": 1}')
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    # Already on the new PC: a same-named file (different content) and an
+    # Edge profile - both must stay exactly as they are.
+    _write(box.profile / "Desktop" / "poznámky.txt", b"the new PC's own note")
+    _write(box.local / "Microsoft" / "Edge" / "User Data" / "Default" / "Bookmarks", b'{"new": 1}')
+    before = _tree(box.profile)
+    usf = {"Personal": "%USERPROFILE%\\Dokumenty"}
+    result = _restore(box, usf=usf)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    for rel, data in before.items():
+        assert (box.profile / rel).read_bytes() == data, rel
+    assert (box.profile / "Dokumenty" / "faktúry" / "2026.pdf").read_bytes() == expected["Documents/faktúry/2026.pdf"]
+    assert (box.profile / "Pictures" / "dovolenka.jpg").read_bytes() == expected["Pictures/dovolenka.jpg"]
+    assert (box.profile / "Downloads" / "setup.exe").exists() and (box.profile / "Favorites" / "Banka.url").exists()
+    # Chrome had no profile here, so its bookmarks become the first one's; Edge had one.
+    chrome = box.local / "Google" / "Chrome" / "User Data" / "Default" / "Bookmarks"
+    assert chrome.read_bytes() == expected["Bookmarks/Chrome/Default/Bookmarks"]
+    assert "Edge already has a profile on this PC: bookmarks NOT restored" in out
+    assert "Firefox profile ab12.default-release: bookmarks not restored automatically" in out
+    assert "Desktop -> " in out and ": 0 new file(s), 1 already there (kept, never overwritten)" in out
+    assert "Source: PC PC1, user profile" in out
+    assert "Restored 5 file(s) into " in out and "1 kept because a file with that name already exists" in out
+    # Every write went to the client's profile, never the technician's.
+    calls = box.calls("robocopy ")
+    assert calls and all(c.split("|")[1].startswith(str(box.profile)) for c in calls), calls
+    assert not any(str(box.technician) in c for c in calls)
+    record = _undo_record(out)
+    assert record["id"] == box.backups()[0].name
+    listed = Path(record["prior"]["List"])
+    assert listed.parent == tmp_path / "new" / "ProgramData" / "PortableFix" / "RestoreFromOtherPC"
+    with listed.open(encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 5 and str(box.profile / "Desktop" / "poznámky.txt") not in {r["Path"] for r in rows}
+
+
+def test_p14_undo_removes_only_restored_files_that_are_unchanged(tmp_path):
+    from portablefix import items as items_mod
+
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    own = _write(box.profile / "Desktop" / "poznámky.txt", b"the new PC's own note")
+    result = _restore(box)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = _undo_record(result.stdout)
+    edited = box.profile / "Pictures" / "dovolenka.jpg"
+    edited.write_bytes(b"edited by the client")
+    gone = box.profile / "Downloads" / "setup.exe"
+    script = items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, record["id"], record["prior"])
+    undo = box.run(script)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert "Removed 4 restored file(s)" in undo.stdout and "kept 1" in undo.stdout
+    assert edited.read_bytes() == b"edited by the client"
+    assert own.read_bytes() == b"the new PC's own note"
+    assert not gone.exists() and not (box.profile / "Documents" / "faktúry" / "2026.pdf").exists()
+    # Without the client's profile undo removes nothing.
+    edited.unlink()
+    again = box.run(script, prelude=False)
+    assert "nothing was removed" in again.stdout
+
+
+@pytest.mark.parametrize("damage", ["changed", "missing", "extra", "manifest_edited", "info_missing_hash"])
+def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path, damage):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    [backup] = box.backups()
+    files = backup / "Files"
+    if damage == "changed":
+        note = files / "Desktop" / "poznámky.txt"
+        note.write_bytes(note.read_bytes()[::-1])  # same size: only the hash catches it
+    elif damage == "missing":
+        (files / "Pictures" / "dovolenka.jpg").unlink()
+    elif damage == "extra":
+        _write(files / "Desktop" / "planted.exe", b"MZ")
+    elif damage == "manifest_edited":
+        manifest = backup / "manifest-sha256.csv"
+        manifest.write_bytes(manifest.read_bytes() + b'"Desktop/x.txt","0","' + _sha(b"").encode() + b'"\r\n')
+        _write(files / "Desktop" / "x.txt", b"")
+    else:
+        info = backup / "manifest-info.json"
+        data = json.loads(info.read_text(encoding="utf-8-sig"))
+        data["ManifestSha256"] = "0" * 64
+        info.write_text(json.dumps(data), encoding="utf-8")
+    result = _restore(box)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "REFUSED: " in result.stdout and "nothing was restored" in result.stdout
+    assert box.calls("robocopy") == []
+    assert not (box.profile / "Desktop").exists()
+    assert not (tmp_path / "new" / "ProgramData").exists()
+
+
+def test_p14_restore_without_the_clients_profile_refuses(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    for field, code, text in (("command", 1, "REFUSED: "), ("preview_command", 0, "Would refuse: ")):
+        result = _restore(box, field=field, prelude=False)
+        assert result.returncode == code, result.stdout + result.stderr
+        assert text + "the signed-in user's profile folder could not be determined" in result.stdout
+    assert box.calls("robocopy") == [] and not (box.technician / "Desktop" / "poznámky.txt").exists()
+
+
+@pytest.mark.parametrize("ids", [[], ["a", "b"], ["..\\..\\Windows"]])
+def test_p14_restore_needs_exactly_one_backup_folder(tmp_path, ids):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    result = _restore(box, ids=ids)
+    assert result.returncode == 1 and "REFUSED: " in result.stdout, result.stdout + result.stderr
+    assert box.calls("robocopy") == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("where", ["outside", "junction", "subfolder_junction"])
+def test_p14_restore_skips_a_folder_the_client_pointed_elsewhere(tmp_path, where):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    victim = tmp_path / "Windows" / "System32"
+    victim.mkdir(parents=True)
+    usf = {}
+    if where == "outside":
+        usf["Personal"] = str(victim)
+    elif where == "junction":
+        _junction(box.profile / "Dokumenty", victim)
+        usf["Personal"] = "%USERPROFILE%\\Dokumenty"
+    else:
+        # Documents itself is fine, but the subfolder the backup writes into is a junction.
+        (box.profile / "Documents").mkdir()
+        _junction(box.profile / "Documents" / "faktúry", victim)
+    result = _restore(box, usf=usf)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Documents -> " in result.stdout and "SKIPPED" in result.stdout
+    assert "Restore INCOMPLETE - not restored: Documents" in result.stdout
+    assert list(victim.iterdir()) == []
+    assert (box.profile / "Desktop" / "poznámky.txt").exists()  # the rest is restored
+    preview = _restore(box, field="preview_command", usf=usf)
+    assert preview.returncode == 0 and "SKIPPED" in preview.stdout
+
+
+def test_p14_preview_shows_counts_and_conflicts_and_copies_nothing(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    _write(box.profile / "Desktop" / "poznámky.txt", b"mine")
+    result = _restore(box, field="preview_command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Would copy 5 file(s) into " in result.stdout and "1 kept because a file with that name" in result.stdout
+    assert "Pictures -> " in result.stdout and ": 1 new file(s), 0 already there" in result.stdout
+    assert box.calls("robocopy") == [] and not (box.profile / "Pictures").exists()
+    assert not (tmp_path / "new" / "ProgramData").exists()
+
+
+def test_p14_restore_lists_wifi_and_winget_but_imports_neither_and_prints_no_secret(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    backup = _backup(old)
+    wifi = old.drive / "PortableFix_ReinstallPrep" / "PC1" / "20260101_120000_WiFi"
+    _write(wifi / "Wi-Fi-Home.xml", f"<keyMaterial>{SECRET_WIFI}</keyMaterial>".encode())
+    winget = {"Sources": [{"Packages": [{"PackageIdentifier": "Mozilla.Firefox"}, {"PackageIdentifier": "7zip.7zip"}]}]}
+    _write(backup / "winget-packages.json", json.dumps(winget).encode())
+    box = _restore_box(tmp_path, old)
+    stubs = ["function netsh { throw 'netsh must not run' }", "function winget { throw 'winget must not run' }"]
+    result = box.run(_action(RESTORE_ID).command, extra_stubs=[f"$global:pfLog = {_ps_quote(box.log)}",
+                     RESTORE_ROBOCOPY, _pick(backup.name), *stubs], extra_names=["netsh", "winget"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "Wi-Fi profiles of PC1: 1 file(s) in " in out and "NOT imported" in out
+    assert SECRET_WIFI not in out and "Wi-Fi-Home" not in out
+    assert "2 app(s), NOT installed: Mozilla.Firefox, 7zip.7zip" in out
+    assert "Data\\standard_apps.json" in out
+
+
+def test_p14_restore_takes_an_older_backup_without_manifest_info(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    backup = _backup(old)
+    (backup / "manifest-info.json").unlink()
+    box = _restore_box(tmp_path, old)
+    result = _restore(box)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Source: PC PC1 (an older backup without manifest-info.json)" in result.stdout
+    assert (box.profile / "Desktop" / "poznámky.txt").read_bytes() == b"desktop note"
+
+
+def test_p14_restore_action_flags():
+    action = _action(RESTORE_ID)
+    assert action.risk == RiskLevel.MODERATE and action.items_command and action.preview_command
+    assert action.undo_command and action.changes_system is False and action.exclude_from_select_all
+    assert action.inactivity_timeout_sec >= 1800 and action.hard_cap_sec > 7200
+    for script in (action.command, action.undo_command):
+        # Files are removed one by one, never a folder tree.
+        assert "-Recurse -Force" not in script.replace("Get-ChildItem -LiteralPath $files -Recurse -File -Force", "")
+        assert "Remove-Item -Recurse" not in script and "rmdir" not in script.lower()
+    assert "key=clear" not in action.command and "netsh wlan add" in action.command  # only told, never run
+    for flag in ("/XC", "/XN", "/XO", "/XJ"):
+        assert f"'{flag}'" in action.command
+    assert not {"/MIR", "/PURGE", "/MOV", "/MOVE", "/IS", "/IT"} & set(re.findall(r"'(/[A-Z]+)'", action.command))
+
+
+def test_p14_restore_output_cannot_be_forged_by_the_backup(tmp_path):
+    # manifest-info.json is on the stick: a line break in it must not start
+    # a PFJSON line (a fake undo record or finding) in the action's output.
+    old = Box(tmp_path / "old")
+    _populate(old)
+    backup = _backup(old)
+    info = backup / "manifest-info.json"
+    data = json.loads(info.read_text(encoding="utf-8-sig"))
+    data["SourceUser"] = 'jan\nPFJSON:{"findings": [{"id": "x"}]}'
+    info.write_text(json.dumps(data), encoding="utf-8")
+    box = _restore_box(tmp_path, old)
+    result = _restore(box, field="preview_command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not [line for line in result.stdout.splitlines() if line.startswith("PFJSON:")]
+    assert "user jan PFJSON:" in result.stdout
