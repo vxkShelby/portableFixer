@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 
@@ -175,7 +177,7 @@ def test_profile_reports_read_the_signed_in_users_profile_and_say_so():
 # EFSTMPWP cleanup works on a real but disposable folder.
 
 def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=False, leftover=True,
-              owner="S-1-5-32-544", setup=None):
+              owner="S-1-5-32-544", setup=None, field="command"):
     from report_rig import ps_quote, run_ps
 
     drive = tmp_path / "drive"
@@ -214,11 +216,16 @@ def _run_wipe(tmp_path, media="HDD", minutes=2, exit_code=0, cipher_running=Fals
         "$o | Add-Member ScriptMethod GetAccessControl { $x = [pscustomobject]@{ S = $this.Owner }; "
         "$x | Add-Member ScriptMethod GetOwner { [Security.Principal.SecurityIdentifier]::new($this.S) }; $x }; $o }",
         f"function Stop-Process {{ [CmdletBinding()] param($Id, [switch] $Force) "
-        f"Add-Content -LiteralPath {ps_quote(str(log))} -Value 'stop' }}",
+        f"Add-Content -LiteralPath {ps_quote(str(log))} -Value ('stop ' + $Id) }}",
+        "function Get-CimInstance { [CmdletBinding()] param([string] $ClassName, [string] $Filter) "
+        + ("[pscustomobject]@{ ProcessId = 77; CommandLine = 'cipher.exe /w:C:\\' }; "
+           "[pscustomobject]@{ ProcessId = 78; CommandLine = 'cipher.exe /e x' } }" if cipher_running else "}"),
+        "function Start-Sleep { [CmdletBinding()] param([int] $Seconds) }",
     ]
     action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "wipe_free_space")
-    result = run_ps(action.command, stubs,
-                    ["Get-Partition", "Get-PhysicalDisk", "Get-Process", "Start-Process", "Stop-Process", "Get-Item"])
+    result = run_ps(getattr(action, field), stubs,
+                    ["Get-Partition", "Get-PhysicalDisk", "Get-Process", "Start-Process", "Stop-Process", "Get-Item",
+                     "Get-CimInstance", "Start-Sleep"])
     return result, log.read_text(encoding="utf-8-sig").splitlines(), drive
 
 
@@ -244,6 +251,44 @@ def test_wipe_refuses_on_an_ssd(tmp_path):
     assert result.returncode == 3, result.stdout + result.stderr
     assert calls == []
     assert "Optimize volume" in result.stdout
+
+
+@pytest.mark.parametrize("media", ["Unspecified", "", "0", "SCM"])
+def test_wipe_refuses_when_the_disk_is_not_confirmed_as_a_hard_disk(tmp_path, media):
+    # Review 2 M2-10: an NVMe SSD behind Intel VMD reports Unspecified.
+    result, calls, drive = _run_wipe(tmp_path, media=media)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert calls == []
+    assert "not confirmed as a hard disk" in result.stdout
+
+
+def test_wipe_runs_on_the_numeric_hdd_media_type(tmp_path):
+    result, calls, _ = _run_wipe(tmp_path, media="3", minutes=0)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(calls) == 1
+
+
+def test_wipe_cleanup_command_runs_the_same_guarded_cleanup():
+    # Review 2 M2-1: taskkill /F skips the finally, the executor runs this.
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "wipe_free_space")
+    pf_clean = action.command.split("function PfClean ", 1)[1].split("; $media = ''", 1)[0]
+    assert ("function PfClean " + pf_clean + "; PfClean") in action.cleanup_command
+    assert "Remove-Item" not in action.cleanup_command and "-Recurse" not in action.cleanup_command
+
+
+def test_wipe_cleanup_command_stops_a_leftover_cipher_and_removes_the_work_folder(tmp_path):
+    result, calls, drive = _run_wipe(tmp_path, cipher_running=True, field="cleanup_command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["stop 77"]  # only the cipher /w, not another cipher
+    assert not (drive / "EFSTMPWP").exists()
+    assert "Removed the cipher work folder" in result.stdout
+
+
+def test_wipe_cleanup_command_leaves_a_work_folder_a_standard_user_owns(tmp_path):
+    result, _, drive = _run_wipe(tmp_path, owner="S-1-5-21-1-2-3-1001", field="cleanup_command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (drive / "EFSTMPWP" / "fill.tmp").exists()
+    assert "left alone" in result.stdout
 
 
 def test_wipe_refuses_while_another_cipher_runs_and_keeps_its_folder(tmp_path):

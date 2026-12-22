@@ -131,10 +131,10 @@ def test_every_action_id_in_the_raw_file_exists_and_the_new_actions_are_reachabl
 def test_update_fixes_go_from_the_full_reset_to_the_offline_source(table):
     by_id = {s.id: s for s in table.symptoms}
     fixes = by_id["windows_update_fails"].fixes
-    assert fixes.index("wu_full_reset") < fixes.index("wu_reset_cache")
+    assert fixes[0] == "wu_full_reset" and "wu_reset_cache" not in fixes
     assert fixes.index("dism_restorehealth") + 1 == fixes.index("dism_restorehealth_from_source")
     assert by_id["system_files_damaged"].fixes == ("dism_restorehealth", "dism_restorehealth_from_source", "sfc_scannow")
-    assert by_id["after_update_problem"].fixes == ("wu_uninstall_last_update", "wu_pause_updates_7d")
+    assert by_id["after_update_problem"].fixes == ("wu_pause_updates_7d", "wu_uninstall_last_update")
 
 
 def test_shipped_file_covers_the_common_complaints(table):
@@ -309,3 +309,21 @@ def test_wifi_drops_attaches_the_wifi_history_report(table, catalog):
     symptom = next(s for s in table.symptoms if s.id == "wifi_drops")
     assert "net_wifi_history_report" in symptom.diagnostics
     assert catalog["net_wifi_history_report"].risk.value == "SAFE"
+
+
+# --- Review 2 recipe corrections ----------------------------------------------
+
+def _fixes(table, symptom_id):
+    return list(next(s for s in table.symptoms if s.id == symptom_id).fixes)
+
+
+def test_review2_recipes_put_each_fix_where_it_works(table):
+    # M2-3: the pause runs before the uninstall stops the batch for a restart.
+    assert _fixes(table, "after_update_problem") == ["wu_pause_updates_7d", "wu_uninstall_last_update"]
+    # M2-4: one Windows Update reset, not two.
+    assert "wu_reset_cache" not in _fixes(table, "windows_update_fails")
+    # M2-16: wake timers do not keep a PC awake.
+    assert "wake_timers_disable" not in _fixes(table, "wont_sleep")
+    # M2-8: the plain-text Wi-Fi export is restored and deleted after the reset's restart.
+    no_internet = _fixes(table, "no_internet")
+    assert no_internet[-2:] == ["net_full_reset", "net_wifi_restore_after_reset"]

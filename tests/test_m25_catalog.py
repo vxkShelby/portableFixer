@@ -389,3 +389,36 @@ def test_power_setting_fix_fails_on_a_powercfg_error(tmp_path):
     result, _, _ = _run_fix(tmp_path, _action("wake_timers_disable").command,
                             setting="bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d", powercfg_exit=1)
     assert result.returncode == 1 and "powercfg failed" in result.stdout
+
+
+@pytest.mark.parametrize("action_id, setting", [
+    ("wake_timers_disable", "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"),
+    ("usb_selective_suspend_disable", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"),
+])
+def test_power_setting_fix_run_again_keeps_the_original_backup(tmp_path, action_id, setting):
+    # Review 2 M2-6: run 2 sees AC=0/DC=0 and must not save them as "prior".
+    action = _action(action_id)
+    run, _, pdata = _run_fix(tmp_path, action.command, setting=setting, ac=1, dc=2)
+    assert run.returncode == 0, run.stdout + run.stderr
+    (tmp_path / "calls.log").unlink()
+    again, calls, _ = _run_fix(tmp_path, action.command, setting=setting, ac=0, dc=0)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert calls == [] and "kept for undo" in again.stdout
+    backup = json.loads((pdata / "PortableFix" / f"{action_id}_backup.json").read_text(encoding="utf-8-sig"))
+    assert backup == {"Plan": PLAN, "AC": 1, "DC": 2}
+
+
+def test_wake_disarm_output_names_the_device_not_its_instance_id(tmp_path):
+    # Review 2 M2-21: a USB instance id holds the serial number.
+    from portablefix import items as items_mod
+
+    action = _action("wake_disarm_devices")
+    listed, _, _ = _run_fix(tmp_path / "list", action.items_command)
+    found = items_mod.parse_items(listed.stdout.splitlines())
+    assert all(not i.detail for i in found)
+    script = "$__pfItems = [string[]]@(" + ", ".join(_q(i.id) for i in found) + "); " + action.command
+    run, _, _ = _run_fix(tmp_path / "run", script)
+    assert run.returncode == 0, run.stdout + run.stderr
+    text = [line for line in run.stdout.splitlines() if not line.startswith("PFJSON:")]
+    assert "Waking turned off: HID-compliant mouse" in text
+    assert not [line for line in text if WAKE_ROWS[0][0] in line or WAKE_ROWS[1][0] in line]

@@ -216,8 +216,9 @@ actions:
   # Patch Tuesday 2026-10-13 in Redmond); the table keeps the Patch Tuesday.
   # 26H2 Home/Pro is listed as 10/10/2028 06:59:59 UTC, one day before that
   # Patch Tuesday - taken as 2028-10-10. Builds: 26H2 = 26300 (enablement
-  # package on 25H2), 26H1 = 28000 (new Arm devices only); both from Windows
-  # Insider / support pages. tests/test_m01_lifecycle_freshness.py fails when
+  # package on 24H2/25H2, KB5121794: https://support.microsoft.com/help/5121794),
+  # 26H1 = 28000 (new Arm devices only, a different Windows core). Rechecked
+  # 2026-12-22. tests/test_m01_lifecycle_freshness.py fails when
   # the table runs out.
   - id: os_edition_eol
     label_sk: "Edícia, build a podpora Windows"

@@ -11,6 +11,9 @@ MODULES_DIR = Path(__file__).resolve().parent.parent / "Modules"
 INTERNET_MARKERS = re.compile(r"winget |Start-BitsTransfer|Invoke-WebRequest|/RestoreHealth", re.IGNORECASE)
 # m21 pawnio_install belongs to another work item and is flagged there.
 NOT_YET_FLAGGED = {"pawnio_install"}
+# Names winget in its output text, but only re-registers a local package and
+# runs winget --version (review 2 M2-14).
+LOCAL_ONLY = {"winget_app_installer_repair"}
 # Ways a command can read the numerical recovery password itself (not just
 # the protector type name or its ID): the property, the WMI method, the
 # cmdlet output of `manage-bde -protectors -get`, or a selected column.
@@ -38,7 +41,7 @@ def test_every_action_that_downloads_or_uses_winget_needs_internet():
     missing = []
     for action in _actions():
         command = action.command
-        if action.id in NOT_YET_FLAGGED or not INTERNET_MARKERS.search(command):
+        if action.id in NOT_YET_FLAGGED | LOCAL_ONLY or not INTERNET_MARKERS.search(command):
             continue
         # /RestoreHealth with /LimitAccess repairs from a local source only.
         if {m.lower() for m in INTERNET_MARKERS.findall(command)} == {"/restorehealth"} and "/LimitAccess" in command:
@@ -57,6 +60,8 @@ def test_flags_are_set_where_the_proposal_puts_them():
                       "drv_install_updates", "sec_defender_offline_scan"):
         assert by_id[action_id].bitlocker_sensitive, action_id
     assert not by_id["dism_restorehealth_from_source"].needs_internet
+    assert by_id["feature_enable_dotnet35"].needs_internet  # review 2 M2-14
+    assert not any(by_id[i].needs_internet for i in LOCAL_ONLY)
     # The suspend action is the remedy, not a risk.
     assert not by_id["boot_bitlocker_suspend_once"].bitlocker_sensitive
 

@@ -18,7 +18,8 @@ from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m26_repair_tools" / "actions.yaml"
-IDS = ["inplace_repair_readiness", "net_full_reset", "icon_cache_rebuild", "boot_repair_guidance", "quick_assist_launch"]
+IDS = ["inplace_repair_readiness", "net_full_reset", "net_wifi_restore_after_reset", "icon_cache_rebuild",
+       "boot_repair_guidance", "quick_assist_launch"]
 STUB_GUARD_EXIT = 97
 OTHER_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 ESP_GUID = "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}"
@@ -43,6 +44,7 @@ def test_m26_catalog_risks_and_flags():
     assert risks == {
         "inplace_repair_readiness": RiskLevel.SAFE,
         "net_full_reset": RiskLevel.REQUIRES_REBOOT,
+        "net_wifi_restore_after_reset": RiskLevel.MODERATE,
         "icon_cache_rebuild": RiskLevel.MODERATE,
         "boot_repair_guidance": RiskLevel.SAFE,
         "quick_assist_launch": RiskLevel.SAFE,
@@ -54,6 +56,7 @@ def test_m26_catalog_risks_and_flags():
             assert action.preview_command, action.id
     reset = _action("net_full_reset")
     assert reset.restart_before_next and reset.exclude_from_select_all and not reset.restarts_pc
+    assert _action("quick_assist_launch").exclude_from_select_all  # Review 2 M2-9: opens a window
     assert _action("icon_cache_rebuild").changes_system is False  # a restore point cannot bring a cache back
 
 
@@ -72,7 +75,7 @@ def test_only_the_network_reset_touches_the_backup_folder_and_it_adds_no_icacls(
 
     for action in _module().actions:
         assert "icacls" not in action.command, action.id
-        assert references_backup_dir(action.command) == (action.id == "net_full_reset"), action.id
+        assert references_backup_dir(action.command) == (action.id in ("net_full_reset", "net_wifi_restore_after_reset")), action.id
     command = _action("net_full_reset").command
     script = build_execution_plan(command, dry_run=False, harden_backups=True).argv[-1]
     assert script.startswith(HARDEN_PS) and script.index(HARDEN_PS) < script.index(command)
@@ -265,7 +268,7 @@ def test_readiness_on_windows_10_with_disabled_update_service(tmp_path):
 
 # --- full network reset -----------------------------------------------------------
 
-def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0, wifi=0, wifi_export=True, reg_exit=0):
+def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0, wifi=0, wifi_export=True, reg_exit=0, raw_copy_fails=False):
     pdata = tmp_path / "ProgramData"
     pdata.mkdir()
     (pdata / "PortableFix").mkdir()
@@ -304,6 +307,10 @@ def _net(tmp_path, *, adapters_throw=False, netcfg_exit=0, wifi=0, wifi_export=T
     ]
     names = ["Get-NetAdapter", "Get-NetIPAddress", "Get-NetIPInterface", "Get-DnsClientServerAddress",
              "Get-NetRoute", "netcfg.exe", "netsh.exe", "ipconfig.exe", "reg.exe"]
+    if raw_copy_fails:
+        stubs.append(_logging_stub("Copy-Item", params="[string] $LiteralPath, [string] $Destination",
+                                   body="throw 'Access denied'"))
+        names.append("Copy-Item")
     result, calls = _run(tmp_path, _action("net_full_reset").command, stubs, names,
                          env={"ProgramData": str(pdata)})
     return result, calls, pdata / "PortableFix"
@@ -343,8 +350,19 @@ def test_network_reset_exports_the_wifi_networks_before_netcfg(tmp_path):
     assert f'for %f in ("{wifi_dir}\\*.xml") do netsh wlan add profile filename="%f" user=all' in result.stdout
 
 
-def test_network_reset_refuses_when_the_wifi_export_fails(tmp_path):
-    result, calls, _ = _net(tmp_path, wifi=1, wifi_export=False)
+def test_network_reset_keeps_the_raw_profiles_when_the_wifi_export_fails(tmp_path):
+    # Review 2 M2-5: WlanSvc down or the Wi-Fi adapter broken - the usual
+    # reason for this reset - must not block it.
+    result, calls, root = _net(tmp_path, wifi=1, wifi_export=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARNING: netsh could not export the 1 saved Wi-Fi network(s) (exit code 1" in result.stdout
+    [raw] = list(root.glob("NetworkReset_*/WiFi/raw/*.xml"))
+    assert raw.name == "11111111-2222-3333-4444-555555555555_{AAAA0000-0000-0000-0000-000000000000}.xml"
+    assert calls[-1] == "netcfg.exe -d"
+
+
+def test_network_reset_refuses_when_neither_export_nor_raw_copy_works(tmp_path):
+    result, calls, _ = _net(tmp_path, wifi=1, wifi_export=False, raw_copy_fails=True)
     assert result.returncode == 1
     assert "Could not export the 1 saved Wi-Fi network(s) (netsh wlan export, exit code 1)" in result.stdout
     assert "the network was NOT reset" in result.stdout
@@ -555,9 +573,11 @@ def _quick_assist(tmp_path, *, installed=True, prelude=""):
 
 
 def test_quick_assist_starts_when_installed_for_the_signed_in_user(tmp_path):
-    result, calls = _quick_assist(tmp_path, prelude=f"$__pfUserSid = '{OTHER_SID}'; ")
+    me = "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+    result, calls = _quick_assist(tmp_path, prelude=f"$__pfUserSid = {me}; ")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert calls == ["Get-AppxPackage", f"user={OTHER_SID} name=MicrosoftCorporationII.QuickAssist",
+    assert calls[0] == "Get-AppxPackage" and calls[1].startswith("user=S-1-5-")
+    assert calls[2:] == [
                      "Start-Process ms-quick-assist: -ErrorAction Stop"]
     assert "Quick Assist is installed (version 2.0.32.0)" in result.stdout
     assert "Quick Assist started" in result.stdout
@@ -569,3 +589,67 @@ def test_quick_assist_missing_says_how_to_get_it_and_starts_nothing(tmp_path):
     assert not any(c.startswith("Start-Process") for c in calls)
     assert "Quick Assist is NOT installed" in result.stdout
     assert "Microsoft Store" in result.stdout and "9P7BP5VNWKX5" in result.stdout
+
+
+def test_quick_assist_does_not_launch_in_another_account_than_the_signed_in_user(tmp_path):
+    # Review 2 M2-9: Start-Process would open it in PortableFix's account.
+    result, calls = _quick_assist(tmp_path, prelude=f"$__pfUserSid = '{OTHER_SID}'; ")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(c.startswith("Start-Process") for c in calls)
+    assert "Ctrl+Windows+Q" in result.stdout
+
+
+# --- Wi-Fi restore after a network reset (Review 2 M2-8) ---------------------------
+
+def _wifi_restore(tmp_path, field="command", add_exit=0, exports=("NetworkReset_20261201_100000",
+                                                                    "NetworkReset_20261220_100000")):
+    pdata = tmp_path / "ProgramData"
+    for name in exports:
+        wifi = pdata / "PortableFix" / name / "WiFi"
+        wifi.mkdir(parents=True)
+        (wifi / f"Wi-Fi-{name[-6:]}.xml").write_text("<keyMaterial>secret</keyMaterial>", encoding="utf-8")
+        (wifi.parent / "network_config.json").write_text("{}", encoding="utf-8")
+    stubs = [_logging_stub("netsh.exe", exe=True, body=f"$global:LASTEXITCODE = {add_exit}")]
+    (pdata / "PortableFix").mkdir(parents=True, exist_ok=True)
+    result, calls = _run(tmp_path, getattr(_action("net_wifi_restore_after_reset"), field), stubs, ["netsh.exe"],
+                         env={"ProgramData": str(pdata)})
+    return result, calls, pdata / "PortableFix"
+
+
+def test_wifi_restore_adds_the_newest_export_and_deletes_every_plain_text_export(tmp_path):
+    result, calls, root = _wifi_restore(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    [add] = [c for c in calls if c.startswith("netsh.exe")]
+    assert add.startswith("netsh.exe wlan add profile filename=") and "NetworkReset_20261220_100000" in add
+    assert add.endswith("user=all")
+    assert not list(root.glob("NetworkReset_*/WiFi"))
+    assert len(list(root.glob("NetworkReset_*/network_config.json"))) == 2
+
+
+def test_wifi_restore_keeps_the_export_when_a_network_cannot_be_added(tmp_path):
+    result, _, root = _wifi_restore(tmp_path, add_exit=1)
+    assert result.returncode == 1
+    assert len(list(root.glob("NetworkReset_*/WiFi/*.xml"))) == 2
+
+
+def test_wifi_restore_without_any_export_does_nothing(tmp_path):
+    result, calls, _ = _wifi_restore(tmp_path, exports=())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(c.startswith("netsh") for c in calls)
+    preview, calls, _ = _wifi_restore(tmp_path / "p", field="preview_command")
+    assert preview.returncode == 0 and "Would add 1 Wi-Fi network(s)" in preview.stdout
+    assert not any(c.startswith("netsh") for c in calls)
+
+
+def test_wifi_restore_never_follows_a_junction(tmp_path):
+    import subprocess as sp
+
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.xml").write_text("x", encoding="utf-8")
+    pdata = tmp_path / "ProgramData" / "PortableFix" / "NetworkReset_20261222_100000"
+    pdata.mkdir(parents=True)
+    sp.run(["cmd", "/c", "mklink", "/J", str(pdata / "WiFi"), str(victim)], check=True, capture_output=True,
+           creationflags=getattr(sp, "CREATE_NO_WINDOW", 0))
+    result, _, _ = _wifi_restore(tmp_path, exports=())
+    assert (victim / "keep.xml").exists(), result.stdout + result.stderr

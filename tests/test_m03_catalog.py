@@ -340,3 +340,14 @@ def test_m03_trim_status_verdict_follows_disable_delete_notify():
     assert "TRIM is DISABLED for NTFS" in off.stdout
     _, absent = _trim_run(None)
     assert "not set (default 0 = TRIM on)" in absent.stdout and "TRIM is enabled for NTFS" in absent.stdout
+
+
+def test_full_scan_reboot_second_run_before_the_restart_keeps_the_undo_record(tmp_path):
+    # Review 2 M2-6: run 2 finds run 1's entry and must not record "not added".
+    result, _, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT,))
+    assert result.returncode == 0, result.stdout + result.stderr
+    again, _, final = _run_full_scan(tmp_path, boot=tuple(final))
+    assert again.returncode == 0, again.stdout + again.stderr
+    undo, _, final = _run_full_scan(tmp_path, boot=tuple(final), field="undo_command")
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert final == [DEFAULT_BOOT]
