@@ -90,7 +90,9 @@ def test_m15_catalog_every_action_has_both_language_labels_and_descriptions():
 def test_m15_catalog_clear_safe_mode_flag_does_not_overwrite_backup_on_second_run():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "boot_clear_safe_mode_flag")
-    assert "if (-not (Test-Path $bk))" in action.command
+    # Review M6: kept only while it is from this visit and no flag is set
+    # (behaviour: test_boot_flag_rerun_keeps_the_visits_backup_and_replaces_a_stale_one).
+    assert "-and -not $safebootMatch) {" in action.command
 
 
 def test_m15_catalog_clear_safe_mode_flag_locks_down_its_backup_folder():
@@ -231,15 +233,55 @@ def test_f8_legacy_recovery_records_the_prior_policy_and_undo_restores_it(tmp_pa
     assert _bcd_calls(log) == ["bcdedit /enum {current}", "bcdedit /set {current} bootmenupolicy legacy"]
     backup = json.loads((program_data / "PortableFix" / "bootmenupolicy_backup.json").read_text(encoding="utf-8-sig"))
     assert backup == {"BootMenuPolicy": "Legacy"}
-    # a second run keeps the first backup
-    log, stubs = _bcd_stubs(tmp_path, enum_lines=("bootmenupolicy          Standard",))
-    _run_ps(stubs, BCD_NAMES, action.command, extra_env={"ProgramData": str(program_data)})
+    # a second run in the same visit keeps the first backup
+    log, stubs = _bcd_stubs(tmp_path, enum_lines=("bootmenupolicy          Legacy",))
+    again = _run_ps(stubs, BCD_NAMES, action.command, extra_env={"ProgramData": str(program_data)})
+    assert "kept for undo" in again.stdout
     assert json.loads((program_data / "PortableFix" / "bootmenupolicy_backup.json").read_text(encoding="utf-8-sig")) == backup
     log, stubs = _bcd_stubs(tmp_path)
     undo = _run_ps(stubs, BCD_NAMES, action.undo_command, extra_env={"ProgramData": str(program_data)})
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert _bcd_calls(log) == ["bcdedit /set {current} bootmenupolicy legacy"]
     assert "restored to Legacy" in undo.stdout
+
+
+def _age(path: Path, hours: float) -> None:
+    stamp = path.stat().st_mtime - hours * 3600
+    os.utime(path, (stamp, stamp))
+
+
+@pytest.mark.parametrize("action_id, backup_name, first, then, saved", [
+    ("boot_enable_f8_legacy_recovery", "bootmenupolicy_backup.json", "bootmenupolicy          Standard",
+     "bootmenupolicy          Legacy", {"BootMenuPolicy": "Standard"}),
+    ("boot_clear_safe_mode_flag", "safe_mode_backup.json", "safeboot                Network",
+     "description  Windows 11", {"SafeBoot": "Network"}),
+])
+def test_boot_flag_rerun_keeps_the_visits_backup_and_replaces_a_stale_one(
+        tmp_path, action_id, backup_name, first, then, saved):
+    # Review M6: the backup was written once and never refreshed or consumed,
+    # so undo on a later visit restored the state from an old visit.
+    action = _action(action_id)
+    env = {"ProgramData": str(tmp_path / "ProgramData")}
+    bk = tmp_path / "ProgramData" / "PortableFix" / backup_name
+    _, stubs = _bcd_stubs(tmp_path, enum_lines=(first,))
+    assert _run_ps(stubs, BCD_NAMES, action.command, extra_env=env).returncode == 0
+    _, stubs = _bcd_stubs(tmp_path, enum_lines=(then,))
+    again = _run_ps(stubs, BCD_NAMES, action.command, extra_env=env)
+    assert again.returncode == 0 and "kept for undo" in again.stdout, again.stdout + again.stderr
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == saved
+    # a successful undo consumes the backup
+    _, stubs = _bcd_stubs(tmp_path)
+    undo = _run_ps(stubs, BCD_NAMES, action.undo_command, extra_env=env)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert not bk.exists()
+    # a backup from an earlier visit (> 12 h) is replaced, not reused
+    _, stubs = _bcd_stubs(tmp_path, enum_lines=(first,))
+    _run_ps(stubs, BCD_NAMES, action.command, extra_env=env)
+    _age(bk, 13)
+    _, stubs = _bcd_stubs(tmp_path, enum_lines=(then,))
+    stale = _run_ps(stubs, BCD_NAMES, action.command, extra_env=env)
+    assert "kept for undo" not in stale.stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) != saved
 
 
 def test_f8_legacy_recovery_undo_removes_a_policy_that_was_not_set_before(tmp_path):
