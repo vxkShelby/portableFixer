@@ -44,6 +44,14 @@ class ActionDef:
     # scan, defrag, online NTFS repair)? Pre-flight then asks the disk
     # health probe first and blocks on a failing disk (research G13).
     stresses_disk: bool = False
+    # P-9: fails (slowly) without the internet - winget, Windows Update,
+    # DISM /RestoreHealth, signature and scanner downloads. Pre-flight warns
+    # when the PC is offline; it never blocks.
+    needs_internet: bool = False
+    # P-9: can end at a BitLocker recovery-key prompt (boot configuration,
+    # firmware/driver updates, WinRE boots). Pre-flight warns when the OS
+    # volume is protected.
+    bitlocker_sensitive: bool = False
     # Restarts Windows the moment it succeeds (Defender Offline): the batch
     # runs it last, after the report and undo.ps1 are written (research G03).
     restarts_pc: bool = False

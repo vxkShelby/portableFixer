@@ -191,6 +191,8 @@ def load_module(actions_yaml_path: Path) -> ModuleDef:
                 exclude_from_select_all=raw.get("exclude_from_select_all", False) is True,
                 changes_system=changes_system,
                 stresses_disk=_optional_bool(actions_yaml_path, action_id, raw, "stresses_disk") is True,
+                needs_internet=_optional_bool(actions_yaml_path, action_id, raw, "needs_internet") is True,
+                bitlocker_sensitive=_optional_bool(actions_yaml_path, action_id, raw, "bitlocker_sensitive") is True,
                 restarts_pc=restarts_pc,
                 restart_before_next=restart_before_next,
                 ops=op_list,

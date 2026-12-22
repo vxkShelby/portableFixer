@@ -72,6 +72,7 @@ actions:
     label_sk: "Úplná oprava Office (online)"
     label_en: "Office Online Repair"
     risk: MODERATE
+    needs_internet: true
     command: "$c2r = \"$env:ProgramFiles\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeC2RClient.exe\"; if (Test-Path $c2r) { if (Get-Process -Name OUTLOOK,WINWORD,EXCEL,POWERPNT,ONENOTE,MSACCESS,MSPUB,VISIO,WINPROJ -EA SilentlyContinue) { Write-Output 'An Office app is running - the silent repair cannot replace files in use and would fail without a message. Close every Office app and run the action again. Nothing was started.'; exit 1 }; $p = Start-Process -FilePath $c2r -ArgumentList 'scenario=Repair','RepairType=FullRepair','DisplayLevel=False' -Wait -PassThru; if ($p.ExitCode -ne 0) { Write-Output ('OfficeC2RClient.exe returned exit code ' + $p.ExitCode + ' - the repair did not start.'); exit 1 }; Write-Output 'Online Repair launched (OfficeC2RClient exit code 0; needs internet, re-downloads the Office payload, can take 15-30+ min and keep running in the background).' } else { Write-Output 'Click-to-Run client not found.' }"
     inactivity_timeout_sec: 2400
     description_sk: "Spustí úplnú opravu Click-to-Run Office (znovu stiahne Office cez internet, 15-30+ min). Ak beží aplikácia Office, odmietne pokračovať. Platí rovnaké upozornenie o neoverenom čase dokončenia ako pri rýchlej oprave, len s dlhším behom. Táto akcia má predĺžený watchdog (40 min) namiesto štandardných 300s."

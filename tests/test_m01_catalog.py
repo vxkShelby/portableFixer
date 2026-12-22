@@ -131,20 +131,22 @@ def _eol(build, edition="Core", today="2026-11-18", install_type="Client"):
     (26100, "Enterprise", "2026-11-18", "SUPPORTED - Windows 11 24H2 (Enterprise/Education) is supported until 2027-10-12"),
     (22631, "Education", "2026-11-18", "OUT OF SUPPORT - Windows 11 23H2 (Enterprise/Education) ended on 2026-11-10"),
     (26200, "Core", "2027-05-01", "ENDING SOON - Windows 11 25H2 (Home/Pro) support ends in 164 days (2027-10-12)"),
+    (26300, "Core", "2026-12-22", "SUPPORTED - Windows 11 26H2 (Home/Pro) is supported until 2028-10-10"),
+    (28000, "Enterprise", "2026-12-22", "SUPPORTED - Windows 11 26H1 (Enterprise/Education) is supported until 2029-03-13"),
 ])
 def test_m01_os_edition_eol_gives_a_windows_11_verdict(build, edition, today, expected):
     assert expected in _eol(build, edition, today)
 
 
 def test_m01_os_edition_eol_stale_table_says_unknown_but_an_ended_release_stays_out_of_support():
-    # Table last updated 2026-11-18, stale after 180 days: a future end date can
+    # Table last updated 2026-12-22, stale after 180 days: a future end date can
     # no longer be trusted as "supported", a past one cannot become supported.
-    assert "UNKNOWN - the built-in table is older than 180 days (last updated 2026-11-18)" in _eol(26200, "Core", "2027-06-01")
-    assert "OUT OF SUPPORT" in _eol(26100, "Core", "2027-06-01")
+    assert "UNKNOWN - the built-in table is older than 180 days (last updated 2026-12-22)" in _eol(26200, "Core", "2027-07-01")
+    assert "OUT OF SUPPORT" in _eol(26100, "Core", "2027-07-01")
 
 
 @pytest.mark.parametrize("build,edition,install_type,expected", [
-    (28000, "Core", "Client", "UNKNOWN - build 28000 is not in the built-in table"),
+    (29000, "Core", "Client", "UNKNOWN - build 29000 is not in the built-in table"),
     (26100, "EnterpriseS", "Client", "UNKNOWN - this edition"),
     (26100, "ServerStandard", "Server", "UNKNOWN - this edition"),
     (19045, "Professional", "Client", "OUT OF SUPPORT - Windows 10 reached end of support on 2025-10-14"),
@@ -155,7 +157,7 @@ def test_m01_os_edition_eol_never_calls_an_unlisted_release_supported(build, edi
 
 def test_m01_os_edition_eol_prints_the_table_date_and_is_read_only():
     action = _action("os_edition_eol")
-    assert "$tableUpdated = '2026-11-18'" in action.command
+    assert "$tableUpdated = '2026-12-22'" in action.command
     assert action.risk == RiskLevel.SAFE and action.undo_command is None
     for verb in ("Set-ItemProperty", "Remove-ItemProperty", "New-Item"):
         assert verb not in action.command

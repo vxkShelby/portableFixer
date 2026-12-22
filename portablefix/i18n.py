@@ -725,6 +725,9 @@ _STRINGS = {
         "a11y_winget_search": "Hľadať v zozname winget",
         "a11y_winget_console": "Výstup winget",
         "a11y_winget_interval": "Interval automatickej kontroly aktualizácií",
+        # --- P-9 pre-flight guards (offline, BitLocker) ---
+        "preflight_offline": "Tento počítač je bez internetu: vybrané akcie, ktoré ho potrebujú ({count}), zlyhajú alebo dlho čakajú (winget, Windows Update, DISM, sťahovanie). Najprv pripojte sieť.",
+        "preflight_bitlocker_on": "Systémový disk chráni BitLocker: vybrané akcie ({count}) môžu skončiť výzvou na obnovovací kľúč. Pred spustením overte, že kľúč je uložený („Stav BitLocker a existencia obnovovacieho kľúča“ v M18), prípadne BitLocker na jeden reštart pozastavte (M15).",
         # --- P-10 hardware function tests ---
         "outtake_check_microphone": "Mikrofón",
         "outtake_check_touchpad": "Touchpad / myš",
@@ -1494,6 +1497,9 @@ _STRINGS = {
         "a11y_winget_search": "Search the winget list",
         "a11y_winget_console": "winget output",
         "a11y_winget_interval": "Update auto-check interval",
+        # --- P-9 pre-flight guards (offline, BitLocker) ---
+        "preflight_offline": "This PC is offline: the selected actions that need the internet ({count}) will fail or wait a long time (winget, Windows Update, DISM, downloads). Connect the network first.",
+        "preflight_bitlocker_on": "BitLocker protects the system drive: the selected actions ({count}) can end at a recovery-key prompt. Before you start, confirm the recovery key is saved (\"BitLocker state and recovery-key check\" in M18), or suspend BitLocker for one restart (M15).",
         # --- P-10 hardware function tests ---
         "outtake_check_microphone": "Microphone",
         "outtake_check_touchpad": "Touchpad / mouse",

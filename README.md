@@ -36,7 +36,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M02 | Čistenie | Temp súbory, cache, kôš, Windows Update cache... |
 | M03 | Oprava | Disk: SMART, verdikt zdravia diskov, NTFS scan/SpotFix, TRIM, chkdsk pri reštarte |
 | M04 | Oprava | Integrita systému: DISM, SFC, AppX, WMI |
-| M05 | Oprava | Windows Update: reset služieb a cache, DLL, detekcia, stav Windows 10 ESU (koniec Consumer ESU 13. 10. 2026) |
+| M05 | Oprava | Windows Update: reset služieb a cache, DLL, detekcia, stav Windows 10 ESU (koniec Consumer ESU 12. 10. 2027) |
 | M06 | Oprava | Sieť: DNS, hosts, DHCP, Winsock, TCP/IP |
 | M07 | Diagnostika | Autostart: registry Run, Startup, úlohy, služby, WMI, IFEO backdoor, služby bez úvodzoviek, súpis bez položiek Microsoftu (podpis, SHA256) |
 | M08 | Zabezpečenie | Defender, firewall, UAC audit + rýchly sken, WPBT disable |
@@ -378,7 +378,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   aktualizácia neprišla. Riadok `VERDICT:` (OK / ACTION NEEDED /
   PATCHED / UNPATCHED / UNKNOWN / NOT APPLICABLE) nasledujú možnosti:
   upgrade na Windows 11, ESU (Consumer ESU podľa Microsoftu končí
-  13. 10. 2026) alebo nové PC. Na Windows 11 oznámi, že ESU sa ho netýka.
+  12. 10. 2027) alebo nové PC. Na Windows 11 oznámi, že ESU sa ho netýka.
 - **Storage Sense (M09):** *Storage Sense - prehľad nastavení* (SAFE)
   dekóduje hodnoty `StoragePolicy` v HKCU (zapnuté, kadencia, dočasné
   súbory, kôš, Stiahnuté a počty dní; nezdokumentované hodnoty vypíše ako

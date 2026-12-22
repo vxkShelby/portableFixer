@@ -15,6 +15,7 @@ actions:
     label_sk: "AdwCleaner - sken (bez čistenia)"
     label_en: "AdwCleaner - scan only"
     risk: MODERATE
+    needs_internet: true
     changes_system: false  # scan only; the tool writes nothing outside the job folder
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
@@ -28,6 +29,7 @@ actions:
     label_sk: "Microsoft Safety Scanner - sken (bez čistenia)"
     label_en: "Microsoft Safety Scanner - scan only"
     risk: MODERATE
+    needs_internet: true
     changes_system: false  # /N = detect only
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
@@ -41,6 +43,7 @@ actions:
     label_sk: "Kaspersky KVRT - sken (bez čistenia)"
     label_en: "Kaspersky KVRT - scan only"
     risk: MODERATE
+    needs_internet: true
     changes_system: false  # PortableFix never tells KVRT to neutralize in this action
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode scan -WorkRoot \"$env:ProgramData\\PortableFix\""
@@ -55,6 +58,7 @@ actions:
     label_sk: "AdwCleaner - odstránenie nálezov"
     label_en: "AdwCleaner - remove detections"
     risk: DESTRUCTIVE
+    needs_internet: true
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key adwcleaner -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key adwcleaner -Mode clean"
@@ -67,6 +71,7 @@ actions:
     label_sk: "Microsoft Safety Scanner - odstránenie nálezov"
     label_en: "Microsoft Safety Scanner - remove detections"
     risk: DESTRUCTIVE
+    needs_internet: true
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key msert -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key msert -Mode clean"
@@ -79,6 +84,7 @@ actions:
     label_sk: "Kaspersky KVRT - neutralizácia nálezov"
     label_en: "Kaspersky KVRT - neutralize detections"
     risk: DESTRUCTIVE
+    needs_internet: true
     exclude_from_select_all: true
     command: ". $__pfScannersLib; Invoke-PfScanner -Key kvrt -Mode clean -WorkRoot \"$env:ProgramData\\PortableFix\""
     preview_command: ". $__pfScannersLib; Show-PfScannerPlan -Key kvrt -Mode clean"

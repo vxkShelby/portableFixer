@@ -24,6 +24,7 @@ actions:
     label_sk: "Oprava úložiska komponentov"
     label_en: "Repair component store"
     risk: REQUIRES_REBOOT
+    needs_internet: true
     command: "DISM /Online /Cleanup-Image /RestoreHealth; if ($LASTEXITCODE -eq 3010) { Write-Output 'Repair completed - restart required.'; exit 0 } else { exit $LASTEXITCODE }"
     # M1: same silent stretches as ScanHealth, plus the download.
     inactivity_timeout_sec: 3600
