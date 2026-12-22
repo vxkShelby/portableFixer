@@ -37,7 +37,7 @@ PowerShell.
 | M02 | Cleanup | Temp files, cache, recycle bin, Windows Update cache... |
 | M03 | Repair | Disk: SMART, disk health verdict, NTFS scan/SpotFix, TRIM, chkdsk on restart |
 | M04 | Repair | System integrity: DISM, SFC, AppX, WMI |
-| M05 | Repair | Windows Update: service/cache reset, DLL re-registration, detection, Windows 10 ESU status (Consumer ESU ends 2026-10-13) |
+| M05 | Repair | Windows Update: service/cache reset, DLL re-registration, detection, Windows 10 ESU status (Consumer ESU ends 2027-10-12) |
 | M06 | Repair | Network: DNS, hosts, DHCP, Winsock, TCP/IP |
 | M07 | Diagnostics | Autostart: Run registry keys, Startup, tasks, services, WMI, IFEO backdoors, unquoted service paths, inventory without Microsoft entries (signature, SHA256) |
 | M08 | Security | Defender, firewall, UAC audit + quick scan, WPBT disable |
@@ -379,7 +379,7 @@ PowerShell.
   ESU update ever arrived. The
   `VERDICT:` line (OK / ACTION NEEDED / PATCHED / UNPATCHED / UNKNOWN /
   NOT APPLICABLE) is followed by the options: upgrade to Windows 11, ESU
-  (Consumer ESU ends on 2026-10-13 per Microsoft) or a new PC. On
+  (Consumer ESU ends on 2027-10-12 per Microsoft) or a new PC. On
   Windows 11 it says that ESU does not apply.
 - **Storage Sense (M09):** *Storage Sense - settings report* (SAFE)
   decodes the `StoragePolicy` values in HKCU (on/off, cadence, temporary

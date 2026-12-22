@@ -706,6 +706,9 @@ _STRINGS = {
         "purge_done": "Údaje klientov: vymazaných {deleted}, nevymazaných {failed}.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analýza beží naostro aj v režime DRY-RUN: tieto kontroly len čítajú a nič nemenia.",
+        # --- P-9 pre-flight guards (offline, BitLocker) ---
+        "preflight_offline": "Tento počítač je bez internetu: vybrané akcie, ktoré ho potrebujú ({count}), zlyhajú alebo dlho čakajú (winget, Windows Update, DISM, sťahovanie). Najprv pripojte sieť.",
+        "preflight_bitlocker_on": "Systémový disk chráni BitLocker: vybrané akcie ({count}) môžu skončiť výzvou na obnovovací kľúč. Pred spustením overte, že kľúč je uložený („Stav BitLocker a existencia obnovovacieho kľúča“ v M18), prípadne BitLocker na jeden reštart pozastavte (M15).",
         # --- P-10 hardware function tests ---
         "outtake_check_microphone": "Mikrofón",
         "outtake_check_touchpad": "Touchpad / myš",
@@ -1456,6 +1459,9 @@ _STRINGS = {
         "purge_done": "Client data: {deleted} deleted, {failed} not deleted.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analysis runs for real even in DRY-RUN mode: these checks only read and change nothing.",
+        # --- P-9 pre-flight guards (offline, BitLocker) ---
+        "preflight_offline": "This PC is offline: the selected actions that need the internet ({count}) will fail or wait a long time (winget, Windows Update, DISM, downloads). Connect the network first.",
+        "preflight_bitlocker_on": "BitLocker protects the system drive: the selected actions ({count}) can end at a recovery-key prompt. Before you start, confirm the recovery key is saved (\"BitLocker state and recovery-key check\" in M18), or suspend BitLocker for one restart (M15).",
         # --- P-10 hardware function tests ---
         "outtake_check_microphone": "Microphone",
         "outtake_check_touchpad": "Touchpad / mouse",
