@@ -70,8 +70,8 @@ AREAS = ("disk", "crashes", "security", "updates", "battery", "boot", "hardware"
 # Worst last; "ok" is a finding too - "checked, nothing wrong" is what turns
 # an Unknown tile into an OK one.
 SEVERITIES = ("ok", "attention", "critical")
-_FINDING_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]{0,63}$")
-_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
+_FINDING_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]{0,63}\Z")
+_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}\Z")
 MAX_FINDINGS = 50
 _MAX_MESSAGE_CHARS = 500
 
@@ -132,7 +132,7 @@ METRIC_FIELDS = {
     "disk": ("wear_pct", "power_on_hours", "read_errors_uncorrected", "temperature_c"),
     "battery": ("wear_pct", "full_charge_mwh", "design_mwh", "cycle_count"),
 }
-_DEVICE_RE = re.compile(r"^[0-9a-f]{16}$")
+_DEVICE_RE = re.compile(r"^[0-9a-f]{16}\Z")
 MAX_METRICS = 20
 
 

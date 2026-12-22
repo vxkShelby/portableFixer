@@ -1,10 +1,8 @@
 //! Loading `Modules/*/actions.yaml` (`portablefix/module_engine.py`).
 //!
 //! Stricter than Python on purpose (rust/README.md, "Deviations"): an
-//! unknown key, a non-text description or a non-bool
-//! `exclude_from_select_all` is an error instead of being ignored, so a
-//! catalog change the Rust side does not understand fails CI instead of
-//! drifting silently.
+//! unknown key is an error instead of being ignored, so a catalog change
+//! the Rust side does not understand fails CI instead of drifting silently.
 
 use crate::integrity::{self, Hashes, ALL_MODULES};
 use crate::model::{ActionDef, ModuleDef, RiskLevel, CATEGORIES};

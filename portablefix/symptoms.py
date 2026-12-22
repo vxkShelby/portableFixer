@@ -39,7 +39,7 @@ WEAK_WEIGHT = 0.4
 MIN_PREFIX = 4
 MAX_QUERY_CHARS = 300
 
-_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}\Z")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 # Joined, not split on: won't -> wont, wi-fi -> wifi, e-mail -> email.
 _JOINERS = str.maketrans("", "", "'’`-")
