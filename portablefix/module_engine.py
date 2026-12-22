@@ -20,7 +20,8 @@ def _optional_positive_int(path: Path, action_id: str, raw: dict, key: str) -> i
     if value is None:
         return None
     # bool is an int subclass - `true` in YAML must not become a 1-second timeout.
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    # 0 would kill the action at the watchdog's first tick (research K14).
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ModuleLoadError(f"{path}: action '{action_id}' has invalid {key} {value!r}")
     return value
 
@@ -66,7 +67,10 @@ def _command_or_ops(path: Path, action_id: str, raw: dict, risk: RiskLevel, chan
             raise ModuleLoadError(f"{path}: action '{action_id}' has ops_message but no ops")
         if not isinstance(raw["command"], str) or not raw["command"].strip():
             raise ModuleLoadError(f"{path}: action '{action_id}' has an empty command")
-        return raw["command"], raw.get("preview_command"), raw.get("undo_command"), []
+        return (
+            raw["command"], _optional_command(path, action_id, raw, "preview_command"),
+            _optional_command(path, action_id, raw, "undo_command"), [],
+        )
     for generated in ("preview_command", "undo_command"):
         if generated in raw:
             # A hand-written undo next to ops would restore a fixed default
@@ -125,6 +129,10 @@ def load_module(actions_yaml_path: Path) -> ModuleDef:
         action_id = raw["id"]
         if not isinstance(action_id, str) or not action_id:
             raise ModuleLoadError(f"{actions_yaml_path}: action id must be a non-empty string, got {action_id!r}")
+        for label in ("label_sk", "label_en"):
+            # Research K14: a list here loaded fine and raised TypeError at run time.
+            if not isinstance(raw[label], str) or not raw[label].strip():
+                raise ModuleLoadError(f"{actions_yaml_path}: action '{action_id}' has an empty or non-text {label}")
         for retired in ("problem_keywords", "recommended_action_ids"):
             if retired in raw:
                 # Research G02: substring rules broke on localized Windows;
@@ -188,6 +196,7 @@ def load_module(actions_yaml_path: Path) -> ModuleDef:
                 ops=op_list,
                 items_command=items_command,
                 check_command=check_command,
+                cleanup_command=_optional_command(actions_yaml_path, action_id, raw, "cleanup_command"),
             )
         )
     return ModuleDef(module_id=module_id, actions=actions, category=category)

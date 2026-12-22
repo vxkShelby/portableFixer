@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from .paths import system_tool
+from .paths import run_bounded, system_tool
 
 # The two machine hives that decide whether Windows boots and what is
 # installed. NTUSER.DAT is left out: it is locked by the logged-on user's
@@ -84,7 +84,7 @@ class HiveBackupResult:
     files: list[Path] = field(default_factory=list)
 
 
-def save_hives(dest_dir: Path, run=subprocess.run) -> HiveBackupResult:
+def save_hives(dest_dir: Path, run=run_bounded) -> HiveBackupResult:
     """Save every hive in HIVES; success only if all of them were written.
     Only exit codes and the written files are trusted - reg.exe's text is
     localized and in the OEM code page, so it is never parsed."""
@@ -102,17 +102,30 @@ def save_hives(dest_dir: Path, run=subprocess.run) -> HiveBackupResult:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except subprocess.TimeoutExpired:
-            return HiveBackupResult(False, f"reg save HKLM\\{hive} timed out after {HIVE_SAVE_TIMEOUT_SEC}s.", dest_dir, saved)
+            return _failed(f"reg save HKLM\\{hive} timed out after {HIVE_SAVE_TIMEOUT_SEC}s.", dest_dir, saved, target)
         except OSError as exc:
-            return HiveBackupResult(False, f"reg save HKLM\\{hive} could not start: {exc}", dest_dir, saved)
+            return _failed(f"reg save HKLM\\{hive} could not start: {exc}", dest_dir, saved, target)
         if result.returncode != 0 or not target.is_file():
             # Exit 1 is what a missing SeBackupPrivilege (not elevated) or a
             # full disk looks like.
-            return HiveBackupResult(
-                False, f"reg save HKLM\\{hive} failed (exit {result.returncode}).", dest_dir, saved,
-            )
+            return _failed(f"reg save HKLM\\{hive} failed (exit {result.returncode}).", dest_dir, saved, target)
         saved.append(target)
     return HiveBackupResult(True, "", dest_dir, saved)
+
+
+def _failed(detail: str, dest_dir: Path, saved: list[Path], partial: Path) -> HiveBackupResult:
+    # Research K12: a half-written SOFTWARE.hiv (hundreds of MB on the stick)
+    # is no backup and undo.ps1 never lists it - remove what this call wrote.
+    for path in (*saved, partial):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        dest_dir.rmdir()  # only when now empty
+    except OSError:
+        pass
+    return HiveBackupResult(False, detail, dest_dir)
 
 
 class HiveBackupRunner(QThread):

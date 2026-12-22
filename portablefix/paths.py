@@ -2,6 +2,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 
@@ -184,12 +186,29 @@ def powershell_executable() -> str:
     PATH is exactly the kind of machine this tool gets pointed at, and with
     a bare name every action - and the updater - failed with "not found"
     while powershell.exe sat in its usual place the whole time."""
-    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
-    if system_root:
-        candidate = os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    system32 = _system32_dir()
+    if system32:
+        candidate = os.path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe")
         if os.path.isfile(candidate):
             return candidate
     return "powershell"
+
+
+def _system32_dir() -> str | None:
+    """System32 from GetSystemDirectoryW. Not %SystemRoot%/%WINDIR% first:
+    a per-user HKCU\\Environment value overrides those for the user's own
+    processes, so a non-elevated process could point the tools this app
+    runs elevated at its own folder (research K10). The environment is only
+    the fallback off Windows."""
+    if os.name == "nt":
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        length = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+        if 0 < length < len(buf):
+            return buf.value
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    return os.path.join(system_root, "System32") if system_root else None
 
 
 def system_tool(name: str) -> str:
@@ -199,10 +218,9 @@ def system_tool(name: str) -> str:
     before System32, so a planted ping.exe there would run elevated. A tool
     missing from System32 fails to start (OSError) instead of being looked
     up anywhere else."""
-    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     if not os.path.splitext(name)[1]:
         name += ".exe"
-    return os.path.join(system_root, "System32", name)
+    return os.path.join(_system32_dir() or r"C:\Windows\System32", name)
 
 
 def powershell_argv(*args: str) -> list[str]:
@@ -215,11 +233,61 @@ def run_powershell(script: str, timeout: float) -> subprocess.CompletedProcess:
     """Runs a short inline script hidden, with no stdin, and returns its
     output decoded as UTF-8 (the script sets [Console]::OutputEncoding).
     Raises OSError / subprocess.TimeoutExpired like subprocess.run."""
-    return subprocess.run(
+    return run_bounded(
         powershell_argv("-Command", script),
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
         stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+# After the process has ended, how long its output may still take to reach
+# EOF. Longer means a child that inherited the pipe still holds it.
+PIPE_DRAIN_SEC = 5
+
+
+def _join_all(threads: list[threading.Thread]) -> None:
+    # One PIPE_DRAIN_SEC for all of them, not one each.
+    deadline = time.monotonic() + PIPE_DRAIN_SEC
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+
+
+def run_bounded(args, *, timeout: float | None, capture_output: bool = False, **popen_kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run's drop-in for commands that may leave a child behind
+    (research K3/K5). run() waits for the output pipes to close, so an
+    uninstaller that re-launches itself from %TEMP% and exits kept it
+    waiting forever - also after its timeout, when it kills only the
+    direct child and drains again with no limit. Here the wait is for the
+    PROCESS, the timeout ends the whole tree, and the pipes get at most
+    PIPE_DRAIN_SEC after that. Raises OSError / TimeoutExpired like run()."""
+    if capture_output:
+        popen_kwargs["stdout"] = popen_kwargs["stderr"] = subprocess.PIPE
+    process = subprocess.Popen(args, **popen_kwargs)
+    outputs: dict[str, object] = {}
+
+    def drain(name, pipe):
+        outputs[name] = pipe.read()
+
+    # shortcut: a reader blocked on a pipe an orphan holds is left behind as
+    # a daemon thread (with its handle) - fine for the few calls a run makes.
+    readers = [
+        threading.Thread(target=drain, args=(name, pipe), daemon=True)
+        for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)) if pipe is not None
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(process)
+        try:
+            process.wait(timeout=PIPE_DRAIN_SEC)
+        except subprocess.TimeoutExpired:
+            pass
+        _join_all(readers)
+        raise subprocess.TimeoutExpired(args, timeout, outputs.get("stdout"), outputs.get("stderr")) from None
+    _join_all(readers)
+    return subprocess.CompletedProcess(args, process.returncode, outputs.get("stdout"), outputs.get("stderr"))
 
 
 def kill_process_tree(process: subprocess.Popen, timeout: float = 15) -> None:

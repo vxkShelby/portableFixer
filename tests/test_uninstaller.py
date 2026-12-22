@@ -349,7 +349,7 @@ def test_uninstall_program_never_goes_through_a_shell(monkeypatch):
         calls.append((args, kwargs))
         return _completed(args, 0)
 
-    monkeypatch.setattr(uninstaller.uninstall_plan.subprocess, "run", fake_run)
+    monkeypatch.setattr(uninstaller.uninstall_plan, "run_bounded", fake_run)
     program = _program("App", uninstall_string=r'"C:\App\remove.exe" & calc')
     result = uninstaller.uninstall_program(program)
     assert result.ok is True

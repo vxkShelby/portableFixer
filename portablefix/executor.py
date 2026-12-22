@@ -1,4 +1,7 @@
+import codecs
 import os
+import queue
+import re
 import subprocess
 import threading
 import time
@@ -15,7 +18,7 @@ from .ops import STATE_VARIABLE, ps_str
 
 # Live in paths.py so the Qt-free updater core can use them; re-exported
 # here for the modules and tests that have always imported them from here.
-from .paths import kill_process_tree, powershell_argv, powershell_executable  # noqa: F401
+from .paths import PIPE_DRAIN_SEC, kill_process_tree, powershell_argv, powershell_executable, run_bounded  # noqa: F401
 from .target_user import TargetUser
 
 POWERSHELL_PREFIX = powershell_argv("-Command")
@@ -27,6 +30,8 @@ INACTIVITY_TIMEOUT_SEC = 300
 # without ever exiting (e.g. waiting on a service that never responds).
 HARD_CAP_SEC = 7200
 WATCHDOG_POLL_SEC = 5
+# The cleanup_command of a killed action (ExecutionPlan.cleanup_argv).
+CLEANUP_TIMEOUT_SEC = 120
 
 READ_CHUNK_SIZE = 4096
 
@@ -36,12 +41,16 @@ class ExecutionPlan:
     mode: str
     display_command: str
     argv: list[str] | None
+    # Run when the command was killed (timeout, cancel): a PowerShell
+    # finally never runs after taskkill /F, so this is where an action
+    # removes what a killed tool leaves (cipher /w's EFSTMPWP, research M2).
+    cleanup_argv: list[str] | None = None
 
 
 def build_execution_plan(
     command: str, dry_run: bool, temp_protect: Path | None = None, ops_state: Path | None = None,
     target_user: TargetUser | None = None, items_file: Path | None = None,
-    variables: dict[str, str] | None = None, harden_backups: bool = True,
+    variables: dict[str, str] | None = None, harden_backups: bool = True, cleanup_command: str | None = None,
 ) -> ExecutionPlan:
     if dry_run:
         display = command
@@ -72,10 +81,9 @@ def build_execution_plan(
         # fall back to HKCU: on their own.
         prefix += target_user.prelude()
     if temp_protect is not None:
-        # Single-quote with doubled-quote escaping, not an f-string into double
-        # quotes - the real path can contain $ or backticks PowerShell would expand.
-        escaped = str(temp_protect).replace("'", "''")
-        prefix += f"$__pfProtect = '{escaped}'; "
+        # ps_str, not an f-string into quotes: the real path can contain $,
+        # backticks or a typographic apostrophe (C:\Users\D’Arcy, K8).
+        prefix += f"$__pfProtect = {ps_str(str(temp_protect))}; "
     if ops_state is not None:
         # Where an `ops:` command saves the state it captures (research G10);
         # without it the command refuses to change anything.
@@ -84,11 +92,28 @@ def build_execution_plan(
         # Paths PortableFix owns (the m24 scanner folders, research G28).
         prefix += f"${name} = {ps_str(value)}; "
     utf8_command = f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"
-    return ExecutionPlan(mode="run", display_command=command, argv=POWERSHELL_PREFIX + [utf8_command])
+    cleanup_argv = None
+    if cleanup_command:
+        cleanup_argv = POWERSHELL_PREFIX + [f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {cleanup_command}"]
+    return ExecutionPlan(
+        mode="run", display_command=command, argv=POWERSHELL_PREFIX + [utf8_command], cleanup_argv=cleanup_argv,
+    )
 
 
 def _clean_line(raw_line: str) -> str:
     return raw_line.replace("\x00", "").rstrip("\n")
+
+
+# A run of \r before \n still ends a real line: sfc.exe writes "\r\r\n".
+_LINE_END = re.compile(r"\r*\n|\r+")
+
+
+def _looks_utf16(chunk: bytes) -> bool:
+    """sfc.exe (and a few other console tools) write UTF-16LE into a pipe.
+    Every ASCII character (spaces, digits, punctuation, Latin letters) then
+    carries a NUL byte - UTF-8 output has none. 10 % still catches mostly
+    Cyrillic text (research M3)."""
+    return len(chunk) >= 2 and chunk.count(0) * 10 >= len(chunk)
 
 
 def _iter_output_segments(fd: int):
@@ -101,32 +126,38 @@ def _iter_output_segments(fd: int):
     it live but shouldn't treat it as a persistent line of output, or a
     single DISM run turns into hundreds of near-duplicate audit-log/report
     entries.
+
+    Output is UTF-8 (the prefix sets it), except from a tool that writes
+    UTF-16LE itself (sfc): each chunk is checked and decoded accordingly,
+    so its lines and verdict reach the report and audit log.
     """
-    buf = b""
+    utf16 = False
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    buf = ""
     while True:
         chunk = os.read(fd, READ_CHUNK_SIZE)
         if not chunk:
             break
-        buf += chunk
+        if len(chunk) >= 2 and _looks_utf16(chunk) != utf16:
+            utf16 = not utf16
+            buf += decoder.decode(b"", final=True)
+            decoder = codecs.getincrementaldecoder("utf-16-le" if utf16 else "utf-8")("replace")
+        buf += decoder.decode(chunk)
         while True:
-            idx_n = buf.find(b"\n")
-            idx_r = buf.find(b"\r")
-            candidates = [i for i in (idx_n, idx_r) if i != -1]
-            if not candidates:
+            match = _LINE_END.search(buf)
+            if match is None:
                 break
-            idx = min(candidates)
-            if idx == idx_r and idx == len(buf) - 1:
+            is_real_line = match.group().endswith("\n")
+            if not is_real_line and match.end() == len(buf):
                 # Trailing \r with nothing after it yet - it may be the first
                 # half of a \r\n split across two read() chunks. Wait for
                 # more data instead of guessing wrong and losing the line.
                 break
-            segment = buf[:idx]
-            is_real_line = buf[idx : idx + 1] == b"\n" or buf[idx : idx + 2] == b"\r\n"
-            skip = 2 if buf[idx : idx + 2] == b"\r\n" else 1
-            buf = buf[idx + skip :]
-            yield segment.decode("utf-8", errors="replace"), is_real_line
-    if buf:
-        yield buf.decode("utf-8", errors="replace"), True
+            yield buf[: match.start()], is_real_line
+            buf = buf[match.end() :]
+    buf += decoder.decode(b"", final=True)
+    if buf.rstrip("\r"):
+        yield buf.rstrip("\r"), True
 
 
 TIMEOUT_EXIT_CODE = -2
@@ -258,6 +289,56 @@ class PlanRun:
                     kill_process_tree(self.process)
                 break
 
+    @staticmethod
+    def _segments(process: subprocess.Popen):
+        """_iter_output_segments of the process's stdout, read on a helper
+        thread, ending once the PROCESS has ended and the pipe has had
+        PIPE_DRAIN_SEC to reach EOF (research K5). Ending at EOF alone hung
+        the batch for good when a process the command started outlived
+        PowerShell holding the inherited pipe: the watchdog then had no
+        PowerShell left to kill and Cancel did nothing."""
+        segments: queue.Queue = queue.Queue()
+
+        def pump():
+            try:
+                for item in _iter_output_segments(process.stdout.fileno()):
+                    segments.put(item)
+                segments.put(None)
+            except BaseException as exc:  # handed to the run's own error path
+                segments.put(exc)
+
+        # shortcut: the pump left blocked on an orphan's pipe stays behind as
+        # a daemon thread - one per such run, ends with the orphan.
+        threading.Thread(target=pump, daemon=True).start()
+        exited_at = None
+        while True:
+            try:
+                item = segments.get(timeout=0.5)
+            except queue.Empty:
+                if process.poll() is None:
+                    continue
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at >= PIPE_DRAIN_SEC:
+                    return
+                continue
+            if item is None:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    def _cleanup(self, emit) -> None:
+        if not self._plan.cleanup_argv:
+            return
+        try:
+            result = run_bounded(
+                self._plan.cleanup_argv, timeout=CLEANUP_TIMEOUT_SEC, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            emit(f"[PortableFix] Cleanup after termination finished (exit {result.returncode}).")
+        except (OSError, subprocess.SubprocessError):
+            emit("[PortableFix] Cleanup after termination did not finish.")
+
     def run(self, emit=lambda line: None) -> int:
         """Runs the plan, passing every live line to emit(); returns the exit
         code (or one of the negative codes above)."""
@@ -295,8 +376,7 @@ class PlanRun:
         watchdog.start()
         try:
             assert process.stdout is not None
-            fd = process.stdout.fileno()
-            for segment, is_real_line in _iter_output_segments(fd):
+            for segment, is_real_line in self._segments(process):
                 self._last_activity = time.monotonic()
                 line = _clean_line(segment)
                 if not line:
@@ -315,9 +395,11 @@ class PlanRun:
             self._watchdog_stop.set()
             if self._timed_out:
                 emit("[PortableFix] Action timed out and was terminated.")
+                self._cleanup(emit)
                 return TIMEOUT_EXIT_CODE
             if self.cancel_requested:
                 emit("[PortableFix] Action cancelled by user.")
+                self._cleanup(emit)
                 return CANCELLED_EXIT_CODE
             if process.returncode == 0 and self._check_plan is not None:
                 # Looked at again after the change: check_state is then what

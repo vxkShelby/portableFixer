@@ -80,7 +80,7 @@ def test_get_battery_percent_returns_int_or_none():
 def test_get_ram_speed_and_disk_health_via_mocked_subprocess():
     fake = MagicMock()
     fake.stdout = "3200\n---PF_SEP---\nSamsung SSD: Healthy\nWD Blue: Healthy\n"
-    with patch("portablefix.sysinfo.subprocess.run", return_value=fake):
+    with patch("portablefix.paths.run_bounded", return_value=fake):
         assert sysinfo._get_ram_speed_and_disk_health() == (3200, "Samsung SSD: Healthy\nWD Blue: Healthy")
 
 
@@ -92,14 +92,14 @@ def test_disk_health_numbers_are_mapped_and_output_is_read_as_utf8():
         calls["script"] = argv[-1]
         return MagicMock(stdout="3200\n---PF_SEP---\nDisk A: 0\nDisk B: 2\n")
 
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=fake_run):
+    with patch("portablefix.paths.run_bounded", side_effect=fake_run):
         assert sysinfo._get_ram_speed_and_disk_health() == (3200, "Disk A: Healthy\nDisk B: Unhealthy")
     assert calls["encoding"] == "utf-8" and calls["errors"] == "replace" and calls["timeout"] == 20
     assert calls["script"].startswith("[Console]::OutputEncoding=")
 
 
 def test_get_ram_speed_and_disk_health_returns_none_none_on_timeout():
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("powershell", 10)):
+    with patch("portablefix.paths.run_bounded", side_effect=__import__("subprocess").TimeoutExpired("powershell", 10)):
         assert sysinfo._get_ram_speed_and_disk_health() == (None, None)
 
 
@@ -264,14 +264,14 @@ def test_ping_once_returns_none_when_ping_is_missing():
 def test_check_vpn_status_returns_adapter_name_when_present():
     fake = MagicMock()
     fake.stdout = "WireGuard Tunnel\n"
-    with patch("portablefix.sysinfo.subprocess.run", return_value=fake):
+    with patch("portablefix.paths.run_bounded", return_value=fake):
         assert sysinfo.check_vpn_status() == "WireGuard Tunnel"
 
 
 def test_check_vpn_status_returns_empty_string_when_nothing_found():
     fake = MagicMock()
     fake.stdout = "\n"
-    with patch("portablefix.sysinfo.subprocess.run", return_value=fake):
+    with patch("portablefix.paths.run_bounded", return_value=fake):
         assert sysinfo.check_vpn_status() == ""
 
 
@@ -281,14 +281,14 @@ def test_check_vpn_status_survives_undecodable_output():
         assert kwargs["encoding"] == "utf-8" and kwargs["errors"] == "replace"
         return MagicMock(stdout=b"B\x81ro".decode("utf-8", errors="replace"))
 
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=fake_run):
+    with patch("portablefix.paths.run_bounded", side_effect=fake_run):
         assert isinstance(sysinfo.check_vpn_status(), str)
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=UnicodeDecodeError("cp1250", b"\x81", 0, 1, "undefined")):
+    with patch("portablefix.paths.run_bounded", side_effect=UnicodeDecodeError("cp1250", b"\x81", 0, 1, "undefined")):
         assert sysinfo.check_vpn_status() is None
 
 
 def test_check_vpn_status_returns_none_on_timeout():
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("powershell", 10)):
+    with patch("portablefix.paths.run_bounded", side_effect=__import__("subprocess").TimeoutExpired("powershell", 10)):
         assert sysinfo.check_vpn_status() is None
 
 
@@ -299,7 +299,7 @@ def test_check_vpn_status_script_is_valid_powershell_and_checks_native_and_adapt
         calls.append(argv)
         return MagicMock(stdout="")
 
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=fake_run):
+    with patch("portablefix.paths.run_bounded", side_effect=fake_run):
         sysinfo.check_vpn_status()
     script = calls[0][-1]
     result = subprocess.run(
@@ -363,7 +363,7 @@ def test_sysinfo_powershell_calls_use_the_absolute_powershell_path(monkeypatch):
 
     exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
     monkeypatch.setattr("portablefix.paths.powershell_executable", lambda: exe)
-    with patch("portablefix.sysinfo.subprocess.run", side_effect=fake_run):
+    with patch("portablefix.paths.run_bounded", side_effect=fake_run):
         sysinfo._get_ram_speed_and_disk_health()
         sysinfo.check_vpn_status()
     assert [argv[0] for argv in calls] == [exe, exe]

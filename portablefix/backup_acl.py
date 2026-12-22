@@ -14,6 +14,7 @@ closed: any problem prints a message and exits 1 before the command runs.
 # S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
 # S-1-5-80-956008885-... TrustedInstaller (may own files, never gets access).
 _PS = r"""
+[Console]::OutputEncoding=[Text.Encoding]::UTF8;
 $__pfDir = Join-Path $env:ProgramData 'PortableFix';
 $__pfAdm = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544');
 $__pfSys = New-Object Security.Principal.SecurityIdentifier('S-1-5-18');

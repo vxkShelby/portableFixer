@@ -40,7 +40,8 @@ def test_a_failed_hive_fails_the_backup_by_exit_code_only(tmp_path):
     result = hive_backup.save_hives(tmp_path / "hives", run=_fake_run(calls, exit_codes={"SYSTEM": 1}))
     assert not result.success
     assert "HKLM\\SYSTEM" in result.detail and "exit 1" in result.detail
-    assert result.files == [tmp_path / "hives" / "SOFTWARE.hiv"]
+    # Research K12: no half backup left on the stick.
+    assert result.files == [] and not (tmp_path / "hives").exists()
 
 
 def test_exit_zero_without_the_file_is_a_failure(tmp_path):
@@ -51,6 +52,28 @@ def test_exit_zero_without_the_file_is_a_failure(tmp_path):
 def test_a_hung_reg_save_is_reported_not_raised(tmp_path):
     result = hive_backup.save_hives(tmp_path / "hives", run=_fake_run([], raise_for="SOFTWARE"))
     assert not result.success and "timed out" in result.detail
+
+
+def test_a_timeout_removes_the_partial_hive_but_keeps_other_files(tmp_path):
+    dest = tmp_path / "hives"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("x")
+
+    def run(argv, **kwargs):
+        Path(argv[3]).write_bytes(b"regf-partial")
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    result = hive_backup.save_hives(dest, run=run)
+    assert not result.success
+    assert sorted(p.name for p in dest.iterdir()) == ["keep.txt"]
+
+
+def test_save_hives_runs_reg_through_the_bounded_helper():
+    import inspect
+
+    from portablefix.paths import run_bounded
+
+    assert inspect.signature(hive_backup.save_hives).parameters["run"].default is run_bounded
 
 
 def test_reg_exe_missing_is_reported_not_raised(tmp_path):

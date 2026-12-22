@@ -67,6 +67,10 @@ class ActionDef:
     # APPLIED, NOT_APPLIED or UNKNOWN. A real batch run skips an APPLIED
     # action (and records the skip); generated for every `ops:` action.
     check_command: str | None = None
+    # Runs after the command was killed (timeout or Cancel), where its own
+    # PowerShell finally cannot: removes what a killed tool leaves behind
+    # (cipher /w's EFSTMPWP folder, research M2). executor.PlanRun runs it.
+    cleanup_command: str | None = None
 
     @property
     def has_undo(self) -> bool:

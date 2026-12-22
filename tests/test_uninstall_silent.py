@@ -308,6 +308,15 @@ def test_execute_plan_runs_the_argv_without_a_shell_and_passes_the_timeout():
     assert result == up.UninstallResult(True, "bye", 0, up.OUTCOME_OK)
 
 
+def test_execute_plan_runs_through_the_bounded_helper_by_default(monkeypatch):
+    # Research K3: subprocess.run waited for the pipe a relaunched
+    # uninstaller copy kept open, past its own timeout.
+    calls = []
+    monkeypatch.setattr(up, "run_bounded", _fake_run(0, "bye", calls))
+    assert up.execute_plan(_EXE, 300).ok
+    assert calls and calls[0][1]["timeout"] == 300
+
+
 def test_execute_plan_interactive_waits_without_a_timeout():
     calls = []
     up.execute_plan(up.UninstallPlan(up.KIND_INTERACTIVE, ("u.exe",), False), None, run=_fake_run(0, calls=calls))

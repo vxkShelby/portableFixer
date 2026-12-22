@@ -279,6 +279,9 @@ def fake_reports(monkeypatch, patch_popen):
     _FakePopen.procs = []
     _FakePopen.behaviour = {}
     patch_popen(handoff, _FakePopen)
+    # The fake has no real PID for taskkill /T; the real tree kill is covered
+    # by the test with real child processes below.
+    monkeypatch.setattr(handoff, "kill_process_tree", lambda proc, **kw: proc.kill())
     monkeypatch.setattr(handoff, "_has_battery", lambda: True)
     monkeypatch.setattr(handoff, "_find_winget", lambda: os.path.abspath("WindowsApps/winget.exe"))
     return _FakePopen

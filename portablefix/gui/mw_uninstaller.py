@@ -323,9 +323,9 @@ class UninstallerPanelMixin:
                     if deleted:
                         removed += 1
                         # The .reg backup makes this reversible - undo.ps1
-                        # re-imports it (PowerShell single-quote escaping).
-                        quoted = str(backup_path).replace("'", "''")
-                        self._undo_steps.append(f"reg import '{quoted}'")
+                        # re-imports it (ps_str: a ’ in the path ended '...', K8).
+                        from ..ops import ps_str
+                        self._undo_steps.append(f"reg import {ps_str(str(backup_path))}")
                     else:
                         output += "\nDeleting the registry entry failed."
                         console.appendPlainText(f"[{self._t('status_failed')}] {orphan.name}")
