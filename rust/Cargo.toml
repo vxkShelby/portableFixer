@@ -16,14 +16,18 @@ serde = { version = "1", default-features = false, features = ["std", "derive"] 
 serde_json = { version = "1", default-features = false, features = ["std"] }
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 sha2 = { version = "0.11", default-features = false }
+# Phase 2: redaction.py's patterns need look-behind and back-references.
+fancy-regex = { version = "0.22", default-features = false, features = ["std", "unicode"] }
+# Phase 2: Job Objects, GetSystemDirectoryW, token elevation, computer name.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 
 [workspace.lints.rust]
-# No unsafe anywhere in phase 1: nothing here talks to Win32 yet.
-unsafe_code = "forbid"
+# No unsafe except pfx-core/src/win.rs (Win32 calls, each block justified there).
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
-# rust/clippy.toml lists what may never be called: process spawning and
-# networking (phase 1 builds plans, it never runs them).
+# rust/clippy.toml lists what may never be called: process spawning (only
+# pfx-core/src/exec.rs may, with an explicit allow) and networking.
 disallowed_methods = "deny"
 disallowed_types = "deny"
 

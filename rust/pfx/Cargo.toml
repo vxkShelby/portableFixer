@@ -1,6 +1,6 @@
 [package]
 name = "pfx"
-description = "PortableFix headless CLI (Rust port, phase 1: catalog, plan, verify - never executes)"
+description = "PortableFix headless CLI (Rust port, phases 1-2a: catalog, plan, verify, run SAFE actions unelevated)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

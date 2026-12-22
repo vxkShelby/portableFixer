@@ -1,7 +1,7 @@
 //! What a run of one action would hand to `powershell.exe`
 //! (`executor.build_execution_plan`, `action_service.prepare_plan`,
 //! `check_plan`, the item listing and the plain undo step). Pure string
-//! building: nothing here runs, reads or writes anything.
+//! building: nothing here runs, reads or writes anything ([`crate::exec`] runs).
 //!
 //! Security: every value that is not catalog text (paths, the profile
 //! folder, item ids) reaches the script through [`ps_str`] or is validated
@@ -16,7 +16,8 @@ use serde::Serialize;
 
 /// `paths.powershell_argv()` after the executable.
 pub const POWERSHELL_FLAGS: [&str; 4] = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"];
-/// Resolved at run time from GetSystemDirectoryW (phase 2), never from %PATH% or %WINDIR%.
+/// How plans show it; [`crate::exec::powershell_executable`] resolves it from
+/// GetSystemDirectoryW at run time, never from %PATH% or %WINDIR%.
 pub const POWERSHELL_EXE: &str = r"<System32>\WindowsPowerShell\v1.0\powershell.exe";
 /// Fail closed well below CreateProcess's 32,767-character command line
 /// (the executable path and the flags share it). Python has no such guard;
@@ -234,6 +235,38 @@ pub fn check_ids(ids: &[String]) -> Result<Vec<String>, PlanError> {
     Ok(result)
 }
 
+/// `items.items_file_path` (first candidate): Backups/<run_id>/items/<id>.txt.
+pub fn items_file_path(state_dir: &str, run_id: &str, action_id: &str) -> String {
+    win_join(state_dir, &["Backups", run_id, "items", &format!("{}.txt", file_stem(action_id))])
+}
+
+/// `ops.state_file_path` (first candidate): Backups/<run_id>/state/<id>.json.
+pub fn ops_state_path(state_dir: &str, run_id: &str, action_id: &str) -> String {
+    win_join(state_dir, &["Backups", run_id, "state", &format!("{}.json", file_stem(action_id))])
+}
+
+/// `items.parse_items`, ids only: one JSON object per line, other lines
+/// ignored, invalid or repeated ids dropped, at most 500.
+pub fn parse_item_ids(lines: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in lines {
+        let line = crate::pystr::strip(line);
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(raw) = crate::pyjson::loads(line) else { continue };
+        let Some(id) = raw.get("id").and_then(crate::value::Value::as_str) else { continue };
+        if !is_item_id(id) || found.iter().any(|f| f == id) {
+            continue;
+        }
+        found.push(id.to_owned());
+        if found.len() >= MAX_ITEMS {
+            break;
+        }
+    }
+    found
+}
+
 /// Where a run keeps its files (`action_service.prepare_plan`'s arguments).
 #[derive(Debug, Clone)]
 pub struct RunContext<'a> {
@@ -261,13 +294,14 @@ pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, S
 }
 
 /// `action_service.prepare_plan`. The items file and the ops state file
-/// get their first candidate name: phase 1 writes nothing, so the "-2"
-/// suffix Python adds next to an existing file never applies.
+/// get their first candidate name: a run id is fresh per run, so the "-2"
+/// suffix Python adds next to an existing file never applies (the caller
+/// writes the items file, [`items_file_path`]).
 pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Result<ExecutionPlan, PlanError> {
     let variables = scanner_variables(action, ctx);
     let items = match &action.items_command {
         Some(_) => Some(ItemsFile {
-            path: win_join(ctx.state_dir, &["Backups", ctx.run_id, "items", &format!("{}.txt", file_stem(&action.id))]),
+            path: items_file_path(ctx.state_dir, ctx.run_id, &action.id),
             ids: check_ids(ctx.item_ids)?,
         }),
         None => None,
@@ -282,9 +316,7 @@ pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Resu
     if let (true, Some(preview)) = (dry_run, &action.preview_command) {
         return build_execution_plan(preview, false, &base);
     }
-    let ops_state = (!action.ops.is_empty() && !dry_run).then(|| {
-        win_join(ctx.state_dir, &["Backups", ctx.run_id, "state", &format!("{}.json", file_stem(&action.id))])
-    });
+    let ops_state = (!action.ops.is_empty() && !dry_run).then(|| ops_state_path(ctx.state_dir, ctx.run_id, &action.id));
     let inputs = PlanInputs {
         ops_state: ops_state.as_deref(),
         harden_backups: true,
@@ -300,7 +332,7 @@ pub fn read_only_plan(script: &str, target_user: Option<&TargetUser>) -> Result<
 }
 
 /// The undo.ps1 step of a plain `undo_command` after a successful run
-/// (`action_service.undo_outcome`; per-item and `ops:` undo are phase 2).
+/// (`action_service.undo_outcome`; per-item and `ops:` undo: [`crate::undo`]).
 pub fn undo_step(undo_command: &str, target_user: Option<&TargetUser>) -> String {
     let mut step = String::new();
     if undo_command.contains("$__pfUser") {

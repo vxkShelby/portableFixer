@@ -1,4 +1,4 @@
-//! PortableFix engine in Rust, phase 1 of the staged port (rust/README.md).
+//! PortableFix engine in Rust, phases 1 and 2a of the staged port (rust/README.md).
 //!
 //! Mirrors the Python engine, which stays the source of truth:
 //!
@@ -6,23 +6,35 @@
 //!   `Modules/*/actions.yaml`, optionally from bytes checked against the
 //!   signed manifest (S6: one read, hashed and parsed from the same bytes);
 //! * [`ops`] - the generated command/preview/check of `ops:` actions
-//!   (`portablefix/ops.py`, the generators only; undo from state is phase 2);
+//!   (`portablefix/ops.py`) and the undo step generated from a state file;
 //! * [`plan`] - `executor.build_execution_plan` and `action_service.prepare_plan`;
 //! * [`ps_helpers`] - the shared PowerShell prelude (`portablefix/ps_helpers.py`);
 //! * [`integrity`] - `signing.py`, `sha256sums.py`, `integrity.py`;
-//! * [`symptoms`] - loading and catalog check of `Modules/symptoms.yaml`.
+//! * [`symptoms`] - loading and catalog check of `Modules/symptoms.yaml`;
+//! * [`exec`], [`output`] - `executor.PlanRun` and how it reads output (phase 2a);
+//! * [`undo`], [`audit`] - `action_service.undo_outcome`, `undo.py`, `audit_log.py`;
+//! * [`redaction`] - `portablefix/redaction.py`; [`pyjson`] - Python's `json`.
 //!
-//! Nothing here starts a process or opens a socket (rust/clippy.toml).
+//! Only [`exec`] starts processes and only `win` uses `unsafe`; nothing
+//! opens a socket (rust/clippy.toml).
 
+pub mod audit;
 pub mod catalog;
+pub mod exec;
 pub mod integrity;
 pub mod model;
 pub mod ops;
+pub mod output;
 pub mod plan;
 pub mod ps_helpers;
+pub mod pyjson;
 pub mod pystr;
+pub mod redaction;
 pub mod symptoms;
+pub mod undo;
 pub mod value;
+#[cfg(windows)]
+pub mod win;
 
 /// The constant PowerShell texts, generated from the Python modules by
 /// `scripts/rust_oracle.py resources` so both sides run the same bytes.

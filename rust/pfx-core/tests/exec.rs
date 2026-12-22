@@ -1,0 +1,226 @@
+//! The executor against stub children (cmd.exe on Windows, sh elsewhere):
+//! output, exit codes, the held pipe, timeouts that end the whole tree,
+//! Cancel before and during a run, the cleanup command and the state check.
+//! The tree-kill tests are Windows-only: there the Job Object is what ends
+//! a grandchild that holds the pipe.
+
+use pfx_core::exec::{
+    self, CancelHandle, RunOptions, CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, TIMEOUT_EXIT_CODE,
+};
+use pfx_core::plan::ExecutionPlan;
+use std::time::{Duration, Instant};
+
+/// (program, args) running `script` in the platform shell. cmd.exe takes the
+/// rest of its command line verbatim, so the words go as separate arguments
+/// (none has a space, so none gets quoted).
+fn shell(script: &str) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        let mut args = vec!["/d".to_owned(), "/c".to_owned()];
+        args.extend(script.split_whitespace().map(String::from));
+        (std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()), args)
+    } else {
+        ("/bin/sh".into(), vec!["-c".into(), script.into()])
+    }
+}
+
+fn plan(script: &str) -> (ExecutionPlan, String) {
+    let (program, args) = shell(script);
+    (ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), cleanup_args: None }, program)
+}
+
+fn run_with(script: &str, opts: RunOptions, cancel: &CancelHandle) -> (exec::RunOutcome, Vec<String>, Duration) {
+    let (plan, program) = plan(script);
+    let opts = RunOptions { program: Some(program), ..opts };
+    let mut shown = Vec::new();
+    let started = Instant::now();
+    let out = exec::run(&plan, &opts, cancel, &mut |l| shown.push(l.to_owned()));
+    (out, shown, started.elapsed())
+}
+
+fn run(script: &str) -> (exec::RunOutcome, Vec<String>, Duration) {
+    run_with(script, RunOptions::default(), &CancelHandle::default())
+}
+
+/// A command that prints `text` and nothing else.
+fn echo(text: &str) -> String {
+    if cfg!(windows) {
+        format!("echo {text}")
+    } else {
+        format!("echo '{text}'")
+    }
+}
+
+#[test]
+fn output_pfjson_and_exit_code() {
+    // Windows: through PowerShell itself, quoting as a real plan is quoted.
+    let lines = "echo one; echo 'PFJSON:{\"undo\":{\"id\":\"A\"}}'; echo PFJSON:not-json; echo two; exit 3";
+    let (plan, program) = if cfg!(windows) {
+        let args = ["-NoProfile", "-NonInteractive", "-Command", lines].map(String::from).to_vec();
+        (
+            ExecutionPlan { mode: "run", display_command: lines.into(), args: Some(args), cleanup_args: None },
+            exec::powershell_executable(),
+        )
+    } else {
+        plan(lines)
+    };
+    let opts = RunOptions { program: Some(program), ..Default::default() };
+    let mut shown = Vec::new();
+    let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
+    assert_eq!(out.exit_code, 3);
+    assert_eq!(out.captured_output, ["one", "two"]);
+    assert_eq!(shown, ["one", "two"]);
+    assert_eq!(out.pfjson.len(), 1);
+    assert!(!out.pipe_held);
+}
+
+#[test]
+fn dry_run_runs_nothing() {
+    let plan =
+        ExecutionPlan { mode: "dry_run", display_command: "Remove-Item x".into(), args: None, cleanup_args: None };
+    let mut shown = Vec::new();
+    let out = exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
+    assert_eq!((out.exit_code, shown), (0, vec!["[DRY-RUN] Remove-Item x".to_owned()]));
+}
+
+#[test]
+fn a_missing_program_is_powershell_not_found() {
+    let (plan, _) = plan("x");
+    let opts = RunOptions { program: Some("/nonexistent/pfx-no-such-program".into()), ..Default::default() };
+    let mut shown = Vec::new();
+    let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
+    assert_eq!(out.exit_code, POWERSHELL_NOT_FOUND_EXIT_CODE);
+    assert_eq!(shown, ["[PortableFix] PowerShell was not found on this system."]);
+    assert!(out.captured_output.is_empty());
+}
+
+#[test]
+fn a_grandchild_holding_the_pipe_does_not_hold_the_run() {
+    // The grandchild keeps the inherited pipe ~12 s; the run must end about
+    // PIPE_DRAIN after the shell exits, with what came before kept.
+    let script = if cfg!(windows) {
+        "echo before& start /b ping -n 13 127.0.0.1 >nul& echo after".to_owned()
+    } else {
+        "echo before; (sleep 12 &); echo after".to_owned()
+    };
+    let (out, _, took) = run(&script);
+    assert_eq!(out.exit_code, 0);
+    assert_eq!(out.captured_output, ["before", "after"]);
+    assert!(out.pipe_held, "the pipe was still open");
+    assert!(took < Duration::from_secs(10), "ended {took:?} after start");
+}
+
+#[test]
+fn cancel_before_the_start_is_not_lost() {
+    let cancel = CancelHandle::default();
+    cancel.cancel();
+    let script = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
+    let (out, shown, took) = run_with(script, RunOptions::default(), &cancel);
+    assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
+    assert_eq!(shown.last().map(String::as_str), Some("[PortableFix] Action cancelled by user."));
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+#[test]
+fn inactivity_times_out() {
+    let script = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
+    let opts = RunOptions { inactivity: Some(Duration::from_secs(1)), ..Default::default() };
+    let (out, shown, took) = run_with(script, opts, &CancelHandle::default());
+    assert_eq!(out.exit_code, TIMEOUT_EXIT_CODE);
+    assert_eq!(shown, ["[PortableFix] Action timed out and was terminated."]);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+#[test]
+fn the_check_skips_an_applied_change() {
+    let (check, program) = plan(&echo("APPLIED"));
+    let opts = RunOptions { check: Some(check), program: Some(program), ..Default::default() };
+    let (out, shown, _) = run_with(&echo("must not run"), opts, &CancelHandle::default());
+    assert_eq!(out.exit_code, 0);
+    assert!(out.skipped_applied);
+    assert_eq!(out.check_state, Some("APPLIED"));
+    assert_eq!(shown, ["[PortableFix] Already applied - nothing to do (state check: APPLIED). Skipped."]);
+}
+
+#[test]
+fn the_check_runs_again_after_a_change() {
+    let (check, program) = plan(&echo("not_applied"));
+    let opts = RunOptions { check: Some(check), program: Some(program), ..Default::default() };
+    let (out, _, _) = run_with(&echo("changed"), opts, &CancelHandle::default());
+    assert_eq!((out.exit_code, out.skipped_applied, out.check_state), (0, false, Some("NOT_APPLIED")));
+    assert_eq!(out.captured_output, ["changed"]);
+}
+
+#[test]
+fn the_redaction_hook_masks_what_is_shown_only() {
+    let redact = |l: &str| l.replace("secret", "<x>");
+    let opts = RunOptions { redact: Some(&redact), ..Default::default() };
+    let (out, shown, _) = run_with(&echo("a secret"), opts, &CancelHandle::default());
+    assert_eq!(shown, ["a <x>"]);
+    assert_eq!(out.captured_output, ["a secret"], "the audit text keeps the full record");
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    #[test]
+    fn exit_codes_are_unsigned_like_python() {
+        assert_eq!(run("exit -1").0.exit_code, 4294967295);
+    }
+
+    #[test]
+    fn utf16_output_is_decoded() {
+        let (out, _, _) = run("cmd /u /d /c echo Prípad č. 5");
+        assert_eq!(out.captured_output, ["Prípad č. 5"]);
+    }
+
+    #[test]
+    fn a_timeout_ends_the_whole_tree() {
+        // The grandchild writes into the pipe every second; if only cmd.exe
+        // were killed it would hold the pipe for ~60 s (pipe_held).
+        let opts = RunOptions { hard_cap: Some(Duration::from_secs(2)), ..Default::default() };
+        let (out, _, took) =
+            run_with("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1", opts, &CancelHandle::default());
+        assert_eq!(out.exit_code, TIMEOUT_EXIT_CODE);
+        assert!(!out.pipe_held, "a grandchild survived the kill");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    #[test]
+    fn cancel_ends_the_tree_and_runs_the_cleanup() {
+        let marker = std::env::temp_dir().join(format!("pfx-cleanup-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let (mut plan, program) = plan("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1");
+        plan.cleanup_args = Some(shell(&format!("echo cleaned> {}", marker.display())).1);
+        let cancel = CancelHandle::default();
+        let canceller = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            canceller.cancel();
+        });
+        let mut shown = Vec::new();
+        let started = Instant::now();
+        let opts = RunOptions { program: Some(program), ..Default::default() };
+        let out = exec::run(&plan, &opts, &cancel, &mut |l| shown.push(l.to_owned()));
+        assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
+        assert!(!out.pipe_held, "a grandchild survived the cancel");
+        assert!(started.elapsed() < Duration::from_secs(15));
+        let tail: Vec<&str> = shown.iter().rev().take(3).rev().map(String::as_str).collect();
+        assert_eq!(
+            tail,
+            [
+                "[PortableFix] Action cancelled by user.",
+                "[PortableFix] Cleaning up after termination (at most 120 s)...",
+                "[PortableFix] Cleanup after termination finished (exit 0).",
+            ]
+        );
+        assert!(marker.is_file(), "the cleanup command ran");
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn powershell_is_found_in_system32() {
+        let exe = exec::powershell_executable().to_lowercase();
+        assert!(exe.ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"), "{exe}");
+    }
+}
