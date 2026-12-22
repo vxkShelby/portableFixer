@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .pfjson import METRIC_FIELDS, clean_metric
+
 # A report is a few KB; anything this large is not one of ours.
 _MAX_REPORT_BYTES = 10 * 1024 * 1024
 
@@ -109,6 +111,47 @@ def recent_runs(reports_dir: Path, hostname: str, limit: int = 5, exclude_run_id
         if len(runs) >= limit:
             break
     return runs
+
+
+def latest_metrics(actions) -> dict[tuple[str, str], dict]:
+    """(kind, device) -> the newest metrics record of a report's actions
+    (P-12); later actions win, malformed entries are skipped."""
+    latest: dict[tuple[str, str], dict] = {}
+    for action in actions if isinstance(actions, list) else []:
+        if not isinstance(action, dict) or not isinstance(action.get("metrics"), list):
+            continue
+        for raw in action["metrics"]:
+            metric = clean_metric(raw)
+            if metric is not None:
+                latest[(metric["kind"], metric["device"])] = metric
+    return latest
+
+
+def metric_trends(reports_dir: Path, hostname: str, current: dict[tuple[str, str], dict],
+                  exclude_run_id: str | None = None, limit: int = 20) -> list[dict]:
+    """One row per device of `current` that an earlier report of this PC also
+    measured: the values now, at that last visit, and the change (P-12).
+    Devices never seen before get no row - no table without history."""
+    pending = dict(current)
+    rows: list[dict] = []
+    for run in recent_runs(reports_dir, hostname, limit=limit, exclude_run_id=exclude_run_id):
+        if not pending:
+            break
+        try:
+            earlier = latest_metrics(json.loads(run.json_path.read_text(encoding="utf-8")).get("actions"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+            continue
+        for key in [k for k in pending if k in earlier]:
+            now, before = pending.pop(key), earlier[key]
+            values = [
+                {"field": name, "now": now[name], "before": before[name], "change": round(now[name] - before[name], 2)}
+                for name in METRIC_FIELDS[key[0]] if name in now and name in before
+            ]
+            if values:
+                rows.append({"kind": key[0], "device": key[1], "name": now.get("name", ""),
+                             "previous_run_id": run.run_id, "previous_generated_at": run.generated_at,
+                             "values": values})
+    return rows
 
 
 def typical_durations(reports_dir: Path, hostname: str, limit: int = 10) -> dict[str, float]:

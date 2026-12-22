@@ -400,6 +400,8 @@ def build_report_data(
                 # Research G05 / G02: the ids it ran on, what it found.
                 "items": entry.get("items") if isinstance(entry.get("items"), list) else [],
                 "findings": entry.get("findings") if isinstance(entry.get("findings"), list) else [],
+                # P-12: disk / battery values for the trends across visits.
+                "metrics": entry.get("metrics") if isinstance(entry.get("metrics"), list) else [],
                 # Research G32: the shop's own action from UserModules/.
                 "custom": any(m.custom for m in modules if m.module_id == entry["module_id"]),
             }
@@ -458,6 +460,10 @@ def build_report_data(
     branding_data = branding_mod.clean_branding(branding)
     if branding_data:
         data["branding"] = branding_data
+    # P-12: disk and battery values against this PC's last visit that measured them.
+    trends = history.metric_trends(base_dir / "Reports", hostname, history.latest_metrics(actions), exclude_run_id=run_id)
+    if trends:
+        data["trends"] = trends
     # Research G04: what starts with Windows now that did not at the last
     # visit - measured on arrival (snapshot_before), before this run's work.
     if previous is not None:
@@ -1088,6 +1094,51 @@ def _render_snapshot_table(before, after, language: str) -> str:
     )
 
 
+def _trend_number(value, language: str) -> str:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "?"
+    text = f"{value:g}" if isinstance(value, float) else str(value)
+    return text.replace(".", ",") if language == "sk" else text
+
+
+def _render_trends(rows, language: str) -> str:
+    """P-12: disk / battery values now and at the last visit that measured
+    them. Only rows with an earlier value exist (history.metric_trends)."""
+    rows = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("values"), list)]
+    if not rows:
+        return ""
+
+    def t(key: str) -> str:
+        return html.escape(translate(key, language))
+
+    body = ""
+    for row in rows:
+        device = f'{t("trend_kind_" + str(row.get("kind")))} {html.escape(str(row.get("name") or ""))}'.strip()
+        when = html.escape(_format_timestamp(row.get("previous_generated_at"), language))
+        for value in row["values"]:
+            if not isinstance(value, dict):
+                continue
+            change = value.get("change")
+            sign = "+" if isinstance(change, (int, float)) and change > 0 else ""
+            body += (
+                f'<tr><th scope="row">{device}: {t("trend_field_" + str(value.get("field")))}</th>'
+                f'<td class="n">{_trend_number(value.get("now"), language)}</td>'
+                f'<td class="n">{_trend_number(value.get("before"), language)}</td>'
+                f'<td class="n delta">{sign}{_trend_number(change, language)}</td>'
+                f'<td>{when}</td></tr>'
+            )
+    return (
+        f'<section aria-labelledby="pf-h-trends"><h2 id="pf-h-trends">{t("trend_heading")}</h2>'
+        '<div class="table-wrap"><table class="summary snapshot"><thead><tr>'
+        f'<th scope="col">{t("snapshot_col_metric")}</th>'
+        f'<th scope="col" class="n">{t("trend_col_now")}</th>'
+        f'<th scope="col" class="n">{t("trend_col_before")}</th>'
+        f'<th scope="col" class="n">{t("snapshot_col_change")}</th>'
+        f'<th scope="col">{t("trend_col_date")}</th>'
+        f"</tr></thead><tbody>{body}</tbody></table></div></section>"
+    )
+
+
 def _render_failed_list(actions: list[dict], language: str) -> str:
     failed = [(i, a) for i, a in enumerate(actions, start=1) if a["exit_code"] != 0]
     if not failed:
@@ -1692,6 +1743,7 @@ def _render_html(data: dict) -> str:
 {safety_section}
 {module_section}
 {comparison_section}
+{_render_trends(data.get('trends'), language)}
 <section class="actions" aria-labelledby="pf-h-actions"><h2 id="pf-h-actions">{t('report_actions_heading')}</h2>
 {toolbar}
 <p class="empty" id="pf-no-match" hidden>{t('report_no_match')}</p>
@@ -1793,6 +1845,14 @@ def redact_report_data(data: dict, mask: list[str] | None = None) -> dict:
         redacted["branding"] = brand
     if handed_to and isinstance(redacted.get("outtake"), dict):
         redacted["outtake"]["handed_to"] = handed_to
+    # P-12: the device ids are hashes of serial numbers - re-hashed with a
+    # per-report salt, so the client copy cannot be matched to a serial or to
+    # another report.
+    salt = f"client:{data.get('run_id', '')}:"
+    for metric in [m for a in redacted.get("actions") or [] if isinstance(a, dict)
+                   for m in a.get("metrics") or []] + list(redacted.get("trends") or []):
+        if isinstance(metric, dict) and isinstance(metric.get("device"), str):
+            metric["device"] = hashlib.sha256((salt + metric["device"]).encode("utf-8")).hexdigest()[:16]
     redacted["redacted"] = True
     return redacted
 

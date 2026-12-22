@@ -706,6 +706,20 @@ _STRINGS = {
         "purge_done": "Údaje klientov: vymazaných {deleted}, nevymazaných {failed}.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analýza beží naostro aj v režime DRY-RUN: tieto kontroly len čítajú a nič nemenia.",
+        # --- trends across visits (P-12, item H) ---
+        "trend_heading": "Vývoj od poslednej návštevy",
+        "trend_col_now": "Teraz",
+        "trend_col_before": "Minule",
+        "trend_col_date": "Posledná návšteva",
+        "trend_kind_disk": "Disk",
+        "trend_kind_battery": "Batéria",
+        "trend_field_wear_pct": "opotrebenie (%)",
+        "trend_field_power_on_hours": "hodiny prevádzky",
+        "trend_field_read_errors_uncorrected": "neopravené chyby čítania",
+        "trend_field_temperature_c": "teplota (°C)",
+        "trend_field_full_charge_mwh": "plná kapacita (mWh)",
+        "trend_field_design_mwh": "menovitá kapacita (mWh)",
+        "trend_field_cycle_count": "nabíjacie cykly",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1414,6 +1428,20 @@ _STRINGS = {
         "purge_done": "Client data: {deleted} deleted, {failed} not deleted.",
         # --- batch flow and dashboard (W3 block) ---
         "dashboard_analyze_real_note": "Analysis runs for real even in DRY-RUN mode: these checks only read and change nothing.",
+        # --- trends across visits (P-12, item H) ---
+        "trend_heading": "Change since the last visit",
+        "trend_col_now": "Now",
+        "trend_col_before": "Last visit",
+        "trend_col_date": "Date of last visit",
+        "trend_kind_disk": "Disk",
+        "trend_kind_battery": "Battery",
+        "trend_field_wear_pct": "wear (%)",
+        "trend_field_power_on_hours": "power-on hours",
+        "trend_field_read_errors_uncorrected": "uncorrected read errors",
+        "trend_field_temperature_c": "temperature (°C)",
+        "trend_field_full_charge_mwh": "full charge capacity (mWh)",
+        "trend_field_design_mwh": "design capacity (mWh)",
+        "trend_field_cycle_count": "charge cycles",
     },
 }
 

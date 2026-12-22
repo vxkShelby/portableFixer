@@ -394,3 +394,28 @@ def test_windows_probe_is_unknown_off_windows(monkeypatch):
     monkeypatch.setattr(disk_health.sys, "platform", "linux")
     monkeypatch.setattr(disk_health, "probe", lambda: pytest.fail("must not launch PowerShell off Windows"))
     assert disk_health.windows_probe() is None
+
+
+# --- P-12: one PFJSON metrics record per disk, serial hashed ----------------
+
+
+def test_metrics_record_carries_a_hash_of_the_serial_never_the_serial(tmp_path):
+    import hashlib
+
+    from portablefix import pfjson
+
+    disk = _disk(Wear=12, Temperature=38, ReadErrorsUncorrected=0, PowerOnHours=1234)
+    disk["disk"]["SerialNumber"] = "  WD-WCC4E1234567 "
+    no_serial = _disk("1", "USB Bridge", Wear=1)
+    result = _run([disk, no_serial])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WD-WCC4E1234567" not in result.stdout
+    payloads = [pfjson.parse_line(line) for line in result.stdout.splitlines() if pfjson.is_pfjson(line)]
+    device = hashlib.sha256(b"PortableFix:WD-WCC4E1234567").hexdigest()[:16]
+    # A disk without a serial cannot be recognised at the next visit: no record.
+    assert pfjson.metrics(payloads) == [{
+        "kind": "disk", "device": device, "name": "WDC WD10EZEX",
+        "wear_pct": 12, "power_on_hours": 1234, "read_errors_uncorrected": 0, "temperature_c": 38,
+    }]
+    # The pre-flight probe still reads only the VERDICT lines.
+    assert len(disk_health.parse_verdicts(result.stdout)) == 2
