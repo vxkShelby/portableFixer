@@ -652,7 +652,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   zapisovalo pevné predvolené hodnoty Windows alebo jedinú zálohu v
   `%ProgramData%`.
 - **Audit log + report:** každá akcia sa zapisuje do
-  `Logs/<run-id>/audit.jsonl` a po každej dávke sa generuje HTML report
+  `Logs/<run-id>.jsonl` a po každej dávke sa generuje HTML report
   do `Reports/`.
 - **Auto-update:** pri behu ako zbalený `.exe` appka pri štarte ticho
   skontroluje GitHub Releases (`vxkShelby/portableFixer`); ak existuje
@@ -748,6 +748,90 @@ istého priečinka. Rovnako postupuj, ak appka po štarte oznámi, že sa
 pôvodnú verziu nepodarilo úplne vrátiť (inštalácia potom môže obsahovať
 zmes starých a nových súborov).
 
+## Ak Windows alebo antivírus blokuje PortableFix
+
+`PortableFix.exe` ani `PortableFix-Setup.exe` zatiaľ nie sú podpísané
+certifikátom na podpisovanie kódu (Authenticode), preto ich Windows
+pozná len podľa hashu súboru a každá nová verzia začína bez reputácie.
+
+- **SmartScreen** („Systém Windows ochránil váš počítač“): kliknite na
+  **Ďalšie informácie** → **Spustiť aj tak**. Najprv si overte, že súbor
+  je pravý (nižšie). Pri portable verzii pomôže odblokovať stiahnutý zip
+  ešte pred rozbalením (pravým tlačidlom → Vlastnosti → **Odblokovať**),
+  potom sa SmartScreen pri spustení z USB nepýta.
+- **Smart App Control** (Windows 11) nepodpísanú aplikáciu, ktorú nepozná,
+  zablokuje bez možnosti „Spustiť aj tak“. Na takom počítači PortableFix
+  nespustíte, kým nebude podpísaný. Smart App Control kvôli tomu
+  nevypínajte na počítači klienta bez jeho súhlasu - na niektorých
+  verziách Windows 11 sa dá znova zapnúť až preinštalovaním systému.
+- **Antivírus** môže zbalenú Python appku (PyInstaller onefile, ktorá
+  žiada práva administrátora) označiť ako podozrivú, hoci nič škodlivé
+  nerobí. Súbor najprv overte, potom ho dajte do výnimiek antivírusu.
+
+**Overenie, že súbor pochádza z tohto repozitára** (PowerShell):
+
+```powershell
+# hash musí byť rovnaký ako prvý riadok .sha256 z toho istého releasu
+Get-FileHash .\PortableFix-Portable.zip
+Get-Content .\PortableFix-Portable.zip.sha256 -TotalCount 1
+# podpísaný pôvod buildu (GitHub CLI): ktorý workflow a commit ho zostavil
+gh attestation verify .\PortableFix-Portable.zip --repo vxkShelby/portableFixer
+gh attestation verify .\PortableFix-Setup.exe --repo vxkShelby/portableFixer
+```
+
+Attestation majú zip a inštalátor. Hash samotného `App\PortableFix.exe`
+je po rozbalení v `Data\SHA256SUMS` (podpísaný release kľúčom), ktorý
+appka pri štarte sama kontroluje; ručne ho porovnáte cez
+`Get-FileHash .\App\PortableFix.exe`.
+
+**Falošný poplach** nahláste výrobcovi antivírusu: Microsoft Defender cez
+[Microsoft Security Intelligence - odoslanie súboru](https://www.microsoft.com/en-us/wdsi/filesubmission)
+(ako „Software developer“ alebo „Home customer“, voľba „Incorrectly
+detected as malware“), ostatné antivírusy cez formulár na falošné
+poplachy na ich webe. Pridajte odkaz na release a výsledok overenia.
+Dajte vedieť aj v [issue na GitHube](https://github.com/vxkShelby/portableFixer/issues/new)
+(názov antivírusu, názov detekcie, verzia PortableFixu).
+
+## Logy a uchovávanie údajov
+
+PortableFix ukladá na USB (alebo do `%TEMP%\PortableFix`, ak USB nie je
+zapisovateľné) údaje o každom behu, označené jeho run-id:
+
+- `Logs/<run-id>.jsonl` - audit log, `Logs/<run-id>_msi/` - logy
+  odinštalovania MSI;
+- `Reports/` - HTML/JSON reporty, verzie pre klienta a balíky na
+  odovzdanie;
+- `Backups/<run-id>/` - zálohy registrov, `undo.ps1`, zálohy položiek;
+- v koreni USB `PortableFix_Backups/` (zálohy súborov používateľa) a
+  `PortableFix_ReinstallPrep/` (Wi-Fi heslá a OEM kľúč v čitateľnom texte).
+
+Tieto údaje sa **samé nemažú** - zostávajú, kým ich nevymaže technik.
+Automaticky sa obmieňajú len logy samotnej appky:
+
+- `Logs/native_crash.log` - natívny pád aktuálneho spustenia; pri ďalšom
+  štarte sa neprázdny presunie do `native_crash.prev.log` (drží sa len
+  jedno predošlé);
+- `Logs/qt.log` - varovania Qt, najviac 512 kB na spustenie; väčší sa pri
+  štarte zmaže a začne odznova;
+- `Logs/crash.log` - Python výnimky, pridávajú sa na koniec;
+- `%TEMP%\PortableFixUpdate` - záznamy aktualizácií staršie ako 14 dní
+  appka pri štarte zmaže.
+
+**Mazanie údajov klientov:** v ponuke nastavení **Vymazať údaje
+klientov…** - filter „Staršie ako (dní)“ a „Len tento počítač“, zoznam
+položiek s veľkosťou a potvrdenie pred natrvalým zmazaním; aktuálny beh
+sa nikdy nemaže. Z príkazového riadka to isté:
+
+```powershell
+App\PortableFix.exe --purge-client-data --older-than 30         # len vypíše, čo by zmazal
+App\PortableFix.exe --purge-client-data --older-than 30 --yes   # zmaže
+```
+
+`--pc <názov>` obmedzí mazanie na jeden počítač. Mažú sa len priame
+položky uvedených priečinkov, nikdy nič cez junction alebo symlink. Ak
+USB nie je chránené BitLockerom, appka na to pri mazaní upozorní -
+údaje klientov na ňom prečíta každý, kto ho má v rukách.
+
 ## Štruktúra priečinkov
 
 ```
@@ -785,7 +869,11 @@ pevne zoradená postupnosť krokov, ktorá sa zastaví pri prvom zlyhanom:
    zafixovaný v `requirements-build.txt`; s `-Tag` musí byť nastavená
    premenná `PORTABLEFIX_RELEASE_SIGNING_KEY` (inak build ani nezačne);
 2. `App/PortableFix.exe` (PyInstaller onefile, jeden spustiteľný súbor,
-   žiadny `_internal` podpriečinok), voliteľne podpísaný (`-SignCommand`);
+   žiadny `_internal` podpriečinok, bez UPX) podľa `scripts/PortableFix.spec`,
+   ktorý vynechá nepoužívané Qt DLL, pluginy a preklady;
+   `scripts/check_exe_budget.py` potom build zastaví, ak exe prekročí
+   limit veľkosti alebo je v ňom vynechaný súbor; voliteľne podpísaný
+   (`-SignCommand`);
 3. `Data/SHA256SUMS` a jeho ed25519 podpis (`scripts/sign_release.py`),
    potom `scripts/verify_release.py --tree` (manifest presne zodpovedá
    `App/` a `Modules/`);
