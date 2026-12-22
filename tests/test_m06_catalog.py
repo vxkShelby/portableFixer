@@ -110,15 +110,42 @@ def test_m06_catalog_new_service_repair_actions_verify_the_restart_worked():
         assert "exit 1" in action.command
 
 
-def test_m06_catalog_latency_tweaks_write_their_backup_on_the_first_run_only():
-    # Refreshing the backup on every run meant: run, run again (backup now
-    # holds the tweaked values), undo restores the tweak. Same guard as
-    # net_hosts_reset.
-    module = load_module(CATALOG_PATH)
-    by_id = {a.id: a for a in module.actions}
-    for action_id in ("net_disable_multimedia_throttling", "net_tcp_latency_tuning"):
-        command = by_id[action_id].command
-        assert "if (-not (Test-Path $bk))" in command, action_id
+BACKUP_PREFIXES = {
+    "net_hosts_reset": "hosts_backup_",
+    "net_disable_multimedia_throttling": "network_throttle_backup_",
+    "net_tcp_latency_tuning": "tcp_latency_backup_",
+    "net_dns_reset_automatic": "dns_reset_backup_",
+    "net_firewall_reset": "firewall_backup_",
+    "net_adapter_power_disable": "adapter_power_backup_",
+    "net_set_public_dns": "public_dns_backup_",
+    "net_time_sync_repair": "time_sync_backup_",
+}
+
+
+def test_m06_catalog_every_undo_uses_its_own_runs_timestamped_backup():
+    # Review M6: a fixed-name backup was either written once (stale on a
+    # later visit, missing adapters changed later) or overwritten each run
+    # (a repeat run saved the already-changed state). Now: one file per run,
+    # undo takes the newest unused one and renames it restored_*.
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    assert {a for a, act in by_id.items() if act.undo_command} == set(BACKUP_PREFIXES)
+    for action_id, prefix in BACKUP_PREFIXES.items():
+        action = by_id[action_id]
+        assert f"('{prefix}' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff')" in action.command, action_id
+        assert f"-like '{prefix}*" in action.undo_command, action_id
+        assert "Sort-Object Name -Descending" in action.undo_command, action_id
+        assert "('restored_' + $f.Name)" in action.undo_command, action_id
+        for text in (action.command, action.undo_command):
+            assert "$env:ProgramData\\PortableFix" in text, action_id
+            assert "if (-not (Test-Path $bk))" not in text, action_id
+
+
+def test_m06_catalog_stack_resets_stop_the_batch_for_their_restart():
+    # Review M16: later network actions in the same batch ran on a half-reset stack.
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for action_id in ("net_winsock_reset", "net_tcpip_reset"):
+        assert by_id[action_id].risk == RiskLevel.REQUIRES_REBOOT
+        assert by_id[action_id].restart_before_next is True, action_id
 
 
 def test_m06_catalog_tcp_latency_tuning_targets_only_active_adapters():
@@ -141,13 +168,6 @@ def test_m06_catalog_lan_inspector_has_an_inactivity_timeout():
     action = next(a for a in module.actions if a.id == "net_lan_inspector")
     assert action.risk == RiskLevel.SAFE
     assert action.inactivity_timeout_sec == 60
-
-
-def test_m06_catalog_hosts_reset_backup_guarded_against_double_run():
-    module = load_module(CATALOG_PATH)
-    by_id = {a.id: a for a in module.actions}
-    assert "-not (Test-Path" in by_id["net_hosts_reset"].command
-    assert "if (Test-Path" in by_id["net_hosts_reset"].undo_command
 
 
 def test_m06_catalog_set_public_dns_verifies_it_actually_applied():
@@ -278,9 +298,23 @@ def _run_ps(tmp_path: Path, stubs: list, stubbed_names: list, command: str):
     return result, log.read_text(encoding="utf-8-sig").splitlines()
 
 
-def _backup(tmp_path: Path, name: str):
-    path = tmp_path / "ProgramData" / "PortableFix" / name
-    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else None
+def _backup_files(tmp_path: Path, prefix: str, ext: str = ".json") -> list:
+    """The unused per-run backups (review M6: <prefix>_<timestamp><ext>), oldest first."""
+    return sorted((tmp_path / "ProgramData" / "PortableFix").glob(f"{prefix}_*{ext}"))
+
+
+def _backups(tmp_path: Path, prefix: str) -> list:
+    return [json.loads(p.read_text(encoding="utf-8-sig")) for p in _backup_files(tmp_path, prefix)]
+
+
+def _backup(tmp_path: Path, prefix: str):
+    """The newest unused backup - the one undo will take."""
+    found = _backups(tmp_path, prefix)
+    return found[-1] if found else None
+
+
+def _restored(tmp_path: Path, prefix: str) -> list:
+    return sorted((tmp_path / "ProgramData" / "PortableFix").glob(f"restored_{prefix}_*"))
 
 
 def _run_registry(tmp_path: Path, command: str, registry: dict, extra_stubs=(), extra_names=()):
@@ -302,20 +336,33 @@ def test_multimedia_throttling_writes_a_dword_that_fits_int32(tmp_path):
     result, calls, after = _run_registry(tmp_path, action.command, registry)
     assert result.returncode == 0, result.stdout + result.stderr
     assert after[THROTTLE_KEY] == {"NetworkThrottlingIndex": -1, "SystemResponsiveness": 0}
-    assert _backup(tmp_path, "network_throttle_backup.json") == {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}
+    assert _backup(tmp_path, "network_throttle_backup") == {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}
     check, _, _ = _run_registry(tmp_path / "check", action.check_command, after)
     assert check.stdout.strip() == "APPLIED"
     before, _, _ = _run_registry(tmp_path / "before", action.check_command, registry)
     assert before.stdout.strip() == "NOT_APPLIED"
 
 
-def test_multimedia_throttling_second_run_keeps_the_original_backup(tmp_path):
+def test_multimedia_throttling_each_run_gets_its_own_backup_and_undo_pairs_them_newest_first(tmp_path):
+    # undo.ps1 lists a session's steps newest first: the second run's undo
+    # puts back what that run found, then the first run's undo the original.
     action = _action("net_disable_multimedia_throttling")
     registry = {THROTTLE_KEY: {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}}
     _, _, after = _run_registry(tmp_path, action.command, registry)
-    again, _, _ = _run_registry(tmp_path, action.command, after)
+    again, _, after = _run_registry(tmp_path, action.command, after)
     assert again.returncode == 0, again.stdout + again.stderr
-    assert _backup(tmp_path, "network_throttle_backup.json") == {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}
+    assert _backups(tmp_path, "network_throttle_backup") == [
+        {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}, {"NetworkThrottlingIndex": -1, "SystemResponsiveness": 0},
+    ]
+    undo, _, after = _run_registry(tmp_path, action.undo_command, after)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert after[THROTTLE_KEY] == {"NetworkThrottlingIndex": -1, "SystemResponsiveness": 0}
+    undo, _, after = _run_registry(tmp_path, action.undo_command, after)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert after[THROTTLE_KEY] == {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20}
+    assert _backups(tmp_path, "network_throttle_backup") == [] and len(_restored(tmp_path, "network_throttle_backup")) == 2
+    nothing, calls, _ = _run_registry(tmp_path, action.undo_command, after)
+    assert nothing.returncode == 0 and "No backup found" in nothing.stdout and calls == []
 
 
 def test_multimedia_throttling_undo_restores_the_backed_up_values(tmp_path):
@@ -337,7 +384,7 @@ def _adapter_stub():
     )
 
 
-def test_tcp_latency_tuning_twice_keeps_the_original_backup_and_undo_restores_it(tmp_path):
+def test_tcp_latency_tuning_twice_and_two_undos_restore_the_original(tmp_path):
     action = _action("net_tcp_latency_tuning")
     registry = {TCPIP_KEY: {"MaxUserPort": 5000}, IFACE_KEY: {"TcpAckFrequency": 2}}
     result, calls, after = _run_registry(tmp_path, action.command, registry, [_adapter_stub()], ["Get-NetAdapter"])
@@ -345,11 +392,13 @@ def test_tcp_latency_tuning_twice_keeps_the_original_backup_and_undo_restores_it
     assert after[IFACE_KEY] == {"TcpAckFrequency": 1, "TcpNoDelay": 1}
     assert after[TCPIP_KEY] == {"MaxUserPort": 5000}  # never touched
     assert "applied to 1 active adapter(s), failed: 0" in result.stdout
-    expected_backup = {"Interfaces": [{"Path": IFACE_KEY, "TcpAckFrequency": 2, "TcpNoDelay": None}]}
-    assert _backup(tmp_path, "tcp_latency_backup.json") == expected_backup
+    assert _backup(tmp_path, "tcp_latency_backup") == {"Interfaces": [{"Path": IFACE_KEY, "TcpAckFrequency": 2, "TcpNoDelay": None}]}
     again, _, after = _run_registry(tmp_path, action.command, after, [_adapter_stub()], ["Get-NetAdapter"])
     assert again.returncode == 0, again.stdout + again.stderr
-    assert _backup(tmp_path, "tcp_latency_backup.json") == expected_backup
+    assert len(_backups(tmp_path, "tcp_latency_backup")) == 2
+    undo, calls, after = _run_registry(tmp_path, action.undo_command, after)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert after[IFACE_KEY] == {"TcpAckFrequency": 1, "TcpNoDelay": 1}  # the second run found it tweaked
     undo, calls, after = _run_registry(tmp_path, action.undo_command, after)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert after[IFACE_KEY] == {"TcpAckFrequency": 2}
@@ -400,11 +449,12 @@ def test_dns_client_restart_succeeds_when_the_stop_really_happened(tmp_path):
 
 # --- net_firewall_reset -------------------------------------------------------
 
-def _netsh_stub(export_exit=0, export_writes=True):
+def _netsh_stub(export_exit=0, export_writes=True, reset_exit=0, import_exit=0):
     write = "Set-Content -LiteralPath $args[2] -Value 'WFW'" if export_writes else ""
     return (
         "function netsh { Add-Content -Path $global:PfLog -Value ('netsh ' + ($args -join ' ')); "
-        f"if ($args[1] -eq 'export') {{ {write}; $global:LASTEXITCODE = {export_exit} }} else {{ $global:LASTEXITCODE = 0 }} }}"
+        f"if ($args[1] -eq 'export') {{ {write}; $global:LASTEXITCODE = {export_exit} }} "
+        f"elseif ($args[1] -eq 'reset') {{ $global:LASTEXITCODE = {reset_exit} }} else {{ $global:LASTEXITCODE = {import_exit} }} }}"
     )
 
 
@@ -422,26 +472,46 @@ def test_firewall_reset_runs_after_a_successful_export(tmp_path):
     result, calls = _run_ps(tmp_path, [_netsh_stub()], ["netsh"], _action("net_firewall_reset").command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls[0].startswith("netsh advfirewall export ") and calls[1] == "netsh advfirewall reset"
-    assert (tmp_path / "ProgramData" / "PortableFix" / "firewall_backup.wfw").exists()
+    assert len(_backup_files(tmp_path, "firewall_backup", ".wfw")) == 1
 
 
-def test_firewall_reset_keeps_the_first_backup_on_a_repeat_run(tmp_path):
-    # A second run would export the already-reset defaults over the first
-    # backup and undo would then restore defaults, not the customer's rules.
-    bk = tmp_path / "ProgramData" / "PortableFix" / "firewall_backup.wfw"
-    bk.parent.mkdir(parents=True)
-    bk.write_text("ORIGINAL", encoding="utf-8")
-    result, calls = _run_ps(tmp_path, [_netsh_stub()], ["netsh"], _action("net_firewall_reset").command)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert calls == ["netsh advfirewall reset"]
-    assert bk.read_text(encoding="utf-8") == "ORIGINAL"
-    assert "kept" in result.stdout
+def test_firewall_reset_repeat_runs_and_undos_pair_newest_first(tmp_path):
+    # Review M6: the first-run-only backup restored January's rules after a
+    # June reset; each run now exports its own and undo imports the newest.
+    action = _action("net_firewall_reset")
+    old = tmp_path / "ProgramData" / "PortableFix" / "firewall_backup.wfw"  # pre-1.23 fixed name, ignored
+    old.parent.mkdir(parents=True)
+    old.write_text("LEGACY", encoding="utf-8")
+    for _ in range(2):
+        result, _ = _run_ps(tmp_path, [_netsh_stub()], ["netsh"], action.command)
+        assert result.returncode == 0, result.stdout + result.stderr
+    first, second = _backup_files(tmp_path, "firewall_backup", ".wfw")
+    undo, calls = _run_ps(tmp_path, [_netsh_stub()], ["netsh"], action.undo_command)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert calls == [f"netsh advfirewall import {second}"]
+    assert _backup_files(tmp_path, "firewall_backup", ".wfw") == [first]
+    undo, calls = _run_ps(tmp_path, [_netsh_stub()], ["netsh"], action.undo_command)
+    assert calls == [f"netsh advfirewall import {first}"]
+    assert old.read_text(encoding="utf-8") == "LEGACY"
 
 
-def test_firewall_reset_drops_a_partial_backup_after_a_failed_export(tmp_path):
-    result, _ = _run_ps(tmp_path, [_netsh_stub(export_exit=1)], ["netsh"], _action("net_firewall_reset").command)
+def test_firewall_undo_fails_and_keeps_the_backup_when_the_import_fails(tmp_path):
+    # Review M13: undo printed "restored" without checking netsh.
+    action = _action("net_firewall_reset")
+    _run_ps(tmp_path, [_netsh_stub()], ["netsh"], action.command)
+    undo, _ = _run_ps(tmp_path, [_netsh_stub(import_exit=1)], ["netsh"], action.undo_command)
+    assert undo.returncode == 1, undo.stdout + undo.stderr
+    assert "NOT restored" in undo.stdout and "restored from" not in undo.stdout
+    assert len(_backup_files(tmp_path, "firewall_backup", ".wfw")) == 1
+
+
+@pytest.mark.parametrize("stub", [{"export_exit": 1}, {"reset_exit": 1}])
+def test_firewall_reset_leaves_no_backup_when_nothing_changed(tmp_path, stub):
+    # A failed run adds no undo step; a leftover backup would be taken by an
+    # older run's undo instead of its own.
+    result, _ = _run_ps(tmp_path, [_netsh_stub(**stub)], ["netsh"], _action("net_firewall_reset").command)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert not (tmp_path / "ProgramData" / "PortableFix" / "firewall_backup.wfw").exists()
+    assert _backup_files(tmp_path, "firewall_backup", ".wfw") == []
 
 
 # --- net_set_public_dns -------------------------------------------------------
@@ -453,42 +523,79 @@ ADAPTERS = [
 ]
 
 
-def _dns_stubs(servers: dict):
+def _dns_stubs(servers: dict, static=(), domain=False, set_fails=False):
     """Get-DnsClientServerAddress answers from `servers` (ifIndex -> list);
-    Set-DnsClientServerAddress only logs."""
+    the interface's NameServer registry value is non-empty for the GUIDs in
+    `static`; Set-DnsClientServerAddress only logs (or throws)."""
     table = "@{ " + "; ".join(f"'{i}' = {_ps_value(list(v))}" for i, v in servers.items()) + " }"
+    static_ps = "@(" + ", ".join(_ps_quote(g.strip("{}")) for g in static) + ")"
+    fail = "throw [System.UnauthorizedAccessException]::new('Pristup odmietnuty')" if set_fails else ""
     return [
-        f"function Get-NetAdapter {{ [CmdletBinding()] param() @({', '.join(_ps_object(a) for a in ADAPTERS)}) }}",
+        "function Get-NetAdapter { [CmdletBinding()] param([switch] $Physical) "
+        f"Add-Content -Path $global:PfLog -Value ('adapters physical=' + [bool]$Physical); @({', '.join(_ps_object(a) for a in ADAPTERS)}) }}",
+        f"function Get-CimInstance {{ [CmdletBinding()] param([string] $ClassName) [pscustomobject]@{{ PartOfDomain = {_ps_value(domain)} }} }}",
+        f"$global:PfStatic = {static_ps}; "
+        "function Get-ItemProperty { [CmdletBinding()] param([string] $LiteralPath, [string[]] $Name) "
+        "$g = ($LiteralPath -split '\\\\')[-1].Trim('{}'); "
+        "[pscustomobject]@{ NameServer = $(if ($global:PfStatic -contains $g) { '192.168.1.1,9.9.9.9' } else { '' }) } }",
         f"$global:PfDns = {table}; "
         "function Get-DnsClientServerAddress { [CmdletBinding()] param([int] $InterfaceIndex, [string] $AddressFamily) "
         "[pscustomobject]@{ ServerAddresses = @($global:PfDns[[string]$InterfaceIndex]) } }",
         "function Set-DnsClientServerAddress { [CmdletBinding()] param([int] $InterfaceIndex, [string[]] $ServerAddresses, "
-        "[switch] $ResetServerAddresses) Add-Content -Path $global:PfLog -Value ('dns ' + $InterfaceIndex + ' ' + "
+        f"[switch] $ResetServerAddresses) {fail}; Add-Content -Path $global:PfLog -Value ('dns ' + $InterfaceIndex + ' ' + "
         "$(if ($ResetServerAddresses) { 'reset' } else { $ServerAddresses -join ',' })) }",
     ]
 
 
-DNS_NAMES = ["Get-NetAdapter", "Get-DnsClientServerAddress", "Set-DnsClientServerAddress"]
+DNS_NAMES = ["Get-NetAdapter", "Get-CimInstance", "Get-ItemProperty", "Get-DnsClientServerAddress", "Set-DnsClientServerAddress"]
+WIFI_GUID = ADAPTERS[1]["InterfaceGuid"]
 
 
-def test_set_public_dns_backs_up_each_adapter_once_and_undo_restores_the_static_servers(tmp_path):
-    # Undo used to reset every adapter to DHCP - a static DNS (domain,
-    # Pi-hole, VPN adapter) set before the action was lost, not restored.
-    action = _action("net_set_public_dns")
-    result, calls = _run_ps(tmp_path, _dns_stubs({5: ["192.168.1.1", "9.9.9.9"], 7: []}), DNS_NAMES, action.command)
+@pytest.mark.parametrize("action_id", ["net_set_public_dns", "net_dns_reset_automatic"])
+def test_dns_undo_returns_dhcp_assigned_dns_to_automatic_not_static(tmp_path, action_id):
+    # Review M4: Ethernet (5) has static DNS, Wi-Fi (7) gets 192.168.0.1 from
+    # DHCP. Undo pinned 192.168.0.1 as static - name resolution then failed
+    # on every other network the laptop joined.
+    action = _action(action_id)
+    stubs = _dns_stubs({5: ["192.168.1.1", "9.9.9.9"], 7: ["192.168.0.1"]}, static=[IFACE_GUID])
+    result, calls = _run_ps(tmp_path, stubs, DNS_NAMES, action.command)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert calls == ["dns 5 1.1.1.1,1.0.0.1", "dns 7 1.1.1.1,1.0.0.1"]
-    assert _backup(tmp_path, "public_dns_backup.json") == [
-        {"IfIndex": 5, "Servers": ["192.168.1.1", "9.9.9.9"]}, {"IfIndex": 7, "Servers": []},
+    assert calls[0] == "adapters physical=True"  # no VPN / Hyper-V / WSL adapters
+    assert _backup(tmp_path, BACKUP_PREFIXES[action_id].rstrip("_")) == [
+        {"IfIndex": 5, "Static": True, "Servers": ["192.168.1.1", "9.9.9.9"]},
+        {"IfIndex": 7, "Static": False, "Servers": ["192.168.0.1"]},
     ]
-    # A second run (technicians re-run batches after a reboot) keeps the originals.
-    again, _ = _run_ps(tmp_path, _dns_stubs({5: ["1.1.1.1", "1.0.0.1"], 7: ["1.1.1.1", "1.0.0.1"]}), DNS_NAMES, action.command)
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert _backup(tmp_path, "public_dns_backup.json")[0]["Servers"] == ["192.168.1.1", "9.9.9.9"]
     undo, calls = _run_ps(tmp_path, _dns_stubs({}), DNS_NAMES, action.undo_command)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert calls == ["dns 5 192.168.1.1,9.9.9.9", "dns 7 reset"]
     assert "DNS restored from backup on interface(s): 5, 7" in undo.stdout
+    assert _backup(tmp_path, BACKUP_PREFIXES[action_id].rstrip("_")) is None
+
+
+def test_set_public_dns_repeat_runs_undo_newest_first(tmp_path):
+    # Review M6 (c): the second run on another network saved what it found;
+    # the first run's backup is still there for the first run's undo.
+    action = _action("net_set_public_dns")
+    _run_ps(tmp_path, _dns_stubs({5: ["192.168.1.1"], 7: ["192.168.0.1"]}, static=[IFACE_GUID]), DNS_NAMES, action.command)
+    again, _ = _run_ps(tmp_path, _dns_stubs({5: ["1.1.1.1", "1.0.0.1"], 7: ["1.1.1.1", "1.0.0.1"]}, static=[IFACE_GUID, WIFI_GUID]), DNS_NAMES, action.command)
+    assert again.returncode == 0, again.stdout + again.stderr
+    undo, calls = _run_ps(tmp_path, _dns_stubs({}), DNS_NAMES, action.undo_command)
+    assert calls == ["dns 5 1.1.1.1,1.0.0.1", "dns 7 1.1.1.1,1.0.0.1"]
+    undo, calls = _run_ps(tmp_path, _dns_stubs({}), DNS_NAMES, action.undo_command)
+    assert calls == ["dns 5 192.168.1.1", "dns 7 reset"]
+
+
+def test_set_public_dns_refuses_on_a_domain_joined_pc(tmp_path):
+    result, calls = _run_ps(tmp_path, _dns_stubs({5: ["10.0.0.10"]}, domain=True), DNS_NAMES, _action("net_set_public_dns").command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "domain" in result.stdout and calls == []
+
+
+@pytest.mark.parametrize("action_id", ["net_set_public_dns", "net_dns_reset_automatic"])
+def test_dns_change_that_failed_everywhere_leaves_no_backup(tmp_path, action_id):
+    result, _ = _run_ps(tmp_path, _dns_stubs({5: [], 7: []}, set_fails=True), DNS_NAMES, _action(action_id).command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert _backup(tmp_path, BACKUP_PREFIXES[action_id].rstrip("_")) is None
 
 
 def test_set_public_dns_undo_without_a_backup_changes_nothing(tmp_path):
@@ -524,12 +631,23 @@ def test_adapter_power_disable_undo_touches_only_adapters_that_had_power_managem
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ["power Ethernet Disabled", "power Wi-Fi Disabled", "power Bluetooth Disabled"]
     assert "Disabled power management on 2 adapter(s), unsupported/failed: 1" in result.stdout
-    assert _backup(tmp_path, "adapter_power_backup.json") == ["Ethernet"]
-    again, _ = _run_ps(tmp_path, _power_stubs({"Ethernet": "Disabled", "Wi-Fi": "Disabled"}), POWER_NAMES, action.command)
-    assert again.returncode == 0
-    assert _backup(tmp_path, "adapter_power_backup.json") == ["Ethernet"]
+    assert _backup(tmp_path, "adapter_power_backup") == ["Ethernet"]
     undo, calls = _run_ps(tmp_path, stubs, POWER_NAMES, action.undo_command)
     assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert calls == ["power Ethernet Enabled"]
+
+
+def test_adapter_power_disable_later_run_covers_an_adapter_changed_since(tmp_path):
+    # Review M6 (c): the first-run-only backup missed Wi-Fi, which was only
+    # switched on (power management Enabled) before the second run.
+    action = _action("net_adapter_power_disable")
+    _run_ps(tmp_path, _power_stubs({"Ethernet": "Enabled", "Wi-Fi": "Disabled"}), POWER_NAMES, action.command)
+    _run_ps(tmp_path, _power_stubs({"Ethernet": "Disabled", "Wi-Fi": "Enabled"}), POWER_NAMES, action.command)
+    assert _backups(tmp_path, "adapter_power_backup") == [["Ethernet"], ["Wi-Fi"]]
+    stubs = _power_stubs({"Ethernet": "Disabled", "Wi-Fi": "Disabled"})
+    _, calls = _run_ps(tmp_path, stubs, POWER_NAMES, action.undo_command)
+    assert calls == ["power Wi-Fi Enabled"]
+    _, calls = _run_ps(tmp_path, stubs, POWER_NAMES, action.undo_command)
     assert calls == ["power Ethernet Enabled"]
 
 
@@ -537,7 +655,7 @@ def test_adapter_power_disable_undo_with_nothing_recorded_changes_nothing(tmp_pa
     action = _action("net_adapter_power_disable")
     stubs = _power_stubs({"Ethernet": "Disabled"})
     _run_ps(tmp_path, stubs, POWER_NAMES, action.command)
-    assert _backup(tmp_path, "adapter_power_backup.json") == []
+    assert _backup(tmp_path, "adapter_power_backup") == []
     undo, calls = _run_ps(tmp_path, stubs, POWER_NAMES, action.undo_command)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert calls == []
@@ -557,7 +675,7 @@ def test_time_sync_repair_keeps_the_start_type_when_the_service_starts(tmp_path)
     result, calls = _run_ps(tmp_path, stubs, TIME_NAMES, action.command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ["start W32Time", "w32tm /resync /force"]
-    assert _backup(tmp_path, "time_sync_backup.json") == {"StartType": "Manual"}
+    assert _backup(tmp_path, "time_sync_backup") == {"StartType": "Manual"}
     undo, calls = _run_ps(tmp_path, stubs, TIME_NAMES, action.undo_command)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert calls == ["set-service W32Time Manual"]
@@ -569,7 +687,7 @@ def test_time_sync_repair_switches_to_automatic_only_when_the_start_fails(tmp_pa
     result, calls = _run_ps(tmp_path, stubs, TIME_NAMES, action.command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ["start W32Time", "set-service W32Time Automatic", "start W32Time", "w32tm /resync /force"]
-    assert _backup(tmp_path, "time_sync_backup.json") == {"StartType": "Disabled"}
+    assert _backup(tmp_path, "time_sync_backup") == {"StartType": "Disabled"}
 
 
 # --- net_dns_cache_report ---------------------------------------------------------
@@ -788,3 +906,118 @@ def test_wifi_history_report_refuses_a_reparse_point_instead_of_writing_through_
     assert "is a reparse point" in result.stdout
     assert list(elsewhere.rglob("*.html")) == []
     assert "netsh wlan show wlanreport" not in calls
+
+
+# --- review M9: Wi-Fi diagnostics reads the signed-in user's Location consent ---
+
+CLIENT_HIVE = "Registry::HKEY_USERS\\S-1-5-21-4444-5555-6666-1002"
+USER_CONSENT = "\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location"
+
+
+@pytest.mark.parametrize("hive, detected", [(CLIENT_HIVE, True), ("HKCU:", False)])
+def test_wifi_diagnostics_checks_the_signed_in_users_location_consent(tmp_path, hive, detected):
+    # Over the shoulder HKCU: is the technician's hive; the client's denied
+    # consent is what blocks netsh on the client's desktop.
+    registry = {CV_KEY: {"CurrentBuildNumber": "26100"}, hive + USER_CONSENT: {"Value": "Deny"}}
+    command = f"$__pfUserHive = {_ps_quote(CLIENT_HIVE)}; " + _action("net_wifi_diagnostics").command
+    result, _, _ = _run_registry(tmp_path, command, registry, _wifi_stubs(), ["netsh", "Get-NetAdapter"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (("Detected: location access is set to Deny (" + CLIENT_HIVE) in result.stdout) is detected
+    assert ("NOTE" in result.stdout) is detected
+
+
+# --- net_hosts_reset ----------------------------------------------------------
+
+NOOP_STUB = ["function Pf-Noop { }"]
+
+
+def test_hosts_reset_keeps_a_backup_per_run_outside_drivers_etc_and_undo_takes_its_own(tmp_path):
+    # Review M6 (b): hosts.bak next to hosts was written once - on an infected
+    # PC the hijacked file - and undo put it back on every later visit.
+    action = _action("net_hosts_reset")
+    etc = tmp_path / "Windows" / "System32" / "drivers" / "etc"
+    etc.mkdir(parents=True)
+    hosts = etc / "hosts"
+    hosts.write_text("1.2.3.4 bank.example\n", encoding="ascii")
+    windir = f"$env:WINDIR = {_ps_quote(str(tmp_path / 'Windows'))}; "
+    result, _ = _run_ps(tmp_path, NOOP_STUB, ["Pf-Noop"], windir + action.command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "bank.example" not in hosts.read_text(encoding="ascii")
+    hosts.write_text("10.0.0.5 nas\n", encoding="ascii")  # technician edits, runs it again
+    result, _ = _run_ps(tmp_path, NOOP_STUB, ["Pf-Noop"], windir + action.command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (etc / "hosts.bak").exists()
+    assert len(_backup_files(tmp_path, "hosts_backup", ".txt")) == 2
+    undo, _ = _run_ps(tmp_path, NOOP_STUB, ["Pf-Noop"], windir + action.undo_command)
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert hosts.read_text(encoding="ascii") == "10.0.0.5 nas\n"
+    undo, _ = _run_ps(tmp_path, NOOP_STUB, ["Pf-Noop"], windir + action.undo_command)
+    assert hosts.read_text(encoding="ascii") == "1.2.3.4 bank.example\n"
+    assert _backup_files(tmp_path, "hosts_backup", ".txt") == []
+
+
+# --- review M15: net_dhcp_renew -------------------------------------------------
+
+def _dhcp_stubs(aliases, renew_fails=()):
+    objs = ", ".join(_ps_object({"InterfaceAlias": a}) for a in aliases)
+    fails = _ps_value(list(renew_fails))
+    return [
+        "function Get-NetIPInterface { [CmdletBinding()] param([string] $AddressFamily, [string] $Dhcp, [string] $ConnectionState) "
+        f"Add-Content -Path $global:PfLog -Value ('ipif ' + $AddressFamily + ' ' + $Dhcp + ' ' + $ConnectionState); @({objs}) }}",
+        f"$global:PfFails = {fails}; "
+        "function ipconfig { Add-Content -Path $global:PfLog -Value ('ipconfig ' + ($args -join ' ')); "
+        "$global:LASTEXITCODE = $(if ($args[0] -eq '/renew' -and $global:PfFails -contains $args[1]) { 1 } else { 0 }) }",
+    ]
+
+
+DHCP_NAMES = ["Get-NetIPInterface", "ipconfig"]
+
+
+def test_dhcp_renew_goes_adapter_by_adapter_and_counts_any_success(tmp_path):
+    result, calls = _run_ps(tmp_path, _dhcp_stubs(["Ethernet", "Wi-Fi 2"], renew_fails=["Wi-Fi 2"]), DHCP_NAMES,
+                            _action("net_dhcp_renew").command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["ipif IPv4 Enabled Connected", "ipconfig /release Ethernet", "ipconfig /renew Ethernet",
+                     "ipconfig /release Wi-Fi 2", "ipconfig /renew Wi-Fi 2"]
+    assert "DHCP address renewed on: Ethernet" in result.stdout
+    assert "DHCP renew failed on: Wi-Fi 2 (exit 1)" in result.stdout
+
+
+@pytest.mark.parametrize("aliases, fails", [([], []), (["Ethernet"], ["Ethernet"])])
+def test_dhcp_renew_fails_when_nothing_was_renewed(tmp_path, aliases, fails):
+    result, calls = _run_ps(tmp_path, _dhcp_stubs(aliases, fails), DHCP_NAMES, _action("net_dhcp_renew").command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    if not aliases:
+        assert calls == ["ipif IPv4 Enabled Connected"]
+
+
+# --- review M15: net_tcpip_reset ------------------------------------------------
+
+ADMIN_CHECK = ("([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())"
+               ".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)")
+
+
+def _tcpip_reset(tmp_path, admin, v4_exit=0, v6_exit=0):
+    command = _action("net_tcpip_reset").command
+    assert ADMIN_CHECK in command
+    stub = ("function netsh { Add-Content -Path $global:PfLog -Value ('netsh ' + ($args -join ' ')); "
+            f"$global:LASTEXITCODE = $(if ($args[1] -eq 'ipv4') {{ {v4_exit} }} else {{ {v6_exit} }}) }}")
+    return _run_ps(tmp_path, [stub], ["netsh"], command.replace(ADMIN_CHECK, "$true" if admin else "$false"))
+
+
+def test_tcpip_reset_resets_ipv4_and_ipv6(tmp_path):
+    result, calls = _tcpip_reset(tmp_path, admin=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["netsh int ipv4 reset", "netsh int ipv6 reset"]
+
+
+def test_tcpip_reset_reports_a_refused_item_without_failing_when_elevated(tmp_path):
+    result, _ = _tcpip_reset(tmp_path, admin=True, v4_exit=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "IPv4 exit 1, IPv6 exit 0" in result.stdout
+
+
+def test_tcpip_reset_fails_without_administrator_and_runs_nothing(tmp_path):
+    result, calls = _tcpip_reset(tmp_path, admin=False)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert calls == []

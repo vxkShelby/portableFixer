@@ -78,6 +78,15 @@ def _client():
     )
 
 
+def _plant_backup(program_data: Path, backup) -> None:
+    # Undo steps that pick their run's timestamped backup by file name (m12
+    # online_proxy_reset) need a file to find; its content comes from the
+    # Get-Content stub.
+    if backup is not None:
+        (program_data / "PortableFix").mkdir(exist_ok=True)
+        (program_data / "PortableFix" / "proxy_backup_20260101_000000_000.json").write_text("{}", encoding="utf-8")
+
+
 def run_in_client_hive(tmp_path: Path, script: str, backup: dict | list | None = None):
     """Runs `script` the way the executor does for the over-the-shoulder
     case (prelude names the client's hive) against the stubs above.
@@ -86,6 +95,7 @@ def run_in_client_hive(tmp_path: Path, script: str, backup: dict | list | None =
     assert "WindowsIdentity]" not in script
     program_data = tmp_path / "ProgramData"
     program_data.mkdir(exist_ok=True)
+    _plant_backup(program_data, backup)
     env_vars = {
         "ProgramData": str(program_data), "PF_HIVE": CLIENT_HIVE, "PF_PROCESS_SID": PROCESS_SID,
         "PF_BACKUP_JSON": json.dumps(backup) if backup is not None else "",
@@ -161,6 +171,7 @@ def test_per_user_actions_fall_back_to_hkcu_without_the_prelude(tmp_path, module
     script = script.replace(IDENTITY_CALL, "(Pf-WindowsIdentity)")
     program_data = tmp_path / "ProgramData"
     program_data.mkdir(exist_ok=True)
+    _plant_backup(program_data, backup)
     # Without the prelude the backup is the process user's own.
     backup_json = json.dumps(backup).replace(CLIENT_HIVE, "HKCU:").replace(CLIENT_SID, PROCESS_SID) if backup is not None else ""
     full = "\n".join([
