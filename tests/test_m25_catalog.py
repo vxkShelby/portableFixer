@@ -21,6 +21,7 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m25_power_sleep" / "actions.yaml"
 IDS = ["wake_last_report", "wake_timers_report", "wake_armed_devices_report",
        "sleep_blockers_report", "modern_standby_report", "sleepstudy_report"]
+FIX_IDS = ["wake_disarm_devices", "wake_timers_disable", "usb_selective_suspend_disable"]
 STUB_GUARD_EXIT = 97
 SK_TEXT = ["Počet histórie zobudení - 1", "Zdroj zobudenia: Časovač"]
 
@@ -35,12 +36,16 @@ def _action(action_id):
 
 # --- the catalog ---------------------------------------------------------------
 
-def test_m25_catalog_is_six_read_only_reports():
+def test_m25_catalog_is_six_read_only_reports_and_three_fixes():
     module = _module()
     assert module.module_id == "m25_power_sleep"
     assert module.category == ModuleCategory.DIAGNOSTICS
-    assert [a.id for a in module.actions] == IDS
+    assert [a.id for a in module.actions] == IDS + FIX_IDS
     for action in module.actions:
+        if action.id in FIX_IDS:
+            assert action.risk == RiskLevel.MODERATE, action.id
+            assert action.undo_command and action.preview_command, action.id
+            continue
         assert action.risk == RiskLevel.SAFE, action.id
         assert action.undo_command is None and action.preview_command is None, action.id
         assert action.label_sk and action.label_en and action.description_sk and action.description_en, action.id
@@ -65,7 +70,8 @@ def test_m25_actions_change_nothing_but_the_sleepstudy_folder(action_id):
 
 
 def test_m25_scripts_parse_without_powershell_7_only_syntax(tmp_path):
-    scripts = {a.id: a.command for a in _module().actions}
+    scripts = {f"{a.id}.{field}": getattr(a, field) for a in _module().actions
+               for field in ("command", "undo_command", "preview_command", "items_command") if getattr(a, field)}
     scripts_file = tmp_path / "scripts.json"
     scripts_file.write_text(json.dumps(scripts), encoding="utf-8")
     checker = (
@@ -282,3 +288,104 @@ def test_sleepstudy_refuses_a_reparse_point_as_the_folder_and_writes_nothing(tmp
     assert "Refusing to write" in result.stdout
     assert not any(c.startswith("powercfg") for c in calls)
     assert list(target.iterdir()) == []
+
+
+# --- the three fixes (review group F) -----------------------------------------------
+
+PLAN = "381b4222-f694-41f0-9685-ff5bb260df2e"
+WAKE_ROWS = [("HID\\VID_046D&PID_C54D&MI_00\\7&1D4C56D6&0&0000_0", True), ("PCI\\VEN_8086&DEV_15BC\\3&1_0", True),
+             ("USB\\ROOT_HUB30\\4&2_0", False)]
+
+
+def _run_fix(tmp_path, script, *, setting=None, ac=1, dc=2, powercfg_exit=0):
+    """Stateful stubs: the wake list lives in $global:W, Set-CimInstance flips it;
+    the power plan has one AC and one DC index of `setting`."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    log = tmp_path / "calls.log"
+    pdata = tmp_path / "ProgramData"
+    pdata.mkdir(exist_ok=True)
+    rows = "; ".join(f"[pscustomobject]@{{ InstanceName = {_q(n)}; Enable = {'$true' if e else '$false'} }}"
+                     for n, e in WAKE_ROWS)
+    idx = (f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN}}}\\AC\\{{{setting}}}'; SettingIndexValue = {ac} }}, "
+           f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN}}}\\DC\\{{{setting}}}'; SettingIndexValue = {dc} }}")
+    stubs = [
+        f"$global:W = @({rows})",
+        "function Get-CimInstance { [CmdletBinding()] param([string] $Namespace, [string] $ClassName, [string] $Filter) "
+        "if ($ClassName -eq 'MSPower_DeviceWakeEnable') { $global:W } "
+        f"elseif ($ClassName -eq 'Win32_PowerPlan') {{ [pscustomobject]@{{ InstanceID = 'Microsoft:PowerPlan\\{{{PLAN}}}'; IsActive = $true }} }} "
+        f"else {{ @({idx}) }} }}",
+        "function Set-CimInstance { [CmdletBinding()] param($InputObject, [hashtable] $Property) "
+        f"Add-Content -Path {_q(str(log))} -Value ('set ' + $InputObject.InstanceName + ' ' + $Property.Enable); "
+        "$InputObject.Enable = $Property.Enable }",
+        "function Get-PnpDevice { [CmdletBinding()] param([string] $InstanceId) "
+        "if ($InstanceId -like 'HID*') { [pscustomobject]@{ FriendlyName = 'HID-compliant mouse' } } else { throw 'not found' } }",
+        "function powercfg.exe { "
+        f"Add-Content -Path {_q(str(log))} -Value ('powercfg ' + ($args -join ' ')); $global:LASTEXITCODE = {powercfg_exit} }}",
+    ]
+    names = ["Get-CimInstance", "Set-CimInstance", "Get-PnpDevice", "powercfg.exe"]
+    guard = ("foreach ($n in " + ", ".join(_q(n) for n in names) + ") { "
+             "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
+             f"{{ exit {STUB_GUARD_EXIT} }} }}")
+    full = "; ".join([f"$env:ProgramData = {_q(str(pdata))}", *stubs, guard, script])
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != STUB_GUARD_EXIT, "a system tool was not stubbed - refusing to run the real one"
+    calls = log.read_text(encoding="utf-8-sig").splitlines() if log.exists() else []
+    return result, calls, pdata
+
+
+def test_wake_disarm_lists_armed_devices_turns_off_only_the_picked_one_and_undo_re_arms_it(tmp_path):
+    from portablefix import items as items_mod
+
+    action = _action("wake_disarm_devices")
+    listed, _, _ = _run_fix(tmp_path / "list", action.items_command)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    found = items_mod.parse_items(listed.stdout.splitlines())
+    assert [i.label for i in found] == ["HID-compliant mouse", "PCI\\VEN_8086&DEV_15BC\\3&1"]  # the disarmed one is not offered
+    mouse = found[0].id
+    script = f"$__pfItems = [string[]]@({_q(mouse)}); " + action.command
+    run, calls, _ = _run_fix(tmp_path / "run", script)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert calls == [f"set {WAKE_ROWS[0][0]} False"]
+    records = items_mod.undo_records(
+        [json.loads(line[len("PFJSON:"):]) for line in run.stdout.splitlines() if line.startswith("PFJSON:")], [mouse])
+    assert records == [(mouse, {"Instance": WAKE_ROWS[0][0]})]
+    # undo: the stub list starts armed again, so disarm it first in the same script
+    undo = items_mod.undo_step(action.id, action.undo_command, mouse, records[0][1])
+    undone, calls, _ = _run_fix(tmp_path / "undo", "$global:W[0].Enable = $false; " + undo)
+    assert calls == [f"set {WAKE_ROWS[0][0]} True"], undone.stdout + undone.stderr
+    assert "FAILED" not in undone.stdout
+
+
+def test_wake_disarm_ignores_an_id_that_is_not_listed(tmp_path):
+    script = "$__pfItems = [string[]]@('wake-0000000000000000'); " + _action("wake_disarm_devices").command
+    result, calls, _ = _run_fix(tmp_path, script)
+    assert calls == [] and "0 of 1" in result.stdout
+
+
+@pytest.mark.parametrize("action_id, sub, setting", [
+    ("wake_timers_disable", "238c9fa8-0aad-41ed-83f4-97be242c8f20", "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"),
+    ("usb_selective_suspend_disable", "2a737441-1930-4402-8d77-b2bebba308a3", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"),
+])
+def test_power_setting_fix_saves_ac_dc_sets_zero_and_undo_puts_them_back(tmp_path, action_id, sub, setting):
+    action = _action(action_id)
+    run, calls, pdata = _run_fix(tmp_path, action.command, setting=setting, ac=1, dc=2)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert calls == [f"powercfg /setacvalueindex {PLAN} {sub} {setting} 0",
+                     f"powercfg /setdcvalueindex {PLAN} {sub} {setting} 0", f"powercfg /setactive {PLAN}"]
+    backup = json.loads((pdata / "PortableFix" / f"{action_id}_backup.json").read_text(encoding="utf-8-sig"))
+    assert backup == {"Plan": PLAN, "AC": 1, "DC": 2}
+    (tmp_path / "calls.log").unlink()
+    undone, calls, _ = _run_fix(tmp_path, action.undo_command, setting=setting)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert calls == [f"powercfg /setacvalueindex {PLAN} {sub} {setting} 1",
+                     f"powercfg /setdcvalueindex {PLAN} {sub} {setting} 2", f"powercfg /setactive {PLAN}"]
+
+
+def test_power_setting_fix_fails_on_a_powercfg_error(tmp_path):
+    result, _, _ = _run_fix(tmp_path, _action("wake_timers_disable").command,
+                            setting="bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d", powercfg_exit=1)
+    assert result.returncode == 1 and "powercfg failed" in result.stdout

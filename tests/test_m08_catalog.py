@@ -12,11 +12,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m08_security" / "actions.yaml"
 
 
-def test_m08_catalog_loads_28_actions_in_security_category():
+def test_m08_catalog_loads_29_actions_in_security_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m08_security"
     assert module.category == ModuleCategory.SECURITY
-    assert len(module.actions) == 28
+    assert len(module.actions) == 29
 
 
 def test_m08_catalog_risk_distribution():
@@ -24,7 +24,7 @@ def test_m08_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 19
+    assert len(by_risk[RiskLevel.SAFE]) == 20
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "hard_uac_restore_default",
         "sec_wpbt_disable",
@@ -136,6 +136,7 @@ def test_m08_catalog_covers_expected_audit_surfaces():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
     assert ids == {
+        "sec_local_accounts_report",
         "sec_firewall_status",
         "sec_uac_status",
         "sec_rdp_status",
@@ -575,3 +576,38 @@ def test_m08_smart_app_control_report_shows_hvci_blocklist_and_event_count():
     _, out = _sac_run(running=None, events=0)
     assert "Memory Integrity (HVCI): unknown" in out
     assert "Vulnerable driver blocklist: not set" in out
+
+
+# --- sec_local_accounts_report (review group H) -------------------------------------
+
+def test_local_accounts_report_matches_admins_by_sid_and_flags_risky_accounts():
+    from report_rig import run_ps
+
+    base = "S-1-5-21-1-2-3-"
+    users = [
+        # name, rid, enabled, password required, source, last logon days ago
+        ("Spravca", 500, True, True, "Local", 1),
+        ("Hosť", 501, False, False, "Local", None),
+        ("jana", 1001, True, True, "MicrosoftAccount", 2),
+        ("stary", 1002, True, False, "Local", 400),
+    ]
+    rows = ", ".join(
+        f"[pscustomobject]@{{ Name = '{n}'; SID = '{base}{rid}'; Enabled = ${str(e).lower()}; "
+        f"PasswordRequired = ${str(p).lower()}; PrincipalSource = '{s}'; "
+        f"LastLogon = {'$null' if d is None else f'(Get-Date).AddDays(-{d})'}; PasswordLastSet = $null }}"
+        for n, rid, e, p, s, d in users
+    )
+    stubs = [
+        f"function Get-LocalUser {{ [CmdletBinding()] param() @({rows}) }}",
+        f"function Get-LocalGroupMember {{ [CmdletBinding()] param([string] $SID) "
+        f"[pscustomobject]@{{ Name = 'PC\\Spravca'; SID = '{base}500' }}, [pscustomobject]@{{ Name = 'PC\\jana'; SID = '{base}1001' }} }}",
+    ]
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "sec_local_accounts_report")
+    assert action.risk == RiskLevel.SAFE and action.undo_command is None
+    result = run_ps(action.command, stubs, ("Get-LocalUser", "Get-LocalGroupMember"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Enabled accounts: 3, of them administrators: 2." in result.stdout
+    assert " - built-in Administrator (RID 500) is ENABLED: Spravca" in result.stdout
+    assert " - no password required: stary" in result.stdout
+    assert " - enabled but unused for over 180 days: stary" in result.stdout
+    assert "Guest" not in result.stdout.split("CHECK:")[1]  # disabled guest is fine
