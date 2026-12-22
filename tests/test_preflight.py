@@ -368,3 +368,44 @@ def test_healthy_default_disk_probe_keeps_the_host_disks_out_of_tests():
     # tests/conftest.py stubs the PowerShell-backed probe with a healthy disk.
     probes = preflight.system_probes(is_admin=lambda: True, busy_tasks=lambda: [])
     assert run_preflight(STRESSING, probes).issues == ()
+
+
+# --- P-9: offline and BitLocker warnings ----------------------------------
+
+def test_offline_with_an_internet_action_gives_one_warning():
+    module = _module(ModuleCategory.REPAIR, _action("w", needs_internet=True), _action("x", needs_internet=True))
+    profile = profile_for([(module, a) for a in module.actions])
+    assert profile.needs_internet == 2
+    result = run_preflight(profile, _healthy(internet=lambda: False))
+    assert _codes(result) == ["offline"]
+    assert result.warnings[0].severity == WARNING and not result.blockers
+    assert "(2)" in result.warnings[0].text("en") and "(2)" in result.warnings[0].text("sk")
+
+
+def test_offline_warning_also_reaches_a_read_only_batch():
+    module = _module(ModuleCategory.DIAGNOSTICS, _action("speed", risk=RiskLevel.SAFE, needs_internet=True))
+    result = run_preflight(profile_for([(module, module.actions[0])]), _healthy(internet=lambda: False))
+    assert _codes(result) == ["offline"]
+
+
+def test_unknown_or_failing_probes_never_warn_and_are_only_asked_when_needed():
+    module = _module(ModuleCategory.REPAIR, _action("w", needs_internet=True, bitlocker_sensitive=True))
+    profile = profile_for([(module, module.actions[0])])
+
+    def boom():
+        raise OSError("COM failed")
+
+    for probe in (lambda: None, boom):
+        assert run_preflight(profile, _healthy(internet=probe, bitlocker_on=probe)).issues == ()
+    asked = []
+    plain = profile_for([(module, _action("y"))])
+    run_preflight(plain, _healthy(internet=lambda: asked.append(1), bitlocker_on=lambda: asked.append(2)))
+    assert asked == []
+    assert run_preflight(profile, _healthy(internet=lambda: True, bitlocker_on=lambda: False)).issues == ()
+
+
+def test_bitlocker_on_with_a_sensitive_action_gives_one_warning():
+    module = _module(ModuleCategory.REPAIR, _action("bcd", bitlocker_sensitive=True))
+    result = run_preflight(profile_for([(module, module.actions[0])]), _healthy(bitlocker_on=lambda: True))
+    assert _codes(result, WARNING) == ["bitlocker_on"] and not result.blockers
+    assert "M18" in result.warnings[0].text("en")

@@ -25,6 +25,22 @@ actions:
     description_sk: "Zobrazí stav šifrovania diskových zväzkov (BitLocker alebo Device Encryption v edícii Home). Nič nemení."
     description_en: "Shows volume encryption status (BitLocker, or Device Encryption on Home edition). Changes nothing."
 
+  # P-9. Win32_EncryptableVolume DisableKeyProtectors(DisableCount=1) is what
+  # Suspend-BitLocker -RebootCount 1 calls; WMI also works on Home (Device
+  # Encryption), where the BitLocker cmdlets may be missing. Only
+  # ProtectionStatus and ReturnValue are read - never a key protector, so the
+  # recovery password cannot reach the output.
+  - id: boot_bitlocker_suspend_once
+    label_sk: "Pozastavenie BitLockeru na jeden reštart"
+    label_en: "Suspend BitLocker for one restart"
+    risk: MODERATE
+    exclude_from_select_all: true
+    preview_command: "$d = $env:SystemDrive; $v = $null; try { $v = Get-CimInstance -Namespace 'root/cimv2/security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter (\"DriveLetter='\" + $d + \"'\") -EA Stop } catch { }; if (-not $v) { Write-Output ('BitLocker / Device Encryption is not available or not readable for ' + $d + ' (needs administrator) - nothing would be changed.') } elseif ([int]$v.ProtectionStatus -eq 1) { Write-Output ('Would suspend BitLocker on ' + $d + ' for the next restart only; Windows turns it back on by itself after that restart.') } else { Write-Output ('BitLocker protection on ' + $d + ' is not on - nothing would be changed.') }"
+    command: "$d = $env:SystemDrive; $v = $null; try { $v = Get-CimInstance -Namespace 'root/cimv2/security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter (\"DriveLetter='\" + $d + \"'\") -EA Stop } catch { }; if (-not $v) { Write-Output ('BitLocker / Device Encryption is not available or not readable for ' + $d + ' (needs administrator) - nothing was changed.'); exit 1 }; if ([int]$v.ProtectionStatus -ne 1) { Write-Output ('BitLocker protection on ' + $d + ' is not on - nothing to suspend.'); exit 0 }; $r = Invoke-CimMethod -InputObject $v -MethodName DisableKeyProtectors -Arguments @{ DisableCount = [uint32]1 }; $rc = [uint32]$r.ReturnValue; if ($rc -ne 0) { Write-Output ('Could not suspend BitLocker on ' + $d + ' (WMI return value 0x' + ('{0:X8}' -f $rc) + ') - nothing was changed.'); exit 1 }; Write-Output ('BitLocker on ' + $d + ' is suspended for the next restart only: Windows turns protection back on by itself after one restart. The drive stays encrypted; the recovery key is not read or shown.')"
+    undo_command: "$d = $env:SystemDrive; $v = $null; try { $v = Get-CimInstance -Namespace 'root/cimv2/security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter (\"DriveLetter='\" + $d + \"'\") -EA Stop } catch { }; if (-not $v) { Write-Output ('BitLocker / Device Encryption is not available or not readable for ' + $d + ' (needs administrator).'); exit 1 }; if ([int]$v.ProtectionStatus -eq 1) { Write-Output ('BitLocker protection on ' + $d + ' is already on - nothing to resume.'); exit 0 }; $r = Invoke-CimMethod -InputObject $v -MethodName EnableKeyProtectors; $rc = [uint32]$r.ReturnValue; if ($rc -ne 0) { Write-Output ('Could not resume BitLocker on ' + $d + ' (WMI return value 0x' + ('{0:X8}' -f $rc) + ').'); exit 1 }; Write-Output ('BitLocker protection on ' + $d + ' is on again.')"
+    description_sk: "Pozastaví ochranu BitLocker (aj Device Encryption v edícii Home) systémového disku len na najbližší reštart, aby oprava zavádzania, firmvéru alebo ovládačov neskončila výzvou na obnovovací kľúč. Po jednom reštarte ju Windows sám znova zapne. Disk zostáva zašifrovaný; obnovovací kľúč sa nečíta ani nezobrazuje. Ak ochrana nie je zapnutá, nič nemení. Undo ochranu hneď znova zapne."
+    description_en: "Suspends BitLocker protection (including Device Encryption on Home) of the system drive for the next restart only, so a boot, firmware or driver repair does not end at a recovery-key prompt. Windows turns it back on by itself after one restart. The drive stays encrypted; the recovery key is never read or shown. Changes nothing when protection is off. Undo turns protection back on at once."
+
   - id: boot_safe_mode_status
     label_sk: "Kontrola zavádzania do núdzového režimu"
     label_en: "Safe Mode boot check"
@@ -37,6 +53,7 @@ actions:
     label_sk: "Vypnutie zavádzania do núdzového režimu"
     label_en: "Clear Safe Mode boot flag"
     risk: MODERATE
+    bitlocker_sensitive: true
     command: "$root = \"$env:ProgramData\\PortableFix\"; New-Item -ItemType Directory -Force -Path $root | Out-Null; $safebootMatch = & bcdedit.exe /enum '{current}' 2>&1 | Select-String -Pattern '^safeboot\\s+(\\S+)'; $bk = \"$root\\safe_mode_backup.json\"; if (-not (Test-Path $bk)) { $prior = if ($safebootMatch) { $safebootMatch.Matches[0].Groups[1].Value } else { $null }; [PSCustomObject]@{ SafeBoot = $prior } | ConvertTo-Json | Set-Content -Path $bk -Encoding UTF8 }; if (-not $safebootMatch) { Write-Output 'No safeboot flag set - nothing to clear.'; exit 0 }; & bcdedit.exe /deletevalue '{current}' safeboot | Out-Null; if ($LASTEXITCODE -eq 0) { Write-Output 'Safe Mode flag cleared - next restart boots normally.' } else { Write-Output 'Failed to clear safeboot flag (needs administrator).' ; exit 1 }"
     undo_command: "$bk = \"$env:ProgramData\\PortableFix\\safe_mode_backup.json\"; if (Test-Path $bk) { $b = Get-Content $bk -Raw | ConvertFrom-Json; if ($b.SafeBoot) { & bcdedit.exe /set '{current}' safeboot $b.SafeBoot.ToLower() | Out-Null; if ($LASTEXITCODE -eq 0) { Write-Output ('Safe Mode flag restored (' + $b.SafeBoot + ').') } else { Write-Output 'Failed to restore safeboot flag (needs administrator).'; exit 1 } } else { Write-Output 'No safeboot flag was set before - nothing to restore.' } } else { Write-Output 'No backup found - nothing to restore.' }"
     description_sk: "Odstráni príznak safeboot (po zálohe pôvodnej hodnoty, len pri prvom behu), aby sa počítač pri ďalšom štarte spustil normálne. Ak žiadny príznak nastavený nie je, len to ohlási."
@@ -46,6 +63,7 @@ actions:
     label_sk: "Zapnutie ponuky F8 (pokročilé možnosti spustenia)"
     label_en: "Enable F8 Advanced Boot Options menu"
     risk: MODERATE
+    bitlocker_sensitive: true
     # The prior bootmenupolicy is recorded (first run only) so undo puts
     # back what was there - a technician-prepped PC may already be legacy.
     command: "$bk = \"$env:ProgramData\\PortableFix\\bootmenupolicy_backup.json\"; New-Item -ItemType Directory -Force -Path (Split-Path $bk) | Out-Null; if (-not (Test-Path $bk)) { $m = & bcdedit.exe /enum '{current}' 2>&1 | Select-String -Pattern '^bootmenupolicy\\s+(\\S+)'; $prior = if ($m) { $m.Matches[0].Groups[1].Value } else { $null }; [PSCustomObject]@{ BootMenuPolicy = $prior } | ConvertTo-Json | Set-Content -Path $bk -Encoding UTF8 }; & bcdedit.exe /set '{current}' bootmenupolicy legacy | Out-Null; if ($LASTEXITCODE -eq 0) { Write-Output 'Legacy F8 boot recovery enabled - hold F8 during boot to reach Advanced Boot Options.' } else { Write-Output 'Failed to set bootmenupolicy (needs administrator).'; exit 1 }"
@@ -62,7 +80,8 @@ actions:
   # PlatformNotSupportedException on legacy BIOS. The certificate names are
   # X.509 subject strings inside the firmware db/KEK, not localized text.
   # Deadline (Windows Production PCA 2011 expires 2026-10-19):
-  # docs/research/research-competitors-2026.md, G07. Exits 1 only when the
+  # docs/research/research-competitors-2026.md, G07; re-checked 2026-12-22
+  # (P-16) against Microsoft's Secure Boot certificate expiration article. Exits 1 only when the
   # state cannot be read at all.
   - id: boot_secureboot_ca2023_status
     label_sk: "Secure Boot certifikáty 2023 - stav a verdikt"
@@ -99,6 +118,7 @@ actions:
     label_sk: "Zapnutie prostredia obnovy (WinRE)"
     label_en: "Turn the recovery environment (WinRE) on"
     risk: MODERATE
+    bitlocker_sensitive: true
     preview_command: "$rp = Join-Path $env:SystemRoot 'System32\\Recovery'; $s = ''; try { $s = [string]([xml](Get-Content -LiteralPath (Join-Path $rp 'ReAgent.xml') -Raw -EA Stop)).WindowsRE.InstallState.state } catch { }; Write-Output ('ReAgent.xml InstallState now: ' + $(if ($s) { $s } else { 'unreadable' }) + ' (1 = enabled).'); if ($s -eq '1') { Write-Output 'Would change nothing - WinRE is already enabled.' } else { Write-Output ('Would run reagentc /enable after saving the current state for undo. Winre.wim in ' + $rp + ': ' + $(if (Test-Path -LiteralPath (Join-Path $rp 'Winre.wim')) { 'present' } else { 'MISSING - the enable would fail' })) }"
     command: "$rp = Join-Path $env:SystemRoot 'System32\\Recovery'; $xp = Join-Path $rp 'ReAgent.xml'; function Get-PfReState { try { [string]([xml](Get-Content -LiteralPath $xp -Raw -EA Stop)).WindowsRE.InstallState.state } catch { '' } }; $prior = Get-PfReState; $root = \"$env:ProgramData\\PortableFix\"; $bk = \"$root\\boot_winre_enable_backup.json\"; try { [void][IO.Directory]::CreateDirectory($root); [PSCustomObject]@{ InstallState = $prior } | ConvertTo-Json | Set-Content -Path $bk -Encoding UTF8 -EA Stop } catch { Write-Output ('Could not save the current WinRE state - nothing was changed: ' + $_.Exception.Message); exit 1 }; if ($prior -eq '1') { Write-Output 'WinRE is already enabled (ReAgent.xml InstallState=1) - nothing changed.'; exit 0 }; $o = @(& reagentc.exe /enable 2>&1); $c = $LASTEXITCODE; foreach ($l in $o) { Write-Output ([string]$l) }; $now = Get-PfReState; if ($c -eq 0 -and $now -ne '0') { Write-Output ('VERDICT: OK - WinRE enabled (reagentc exit code 0, InstallState ' + $(if ($now) { $now } else { 'unreadable' }) + '); Reset this PC and Startup Repair are available again.') } else { $wim = Test-Path -LiteralPath (Join-Path $rp 'Winre.wim'); Write-Output ('VERDICT: FAILED - reagentc /enable exit code ' + $c + ', InstallState ' + $(if ($now) { $now } else { 'unreadable' }) + '. ' + $(if (-not $wim) { 'Winre.wim is missing from ' + $rp + ': copy it from install media of the same Windows build and run this again.' } else { 'Run PortableFix as administrator; if it still fails, check the recovery partition with Recovery environment (WinRE) readiness.' })); exit 1 }"
     undo_command: "$bk = \"$env:ProgramData\\PortableFix\\boot_winre_enable_backup.json\"; if (Test-Path $bk) { $b = Get-Content $bk -Raw | ConvertFrom-Json; if ([string]$b.InstallState -eq '0') { $o = @(& reagentc.exe /disable 2>&1); $c = $LASTEXITCODE; foreach ($l in $o) { Write-Output ([string]$l) }; if ($c -eq 0) { Write-Output 'WinRE disabled again - it was disabled before the run.' } else { Write-Output ('reagentc /disable failed (exit code ' + $c + ').'); exit 1 } } else { Write-Output ('WinRE was not disabled before the run (InstallState ' + $(if ($b.InstallState) { $b.InstallState } else { 'unknown' }) + ') - left as is.') } } else { Write-Output 'No backup of the WinRE state found - nothing changed.' }"

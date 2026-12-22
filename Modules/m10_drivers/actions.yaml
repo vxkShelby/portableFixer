@@ -53,6 +53,8 @@ actions:
     label_sk: "Inštalácia aktualizácií ovládačov"
     label_en: "Install driver updates"
     risk: REQUIRES_REBOOT
+    needs_internet: true
+    bitlocker_sensitive: true
     # M10: the technician picks the updates. The list search runs async
     # (BeginSearch, a plain object as the ignored callback) with a heartbeat,
     # because the items list has a fixed 120 s inactivity limit. Installed

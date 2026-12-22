@@ -14,11 +14,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m15_boot_platform" / "actions.yaml"
 
 
-def test_m15_catalog_loads_9_actions_in_repair_category():
+def test_m15_catalog_loads_10_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m15_boot_platform"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 9
+    assert len(module.actions) == 10
 
 
 def test_m15_catalog_risk_distribution():
@@ -38,6 +38,7 @@ def test_m15_catalog_risk_distribution():
         "boot_clear_safe_mode_flag",
         "boot_enable_f8_legacy_recovery",
         "boot_winre_enable",
+        "boot_bitlocker_suspend_once",
     }
     assert RiskLevel.DESTRUCTIVE not in by_risk
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
@@ -46,7 +47,8 @@ def test_m15_catalog_risk_distribution():
 def test_m15_catalog_reversible_actions_have_undo():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
-    for undoable in ("boot_enable_f8_legacy_recovery", "boot_clear_safe_mode_flag", "boot_winre_enable"):
+    for undoable in ("boot_enable_f8_legacy_recovery", "boot_clear_safe_mode_flag", "boot_winre_enable",
+                     "boot_bitlocker_suspend_once"):
         assert by_id[undoable].undo_command is not None, undoable
     for not_undoable in (
         "boot_bcd_report",
@@ -72,6 +74,7 @@ def test_m15_catalog_covers_expected_ids():
         "boot_enable_f8_legacy_recovery",
         "boot_secureboot_ca2023_status",
         "boot_winre_status",
+        "boot_bitlocker_suspend_once",
     }
 
 
@@ -751,3 +754,66 @@ def test_winre_enable_fails_on_an_exit_code_or_a_state_that_stays_off(tmp_path, 
     result, _ = _winre_run(tmp_path, _m15_action("boot_winre_enable").command, state="0",
                            reagentc_exit=exit_code, new_state=new_state)
     assert result.returncode == 1 and "VERDICT: FAILED" in result.stdout
+
+
+# --- boot_bitlocker_suspend_once (P-9) ---------------------------------------
+
+def _bitlocker_stubs(tmp_path, protection=1, return_value=0, readable=True):
+    log = tmp_path / "cim.log"
+    log.write_text("", encoding="utf-8")
+    lg = _ps_quote(str(log))
+    volume = f"[pscustomobject]@{{ DriveLetter = 'C:'; ProtectionStatus = {protection} }}" if readable else "$null"
+    return log, [
+        "$env:SystemDrive = 'C:'",
+        f"function Get-CimInstance {{ Add-Content -Path {lg} -Value ('get ' + ($args -join ' ')); {volume} }}",
+        "function Invoke-CimMethod { param($InputObject, $MethodName, $Arguments) "
+        f"Add-Content -Path {lg} -Value ('call ' + $MethodName + ' ' + $(if ($Arguments) {{ [string]$Arguments.DisableCount }} else {{ '' }})); "
+        f"[pscustomobject]@{{ ReturnValue = [uint32]{return_value} }} }}",
+    ]
+
+
+def _cim_calls(log):
+    return [c.strip() for c in log.read_text(encoding="utf-8-sig").splitlines() if c.startswith("call ")]
+
+
+CIM_NAMES = ["Get-CimInstance", "Invoke-CimMethod"]
+
+
+def test_bitlocker_suspend_once_suspends_for_exactly_one_restart(tmp_path):
+    log, stubs = _bitlocker_stubs(tmp_path, protection=1)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cim_calls(log) == ["call DisableKeyProtectors 1"]
+    assert "suspended for the next restart only" in result.stdout
+
+
+def test_bitlocker_suspend_once_with_protection_off_changes_nothing(tmp_path):
+    log, stubs = _bitlocker_stubs(tmp_path, protection=0)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cim_calls(log) == []
+    assert "nothing to suspend" in result.stdout
+
+
+def test_bitlocker_suspend_once_reports_a_wmi_failure(tmp_path):
+    log, stubs = _bitlocker_stubs(tmp_path, protection=1, return_value=0x80310000)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").command)
+    assert result.returncode == 1
+    assert "0x80310000" in result.stdout
+
+
+def test_bitlocker_suspend_once_unreadable_volume_is_an_error_not_a_change(tmp_path):
+    log, stubs = _bitlocker_stubs(tmp_path, readable=False)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").command)
+    assert result.returncode == 1
+    assert _cim_calls(log) == []
+
+
+def test_bitlocker_suspend_once_undo_resumes_protection(tmp_path):
+    log, stubs = _bitlocker_stubs(tmp_path, protection=0)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").undo_command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cim_calls(log) == ["call EnableKeyProtectors"]
+    log, stubs = _bitlocker_stubs(tmp_path, protection=1)
+    result = _run_ps(stubs, CIM_NAMES, _action("boot_bitlocker_suspend_once").undo_command)
+    assert result.returncode == 0 and _cim_calls(log) == []

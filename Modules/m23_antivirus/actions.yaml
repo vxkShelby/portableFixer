@@ -29,6 +29,7 @@ actions:
     label_sk: "Aktualizácia definícií Defenderu"
     label_en: "Update Defender signatures"
     risk: MODERATE
+    needs_internet: true
     changes_system: false  # signatures - Defender keeps its own rollback (MpCmdRun -RemoveDefinitions)
     command: "Update-MpSignature"
     description_sk: "Stiahne najnovšie definície hrozieb pre Windows Defender. Vyžaduje internet."
@@ -107,6 +108,7 @@ actions:
     label_sk: "Offline sken Defenderom (reštart)"
     label_en: "Defender Offline scan (restart)"
     risk: REQUIRES_REBOOT
+    bitlocker_sensitive: true
     exclude_from_select_all: true
     restarts_pc: true  # the batch runs it last, after the report and undo.ps1 are written
     changes_system: false  # a one-time boot into Windows RE for a scan - no lasting change a restore point could undo

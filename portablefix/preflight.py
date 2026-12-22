@@ -92,11 +92,19 @@ class BatchProfile:
     # checked even in an otherwise read-only batch - reading every sector
     # of a dying disk is what finishes it off.
     stresses_disk: bool = False
+    # P-9: how many actions are flagged `needs_internet` / `bitlocker_sensitive`.
+    # Like stresses_disk, checked in a read-only batch too (a speed test or a
+    # winget list fails offline just the same).
+    needs_internet: int = 0
+    bitlocker_sensitive: int = 0
 
 
 def profile_for(items: Iterable[tuple[ModuleDef, ActionDef]]) -> BatchProfile:
     changes = admin = long_or_reboot = servicing = stresses_disk = False
+    needs_internet = bitlocker_sensitive = 0
     for module, action in items:
+        needs_internet += action.needs_internet
+        bitlocker_sensitive += action.bitlocker_sensitive
         if action.stresses_disk:
             stresses_disk = True
         risky = action.risk != RiskLevel.SAFE
@@ -115,7 +123,7 @@ def profile_for(items: Iterable[tuple[ModuleDef, ActionDef]]) -> BatchProfile:
             long_or_reboot = True
         if action.risk == RiskLevel.REQUIRES_REBOOT or (risky and module.category == ModuleCategory.REPAIR):
             servicing = True
-    return BatchProfile(changes, admin, long_or_reboot, servicing, stresses_disk)
+    return BatchProfile(changes, admin, long_or_reboot, servicing, stresses_disk, needs_internet, bitlocker_sensitive)
 
 
 @dataclass(frozen=True)
@@ -139,6 +147,10 @@ class Probes:
     # Per-disk verdicts of the m03 disk_health_verdict script; asked only
     # for a batch with a disk-stressing action. None = unknown.
     disk_health: Callable[[], list[DiskVerdict] | None] = lambda: None
+    # P-9: True = online, False = offline; asked only when an action needs it.
+    internet: Callable[[], bool | None] = lambda: None
+    # P-9: True = BitLocker protection is on for the OS volume.
+    bitlocker_on: Callable[[], bool | None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -225,6 +237,11 @@ def run_preflight(profile: BatchProfile, probes: Probes) -> PreflightResult:
         disk_issue = _disk_health_issue(probes)
         if disk_issue is not None:
             issues.append(disk_issue)
+    # Warnings only, and only on a definite answer: unknown (None) says nothing.
+    if profile.needs_internet and _call(probes.internet) is False:
+        issues.append(Issue("offline", WARNING, {"count": profile.needs_internet}))
+    if profile.bitlocker_sensitive and _call(probes.bitlocker_on) is True:
+        issues.append(Issue("bitlocker_on", WARNING, {"count": profile.bitlocker_sensitive}))
     if not profile.changes_system:
         return PreflightResult(tuple(issues))
 
@@ -345,6 +362,35 @@ def _windows_disk_health() -> list[DiskVerdict] | None:
     return disk_health.windows_probe()
 
 
+def _windows_internet() -> bool | None:
+    # Windows' own Network List Manager verdict (NCSI): no traffic of ours,
+    # no timeout to wait for. A proxy-only network can read as offline -
+    # harmless, the result is only a warning.
+    if sys.platform != "win32":
+        return None
+    import win32com.client
+
+    nlm = win32com.client.Dispatch("{DCB00C01-570F-4A9B-8D69-199FDBA5723B}")
+    return bool(nlm.IsConnectedToInternet)
+
+
+def _windows_bitlocker_on() -> bool | None:
+    # Win32_EncryptableVolume.ProtectionStatus: 0 off, 1 on, 2 unknown.
+    # Needs admin; without it WMI refuses and the answer is unknown.
+    if sys.platform != "win32":
+        return None
+    import os
+
+    import win32com.client
+
+    drive = os.environ.get("SystemDrive") or "C:"
+    wmi = win32com.client.GetObject(r"winmgmts:\\.\root\CIMV2\Security\MicrosoftVolumeEncryption")
+    for volume in wmi.ExecQuery(f"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter='{drive}'"):
+        status = volume.ProtectionStatus
+        return {0: False, 1: True}.get(status)
+    return None
+
+
 def system_probes(
     is_admin: Callable[[], bool | None], busy_tasks: Callable[[], list[str]]
 ) -> Probes:
@@ -357,4 +403,6 @@ def system_probes(
         is_admin=is_admin,
         busy_tasks=busy_tasks,
         disk_health=_windows_disk_health,
+        internet=_windows_internet,
+        bitlocker_on=_windows_bitlocker_on,
     )

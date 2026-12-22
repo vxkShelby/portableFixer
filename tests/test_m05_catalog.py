@@ -296,7 +296,7 @@ def _esu_command():
 
 # M8: the only clock read that decides "Consumer ESU has ended". The harness
 # pins it (the install-age math keeps the real clock); None keeps the real one.
-ESU_ENDED_EXPR = "$ended = $now -ge [DateTime]::new(2026, 10, 14, 0, 0, 0, [DateTimeKind]::Utc)"
+ESU_ENDED_EXPR = "$ended = $now -ge [DateTime]::new(2027, 10, 13, 0, 0, 0, [DateTimeKind]::Utc)"
 CLIENT_HIVE = "Registry::HKEY_USERS\\S-1-5-21-1-2-3-1002"
 
 
@@ -410,7 +410,7 @@ def test_esu_enrolled_and_patched_is_ok(tmp_path):
     assert "0patch agent: not installed." in out
     assert _verdict(out) == "VERDICT: OK - enrolled in Consumer ESU and patched (last cumulative update 10 days ago)."
     # The end date is data, never "today"/"days left" computed from the clock.
-    assert "Consumer ESU end date (Microsoft): 2026-10-13." in out
+    assert "Consumer ESU end date (Microsoft): 2027-10-12." in out
     assert "Options: 1) upgrade to Windows 11" in out and "3) a new PC." in out
     assert "HKCU = registry hive of PC\\technik (S-1-5-21-1-2-3-1001)" in out
     assert "ESU updates: installed - build 19045.6575 is newer than 19045.6456" in out
@@ -569,8 +569,8 @@ def test_m8_esu_after_the_end_date_an_enrolled_pc_is_out_of_support(tmp_path, hk
     result = _run_esu(tmp_path, rollups=[(ROLLUP, 112, 10.5)], hkcu=hkcu, esu_ended=True)
     assert result.returncode == 0, result.stdout + result.stderr
     out = result.stdout
-    assert _verdict(out).startswith("VERDICT: OUT OF SUPPORT - Consumer ESU ended on 2026-10-13")
-    assert "Consumer ESU end date (Microsoft): 2026-10-13. It has ended" in out
+    assert _verdict(out).startswith("VERDICT: OUT OF SUPPORT - Consumer ESU ended on 2027-10-12")
+    assert "Consumer ESU end date (Microsoft): 2027-10-12. It has ended" in out
     assert "Consumer ESU until" not in out and "2) commercial ESU - organisations only" in out
 
 

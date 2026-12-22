@@ -5,6 +5,7 @@ actions:
     label_sk: "Zoznam nainštalovaného softvéru (winget)"
     label_en: "List installed software (winget)"
     risk: SAFE
+    needs_internet: true
     command: "if (Get-Command winget -EA SilentlyContinue) { winget list --accept-source-agreements } else { Write-Output 'winget not available on this machine (needs App Installer from Microsoft Store).' }"
     description_sk: "Vypíše všetok softvér, ktorý pozná winget (nainštalovaný cez winget, MSI/EXE aj Microsoft Store). Nič nemení."
     description_en: "Lists all software winget can see (installed via winget, MSI/EXE, and Microsoft Store). Changes nothing."
@@ -13,6 +14,7 @@ actions:
     label_sk: "Export zoznamu nainštalovaného softvéru (winget)"
     label_en: "Export installed software list (winget)"
     risk: SAFE
+    needs_internet: true
     command: "if (Get-Command winget -EA SilentlyContinue) { $root = \"$env:ProgramData\\PortableFix\"; New-Item -ItemType Directory -Force -Path $root | Out-Null; $dest = \"$root\\WingetExport_$(Get-Date -Format 'yyyyMMdd_HHmmss')\"; New-Item -ItemType Directory -Force -Path $dest | Out-Null; $outFile = \"$dest\\winget-packages.json\"; $out = & winget export -o $outFile --accept-source-agreements 2>&1; $exitCode = $LASTEXITCODE; if ($exitCode -eq 0) { Write-Output ('Winget package list exported to: ' + $outFile) } else { Write-Output ('winget export failed: ' + (($out | Select-Object -Last 3) -join ' ')); exit 1 } } else { Write-Output 'winget not available on this machine (needs App Installer from Microsoft Store).'; exit 1 }"
     description_sk: "Exportuje JSON manifest všetkých nainštalovaných balíkov a ich verzií (winget export) do priečinka prístupného len aktuálnemu používateľovi, SYSTEM a administrátorom - manifest sa dá neskôr použiť cez 'winget import' na obnovenie rovnakej sady na novom počítači. Nič nemení, len ukladá súbor."
     description_en: "Exports a JSON manifest of every installed package and its version (winget export) into a folder only the current user, SYSTEM, and administrators can read - usable later with 'winget import' to restore the same set on a fresh machine. Changes nothing, only saves a file."
@@ -21,6 +23,7 @@ actions:
     label_sk: "Zoznam zdrojov balíkov (winget)"
     label_en: "List package sources (winget)"
     risk: SAFE
+    needs_internet: true
     command: "if (Get-Command winget -EA SilentlyContinue) { winget source list } else { Write-Output 'winget not available on this machine (needs App Installer from Microsoft Store).' }"
     description_sk: "Vypíše nakonfigurované zdroje balíkov (msstore, komunitný repozitár winget a pod.). Nič nemení."
     description_en: "Lists configured package sources (msstore, the winget community repo, etc.). Changes nothing."
@@ -29,6 +32,7 @@ actions:
     label_sk: "Reset zdrojov balíkov (winget)"
     label_en: "Reset package sources (winget)"
     risk: MODERATE
+    needs_internet: true
     command: "if (Get-Command winget -EA SilentlyContinue) { & winget source reset --force; if ($LASTEXITCODE -eq 0) { Write-Output 'winget source reset --force finished.' } else { Write-Output ('winget source reset failed with exit code ' + $LASTEXITCODE); exit 1 } } else { Write-Output 'winget not available on this machine (needs App Installer from Microsoft Store).'; exit 1 }"
     description_sk: "Resetuje všetky zdroje balíkov na predvolené nastavenia Windows. Rieši poškodený alebo nesprávne nastavený zoznam zdrojov. Bez univerzálneho undo (neexistuje všeobecný spôsob, ako obnoviť pôvodné vlastné zdroje, ak nejaké boli)."
     description_en: "Resets all package sources back to Windows' defaults. Fixes a corrupted/misconfigured source list. No generic undo (there's no universal way to restore whatever custom sources existed before)."
@@ -40,6 +44,7 @@ actions:
     label_sk: "Oprava winget (opätovná registrácia App Installer)"
     label_en: "Repair winget (re-register App Installer)"
     risk: MODERATE
+    needs_internet: true
     inactivity_timeout_sec: 600
     command: "$me = ''; try { $me = [string][Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { }; if ($__pfUserSid -and $me -and ($__pfUserSid -ne $me)) { Write-Output ('REFUSED: PortableFix runs as another account (' + $me + ') than the signed-in user (' + $__pfUserSid + ') - App Installer can only be registered for the account that runs this. Run PortableFix as the signed-in user (elevated from their own session). Nothing was changed.'); exit 1 }; $pkg = Get-AppxPackage -Name Microsoft.DesktopAppInstaller -EA SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1; if (-not $pkg) { try { $pkg = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -EA Stop | Sort-Object Version -Descending | Select-Object -First 1 } catch { } }; if (-not $pkg -or -not $pkg.InstallLocation) { Write-Output 'App Installer (Microsoft.DesktopAppInstaller) is not on this PC - install App Installer from the Microsoft Store or from https://aka.ms/getwinget, then run this again.'; exit 1 }; $man = Join-Path $pkg.InstallLocation 'AppxManifest.xml'; if (-not (Test-Path -LiteralPath $man)) { Write-Output ('The App Installer package files are incomplete (' + $man + ' is missing) - reinstall App Installer from the Microsoft Store.'); exit 1 }; try { Add-AppxPackage -DisableDevelopmentMode -Register $man -EA Stop; Write-Output ('App Installer ' + $pkg.Version + ' re-registered for this user.') } catch { Write-Output ('Could not re-register App Installer: ' + $_.Exception.Message); exit 1 }; Start-Sleep -Seconds 2; try { $v = @(& winget.exe --version 2>&1); $c = $LASTEXITCODE } catch { $v = @(); $c = -1 }; if ($c -eq 0) { Write-Output ('VERDICT: OK - winget works (version ' + ([string]$v[-1]).Trim() + ').') } else { Write-Output ('VERDICT: FAILED - winget still does not start (exit code ' + $c + '). Update App Installer in the Microsoft Store, or sign out and in again and retry.'); exit 1 }"
     description_sk: "Keď winget chýba alebo nejde (častý stav na nových a dlho neaktualizovaných PC - všetky akcie winget od neho závisia): znovu zaregistruje balík App Installer (Microsoft.DesktopAppInstaller) pre používateľa cez Add-AppxPackage -Register a overí, či 'winget --version' skončí s kódom 0. Registrovať sa dá len pre účet, pod ktorým PortableFix beží, preto odmietne, ak to nie je prihlásený používateľ. Ak App Installer v PC vôbec nie je, odkáže na Microsoft Store / aka.ms/getwinget (nič nesťahuje). Bez undo - opätovná registrácia nič neodstraňuje."
