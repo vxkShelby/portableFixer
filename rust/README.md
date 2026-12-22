@@ -155,7 +155,7 @@ the Windows Python wrote. The differential test is skipped when
   deviations, where Rust must refuse; `phase2b_live.rs` (target-user
   resolution, `detect()` on the runner, the %TEMP% protection on real
   folders with a junction); and a CI step runs `pfx` under a **non-elevated**
-  token (`runas /trustlevel:0x20000`, see the broker document, section 12).
+  token (a throwaway standard local user, see the broker document, section 12).
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the

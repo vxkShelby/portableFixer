@@ -212,16 +212,18 @@ standard user was never executed. Options considered:
 | Option | Verdict |
 |---|---|
 | A mock of `is_elevated` | proves nothing about the real token; kept only for unit tests of the refusal logic |
-| A second local account (`net user` + `Start-Process -Credential`) | real, but creates an account and handles a password in CI |
+| `runas /trustlevel:0x20000` (SAFER "Basic User") | **tried, does not work**: on the runner (UAC filtering off) the token still reports TokenIsElevated, so pfx refused |
 | `CreateRestrictedToken` / `CreateProcessAsUser` from a test helper | real, but more `unsafe` code that is never shipped |
-| **`runas /trustlevel:0x20000`** (SAFER "Basic User": Administrators deny-only, privileges removed) | real token from a Windows tool, no account, no password, no code - **chosen** |
+| **A throwaway standard local user** (`net user` + `Start-Process -Credential`) | real non-admin token from Windows itself, no new code - **chosen** |
 
-Implemented in `.github/workflows/rust.yml` ("pfx run / check without
-elevation"): a batch file run through `runas /trustlevel:0x20000` runs
-`pfx run os_info`, `pfx check`, a SAFE `--apply` (`net_flush_dns`), the
-`user_temp` DRY-RUN (target-user detection and %TEMP% protection on a real
-token) and a MODERATE `--apply` that must be refused; the step fails if pfx
-reported an elevated token, if a command failed, or if Python cannot read
-back the audit lines Rust wrote. Limitation: a SAFER token is not a UAC
-split token (no linked token, `TokenElevationType` may be Default), so the
-over-the-shoulder and Administrator Protection cases stay in section 11.
+Implemented in `.github/workflows/rust.yml` ("pfx run / check as a standard
+user"): the step creates `pfxci` (not in Administrators) with a random,
+masked, CI-only password, grants it read on the checkout and modify on a
+state folder, and runs as that user `pfx run os_info`, `pfx check`, a SAFE
+`--apply` (`net_flush_dns`), the `user_temp` DRY-RUN (target-user detection
+and %TEMP% protection on a real token) and a MODERATE `--apply` that must be
+refused. It fails if pfx reported an elevated token, if a command failed, or
+if Python cannot read back the audit lines Rust wrote; an `always()` step
+deletes the user. Limitation: this is a plain standard user, not a UAC
+split token of an admin, so the over-the-shoulder and Administrator
+Protection cases stay in section 11.
