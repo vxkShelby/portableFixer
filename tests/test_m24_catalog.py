@@ -76,6 +76,41 @@ def test_scanner_variables_only_for_scanner_commands(tmp_path):
     assert action_service.scanner_variables(other, tmp_path, "run-1") == {}
 
 
+def test_elevated_on_a_stick_runs_a_verified_copy_of_the_lib(tmp_path, monkeypatch):
+    # S6 (G4): elevated on a user-writable install, the stick's scanners.ps1
+    # is read once, checked against the signed manifest and run from a copy
+    # in the (admin-only) Windows Temp folder - never re-read from the stick.
+    import hashlib
+
+    from signing_keys import sign_for_tests
+
+    from portablefix import elevation
+
+    app_dir, win_temp = tmp_path / "stick", tmp_path / "wintemp"
+    (app_dir / "Modules" / "m24_scanners").mkdir(parents=True)
+    (app_dir / "Data").mkdir()
+    win_temp.mkdir()
+    lib = app_dir / action_service.SCANNERS_LIB_REL
+    lib.write_bytes(LIB_PATH.read_bytes())
+    digest = hashlib.sha256(lib.read_bytes()).hexdigest()
+    (app_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(f"{digest}  {action_service.SCANNERS_LIB_REL}\n".encode()))
+    monkeypatch.setattr(elevation, "must_verify_elevated", lambda d: True)
+    monkeypatch.setattr(action_service.paths, "resolve_windir_temp_root", lambda: win_temp)
+    monkeypatch.setattr(action_service, "_verified_scanners_lib", {})
+
+    variables = action_service.scanner_variables(_action("msert_scan"), tmp_path, "run-1", app_dir=app_dir)
+    copy = Path(variables["__pfScannersLib"])
+    assert copy.parent == win_temp and copy.read_bytes() == LIB_PATH.read_bytes()
+
+    lib.write_bytes(b"Write-Output 'planted'")  # after the check: the copy is what runs
+    again = action_service.scanner_variables(_action("msert_scan"), tmp_path, "run-1", app_dir=app_dir)
+    assert again["__pfScannersLib"] == str(copy) and copy.read_bytes() == LIB_PATH.read_bytes()
+
+    monkeypatch.setattr(action_service, "_verified_scanners_lib", {})
+    with pytest.raises(OSError):
+        action_service.scanner_variables(_action("msert_scan"), tmp_path, "run-1", app_dir=app_dir)
+
+
 def test_prepare_plan_passes_the_folders_to_the_command(tmp_path):
     prepared = action_service.prepare_plan(_action("adwcleaner_scan"), dry_run=False, state_dir=tmp_path,
                                            run_id="run-1", target_user=None)
