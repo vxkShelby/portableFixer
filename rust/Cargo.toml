@@ -1,0 +1,36 @@
+[workspace]
+members = ["pfx-core", "pfx"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Every dependency is justified in rust/README.md ("Dependencies").
+[workspace.dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+# No unsafe anywhere in phase 1: nothing here talks to Win32 yet.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# rust/clippy.toml lists what may never be called: process spawning and
+# networking (phase 1 builds plans, it never runs them).
+disallowed_methods = "deny"
+disallowed_types = "deny"
+
+[profile.release]
+# Small, reproducible, no unwinding tables to ship.
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

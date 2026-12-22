@@ -1,0 +1,417 @@
+//! What a run of one action would hand to `powershell.exe`
+//! (`executor.build_execution_plan`, `action_service.prepare_plan`,
+//! `check_plan`, the item listing and the plain undo step). Pure string
+//! building: nothing here runs, reads or writes anything.
+//!
+//! Security: every value that is not catalog text (paths, the profile
+//! folder, item ids) reaches the script through [`ps_str`] or is validated
+//! first (SID, item ids); the target user's SID goes in only when it is a
+//! well-formed SID.
+
+use crate::model::ActionDef;
+use crate::ops::{ps_str, STATE_VARIABLE};
+use crate::ps_helpers::helpers_for;
+use crate::resources::ps_text;
+use serde::Serialize;
+
+/// `paths.powershell_argv()` after the executable.
+pub const POWERSHELL_FLAGS: [&str; 4] = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"];
+/// Resolved at run time from GetSystemDirectoryW (phase 2), never from %PATH% or %WINDIR%.
+pub const POWERSHELL_EXE: &str = r"<System32>\WindowsPowerShell\v1.0\powershell.exe";
+/// Fail closed well below CreateProcess's 32,767-character command line
+/// (the executable path and the flags share it). Python has no such guard;
+/// the longest real plan today is about 18,500 characters.
+pub const MAX_SCRIPT_UTF16: usize = 30_000;
+pub const ITEMS_VARIABLE: &str = "$__pfItems";
+const ITEMS_FILE_VARIABLE: &str = "$__pfItemsFile";
+const UTF8_OUTPUT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ";
+pub const SCANNERS_LIB_VARIABLE: &str = "__pfScannersLib";
+const MAX_ITEMS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExecutionPlan {
+    /// "run" or "dry_run" (a DRY-RUN without a preview runs nothing).
+    pub mode: &'static str,
+    pub display_command: String,
+    /// powershell.exe arguments after the executable: flags, "-Command", script.
+    pub args: Option<Vec<String>>,
+    /// The same prelude with the cleanup_command, run after a kill.
+    pub cleanup_args: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    /// The script would not fit the command line.
+    TooLong(usize),
+    /// An item id that may not reach PowerShell (`items.check_ids`).
+    BadItems(String),
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            PlanError::TooLong(n) => write!(f, "the script is {n} UTF-16 units long (at most {MAX_SCRIPT_UTF16})"),
+            PlanError::BadItems(e) => f.write_str(e),
+        }
+    }
+}
+
+/// `target_user.is_valid_sid`: `S-1-<n>(-<n>)+`, ASCII digits only.
+pub fn is_valid_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('-').collect();
+    parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The signed-in user whose profile and hive the action targets (research G25).
+#[derive(Debug, Clone, Default)]
+pub struct TargetUser {
+    pub sid: String,
+    /// ProfileList\<sid>\ProfileImagePath, "" when unknown.
+    pub profile: String,
+    pub admin_protection: bool,
+}
+
+impl TargetUser {
+    /// `TargetUser.prelude()`: "" when the SID is not a valid one.
+    pub fn prelude(&self) -> String {
+        if !is_valid_sid(&self.sid) {
+            return String::new();
+        }
+        let sid = &self.sid;
+        let mut prelude = format!("$__pfUserHive = 'Registry::HKEY_USERS\\{sid}'; $__pfUserSid = '{sid}'; ");
+        if !self.profile.is_empty() {
+            prelude += &format!("$__pfUserProfile = {}; ", ps_str(&self.profile));
+        }
+        if self.admin_protection {
+            prelude += "$__pfUserAdminProt = $true; ";
+        }
+        prelude
+    }
+}
+
+/// `backup_acl.references_backup_dir`.
+pub fn references_backup_dir(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("programdata") && low.contains("portablefix")
+}
+
+/// The selected ids (research G05) are read from a file at run time, never pasted into the command.
+fn items_prelude(items_file: &str) -> String {
+    format!(
+        "{ITEMS_FILE_VARIABLE} = {}; {ITEMS_VARIABLE} = [string[]]@([IO.File]::ReadAllLines({ITEMS_FILE_VARIABLE}) | Where-Object {{ $_ }}); ",
+        ps_str(items_file)
+    )
+}
+
+/// The items file: its path and the ids it holds.
+#[derive(Debug, Clone)]
+pub struct ItemsFile {
+    pub path: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlanInputs<'a> {
+    pub temp_protect: Option<&'a str>,
+    pub ops_state: Option<&'a str>,
+    pub target_user: Option<&'a TargetUser>,
+    pub items: Option<&'a ItemsFile>,
+    pub variables: Vec<(String, String)>,
+    pub harden_backups: bool,
+    pub cleanup_command: Option<&'a str>,
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn command_args(script: String) -> Result<Vec<String>, PlanError> {
+    if utf16_len(&script) > MAX_SCRIPT_UTF16 {
+        return Err(PlanError::TooLong(utf16_len(&script)));
+    }
+    let mut args: Vec<String> = POWERSHELL_FLAGS.iter().map(|s| s.to_string()).collect();
+    args.push("-Command".into());
+    args.push(script);
+    Ok(args)
+}
+
+/// `executor.build_execution_plan`.
+pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -> Result<ExecutionPlan, PlanError> {
+    if dry_run {
+        let mut display = command.to_owned();
+        if let Some(items) = inputs.items {
+            let ids = if items.ids.is_empty() { "-".to_owned() } else { items.ids.join(", ") };
+            display += &format!("  # {ITEMS_VARIABLE} = {ids}");
+        }
+        return Ok(ExecutionPlan { mode: "dry_run", display_command: display, args: None, cleanup_args: None });
+    }
+    let mut prefix = String::new();
+    if inputs.harden_backups && references_backup_dir(command) {
+        // Lock %ProgramData%\PortableFix to SYSTEM/Administrators first, fail closed.
+        prefix += &ps_text().harden_ps;
+    }
+    if let Some(items) = inputs.items {
+        prefix += &items_prelude(&items.path);
+    }
+    if let Some(user) = inputs.target_user {
+        prefix += &user.prelude();
+    }
+    if let Some(path) = inputs.temp_protect {
+        prefix += &format!("$__pfProtect = {}; ", ps_str(path));
+    }
+    if let Some(path) = inputs.ops_state {
+        prefix += &format!("{STATE_VARIABLE} = {}; ", ps_str(path));
+    }
+    for (name, value) in &inputs.variables {
+        prefix += &format!("${name} = {}; ", ps_str(value));
+    }
+    prefix += &helpers_for(&format!("{command}\n{}", inputs.cleanup_command.unwrap_or("")));
+    let cleanup_args = match inputs.cleanup_command.filter(|c| !c.is_empty()) {
+        Some(cleanup) => Some(command_args(format!("{prefix}{UTF8_OUTPUT}{cleanup}"))?),
+        None => None,
+    };
+    Ok(ExecutionPlan {
+        mode: "run",
+        display_command: command.to_owned(),
+        args: Some(command_args(format!("{prefix}{UTF8_OUTPUT}{command}"))?),
+        cleanup_args,
+    })
+}
+
+/// `pathlib` join for a Windows path given as text.
+pub fn win_join(base: &str, parts: &[&str]) -> String {
+    let mut out = base.replace('/', "\\");
+    while out.len() > 3 && out.ends_with('\\') {
+        out.pop();
+    }
+    for part in parts {
+        for piece in part.split(['/', '\\']).filter(|p| !p.is_empty()) {
+            if !out.ends_with('\\') {
+                out.push('\\');
+            }
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+/// `_SAFE_FILE_CHARS.sub("_", action_id) or "action"`.
+fn file_stem(action_id: &str) -> String {
+    let stem: String =
+        action_id.chars().map(|c| if c.is_ascii_alphanumeric() || "_.-".contains(c) { c } else { '_' }).collect();
+    if stem.is_empty() {
+        "action".into()
+    } else {
+        stem
+    }
+}
+
+/// `items.ITEM_ID_RE`: 1-200 characters of `[A-Za-z0-9 _.:{}()#@+\-\\]`, no space at either end.
+pub fn is_item_id(id: &str) -> bool {
+    let edge = |c: char| c.is_ascii_alphanumeric() || "_.:{}()#@+-\\".contains(c);
+    let chars: Vec<char> = id.chars().collect();
+    let n = chars.len();
+    (1..=200).contains(&n) && edge(chars[0]) && edge(chars[n - 1]) && chars.iter().all(|&c| c == ' ' || edge(c))
+}
+
+/// `items.check_ids`: valid, de-duplicated, at most 500.
+pub fn check_ids(ids: &[String]) -> Result<Vec<String>, PlanError> {
+    let mut result: Vec<String> = Vec::new();
+    for id in ids {
+        if !is_item_id(id) {
+            return Err(PlanError::BadItems(format!("invalid item id {id:?}")));
+        }
+        if !result.contains(id) {
+            result.push(id.clone());
+        }
+    }
+    if result.len() > MAX_ITEMS {
+        return Err(PlanError::BadItems(format!("at most {MAX_ITEMS} items per action")));
+    }
+    Ok(result)
+}
+
+/// Where a run keeps its files (`action_service.prepare_plan`'s arguments).
+#[derive(Debug, Clone)]
+pub struct RunContext<'a> {
+    pub app_dir: &'a str,
+    pub state_dir: &'a str,
+    pub run_id: &'a str,
+    pub target_user: Option<&'a TargetUser>,
+    pub temp_protect: Option<&'a str>,
+    pub item_ids: &'a [String],
+}
+
+/// `action_service.scanner_variables` (non-elevated path; the verified
+/// copy an elevated process makes is phase 2).
+pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, String)> {
+    let marker = format!("${SCANNERS_LIB_VARIABLE}");
+    let preview = action.preview_command.as_deref().unwrap_or("");
+    if !action.command.contains(&marker) && !preview.contains(&marker) {
+        return Vec::new();
+    }
+    vec![
+        (SCANNERS_LIB_VARIABLE.into(), win_join(ctx.app_dir, &["Modules/m24_scanners/scanners.ps1"])),
+        ("__pfScannerCache".into(), win_join(ctx.state_dir, &["ScannerCache"])),
+        ("__pfJobDir".into(), win_join(ctx.state_dir, &["Backups", ctx.run_id, "scanners", &action.id])),
+    ]
+}
+
+/// `action_service.prepare_plan`. The items file and the ops state file
+/// get their first candidate name: phase 1 writes nothing, so the "-2"
+/// suffix Python adds next to an existing file never applies.
+pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Result<ExecutionPlan, PlanError> {
+    let variables = scanner_variables(action, ctx);
+    let items = match &action.items_command {
+        Some(_) => Some(ItemsFile {
+            path: win_join(ctx.state_dir, &["Backups", ctx.run_id, "items", &format!("{}.txt", file_stem(&action.id))]),
+            ids: check_ids(ctx.item_ids)?,
+        }),
+        None => None,
+    };
+    let base = PlanInputs {
+        temp_protect: ctx.temp_protect,
+        target_user: ctx.target_user,
+        items: items.as_ref(),
+        variables,
+        ..Default::default()
+    };
+    if let (true, Some(preview)) = (dry_run, &action.preview_command) {
+        return build_execution_plan(preview, false, &base);
+    }
+    let ops_state = (!action.ops.is_empty() && !dry_run).then(|| {
+        win_join(ctx.state_dir, &["Backups", ctx.run_id, "state", &format!("{}.json", file_stem(&action.id))])
+    });
+    let inputs = PlanInputs {
+        ops_state: ops_state.as_deref(),
+        harden_backups: true,
+        cleanup_command: action.cleanup_command.as_deref(),
+        ..base
+    };
+    build_execution_plan(&action.command, dry_run, &inputs)
+}
+
+/// A read-only plan: the "already applied?" check (G09) or the item listing (G05).
+pub fn read_only_plan(script: &str, target_user: Option<&TargetUser>) -> Result<ExecutionPlan, PlanError> {
+    build_execution_plan(script, false, &PlanInputs { target_user, ..Default::default() })
+}
+
+/// The undo.ps1 step of a plain `undo_command` after a successful run
+/// (`action_service.undo_outcome`; per-item and `ops:` undo are phase 2).
+pub fn undo_step(undo_command: &str, target_user: Option<&TargetUser>) -> String {
+    let mut step = String::new();
+    if undo_command.contains("$__pfUser") {
+        // undo.ps1 may run later as someone else: restore the same profile.
+        let prelude = target_user.map(TargetUser::prelude).unwrap_or_default();
+        step += if prelude.is_empty() {
+            "Remove-Variable __pfUserHive,__pfUserSid -EA SilentlyContinue; "
+        } else {
+            &prelude
+        };
+    }
+    step + &helpers_for(undo_command) + undo_command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user() -> TargetUser {
+        TargetUser {
+            sid: "S-1-5-21-1-2-3-1001".into(),
+            profile: "C:\\Users\\D\u{2019}Arcy".into(),
+            admin_protection: true,
+        }
+    }
+
+    #[test]
+    fn sid_is_validated_before_it_reaches_the_prelude() {
+        for bad in ["", "S-1-5", "S-1-5-", "S-1-5-21-x", "S-1-5-21'; calc; '", "S-1-5-21-1\n", "s-1-5-21-1", "S-1-5-٣"]
+        {
+            assert!(!is_valid_sid(bad), "{bad:?}");
+            assert_eq!(TargetUser { sid: bad.into(), ..user() }.prelude(), "");
+        }
+        assert!(is_valid_sid("S-1-5-18"));
+    }
+
+    #[test]
+    fn prelude_quotes_the_profile() {
+        let p = user().prelude();
+        assert!(p.starts_with(
+            "$__pfUserHive = 'Registry::HKEY_USERS\\S-1-5-21-1-2-3-1001'; $__pfUserSid = 'S-1-5-21-1-2-3-1001'; "
+        ));
+        assert!(p.contains("$__pfUserProfile = ([Text.Encoding]::UTF8.GetString("));
+        assert!(p.ends_with("$__pfUserAdminProt = $true; "));
+    }
+
+    #[test]
+    fn command_assembly_order_and_hardening() {
+        let tu = user();
+        let items = ItemsFile { path: "C:\\S\\i.txt".into(), ids: vec!["a".into()] };
+        let inputs = PlanInputs {
+            temp_protect: Some("C:\\T\\x'y"),
+            ops_state: Some("C:\\S\\s.json"),
+            target_user: Some(&tu),
+            items: Some(&items),
+            variables: vec![("v".into(), "C:\\V".into())],
+            harden_backups: true,
+            cleanup_command: Some("Remove-PfSafe $x"),
+        };
+        let plan = build_execution_plan("dir $env:ProgramData\\PortableFix", false, &inputs).unwrap();
+        let args = plan.args.unwrap();
+        assert_eq!(&args[..5], ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
+        let script = &args[5];
+        let order = [
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $__pfDir",
+            "$__pfItemsFile = 'C:\\S\\i.txt'",
+            "$__pfUserHive",
+            "$__pfProtect = 'C:\\T\\x''y'; ",
+            "$__pfOpsState = 'C:\\S\\s.json'; ",
+            "$v = 'C:\\V'; ",
+            "function Remove-PfSafe",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; dir",
+        ];
+        let positions: Vec<usize> = order.iter().map(|s| script.find(s).unwrap_or_else(|| panic!("{s}"))).collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
+        assert!(plan.cleanup_args.unwrap()[5].ends_with("UTF8; Remove-PfSafe $x"));
+        // Read-only callers never get the ACL step.
+        let ro = read_only_plan("dir $env:ProgramData\\PortableFix", None).unwrap();
+        assert!(!ro.args.unwrap()[5].contains("$__pfDir"));
+    }
+
+    #[test]
+    fn dry_run_runs_nothing() {
+        let items = ItemsFile { path: "x".into(), ids: vec![] };
+        let plan =
+            build_execution_plan("Remove-Item x", true, &PlanInputs { items: Some(&items), ..Default::default() })
+                .unwrap();
+        assert_eq!(plan.mode, "dry_run");
+        assert!(plan.args.is_none() && plan.cleanup_args.is_none());
+        assert_eq!(plan.display_command, "Remove-Item x  # $__pfItems = -");
+    }
+
+    #[test]
+    fn oversized_scripts_are_refused() {
+        let long = "x".repeat(MAX_SCRIPT_UTF16);
+        assert!(matches!(build_execution_plan(&long, false, &PlanInputs::default()), Err(PlanError::TooLong(_))));
+    }
+
+    #[test]
+    fn item_ids_are_checked() {
+        assert!(check_ids(&["a b".into(), "{G}".into(), "C:\\x".into()]).is_ok());
+        for bad in [" a", "a ", "", "a'b", "a$b", "a\nb", "a;b", "a`b"] {
+            assert!(check_ids(&[bad.into()]).is_err(), "{bad:?}");
+        }
+        assert_eq!(check_ids(&["a".into(), "a".into()]).unwrap(), ["a"]);
+        assert!(check_ids(&(0..501).map(|i| i.to_string()).collect::<Vec<_>>()).is_err());
+    }
+
+    #[test]
+    fn windows_join() {
+        assert_eq!(win_join("C:\\PF\\", &["Backups", "R1", "x.txt"]), "C:\\PF\\Backups\\R1\\x.txt");
+        assert_eq!(win_join("C:\\", &["a/b"]), "C:\\a\\b");
+    }
+}

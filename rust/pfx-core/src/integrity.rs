@@ -1,0 +1,362 @@
+//! Release integrity (`signing.py`, `sha256sums.py`, `integrity.py`).
+//!
+//! `Data/SHA256SUMS` is "<sha256>  <rel/path>" lines plus a version line,
+//! signed by one last line `ed25519:<base64 signature over every byte before
+//! that line>`. Only the signed part is ever used: [`verified_body`] returns
+//! it and nothing after the signature line counts.
+//!
+//! Verification is `verify_strict` (rejects small-order keys and
+//! non-canonical signatures), at least as strict as libsodium, which
+//! PyNaCl uses on the Python side.
+
+use base64::Engine;
+use ed25519_dalek::{Signature, VerifyingKey};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// The public halves of the release keys (`signing.PUBLIC_KEYS`); a
+/// signature by any one of them is accepted. Compiled in: never read from
+/// disk or the environment, where it could be planted.
+pub const RELEASE_KEYS_B64: [&str; 1] = ["O9lzLtsl2uQhIDcnXDNAZT2KJvRtLeoM1gFfkqozDTU="];
+pub const SIG_PREFIX: &[u8] = b"ed25519:";
+pub const MANIFEST: &str = "Data/SHA256SUMS";
+pub const MANIFEST_VERSION_PREFIX: &str = "#portablefix-version:";
+/// App/ is checked too (reported only); Vendor/ DLLs load into the process.
+pub const TARGET_DIRS: [&str; 3] = ["App", "Modules", "Vendor"];
+pub const BLOCKING_DIRS: [&str; 2] = ["Modules", "Vendor"];
+pub const ALL_MODULES: &str = "*";
+
+pub fn release_keys() -> Vec<[u8; 32]> {
+    RELEASE_KEYS_B64
+        .iter()
+        .map(|k| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(k).expect("valid compiled-in key");
+            bytes.try_into().expect("32-byte key")
+        })
+        .collect()
+}
+
+/// rel path -> lower-case hex digest, in manifest order; a later line for
+/// the same path replaces the value but keeps the place (a Python dict).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hashes(Vec<(String, String)>);
+
+impl Hashes {
+    pub fn get(&self, rel: &str) -> Option<&str> {
+        self.0.iter().find(|(k, _)| k == rel).map(|(_, v)| v.as_str())
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+    fn insert(&mut self, key: String, value: String) {
+        match self.0.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => entry.1 = value,
+            None => self.0.push((key, value)),
+        }
+    }
+}
+
+/// (body, base64 signature) when the last non-empty line is a signature line.
+fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = data.iter().rposition(|&b| b != b'\r' && b != b'\n').map_or(0, |i| i + 1);
+    let stripped = &data[..end];
+    let cut = stripped.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut line = &stripped[cut..];
+    while let [rest @ .., b'\r'] = line {
+        line = rest;
+    }
+    line.strip_prefix(SIG_PREFIX).map(|sig| (&data[..cut], sig))
+}
+
+/// The signed part of `data` - only what the signature covers - or None
+/// when there is no signature or none of `keys` verifies it. Callers must
+/// use the returned bytes, never `data`.
+pub fn verified_body<'a>(data: &'a [u8], keys: &[[u8; 32]]) -> Option<&'a [u8]> {
+    let (body, sig_b64) = split(data)?;
+    let sig_bytes = base64::engine::general_purpose::STANDARD.decode(sig_b64).ok()?;
+    let signature = Signature::from_slice(&sig_bytes).ok()?;
+    keys.iter()
+        .filter_map(|k| VerifyingKey::from_bytes(k).ok())
+        .any(|k| k.verify_strict(body, &signature).is_ok())
+        .then_some(body)
+}
+
+/// `parse_sha256sums_text`: Python `splitlines`/`strip`/`split(None, 1)`
+/// semantics, lines that do not split in two are skipped (that is how the
+/// version and signature lines stay invisible to old clients).
+pub fn parse_sha256sums_text(text: &str) -> Hashes {
+    use crate::pystr::{is_space, splitlines, strip};
+    let mut result = Hashes::default();
+    for line in splitlines(text) {
+        let line = strip(line);
+        let Some(cut) = line.find(is_space) else { continue };
+        let digest = &line[..cut];
+        let rel = strip(&line[cut..]);
+        if rel.is_empty() {
+            continue;
+        }
+        result.insert(rel.to_owned(), strip(digest).to_lowercase());
+    }
+    result
+}
+
+pub fn parse_manifest_version(text: &str) -> Option<String> {
+    crate::pystr::splitlines(text)
+        .into_iter()
+        .map(crate::pystr::strip)
+        .find_map(|l| l.strip_prefix(MANIFEST_VERSION_PREFIX))
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&hasher.finalize()));
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+/// `path` relative to `base`, with `/` separators.
+pub fn rel_posix(base: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(base).ok()?;
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    Some(parts.join("/"))
+}
+
+/// Files under `root`, never descending into a symlink or junction (Rust's
+/// `is_symlink` is true for both on Windows); each one skipped goes to `links`.
+fn real_files(root: &Path, links: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                links.push(entry.path());
+            } else if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+/// `check_integrity`: files under `dirs` that differ from the manifest, are
+/// not in it, or are listed but gone, plus every link found. When
+/// `required`, a missing, unreadable or unsigned manifest is the one finding
+/// [`MANIFEST`] (fail closed); otherwise the check is skipped.
+pub fn check_integrity(base: &Path, dirs: &[&str], required: bool, keys: &[[u8; 32]]) -> Vec<String> {
+    let Ok(raw) = std::fs::read(base.join(MANIFEST)) else {
+        return if required { vec![MANIFEST.into()] } else { vec![] };
+    };
+    let body = if required { verified_body(&raw, keys) } else { Some(raw.as_slice()) };
+    let Some(body) = body else { return vec![MANIFEST.into()] };
+    let Ok(text) = std::str::from_utf8(body) else {
+        return if required { vec![MANIFEST.into()] } else { vec![] };
+    };
+    let expected = parse_sha256sums_text(text);
+    let mut mismatches = Vec::new();
+    let mut seen = HashSet::new();
+    let mut links = Vec::new();
+    for target in dirs {
+        let dir = base.join(target);
+        if !dir.exists() {
+            continue;
+        }
+        for file in real_files(&dir, &mut links) {
+            let Some(rel) = rel_posix(base, &file) else { continue };
+            seen.insert(rel.clone());
+            match (expected.get(&rel), sha256_file(&file)) {
+                (None, _) => mismatches.push(rel),
+                // Unreadable (locked, stick pulled): not a verified file when required.
+                (Some(_), Err(_)) if required => mismatches.push(rel),
+                (Some(_), Err(_)) => {}
+                (Some(want), Ok(got)) if want != got => mismatches.push(rel),
+                (Some(_), Ok(_)) => {}
+            }
+        }
+    }
+    for (rel, _) in expected.iter() {
+        if !seen.contains(rel) && dirs.contains(&rel.split('/').next().unwrap_or("")) {
+            mismatches.push(rel.to_owned());
+        }
+    }
+    if required {
+        mismatches.extend(links.iter().filter_map(|l| rel_posix(base, l)));
+    }
+    mismatches
+}
+
+/// rel path -> sha256 from the signed part of the manifest; empty when
+/// missing or not signed by a release key.
+pub fn signed_hashes(base: &Path, keys: &[[u8; 32]]) -> Hashes {
+    std::fs::read(base.join(MANIFEST))
+        .ok()
+        .and_then(|raw| verified_body(&raw, keys).map(|b| parse_sha256sums_text(&String::from_utf8_lossy(b))))
+        .unwrap_or_default()
+}
+
+fn blocked_dirs(base: &Path, folder: &str, dirs: &[&str], keys: &[[u8; 32]]) -> HashSet<String> {
+    let mut blocked = HashSet::new();
+    for rel in check_integrity(base, dirs, true, keys) {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts[0] != folder || parts.len() < 3 {
+            return HashSet::from([ALL_MODULES.to_owned()]);
+        }
+        blocked.insert(parts[1].to_owned());
+    }
+    blocked
+}
+
+/// Modules/ folders that do not match the signed manifest, or
+/// {[`ALL_MODULES`]} when the manifest is untrusted or a shared file is off.
+pub fn blocked_module_dirs(base: &Path, keys: &[[u8; 32]]) -> HashSet<String> {
+    blocked_dirs(base, "Modules", &BLOCKING_DIRS, keys)
+}
+
+/// S6 (G3): UserModules/ folders the signed manifest does not cover.
+pub fn blocked_user_module_dirs(base: &Path, keys: &[[u8; 32]]) -> HashSet<String> {
+    blocked_dirs(base, "UserModules", &["UserModules"], keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    /// tests/signing_keys.py: TEST_SEED = bytes(range(32)).
+    fn test_key() -> SigningKey {
+        SigningKey::from_bytes(&std::array::from_fn(|i| i as u8))
+    }
+
+    fn keys() -> Vec<[u8; 32]> {
+        vec![test_key().verifying_key().to_bytes()]
+    }
+
+    /// `signing.sign`.
+    fn sign(body: &[u8]) -> Vec<u8> {
+        let sig = test_key().sign(body).to_bytes();
+        [body, SIG_PREFIX, base64::engine::general_purpose::STANDARD.encode(sig).as_bytes(), b"\n"].concat()
+    }
+
+    #[test]
+    fn signature_matches_pynacl_for_the_same_seed() {
+        // python -c "from tests.signing_keys import sign_for_tests; print(sign_for_tests(b'a  b\n'))"
+        assert_eq!(
+            String::from_utf8(sign(b"a  b\n")).unwrap(),
+            "a  b\ned25519:HrTbIK57xVurjFYi/OrM3RB2lhiU13cMkZBud1/AAydlZBMLwSaFsbGr/0D7M2iorldeWzKHMb8oEQThTd3LDw==\n"
+        );
+    }
+
+    #[test]
+    fn only_the_signed_part_counts() {
+        let signed = sign(b"#portablefix-version:1.24.0\nabc  Modules/x\n");
+        assert_eq!(verified_body(&signed, &keys()), Some(&b"#portablefix-version:1.24.0\nabc  Modules/x\n"[..]));
+        // Trailing blank lines after the signature are fine, CRLF too.
+        let mut crlf = signed.clone();
+        crlf.truncate(crlf.len() - 1);
+        crlf.extend_from_slice(b"\r\n\r\n");
+        assert!(verified_body(&crlf, &keys()).is_some());
+        // Anything appended after the signature line breaks it.
+        let mut appended = signed.clone();
+        appended.extend_from_slice(b"def  Modules/evil\n");
+        assert_eq!(verified_body(&appended, &keys()), None);
+        // A changed body, another key, a broken or missing signature.
+        let mut changed = signed.clone();
+        changed[0] = b'$';
+        assert_eq!(verified_body(&changed, &keys()), None);
+        assert_eq!(verified_body(&signed, &release_keys()), None);
+        assert_eq!(verified_body(b"abc  x\ned25519:!!!\n", &keys()), None);
+        assert_eq!(verified_body(b"abc  x\ned25519:AAAA\n", &keys()), None);
+        assert_eq!(verified_body(b"abc  x\n", &keys()), None);
+        assert_eq!(verified_body(b"", &keys()), None);
+    }
+
+    #[test]
+    fn manifest_parsing_matches_python() {
+        let h = parse_sha256sums_text(
+            "#portablefix-version:1.2\n ABC  Modules/a b.yaml \r\nlonely\n\ndef\tVendor/x\nAAA  Modules/a b.yaml\n",
+        );
+        assert_eq!(h.get("Modules/a b.yaml"), Some("aaa"));
+        assert_eq!(h.get("Vendor/x"), Some("def"));
+        assert_eq!(h.iter().count(), 2);
+        assert_eq!(parse_manifest_version("x\n  #portablefix-version:1.24.0 \n"), Some("1.24.0".into()));
+        assert_eq!(parse_manifest_version("#portablefix-version:\n"), None);
+    }
+
+    fn tree(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pfx-integrity-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, data) in [("Modules/m01/actions.yaml", "a"), ("Modules/m02/actions.yaml", "b"), ("Vendor/v.dll", "c")]
+        {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("Data")).unwrap();
+        let lines: String = ["Modules/m01/actions.yaml", "Modules/m02/actions.yaml", "Vendor/v.dll"]
+            .iter()
+            .map(|rel| format!("{}  {rel}\n", sha256_file(&dir.join(rel)).unwrap()))
+            .collect();
+        std::fs::write(dir.join(MANIFEST), sign(lines.as_bytes())).unwrap();
+        dir
+    }
+
+    #[test]
+    fn integrity_check_blocks_what_changed() {
+        let dir = tree("check");
+        assert!(check_integrity(&dir, &TARGET_DIRS, true, &keys()).is_empty());
+        assert!(blocked_module_dirs(&dir, &keys()).is_empty());
+        std::fs::write(dir.join("Modules/m02/actions.yaml"), "changed").unwrap();
+        std::fs::write(dir.join("Modules/m01/extra.ps1"), "planted").unwrap();
+        let mut found = check_integrity(&dir, &TARGET_DIRS, true, &keys());
+        found.sort();
+        assert_eq!(found, ["Modules/m01/extra.ps1", "Modules/m02/actions.yaml"]);
+        assert_eq!(blocked_module_dirs(&dir, &keys()), HashSet::from(["m01".into(), "m02".into()]));
+        // A shared file off blocks every module; so does an untrusted manifest.
+        std::fs::remove_file(dir.join("Vendor/v.dll")).unwrap();
+        assert_eq!(blocked_module_dirs(&dir, &keys()), HashSet::from([ALL_MODULES.into()]));
+        assert_eq!(check_integrity(&dir, &TARGET_DIRS, true, &release_keys()), [MANIFEST]);
+        assert!(signed_hashes(&dir, &release_keys()).iter().next().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn verified_load_parses_the_bytes_it_hashed() {
+        use crate::catalog::{load_all_modules, LoadPolicy};
+        let dir = tree("load");
+        let yaml = "module_id: m01\nactions: []\n";
+        std::fs::write(dir.join("Modules/m01/actions.yaml"), yaml).unwrap();
+        let mut hashes = signed_hashes(&dir, &keys());
+        hashes.insert("Modules/m01/actions.yaml".into(), sha256_hex(yaml.as_bytes()));
+        let policy = LoadPolicy { verified: Some((dir.clone(), hashes)), ..Default::default() };
+        let (modules, errors) = load_all_modules(&dir.join("Modules"), None, &policy);
+        assert_eq!(modules.len(), 1, "{errors:?}");
+        // m02 still holds "b", which matches but is not valid YAML for a module.
+        assert_eq!(errors.len(), 1);
+        std::fs::write(dir.join("Modules/m01/actions.yaml"), "module_id: m01\nactions: [x]\n").unwrap();
+        let (modules, errors) = load_all_modules(&dir.join("Modules"), None, &policy);
+        assert!(modules.is_empty());
+        assert!(errors[0].contains("changed after the integrity check"), "{errors:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
