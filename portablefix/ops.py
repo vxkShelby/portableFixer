@@ -61,13 +61,13 @@ HIVES = {
 # No wildcards (* ? [ ]) - New-Item -Path would expand them - no quotes, no
 # $ or backtick, no backslash (the separator).
 _KEY_SEGMENT = r"[A-Za-z0-9_.{}()\-](?:[A-Za-z0-9 _.{}()\-]{0,253}[A-Za-z0-9_.{}()\-])?"
-_REG_PATH_RE = re.compile(r"^(HKLM|HKCU|HKU|HKCR)((?:\\" + _KEY_SEGMENT + r"){1,32})$")
-_VALUE_NAME_RE = re.compile(r"^[A-Za-z0-9_.{}()\-](?:[A-Za-z0-9 _.{}()\-]{0,253}[A-Za-z0-9_.{}()\-])?$")
+_REG_PATH_RE = re.compile(r"^(HKLM|HKCU|HKU|HKCR)((?:\\" + _KEY_SEGMENT + r"){1,32})\Z")
+_VALUE_NAME_RE = re.compile(r"^[A-Za-z0-9_.{}()\-](?:[A-Za-z0-9 _.{}()\-]{0,253}[A-Za-z0-9_.{}()\-])?\Z")
 DEFAULT_VALUE_NAME = "(default)"
-_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
+_SERVICE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}\Z")
 _TASK_SEGMENT = r"[A-Za-z0-9_.{}()\-](?:[A-Za-z0-9 _.{}()\-]{0,230}[A-Za-z0-9_.{}()\-])?"
-_TASK_PATH_RE = re.compile(r"^((?:\\" + _TASK_SEGMENT + r"){0,16})\\(" + _TASK_SEGMENT + r")$")
-_SID_RE = re.compile(r"^S-1-[0-9]+(?:-[0-9]+){1,14}$")
+_TASK_PATH_RE = re.compile(r"^((?:\\" + _TASK_SEGMENT + r"){0,16})\\(" + _TASK_SEGMENT + r")\Z")
+_SID_RE = re.compile(r"^S-1-[0-9]+(?:-[0-9]+){1,14}\Z")
 
 REG_TYPES = ("String", "ExpandString", "MultiString", "Binary", "DWord", "QWord")
 _REG_TYPE_BY_LOWER = {t.lower(): t for t in REG_TYPES}

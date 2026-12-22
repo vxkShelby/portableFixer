@@ -29,7 +29,7 @@ UNKNOWN = "unknown"  # detection could not run (not Windows, API failure)
 
 # S-1-<revision>-<authority>-<subauthorities...>: the only thing ever put
 # between single quotes in the prelude, so it can never break out of them.
-_SID_RE = re.compile(r"^S-1-\d+(-\d+)+$")
+_SID_RE = re.compile(r"^S-1-[0-9]+(-[0-9]+)+\Z")
 
 # WTSGetActiveConsoleSessionId's "no session attached to the console".
 _NO_CONSOLE_SESSION = 0xFFFFFFFF
