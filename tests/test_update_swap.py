@@ -510,7 +510,7 @@ def test_stage_update_refuses_a_case_only_duplicate_of_a_root_file(tmp_path):
     # NTFS would let the second silently replace the first.
     install_dir = tmp_path / "install"
     make_install(install_dir)
-    zip_path = _zip(tmp_path, extra_names={"PortableFix\portablefix.CMD": b"@echo off\r\nevil\r\n"})
+    zip_path = _zip(tmp_path, extra_names={r"PortableFix\portablefix.CMD": b"@echo off\r\nevil\r\n"})
 
     with pytest.raises(UpdateStageError, match="duplicate"):
         stage_update(zip_path, install_dir)

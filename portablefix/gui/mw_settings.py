@@ -243,7 +243,9 @@ class SettingsMixin:
         style.set_theme(self.settings.theme)
         sheet = style.stylesheet()
         app = QApplication.instance()
-        if app is not None:
+        # Review G10: an app-wide sheet repolishes every widget a second time
+        # (window build ~1.5 s CPU -> ~2.7 s); keep one in step only if start-up set it.
+        if app is not None and app.styleSheet():
             app.setStyleSheet(sheet)
         self.setStyleSheet(sheet)
         if self._console_window is not None:
@@ -409,7 +411,8 @@ class SettingsMixin:
         presets = self.settings.custom_presets
         if name in presets:
             answer = QMessageBox.question(
-                self, self._t("preset_save_title"), self._t("preset_overwrite_confirm").format(name=name)
+                self, self._t("preset_save_title"), self._t("preset_overwrite_confirm").format(name=name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False

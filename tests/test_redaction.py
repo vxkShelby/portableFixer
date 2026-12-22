@@ -656,3 +656,24 @@ def test_the_surname_of_a_full_profile_name_is_masked_on_its_own():
 def test_a_labelled_domain_account_is_masked_elsewhere_too():
     out = redact_text("Owner : CONTOSO\\jnovak\nlast logon by jnovak")
     assert out == f"Owner : CONTOSO\\{USER}\nlast logon by {USER}"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    # K15 leftovers: the registered owner, also where else it is printed.
+    ("RegisteredOwner : Jan Novak\nOwner of Jan Novak's PC", f"RegisteredOwner : {USER}\nOwner of {USER}'s PC"),
+    ("Registered Owner:          Jan Novak", f"Registered Owner:          {USER}"),
+    # The serial inside a device instance path, not the rest of the path.
+    (r"PNPDeviceID : USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA&REV_1.00\4C530001231122115142&0",
+     rf"PNPDeviceID : USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA&REV_1.00\{SERIAL}&0"),
+    ('"DeviceID": "USB\\\\VID_0781&PID_5581\\\\4C530001231122115142"',
+     f'"DeviceID": "USB\\\\VID_0781&PID_5581\\\\{SERIAL}"'),
+    (r"DeviceID : \\.\PHYSICALDRIVE0", r"DeviceID : \\.\PHYSICALDRIVE0"),
+    (r"DeviceID : PCI\VEN_8086&DEV_A0E8\3&11583659&0&A8", r"DeviceID : PCI\VEN_8086&DEV_A0E8\3&11583659&0&A8"),
+    ("ICCID: 8942101234567890123", f"ICCID: {SERIAL}"),
+    ("Obsah kľúča : tajne heslo", f"Obsah kľúča : {KEY}"),
+    # Over-masking: a Microsoft\ path under "Name" is not an account.
+    ("Name : Microsoft\\Edge Update\nEdge Update ok", "Name : Microsoft\\Edge Update\nEdge Update ok"),
+    ("Name : CONTOSO\\jnovak", f"Name : CONTOSO\\{USER}"),
+])
+def test_redaction_leftovers(text, expected):
+    assert redact_text(text) == expected
