@@ -22,6 +22,16 @@ from ..models import RiskLevel
 from .mw_common import _ignore_deleted
 
 
+def _plain_box(parent, icon, title: str, text: str, buttons=QMessageBox.Ok, default=QMessageBox.NoButton) -> int:
+    """QMessageBox.warning/information, but always plain text: the dialogs
+    here carry registry text (names, commands) that a client process could
+    have written - it must never render as rich text (K2)."""
+    box = QMessageBox(icon, title, text, buttons, parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setDefaultButton(default)
+    return box.exec()
+
+
 class UninstallerPanelMixin:
     """The uninstaller card.
 
@@ -270,8 +280,8 @@ class UninstallerPanelMixin:
                         f"{o.name} ({uninstaller.registry_key_name(o.registry_hive, o.registry_path)})" for o in chosen
                     ]),
                 )
-                answer = QMessageBox.warning(
-                    self, self._t("uninstaller_leftovers_heading"), warning_text,
+                answer = _plain_box(
+                    self, QMessageBox.Warning, self._t("uninstaller_leftovers_heading"), warning_text,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 )
                 if answer != QMessageBox.Yes:
@@ -370,8 +380,8 @@ class UninstallerPanelMixin:
                         risk=risk, subject=f"_uninstaller/{program.name}",
                     )
                 if not self.settings.dry_run:
-                    QMessageBox.information(
-                        self, self._t("uninstaller_confirm_title"),
+                    _plain_box(
+                        self, QMessageBox.Information, self._t("uninstaller_confirm_title"),
                         self._t("uninstaller_protected_refused").format(programs=self._panel_confirm_list(lines)),
                     )
                 if not selected:
@@ -415,8 +425,8 @@ class UninstallerPanelMixin:
             ) + "\n\n" + self._t("uninstaller_confirm_queues_note").format(
                 minutes=uninstaller.UNINSTALL_TIMEOUT_SEC // 60,
             )
-            answer = QMessageBox.warning(
-                self, self._t("uninstaller_confirm_title"), warning_text,
+            answer = _plain_box(
+                self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), warning_text,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
@@ -436,8 +446,8 @@ class UninstallerPanelMixin:
                     name=program.name, user=self.target_user.target_user or self.target_user.target_sid or "?",
                     command=plans[program.name].command,
                 )
-                if QMessageBox.warning(
-                    self, self._t("uninstaller_confirm_title"), entry_text,
+                if _plain_box(
+                    self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), entry_text,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 ) != QMessageBox.Yes:
                     selected.remove(program)

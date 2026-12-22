@@ -415,9 +415,10 @@ def test_list_installed_programs_reads_a_hive_under_hkey_users():
     from portablefix.target_user import Win32Api
 
     sid = Win32Api().process_sid()
-    _make_entry("UserApp", DisplayName="Per-user App")
+    # Control characters in client-written text are dropped (dialog lists).
+    _make_entry("UserApp", DisplayName="Per-user\r\nApp\x1b")
     programs = uninstaller.list_installed_programs(reg_paths=((winreg.HKEY_USERS, f"{sid}\\{_TEST_BASE}"),))
-    assert [(p.name, p.registry_hive) for p in programs] == [("Per-user App", winreg.HKEY_USERS)]
+    assert [(p.name, p.registry_hive) for p in programs] == [("Per-userApp", winreg.HKEY_USERS)]
     assert uninstaller.registry_key_still_exists(programs[0])
 
 
@@ -439,3 +440,21 @@ def test_per_user_entry_with_chaining_characters_is_never_run():
     assert plan.kind == uninstall_plan.KIND_UNSAFE and plan.command == ""
     clean = dataclasses.replace(user, uninstall_string=r'"C:\Apps\x\uninstall.exe" /remove')
     assert uninstaller.program_plan(clean).kind == uninstall_plan.KIND_INTERACTIVE
+
+
+def test_per_user_msi_entry_is_refused():
+    # A planted {GUID} would otherwise run "msiexec /x {GUID} /qn" elevated
+    # against whatever product - machine-wide included - owns that code.
+    import dataclasses
+
+    from portablefix import uninstall_plan
+
+    base = uninstaller.InstalledProgram(
+        name="M", publisher="", version="", estimated_size_kb=None, install_location=None, install_date=None,
+        uninstall_string="MsiExec.exe /X{11111111-2222-3333-4444-555555555555}", quiet_uninstall_string=None,
+        display_icon=None, registry_hive=winreg.HKEY_LOCAL_MACHINE, registry_path=r"SOFTWARE\M", windows_installer=True,
+    )
+    assert uninstaller.program_plan(base).kind == uninstall_plan.KIND_MSI
+    user = dataclasses.replace(base, registry_hive=winreg.HKEY_USERS, registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\M")
+    plan = uninstaller.program_plan(user)
+    assert plan.kind == uninstall_plan.KIND_UNSAFE and plan.command == ""

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from portablefix import elevation
@@ -3987,9 +3988,16 @@ def _uninstaller_window(qtbot, tmp_path, monkeypatch, run_id, programs, dry_run,
     from portablefix import uninstaller, winget_updates
     from portablefix.models import ModuleCategory
 
+    from portablefix.gui import mw_uninstaller
+
     monkeypatch.setattr(uninstaller, "list_installed_programs", lambda *a, **k: list(programs))
     monkeypatch.setattr(uninstaller, "find_orphaned_uninstall_entries", lambda *a, **k: list(orphans))
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
+    # The panel's plain-text dialogs (tested on their own below) answer
+    # through the static QMessageBox.warning/information the tests patch.
+    monkeypatch.setattr(mw_uninstaller, "_plain_box", lambda parent, icon, title, text, *a: (
+        QMessageBox.information if icon == QMessageBox.Information else QMessageBox.warning
+    )(parent, title, text, *a))
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(
         assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=dry_run),
@@ -4153,6 +4161,20 @@ def test_uninstaller_per_user_entry_is_marked_and_needs_its_own_confirmation(qtb
     assert "C:\\Users\\c\\AppData\\client-uninst.exe /S" in text and default == QMessageBox.No
     declined = _system_events(audit_log_path(tmp_path, "run_uninst_user"), "risk_declined")
     assert [(e["subject"], e["warning_text"]) for e in declined] == [("_uninstaller/Client App", text)]
+
+
+def test_uninstaller_dialogs_render_registry_text_as_plain_text(qtbot, monkeypatch):
+    # K2: names and commands come from a registry a client process can
+    # write - "<a href=...>" must show as text, never as a link.
+    from portablefix.gui import mw_uninstaller
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(
+        (box.textFormat(), box.text(), box.defaultButton() == box.button(QMessageBox.No))
+    ) or QMessageBox.No)
+    text = "<b>App</b>\n<a href='x'>run</a>"
+    assert mw_uninstaller._plain_box(None, QMessageBox.Warning, "t", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.No
+    assert seen == [(Qt.PlainText, text, True)]
 
 
 def test_uninstall_without_admin_is_refused_before_any_confirmation(qtbot, tmp_path, monkeypatch):

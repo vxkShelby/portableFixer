@@ -135,9 +135,14 @@ def list_installed_programs(reg_paths=_UNINSTALL_REG_PATHS) -> list[InstalledPro
                             continue
                         seen_paths.add((hive, full_path))
                         inno_setup, nsis_marker = _installer_hints(sk)
+                        name = str(name)
+                        if hive == winreg.HKEY_USERS:
+                            # K2: client-written text - no control characters
+                            # (line breaks) in what the dialogs list.
+                            name = "".join(c for c in name if ord(c) >= 32 and ord(c) != 127)
                         programs.append(
                             InstalledProgram(
-                                name=str(name),
+                                name=name,
                                 publisher=str(_query(sk, "Publisher") or ""),
                                 version=str(_query(sk, "DisplayVersion") or ""),
                                 estimated_size_kb=_query(sk, "EstimatedSize"),
@@ -200,11 +205,13 @@ def is_user_hive_entry(program: InstalledProgram) -> bool:
 
 def program_plan(program: InstalledProgram, log_dir: Path | None = None) -> uninstall_plan.UninstallPlan:
     plan = uninstall_plan.build_plan(program, log_dir)
-    # K2: a client-written command line (what CreateProcess gets) carries no
-    # chaining characters at all, whatever the program; MSI plans are our own.
-    if (
-        is_user_hive_entry(program) and plan.kind != uninstall_plan.KIND_MSI
-        and uninstall_plan.has_cmd_metachars([plan.command])
+    # K2: a client-written entry runs elevated. Its command line (what
+    # CreateProcess gets) carries no chaining characters at all, whatever
+    # the program; and no MSI plan - a planted product code would make us
+    # silently remove a machine-wide product (shortcut: refused outright,
+    # no MsiGetProductInfoEx check that it is that SID's per-user product).
+    if is_user_hive_entry(program) and (
+        plan.kind == uninstall_plan.KIND_MSI or uninstall_plan.has_cmd_metachars([plan.command])
     ):
         return uninstall_plan.UninstallPlan(uninstall_plan.KIND_UNSAFE, (), False)
     return plan
