@@ -407,7 +407,8 @@ LIVE_CASES = [
                              "net_disable_multimedia_throttling", "hard_uac_restore_default", "hibernation_off")],
     *[("preview", a) for a in ("tune_visual_effects_performance", "tune_sticky_keys_disable", "tune_classic_context_menu",
                                "tune_disable_game_dvr")],
-    *[("run", a) for a in ("os_info", "bios_info", "tune_power_plan_report", "sec_rdp_status", "sec_uac_status",
+    # Not os_info: its "Uptime:" line differs between the two runs by design.
+    *[("run", a) for a in ("bios_info", "tune_power_plan_report", "sec_rdp_status", "sec_uac_status",
                            "sec_wdigest_status", "sec_lsa_runasppl_status", "tune_path_sanity_report", "net_flush_dns",
                            "disk_check_scheduled", "sec_autologon_check")],
     *[("script", s) for s in (
@@ -415,7 +416,10 @@ LIVE_CASES = [
         "\"area\": \"disk\", \"msg_en\": \"m\"}}'; Write-Output 'two'; exit 3",
         "cmd /u /c echo Pr\u00edpad \u010d. 5; [Console]::Out.Write(\"a`rb`r`nc\"); exit -1",
         "Write-Error 'to stderr'; Write-Output '\u017elu\u0165ou\u010dk\u00fd'",
-        "sfc /? | Select-Object -First 3",
+        # Not `sfc /? | Select-Object`: PowerShell mis-decodes sfc's UTF-16 into a
+        # few garbage bytes, and how those split into pipe reads (so whether a
+        # chunk looks UTF-16) is timing, in Python as in Rust. cmd /u above
+        # covers UTF-16 deterministically.
     )],
 ]
 
