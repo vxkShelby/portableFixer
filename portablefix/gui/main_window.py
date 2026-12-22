@@ -365,6 +365,7 @@ class MainWindow(
         self._tray_icon: QSystemTrayIcon | None = None
         self._cancel_requested = False
         self._close_after_restore_point = False
+        self._close_waiting_for = None  # the runner whose finished retries close()
         self._pending_update_info = None
         self._update_check_runner = None
         self._update_download_runner = None
@@ -476,7 +477,8 @@ class MainWindow(
             ("Ctrl+F", self._on_search_shortcut),
             ("Ctrl+S", self._on_save_preset_clicked),
             ("Ctrl+J", self._open_job_dialog),
-            ("Ctrl+L", self._on_toggle_language),
+            # G17: the language button is disabled mid-batch; so is this.
+            ("Ctrl+L", lambda: None if self._batch_active else self._on_toggle_language()),
             ("F1", self._show_shortcuts_help),
         ):
             shortcut = QShortcut(QKeySequence(keys), self)
@@ -503,6 +505,7 @@ class MainWindow(
         box.setWindowTitle(self._t("shortcuts_title"))
         box.setText(self._t("shortcuts_body"))
         box.setIcon(QMessageBox.Icon.Information)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # G21: one leaked box per F1
         box.open()
 
     def _on_select_all_shortcut(self) -> None:
@@ -511,6 +514,11 @@ class MainWindow(
         # any text field) would select every action instead of the text.
         focused = QApplication.focusWidget()
         if isinstance(focused, (QLineEdit, QPlainTextEdit)):
+            return
+        # G17: only from the sidebar or an action row - with focus in, say,
+        # the uninstaller's program list it ticked every DESTRUCTIVE action.
+        rows = (*self._action_rows.values(), *self._risk_view_rows.values())
+        if focused not in (None, self, self.category_list) and not any(row.isAncestorOf(focused) for row in rows):
             return
         self._apply_selection(list(self._action_checkboxes), "all")
 
@@ -558,6 +566,7 @@ class MainWindow(
                         self._t("app_title"),
                         self._t("confirm_close_during_batch"),
                         QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,  # G11: interrupting is the risky answer
                     )
                     if proceed != QMessageBox.Yes:
                         event.ignore()
@@ -567,6 +576,13 @@ class MainWindow(
                 self._queue = []
                 self.cancel_button.setEnabled(False)
                 self.run_button.setEnabled(False)
+                if rp_runner is self._pending_restore_point_runner:
+                    # G7: the batch's checkpoint is killable - don't wait up to 120 s.
+                    rp_runner.request_cancel()
+            if rp_runner is not self._close_waiting_for:
+                # G18: a second pass may wait on another runner (a winget
+                # update after the restore point) - its finish must retry too.
+                self._close_waiting_for = rp_runner
                 rp_runner.finished.connect(self.close)
                 self.statusBar().showMessage(self._t(waiting_key))
             event.ignore()
@@ -577,6 +593,7 @@ class MainWindow(
                 self._t("app_title"),
                 self._t("confirm_close_during_batch"),
                 QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,  # G11
             )
             if proceed != QMessageBox.Yes:
                 event.ignore()
@@ -585,6 +602,9 @@ class MainWindow(
         # callback fires after the C++ widgets are gone) so async batch-completion
         # handlers know not to touch self.run_button once the window is closing.
         self._closed = True
+        # G6: the waits below can block for a minute (a winget scan) - gone
+        # from the screen now beats a frozen "Not responding" window.
+        self.hide()
         # Anything still finishing asynchronously (a restore point result, a
         # runner's final signal) must not start new work once we're closing.
         self._cancel_requested = True
@@ -1373,6 +1393,13 @@ class MainWindow(
         self.cancel_button.setEnabled(False)
         if self._runner is not None:
             self._runner.cancel()
+        # G7: the batch's restore point can take its whole 120 s timeout;
+        # _on_restore_point_checked then ends the batch (_cancel_requested).
+        if _thread_running(self._pending_restore_point_runner):
+            self._pending_restore_point_runner.request_cancel()
+        # G21: a card's Preview holds Run off - Cancel stops it too.
+        if self._preview_runner is not None:
+            self._preview_runner.cancel()
 
     def _action_accessible_name(self, action: ActionDef, status_text: str = "") -> str:
         # "riziko"/"risk" translated - Narrator reads the whole name in the
@@ -1424,7 +1451,10 @@ class MainWindow(
             or self._preview_runner is not None
         )
 
-    def run_selected_actions(self) -> None:
+    def run_selected_actions(self, *, force_real: bool = False) -> None:
+        # force_real (keyword-only, so clicked(bool) can't set it): the
+        # dashboard's Analyze runs its all-SAFE checks for real in DRY-RUN
+        # mode too (G1) - a dry run of a read-only check finds nothing.
         # Mid-batch re-entry (the dashboard's Analyze button, a direct call)
         # would overwrite _queue, reset _cancel_requested - un-cancelling a
         # batch whose Cancel was clicked during its restore point - and start
@@ -1432,7 +1462,7 @@ class MainWindow(
         if self._batch_start_blocked():
             return
         resuming, self._resuming = self._resuming, None
-        self._batch_dry_run = bool(self.settings.dry_run)
+        self._batch_dry_run = bool(self.settings.dry_run) and not force_real
         queue = [aid for aid, cb in self._action_checkboxes.items() if cb.isChecked()]
         # Research G03: an action that restarts Windows at once runs last, so
         # it cuts nothing off - and only after the report and undo.ps1 exist.
@@ -1447,7 +1477,7 @@ class MainWindow(
         # Per batch, like the restore point: set only by this batch's review.
         self._hive_backup_requested = False
         self._hive_backup_attempted = False
-        if queue and (not self.settings.dry_run or resuming is not None):
+        if queue and (not self._batch_dry_run or resuming is not None):
             # A DRY-RUN changes nothing, so it gets neither the pre-flight
             # nor a confirmation - only a real batch is reviewed, once. A
             # continued batch is always confirmed again: nothing runs by
@@ -1491,6 +1521,8 @@ class MainWindow(
             else:
                 self._snapshot_before = self._take_snapshot()
             self._show_console()
+            if force_real and self.settings.dry_run:
+                self._append_console(self._t("dashboard_analyze_real_note"))
             self.run_button.setEnabled(False)
             self.dashboard_analyze_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
@@ -2352,6 +2384,8 @@ class MainWindow(
                 button.setEnabled(not busy)
             except RuntimeError:
                 pass  # a card from before a language toggle
+        if not self._batch_active:
+            self.cancel_button.setEnabled(busy)
         self._apply_run_button_dry_run_tint()
         self.dashboard_analyze_button.setEnabled(not self._batch_start_blocked())
 
@@ -2368,6 +2402,7 @@ class MainWindow(
             text += "\n" + self._t("uninstaller_and_more").format(count=len(lines) - PREVIEW_MAX_LINES)
         if self._preview_box is not None:
             self._preview_box.close()
+            self._preview_box.deleteLater()  # G21: closed boxes piled up until exit
         box = QMessageBox(
             QMessageBox.Icon.Information if exit_code == 0 else QMessageBox.Icon.Warning,
             self._t("preview_title").format(action=action.label(self.settings.language)),

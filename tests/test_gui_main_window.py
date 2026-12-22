@@ -3777,9 +3777,13 @@ def _fake_running_rp_runner():
             super().__init__()
             self.running = True
             self.waits = []
+            self.cancelled = False
 
         def isRunning(self):
             return self.running
+
+        def request_cancel(self):
+            self.cancelled = True
 
         def wait(self, timeout_ms):
             self.waits.append(timeout_ms)
@@ -3806,6 +3810,7 @@ def test_close_while_restore_point_runs_waits_without_blocking_then_closes(qtbot
     assert window._cancel_requested is True
     assert window._queue == []
     assert "restore point" in window.statusBar().currentMessage()
+    assert runner.cancelled  # REVIEW_GUI G7: the checkpoint is killed, not waited out
 
     runner.running = False
     runner.finished.emit()
