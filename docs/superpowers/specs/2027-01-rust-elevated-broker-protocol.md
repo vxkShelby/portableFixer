@@ -214,7 +214,7 @@ standard user was never executed. Options considered:
 | A mock of `is_elevated` | proves nothing about the real token; kept only for unit tests of the refusal logic |
 | `runas /trustlevel:0x20000` (SAFER "Basic User") | **tried, does not work**: on the runner (UAC filtering off) the token still reports TokenIsElevated, so pfx refused |
 | `CreateRestrictedToken` / `CreateProcessAsUser` from a test helper | real, but more `unsafe` code that is never shipped |
-| **A throwaway standard local user** (`net user` + `Start-Process -Credential`) | real non-admin token from Windows itself, no new code - **chosen** |
+| **A throwaway standard local user** (`New-LocalUser` + `Start-Process -Credential`) | real non-admin token from Windows itself, no new code - **chosen** |
 
 Implemented in `.github/workflows/rust.yml` ("pfx run / check as a standard
 user"): the step creates `pfxci` (not in Administrators) with a random,

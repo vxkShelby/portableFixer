@@ -145,9 +145,11 @@ jobs:
           $bytes = [byte[]]::new(24); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
           $pw = 'Aa1!' + [Convert]::ToBase64String($bytes)
           "::add-mask::$pw"
-          net user pfxci $pw /add /expires:never | Out-Null
-          if ($LASTEXITCODE) { throw 'could not create the test user' }
-          $cred = [pscredential]::new("$env:COMPUTERNAME\pfxci", (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $secure = ConvertTo-SecureString $pw -AsPlainText -Force
+          # net user prompts Y/N for passwords over 14 characters; New-LocalUser does not.
+          Import-Module Microsoft.PowerShell.LocalAccounts -UseWindowsPowerShell -WarningAction SilentlyContinue
+          New-LocalUser -Name pfxci -Password $secure -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop | Out-Null
+          $cred = [pscredential]::new("$env:COMPUTERNAME\pfxci", $secure)
           $root = (Get-Location).Path
           $pfx = Join-Path $root 'rust\target\release\pfx.exe'
           icacls $root /grant 'pfxci:(OI)(CI)RX' /Q | Out-Null
@@ -181,6 +183,7 @@ jobs:
         if: always() && runner.os == 'Windows'
         shell: pwsh
         run: |
-          net user pfxci /delete 2>$null
+          Import-Module Microsoft.PowerShell.LocalAccounts -UseWindowsPowerShell -WarningAction SilentlyContinue
+          Remove-LocalUser -Name pfxci -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force C:\pfxci-state -ErrorAction SilentlyContinue
           exit 0
