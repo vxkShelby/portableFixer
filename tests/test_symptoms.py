@@ -86,6 +86,10 @@ def test_every_shipped_diagnostic_is_safe_and_every_fix_exists(table, catalog):
     ("chýba bootmgr", "wont_boot"),
     ("no bootable device", "wont_boot"),
     ("zmizli ikony", "explorer_thumbnails"),
+    ("po aktualizácii nefunguje tlač", "after_update_problem"),
+    ("stopped working after update", "after_update_problem"),
+    ("potrebujem vzdialenú pomoc", "remote_help"),
+    ("start quick assist", "remote_help"),
 ])
 def test_client_complaints_find_their_symptom(table, complaint, expected):
     assert _top(table, complaint) == expected
@@ -99,12 +103,38 @@ def test_disk_failing_never_suggests_the_full_surface_scan(table, catalog):
     assert catalog["disk_full_scan_reboot"].stresses_disk  # the reason it is not listed
 
 
-def test_printer_not_working_fixes_live_in_the_printing_module(table):
-    # m14's print_reset_print_system carries the tree-safe spool purge and
-    # the post-restart re-check; the m06 spooler reset was the older copy.
+def test_printer_not_working_offers_the_gentlest_fix_first(table):
+    # Review M11: the queue purge first; the full wipe (it also removes Print
+    # to PDF) only after the offline ghosts, then the virtual printers back.
     symptom = next(s for s in table.symptoms if s.id == "printer_not_working")
-    assert "print_reset_print_system" in symptom.fixes
-    assert all(aid.startswith("print_") for aid in symptom.fixes), symptom.fixes
+    assert symptom.fixes == ("net_print_spooler_reset", "print_remove_offline_printers",
+                             "print_reset_print_system", "print_restore_virtual_printers")
+
+
+# The ten actions added by the catalog review (wave 1) and P-15's launcher.
+NEW_ACTIONS = ["wu_pause_updates_7d", "wu_full_reset", "sec_local_accounts_report", "print_restore_virtual_printers",
+               "boot_winre_enable", "system_protection_enable", "winget_app_installer_repair", "wake_disarm_devices",
+               "wake_timers_disable", "usb_selective_suspend_disable", "quick_assist_launch"]
+
+
+def test_every_action_id_in_the_raw_file_exists_and_the_new_actions_are_reachable(catalog):
+    # Raw YAML, not the loaded table: check_catalog would silently drop a typo.
+    raw = yaml.safe_load(SYMPTOMS_PATH.read_text(encoding="utf-8"))
+    referenced = set()
+    for entry in raw["symptoms"]:
+        for aid in entry.get("diagnostics", []) + entry.get("fixes", []):
+            assert aid in catalog, f"{entry['id']}: {aid}"
+            referenced.add(aid)
+    assert [aid for aid in NEW_ACTIONS if aid not in referenced] == []
+
+
+def test_update_fixes_go_from_the_full_reset_to_the_offline_source(table):
+    by_id = {s.id: s for s in table.symptoms}
+    fixes = by_id["windows_update_fails"].fixes
+    assert fixes.index("wu_full_reset") < fixes.index("wu_reset_cache")
+    assert fixes.index("dism_restorehealth") + 1 == fixes.index("dism_restorehealth_from_source")
+    assert by_id["system_files_damaged"].fixes == ("dism_restorehealth", "dism_restorehealth_from_source", "sfc_scannow")
+    assert by_id["after_update_problem"].fixes == ("wu_uninstall_last_update", "wu_pause_updates_7d")
 
 
 def test_shipped_file_covers_the_common_complaints(table):
