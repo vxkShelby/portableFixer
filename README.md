@@ -792,6 +792,37 @@ poplachy na ich webe. Pridajte odkaz na release a výsledok overenia.
 Dajte vedieť aj v [issue na GitHube](https://github.com/vxkShelby/portableFixer/issues/new)
 (názov antivírusu, názov detekcie, verzia PortableFixu).
 
+## Code signing policy (zásady podpisovania kódu)
+
+PortableFix **zatiaľ nie je podpísaný**. Projekt žiada SignPath Foundation
+o bezplatný certifikát pre open source. Po schválení budú releasy uvádzať:
+Free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/) (bezplatné
+podpisovanie kódu poskytuje SignPath.io, certifikát vydáva SignPath
+Foundation).
+
+- Podpisujú sa len `PortableFix.exe` a `PortableFix-Setup.exe` zostavené
+  release workflowom v GitHub Actions z tohto repozitára; každú žiadosť
+  o podpis schvaľuje človek ručne.
+- Committers and reviewers (autori a recenzenti):
+  [vxkShelby](https://github.com/vxkShelby). Approvers (schvaľovatelia):
+  [vxkShelby](https://github.com/vxkShelby).
+- Zásady ochrany súkromia: tento program neprenáša žiadne informácie do
+  iných sieťových systémov, pokiaľ si to výslovne nevyžiada používateľ
+  alebo osoba, ktorá ho inštaluje či obsluhuje. Automatická kontrola
+  aktualizácií, ping, kontrola VPN a winget neposielajú žiadne údaje
+  používateľa a Tichý režim ich vypne.
+
+Celé zásady vrátane toho, čo appka kontaktuje, sú v
+[docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) (po anglicky).
+
+## Licencia
+
+PortableFix je licencovaný pod [licenciou MIT](LICENSE). Komponenty
+tretích strán a ich licencie sú v
+[Vendor/THIRD_PARTY_NOTICES.md](Vendor/THIRD_PARTY_NOTICES.md), ktorý sa
+dodáva aj s appkou.
+
 ## Logy a uchovávanie údajov
 
 PortableFix ukladá na USB (alebo do `%TEMP%\PortableFix`, ak USB nie je
