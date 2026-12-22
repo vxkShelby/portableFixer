@@ -805,6 +805,34 @@ website. Include the release link and the verification result. Please
 also open a [GitHub issue](https://github.com/vxkShelby/portableFixer/issues/new)
 (antivirus name, detection name, PortableFix version).
 
+## Code signing policy
+
+PortableFix is **not code-signed yet**. The project is applying to the
+SignPath Foundation for a free open source certificate. Once approved,
+releases will state: Free code signing provided by
+[SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/).
+
+- Only `PortableFix.exe` and `PortableFix-Setup.exe` built by the GitHub
+  Actions release workflow from this repository are signed; every signing
+  request is approved by hand.
+- Committers and reviewers: [vxkShelby](https://github.com/vxkShelby).
+  Approvers: [vxkShelby](https://github.com/vxkShelby).
+- Privacy policy: this program will not transfer any information to other
+  networked systems unless specifically requested by the user or the
+  person installing or operating it. The automatic update, ping, VPN and
+  winget checks send no user data and are turned off by Quiet mode.
+
+The full policy, including the details of what the app contacts, is in
+[docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).
+
+## Licence
+
+PortableFix is licensed under the [MIT License](LICENSE). Third-party
+components and their licences are listed in
+[Vendor/THIRD_PARTY_NOTICES.md](Vendor/THIRD_PARTY_NOTICES.md), which also
+ships with the app.
+
 ## Logs and data retention
 
 PortableFix keeps data about every run on the stick (or in
