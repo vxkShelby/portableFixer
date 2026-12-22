@@ -1101,11 +1101,11 @@ lokálne nainštalovaný Archon CLI (`archon doctor` by mal prejsť — pozri
 
 - Na hive prihláseného používateľa (`$__pfUserHive`) sú prevedené len
   niektoré akcie: M13, M07, M12 *reset proxy*, M16 (doplnky, profil
-  Outlooku), M08 *obnova Task Managera a Regeditu*, M17 a M09 *Storage
-  Sense*. HKCU v ďalších moduloch stále znamená účet, pod ktorým
+  Outlooku), M08 *obnova Task Managera a Regeditu*, M17, M09 *Storage
+  Sense*, všetky akcie `ops:` a programy používateľa v odinštalátore. HKCU v ďalších moduloch stále znamená účet, pod ktorým
   PortableFix beží: prehľady v M01, M05 (ESU), M22, súpis autoštartu v
   snímke „pred/po“ (nové položky od minulej návštevy), priečinky M18
-  (zálohy) a ostatné tweaky M09 (ESU aspoň vypíše, do koho profilu
+  (zálohy) (ESU aspoň vypíše, do koho profilu
   siaha). Odstraňovanie AppX balíkov v M13 platí pre účet procesu.
   Akcia M16 vypína doplnky len prihláseného používateľa, nie tie za celý
   počítač (HKLM). Akcie M02 pre cache používateľa v prípade „cez rameno“

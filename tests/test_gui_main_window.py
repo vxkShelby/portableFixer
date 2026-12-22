@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from portablefix import elevation
@@ -3987,9 +3988,16 @@ def _uninstaller_window(qtbot, tmp_path, monkeypatch, run_id, programs, dry_run,
     from portablefix import uninstaller, winget_updates
     from portablefix.models import ModuleCategory
 
+    from portablefix.gui import mw_uninstaller
+
     monkeypatch.setattr(uninstaller, "list_installed_programs", lambda *a, **k: list(programs))
     monkeypatch.setattr(uninstaller, "find_orphaned_uninstall_entries", lambda *a, **k: list(orphans))
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
+    # The panel's plain-text dialogs (tested on their own below) answer
+    # through the static QMessageBox.warning/information the tests patch.
+    monkeypatch.setattr(mw_uninstaller, "_plain_box", lambda parent, icon, title, text, *a: (
+        QMessageBox.information if icon == QMessageBox.Information else QMessageBox.warning
+    )(parent, title, text, *a))
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(
         assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=dry_run),
@@ -4117,6 +4125,72 @@ def test_uninstaller_confirmed_run_logs_each_program_as_warned_and_irreversible(
     assert entry["dry_run"] is False and entry["risk"] == "DESTRUCTIVE"
     undo_text = (tmp_path / "Backups" / "run_uninst_yes" / "undo.ps1").read_text(encoding="utf-8-sig")
     assert "NOT reversible" in undo_text and "Real App" in undo_text
+
+
+def test_uninstaller_per_user_entry_is_marked_and_needs_its_own_confirmation(qtbot, tmp_path, monkeypatch):
+    # K2: an entry from the client's hive (HKEY_USERS\<sid>) may have been
+    # planted by any of their processes and would run elevated.
+    import dataclasses
+
+    from portablefix import uninstaller
+
+    entry = dataclasses.replace(
+        _fake_installed_program("Client App", quiet="C:\\Users\\c\\AppData\\client-uninst.exe /S"),
+        registry_hive=uninstaller.winreg.HKEY_USERS,
+        registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Client App",
+    )
+    monkeypatch.setattr(uninstaller, "uninstall_program", _refuse_runner("uninstall_program"))
+    monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
+    window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_user", [entry], dry_run=False)
+    checkbox = _panel_checkbox(card, "Client App")
+    assert window._t("uninstaller_user_entry_marker") in checkbox.text()
+    shown = []
+
+    def answer(parent, title, text, buttons, default):
+        shown.append((text, default))
+        # Yes to the batch dialog, No to the per-entry one.
+        return QMessageBox.Yes if len(shown) == 1 else QMessageBox.No
+
+    monkeypatch.setattr(QMessageBox, "warning", answer)
+    checkbox.setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+
+    assert len(shown) == 2
+    text, default = shown[1]
+    # The exact command, even though it is in the silent queue; default No.
+    assert "C:\\Users\\c\\AppData\\client-uninst.exe /S" in text and default == QMessageBox.No
+    declined = _system_events(audit_log_path(tmp_path, "run_uninst_user"), "risk_declined")
+    assert [(e["subject"], e["warning_text"]) for e in declined] == [("_uninstaller/Client App", text)]
+
+
+def test_uninstaller_dry_run_names_a_refused_per_user_entry(qtbot, tmp_path, monkeypatch):
+    import dataclasses
+
+    from portablefix import uninstaller
+
+    entry = dataclasses.replace(
+        _fake_installed_program("Planted", quiet="cmd.exe /c whoami"),
+        registry_hive=uninstaller.winreg.HKEY_USERS, registry_path=r"S-1-5-21-1-2-3-1002\SOFTWARE\Planted",
+    )
+    monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
+    window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_planted", [entry], dry_run=True)
+    _panel_checkbox(card, "Planted").setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    assert f"[DRY-RUN] Planted: {window._t('uninstaller_user_entry_refused')}" in _panel_console_text(card)
+
+
+def test_uninstaller_dialogs_render_registry_text_as_plain_text(qtbot, monkeypatch):
+    # K2: names and commands come from a registry a client process can
+    # write - "<a href=...>" must show as text, never as a link.
+    from portablefix.gui import mw_uninstaller
+
+    seen = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(
+        (box.textFormat(), box.text(), box.defaultButton() == box.button(QMessageBox.No))
+    ) or QMessageBox.No)
+    text = "<b>App</b>\n<a href='x'>run</a>"
+    assert mw_uninstaller._plain_box(None, QMessageBox.Warning, "t", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.No
+    assert seen == [(Qt.PlainText, text, True)]
 
 
 def test_uninstall_without_admin_is_refused_before_any_confirmation(qtbot, tmp_path, monkeypatch):

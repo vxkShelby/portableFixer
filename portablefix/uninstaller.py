@@ -9,6 +9,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import uninstall_plan
 from .paths import system_tool
+from .target_user import is_valid_sid
 
 _UNINSTALL_REG_PATHS = (
     (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -19,10 +20,11 @@ _UNINSTALL_REG_PATHS = (
 # real, user-facing "program" (a patch/hotfix has no sensible standalone
 # uninstall flow here) - filtered out alongside SystemComponent=1 entries.
 _NON_PROGRAM_RELEASE_TYPES = {"Update", "Hotfix", "Security Update", "ServicePack"}
-# reg.exe's names for the only hives _UNINSTALL_REG_PATHS reads.
+# reg.exe's names for the only hives reg_paths_for reads.
 _HIVE_REG_NAMES = {
     winreg.HKEY_LOCAL_MACHINE: "HKLM",
     winreg.HKEY_CURRENT_USER: "HKCU",
+    winreg.HKEY_USERS: "HKU",
 }
 _REG_EXPORT_TIMEOUT_SEC = 30
 # Per silent uninstall (research G15). Interactive ones - the uninstaller's
@@ -89,6 +91,20 @@ def _format_install_date(raw: object) -> str | None:
     return None
 
 
+def reg_paths_for(target) -> tuple:
+    """K2: over the shoulder (target_user.TargetUser.differs) the per-user
+    installs are the signed-in client's - HKEY_USERS\\<sid>, not the
+    elevated account's HKCU. DIFFERENT means the client owns the desktop,
+    so their hive is loaded; if it is not, that root is simply skipped."""
+    sid = getattr(target, "target_sid", None)
+    if not getattr(target, "differs", False) or not is_valid_sid(sid):
+        return _UNINSTALL_REG_PATHS
+    return tuple(
+        (winreg.HKEY_USERS, f"{sid}\\{path}") if hive == winreg.HKEY_CURRENT_USER else (hive, path)
+        for hive, path in _UNINSTALL_REG_PATHS
+    )
+
+
 def list_installed_programs(reg_paths=_UNINSTALL_REG_PATHS) -> list[InstalledProgram]:
     programs: list[InstalledProgram] = []
     seen_paths: set[tuple[int, str]] = set()
@@ -119,9 +135,14 @@ def list_installed_programs(reg_paths=_UNINSTALL_REG_PATHS) -> list[InstalledPro
                             continue
                         seen_paths.add((hive, full_path))
                         inno_setup, nsis_marker = _installer_hints(sk)
+                        name = str(name)
+                        if hive == winreg.HKEY_USERS:
+                            # K2: client-written text - no control characters
+                            # (line breaks) in what the dialogs list.
+                            name = "".join(c for c in name if ord(c) >= 32 and ord(c) != 127)
                         programs.append(
                             InstalledProgram(
-                                name=str(name),
+                                name=name,
                                 publisher=str(_query(sk, "Publisher") or ""),
                                 version=str(_query(sk, "DisplayVersion") or ""),
                                 estimated_size_kb=_query(sk, "EstimatedSize"),
@@ -175,8 +196,40 @@ def launch_program(program: InstalledProgram) -> bool:
         return False
 
 
+# K2: programs a planted per-user entry could abuse to run anything
+# elevated (msiexec /x of someone else's product, a script host, a LOLBin).
+_USER_ENTRY_DENIED_PROGRAMS = frozenset({
+    "msiexec", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
+    "rundll32", "regsvr32", "bitsadmin", "certutil", "wmic",
+})
+
+
+def _program_stem(path: str) -> str:
+    name = PureWindowsPath(path).name.lower().rstrip(". ")
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def is_user_hive_entry(program: InstalledProgram) -> bool:
+    """An entry from HKEY_USERS\\<sid> (reg_paths_for): written in the
+    client's own hive, so any process of that standard user could have
+    planted it - and PortableFix would run it elevated."""
+    return program.registry_hive == winreg.HKEY_USERS
+
+
 def program_plan(program: InstalledProgram, log_dir: Path | None = None) -> uninstall_plan.UninstallPlan:
-    return uninstall_plan.build_plan(program, log_dir)
+    plan = uninstall_plan.build_plan(program, log_dir)
+    # K2: a client-written entry runs elevated. Its command line (what
+    # CreateProcess gets) carries no chaining characters at all, whatever
+    # the program; and no MSI plan - a planted product code would make us
+    # silently remove a machine-wide product (shortcut: refused outright,
+    # no MsiGetProductInfoEx check that it is that SID's per-user product).
+    if is_user_hive_entry(program) and plan.argv and (
+        plan.kind == uninstall_plan.KIND_MSI
+        or _program_stem(plan.argv[0]) in _USER_ENTRY_DENIED_PROGRAMS
+        or uninstall_plan.has_cmd_metachars([plan.command])
+    ):
+        return uninstall_plan.UninstallPlan(uninstall_plan.KIND_UNSAFE, (), False)
+    return plan
 
 
 def program_command(program: InstalledProgram, log_dir: Path | None = None) -> str | None:

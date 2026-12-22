@@ -284,6 +284,8 @@ def test_generated_scripts_parse_without_powershell_7_only_syntax(tmp_path):
         "apply": ops.apply_script("a", op_list, "done"),
         "preview": ops.preview_script(op_list),
         "undo": ops.undo_script("a", op_list, state),
+        "undo_v2": ops.undo_script("a", op_list, {**state, "version": 2}),
+        "check": ops.check_script(op_list),
     }
     assert _parse_errors(tmp_path, scripts) == []
     # One line each, like every catalog command (one -Command argument).
@@ -399,7 +401,9 @@ def test_default_value_round_trip(tmp_path, state_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert machine.values(clsid) == {"(default)": ("String", "")}
     assert _undo(machine, "a1", op_list, state_path).returncode == 0
-    assert set(machine.registry()) == {"HKCU\\Software", "HKCU\\Software\\Classes", "HKCU\\Software\\Classes\\CLSID"}
+    # HKCU\\Software\\Classes is the root of the user's <sid>_Classes hive.
+    assert set(machine.registry()) == {"HKCU\\Software", "HKCU\\Software\\Classes\\CLSID"}
+    assert machine.values(clsid) is None
 
 
 def test_reg_delete_round_trip_recreates_the_value(tmp_path, state_path):
@@ -639,23 +643,113 @@ def test_values_with_quotes_and_subexpressions_stay_literal(tmp_path, state_path
 
 # --- HKCU and the user it belongs to -----------------------------------------------
 
-def test_hkcu_ops_record_the_user_and_undo_skips_them_for_another_user(tmp_path, state_path):
+def test_hkcu_ops_record_the_user_and_undo_restores_that_hive_whoever_runs_it(tmp_path, state_path):
     machine = Machine(tmp_path, registry={"HKCU\\Software\\App": {"V": ("DWord", 1)}, "HKLM\\SOFTWARE\\App": {"V": ("DWord", 1)}})
     op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2), reg_set("HKLM\\SOFTWARE\\App", "V", "DWord", 2))
     result = _run_action(machine, "a1", op_list, state_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"HKCU = registry hive of {TECH[0]} ({TECH[1]})" in result.stdout
+    assert f"HKCU = registry hive of {TECH[0]} ({TECH[1]})." in result.stdout
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert (state["user"], state["sid"]) == TECH
+    assert state["version"] == 2
+    assert (state["user"], state["sid"], state["hive"]) == (*TECH, f"Registry::HKEY_USERS\\{TECH[1]}")
 
+    # K2: version 2 names the hive - another admin running undo.ps1 still
+    # restores TECH's value, not their own HKCU.
     machine.who = OTHER
     result = _undo(machine, "a1", op_list, state_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Skipped" not in result.stdout
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 1)}
+    assert machine.values("HKLM\\SOFTWARE\\App") == {"V": ("DWord", 1)}
+    assert not any(c.startswith("reg ") for c in machine.calls())
+
+
+def test_hkcu_ops_go_to_the_signed_in_target_user_not_the_elevated_account(tmp_path, state_path):
+    # Over the shoulder: PortableFix runs as TECH, the prelude names OTHER.
+    machine = Machine(tmp_path, registry={"HKCU\\Software\\App": {"V": ("DWord", 1)}}, hkcu_sid=OTHER[1])
+    op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2))
+    prelude = f"$__pfUserHive = 'Registry::HKEY_USERS\\{OTHER[1]}'; $__pfUserSid = '{OTHER[1]}'; "
+    result = machine.run(prelude + command_with_state(ops.apply_script("a1", op_list), state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"({OTHER[1]})." in result.stdout
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 2)}
+    assert machine.values(f"HKU\\{TECH[1]}\\Software\\App") is None
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["sid"] == OTHER[1]
+    # The preview and the check read the same hive.
+    assert "is already 2 (DWord)" in machine.run(prelude + ops.preview_script(op_list)).stdout
+    assert machine.run(prelude + ops.check_script(op_list)).stdout.split()[-1] == "APPLIED"
+
+    assert _undo(machine, "a1", op_list, state_path).returncode == 0
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 1)}
+
+
+PROFILES = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+
+
+def test_a_signed_out_users_hive_is_loaded_for_the_run_and_unloaded_again(tmp_path, state_path):
+    clsid = "HKCU\\Software\\Classes\\CLSID\\{X}"
+    machine = Machine(
+        tmp_path, registry={"HKCU\\Software\\App": {"V": ("DWord", 1)}, f"{PROFILES}\\{OTHER[1]}": {"ProfileImagePath": ("ExpandString", "C:\\Users\\zakaznik")}},
+        hkcu_sid=OTHER[1], loaded=[],
+    )
+    op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2), reg_set(clsid, "(default)", "String", ""))
+    prelude = f"$__pfUserSid = '{OTHER[1]}'; "
+    result = machine.run(prelude + command_with_state(ops.apply_script("a1", op_list), state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "not signed in, loaded from the profile for this run" in result.stdout
+    loads = [c for c in machine.calls() if c.startswith("reg ")]
+    assert loads == [
+        f"reg load HKU\\{OTHER[1]} C:\\Users\\zakaznik\\NTUSER.DAT",
+        f"reg load HKU\\{OTHER[1]}_Classes C:\\Users\\zakaznik\\AppData\\Local\\Microsoft\\Windows\\UsrClass.dat",
+        f"reg unload HKU\\{OTHER[1]}",
+        f"reg unload HKU\\{OTHER[1]}_Classes",
+    ]
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 2)}
+    assert machine.values(clsid) == {"(default)": ("String", "")}
+
+    # undo.ps1 later, the user still signed out: loads, restores, unloads.
+    machine.logfile.write_text("", encoding="utf-8")
+    result = _undo(machine, "a1", op_list, state_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 1)}
+    assert machine.values(clsid) is None
+    assert machine.loaded_hives() == [] and len([c for c in machine.calls() if c.startswith("reg ")]) == 4
+
+
+def test_a_hive_that_cannot_be_loaded_changes_nothing(tmp_path, state_path):
+    machine = Machine(tmp_path, registry={"HKCU\\Software\\App": {"V": ("DWord", 1)}}, hkcu_sid=OTHER[1], loaded=[])
+    op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2))
+    prelude = f"$__pfUserSid = '{OTHER[1]}'; "
+    result = machine.run(prelude + command_with_state(ops.apply_script("a1", op_list), state_path))
+    assert result.returncode == 1
+    assert "is not loaded and could not be loaded" in result.stdout and "not in ProfileList" in result.stdout
+    assert "Nothing was changed." in result.stdout and not state_path.exists()
+    assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 1)}
+    check = machine.run(prelude + ops.check_script(op_list))
+    assert check.returncode == 0 and check.stdout.split()[-1] == "UNKNOWN"
+
+
+def test_old_version_1_state_keeps_its_hkcu_undo(tmp_path, state_path):
+    # A run made by the previous version wrote to the process's HKCU and
+    # saved version 1: its undo is generated as before, same-user check included.
+    machine = Machine(tmp_path, registry={"HKCU\\Software\\App": {"V": ("DWord", 2)}}, hkcu_sid=None)
+    op_list = _op_list(reg_set("HKCU\\Software\\App", "V", "DWord", 2))
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({
+        "version": 1, "action": "a1", "user": TECH[0], "sid": TECH[1],
+        "entries": [{"i": 0, "op": "reg_set", "key": "HKCU\\Software\\App", "name": "V", "existed": True,
+                     "kind": "DWord", "value": 1, "missing_from": None}],
+    }), encoding="utf-8")
+    step = ops.undo_step("a1", op_list, state_path)
+    assert "Registry::HKEY_CURRENT_USER\\Software\\App" in step and "HKEY_USERS" not in step
+
+    machine.who = OTHER
+    result = machine.run(step)
     assert f"Skipped the HKCU values of {TECH[0]} ({TECH[1]})" in result.stdout
     assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 2)}
-    assert machine.values("HKLM\\SOFTWARE\\App") == {"V": ("DWord", 1)}
-
     machine.who = TECH
-    assert _undo(machine, "a1", op_list, state_path).returncode == 0
+    assert machine.run(step).returncode == 0
     assert machine.values("HKCU\\Software\\App") == {"V": ("DWord", 1)}
 
 
@@ -719,7 +813,7 @@ def _state_for(tmp_path, machine_registry, op_list, state_path):
 
 
 @pytest.mark.parametrize("tamper,fragment", [
-    (lambda s: s.update(version=2), "unknown state file format"),
+    (lambda s: s.update(version=3), "unknown state file format"),
     (lambda s: s.update(action="other"), "belongs to 'other'"),
     (lambda s: s["entries"].pop(), "one entry per op"),
     (lambda s: s["entries"][0].update(key="HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"), "another value"),

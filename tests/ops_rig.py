@@ -8,7 +8,13 @@ and saves the fake state from a JSON file, so a command and the undo run
 after it see the same machine. The script refuses to run (exit 97) unless
 each stubbed name resolves to the stub, so a test can never touch the host.
 [Security.Principal.WindowsIdentity]::GetCurrent() is a .NET call no
-function can shadow; the rig swaps exactly that text for a stub.
+function can shadow; the rig swaps exactly that text for a stub, and the
+same for the absolute-path reg.exe call that loads a user hive (K2).
+
+HKCU keys of a fixture live where the scripts write them: under
+HKEY_USERS/<sid> of the target user (HKCU/Software/Classes under
+HKEY_USERS/<sid>_Classes). Hive roots exist only while "loaded"
+(PF_LOADED); `reg load` / `reg unload` add and remove them.
 
 Used by tests/test_ops.py and tests/test_m09_catalog.py.
 """
@@ -36,7 +42,12 @@ function Pf-Log([string]$m) { [IO.File]::AppendAllText($env:PF_LOGFILE, $m + "`n
 function Pf-Key([string]$p) { Pf-Load; $global:PFM.keys.PSObject.Properties[$p.ToLowerInvariant()] }
 function Pf-Typed($kind, $val) { switch ($kind) { 'DWord' { [int]$val } 'QWord' { [int64]$val } 'Binary' { ,([byte[]]@($val)) } 'MultiString' { ,([string[]]@($val)) } default { [string]$val } } }
 function Pf-SName([string]$n) { if ($n -eq '') { '(default)' } else { $n } }
-function Test-Path { [CmdletBinding()] param([Parameter(Position = 0)] [string] $Path, [string] $LiteralPath) $p = $(if ($LiteralPath) { $LiteralPath } else { $Path }); if ($p -like 'Registry::*') { $null -ne (Pf-Key $p) } else { Microsoft.PowerShell.Management\Test-Path -LiteralPath $p } }
+function Pf-Loaded { @(([string]$env:PF_LOADED).Split(';') | Where-Object { $_ }) }
+function Pf-Reg { $a = @($args); Pf-Log ('reg ' + ($a -join ' ')); $n = ('Registry::HKEY_USERS\' + $a[1].Substring(4)).ToLowerInvariant()
+  if (($a[0] -eq 'load') -and $env:PF_REG_LOAD_FAIL) { $global:LASTEXITCODE = 1; return 'Chyba' }
+  if ($a[0] -eq 'load') { $env:PF_LOADED = ((@(Pf-Loaded) + $n) -join ';') } else { $env:PF_LOADED = (@(Pf-Loaded | Where-Object { $_ -ne $n }) -join ';') }
+  $global:LASTEXITCODE = 0 }
+function Test-Path { [CmdletBinding()] param([Parameter(Position = 0)] [string] $Path, [string] $LiteralPath) $p = $(if ($LiteralPath) { $LiteralPath } else { $Path }); if ($p -match '^Registry::HKEY_USERS\\[^\\]+$') { return (@(Pf-Loaded) -contains $p.ToLowerInvariant()) }; if ($p -like 'Registry::*') { $null -ne (Pf-Key $p) } else { Microsoft.PowerShell.Management\Test-Path -LiteralPath $p } }
 function Get-Item { [CmdletBinding()] param([string] $LiteralPath)
   $k = Pf-Key $LiteralPath; if ($null -eq $k) { throw [System.Management.Automation.ItemNotFoundException]::new('Nenájdené.') }
   $lower = $LiteralPath.ToLowerInvariant(); $sub = @($global:PFM.keys.PSObject.Properties | Where-Object { $_.Name.StartsWith($lower + '\') -and (-not $_.Name.Substring($lower.Length + 1).Contains('\')) }).Count
@@ -78,7 +89,7 @@ function Pf-SetTask($tp, $tn, $state) { Pf-Log ($state + ' ' + $tp + $tn); Pf-Lo
 function Enable-ScheduledTask { [CmdletBinding()] param([string] $TaskPath, [string] $TaskName) Pf-SetTask $TaskPath $TaskName 'Ready' }
 function Disable-ScheduledTask { [CmdletBinding()] param([string] $TaskPath, [string] $TaskName) Pf-SetTask $TaskPath $TaskName 'Disabled' }
 function Pf-WindowsIdentity { if (-not $env:PF_WHO_NAME) { throw [System.Security.SecurityException]::new('Prístup odmietnutý.') }; [pscustomobject]@{ Name = $env:PF_WHO_NAME; User = [pscustomobject]@{ Value = $env:PF_WHO_SID } } }
-foreach ($n in 'Test-Path', 'Get-Item', 'New-Item', 'New-ItemProperty', 'Remove-ItemProperty', 'Remove-Item', 'Set-ItemProperty', 'sc.exe', 'Get-ScheduledTask', 'Enable-ScheduledTask', 'Disable-ScheduledTask', 'Pf-WindowsIdentity') { if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') { exit 97 } }
+foreach ($n in 'Test-Path', 'Get-Item', 'New-Item', 'New-ItemProperty', 'Remove-ItemProperty', 'Remove-Item', 'Set-ItemProperty', 'sc.exe', 'Get-ScheduledTask', 'Enable-ScheduledTask', 'Disable-ScheduledTask', 'Pf-WindowsIdentity', 'Pf-Reg') { if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') { exit 97 } }
 """
 # Set-ItemProperty is never used by generated scripts; the stub makes an
 # accidental use fail loudly instead of reaching the host registry.
@@ -105,9 +116,22 @@ def provider(path: str) -> str:
 
 
 def with_identity_stub(script: str) -> str:
-    stubbed = script.replace(IDENTITY_CALL, "(Pf-WindowsIdentity)")
-    assert "WindowsIdentity]" not in stubbed
+    stubbed = script.replace(IDENTITY_CALL, "(Pf-WindowsIdentity)").replace(ops.REG_EXE_CALL, "& Pf-Reg")
+    assert "WindowsIdentity]" not in stubbed and "System32\\reg.exe" not in stubbed
     return stubbed
+
+
+def user_hive_path(path: str, sid: str | None) -> str:
+    """Fixture spelling (HKCU\\...) -> where the scripts find it: HKU\\<sid>,
+    or HKU\\<sid>_Classes below HKCU\\Software\\Classes. sid None keeps
+    HKCU itself (state files of version 1)."""
+    hive, _, rest = path.partition("\\")
+    if hive != "HKCU" or not sid:
+        return path
+    lower = rest.lower()
+    if lower == "software\\classes" or lower.startswith("software\\classes\\"):
+        return f"HKU\\{sid}_Classes" + rest[len("software\\classes"):]
+    return f"HKU\\{sid}\\{rest}"
 
 
 class Machine:
@@ -115,8 +139,14 @@ class Machine:
     "(default)" is the default value; every ancestor key of a listed key exists too, like in a real hive.
     services: {name: (start, delayed)}; tasks: {"\\Folder\\Name": "Ready"}."""
 
-    def __init__(self, tmp_path: Path, registry=None, services=None, tasks=None, who=TECH):
+    def __init__(self, tmp_path: Path, registry=None, services=None, tasks=None, who=TECH, hkcu_sid="who", loaded=None):
+        # hkcu_sid: whose hive fixture HKCU keys are (default: who's);
+        # loaded: the HKEY_USERS hives present (default: hkcu_sid's two).
         self.dir = tmp_path
+        self.hkcu_sid = (who[1] if who else None) if hkcu_sid == "who" else hkcu_sid
+        if loaded is None:
+            loaded = [self.hkcu_sid, f"{self.hkcu_sid}_Classes"] if self.hkcu_sid else []
+        self.loaded = [f"registry::hkey_users\\{n}".lower() for n in loaded]
         self.statefile = tmp_path / "machine.json"
         self.logfile = tmp_path / "calls.log"
         self.who = who
@@ -130,11 +160,11 @@ class Machine:
         for path, values in registry.items():
             parts = path.split("\\")
             for end in range(2, len(parts) + 1):
-                sub = "\\".join(parts[:end])
-                keys.setdefault(provider(sub).lower(), {"path": provider(sub), "values": {}})
+                sub = provider(user_hive_path("\\".join(parts[:end]), self.hkcu_sid))
+                keys.setdefault(sub.lower(), {"path": sub, "values": {}})
             # The default value is stored as "(default)", the provider's name
             # for it - Windows PowerShell's ConvertFrom-Json rejects "".
-            keys[provider(path).lower()]["values"] = {n: {"kind": k, "value": v} for n, (k, v) in values.items()}
+            keys[provider(user_hive_path(path, self.hkcu_sid)).lower()]["values"] = {n: {"kind": k, "value": v} for n, (k, v) in values.items()}
         self.statefile.write_text(json.dumps({"keys": keys, "tasks": dict(tasks or {})}), encoding="utf-8")
         self.logfile.write_text("", encoding="utf-8")
 
@@ -145,6 +175,7 @@ class Machine:
             "PF_FAIL_NAME": "", "PF_FAIL_KEY": "", "PF_SC_EXIT": "0", "PF_TASK_BROKEN": "",
             # sc.exe leaves an existing DelayedAutostart flag behind.
             "PF_SC_KEEP_DELAYED": "",
+            "PF_LOADED": ";".join(self.loaded), "PF_REG_LOAD_FAIL": "",
         }
         env_vars.update({k: str(v) for k, v in env.items()})
         # Set inside the script, not in the child's environment: Windows
@@ -161,16 +192,40 @@ class Machine:
 
     def registry(self) -> dict:
         """{"HKCU\\Software\\X": {name: (kind, value)}} for every key, with
-        "(default)" for the default value."""
+        "(default)" for the default value. Keys of hkcu_sid's hives read as
+        HKCU again; hive roots (always there while loaded) are left out."""
         raw = json.loads(self.statefile.read_text(encoding="utf-8-sig"))
         back = {v: k for k, v in ops.HIVES.items()}
         out = {}
         for key in raw["keys"].values():
             hive, _, rest = key["path"][len("Registry::"):].partition("\\")
+            if hive == "HKEY_USERS" and self.hkcu_sid:
+                root, _, below = rest.partition("\\")
+                if not below:
+                    continue
+                if root.lower() == self.hkcu_sid.lower():
+                    hive, rest = "HKEY_CURRENT_USER", below
+                elif root.lower() == f"{self.hkcu_sid}_classes".lower():
+                    hive, rest = "HKEY_CURRENT_USER", "Software\\Classes\\" + below
             out[back[hive] + "\\" + rest] = {
                 n: (e["kind"], e["value"]) for n, e in (key["values"] or {}).items()
             }
         return out
+
+    def loaded_hives(self, result: subprocess.CompletedProcess | None = None) -> list[str]:
+        """Hives `reg load`/`reg unload` in the last run left loaded, from
+        its log (PF_LOADED itself dies with the PowerShell process)."""
+        loaded = [n.split("\\", 1)[1] for n in self.loaded]
+        for call in self.calls():
+            verb, _, rest = call.partition(" ")
+            if verb != "reg":
+                continue
+            action, name = rest.split(" ")[0], rest.split(" ")[1][4:].lower()
+            if action == "load":
+                loaded.append(name)
+            elif action == "unload" and name in loaded:
+                loaded.remove(name)
+        return loaded
 
     def values(self, path: str) -> dict | None:
         found = {k.lower(): v for k, v in self.registry().items()}.get(path.lower())

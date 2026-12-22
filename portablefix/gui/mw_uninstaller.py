@@ -22,6 +22,16 @@ from ..models import RiskLevel
 from .mw_common import _ignore_deleted
 
 
+def _plain_box(parent, icon, title: str, text: str, buttons=QMessageBox.Ok, default=QMessageBox.NoButton) -> int:
+    """QMessageBox.warning/information, but always plain text: the dialogs
+    here carry registry text (names, commands) that a client process could
+    have written - it must never render as rich text (K2)."""
+    box = QMessageBox(icon, title, text, buttons, parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setDefaultButton(default)
+    return box.exec()
+
+
 class UninstallerPanelMixin:
     """The uninstaller card.
 
@@ -50,6 +60,8 @@ class UninstallerPanelMixin:
             parts.append(f"{program.estimated_size_kb / 1024:.1f} MB")
         if program.install_date:
             parts.append(program.install_date)
+        if uninstaller.is_user_hive_entry(program):
+            parts.append(f"[{self._t('uninstaller_user_entry_marker')}]")
         return "  |  ".join(parts)
 
     def _msi_log_dir(self) -> Path:
@@ -59,14 +71,16 @@ class UninstallerPanelMixin:
 
     def _uninstall_queue_line(self, program: "uninstaller.InstalledProgram", plan: "uninstall_plan.UninstallPlan") -> str:
         if plan.kind in (uninstall_plan.KIND_NONE, uninstall_plan.KIND_UNSAFE):
-            return f"{program.name}  [{self._uninstall_no_run_text(plan)}]"
+            return f"{program.name}  [{self._uninstall_no_run_text(plan, program)}]"
         if plan.kind == uninstall_plan.KIND_INTERACTIVE:
             return f"{program.name}  [{self._t('uninstaller_confirm_interactive_marker')}]"
         kind = self._t(f"uninstaller_kind_{plan.kind}")
         return f"{program.name}  [{self._t('uninstaller_confirm_silent_marker')}, {kind}]"
 
-    def _uninstall_no_run_text(self, plan: "uninstall_plan.UninstallPlan") -> str:
+    def _uninstall_no_run_text(self, plan: "uninstall_plan.UninstallPlan", program=None) -> str:
         # Why a plan runs nothing: no command at all, or refused as unsafe.
+        if plan.kind == uninstall_plan.KIND_UNSAFE and program is not None and uninstaller.is_user_hive_entry(program):
+            return self._t("uninstaller_user_entry_refused")
         if plan.kind == uninstall_plan.KIND_UNSAFE:
             return self._t("uninstaller_unsafe_command")
         return self._t("uninstaller_no_command")
@@ -106,7 +120,7 @@ class UninstallerPanelMixin:
         list_status_label.setVisible(False)
         card_layout.addWidget(list_status_label)
 
-        programs = uninstaller.list_installed_programs()
+        programs = uninstaller.list_installed_programs(uninstaller.reg_paths_for(self.target_user))
         app_dir = str(paths.get_base_dir())
         # name -> PROTECTED_* code (research G01): shown, never uninstallable.
         protected: dict[str, str] = {}
@@ -214,7 +228,7 @@ class UninstallerPanelMixin:
                 item = cleanup_layout.takeAt(0)
                 if item.widget():
                     item.widget().deleteLater()
-            orphans = uninstaller.find_orphaned_uninstall_entries()
+            orphans = uninstaller.find_orphaned_uninstall_entries(uninstaller.reg_paths_for(self.target_user))
             if not orphans:
                 cleanup_container.setVisible(False)
                 return
@@ -268,8 +282,8 @@ class UninstallerPanelMixin:
                         f"{o.name} ({uninstaller.registry_key_name(o.registry_hive, o.registry_path)})" for o in chosen
                     ]),
                 )
-                answer = QMessageBox.warning(
-                    self, self._t("uninstaller_leftovers_heading"), warning_text,
+                answer = _plain_box(
+                    self, QMessageBox.Warning, self._t("uninstaller_leftovers_heading"), warning_text,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 )
                 if answer != QMessageBox.Yes:
@@ -368,8 +382,8 @@ class UninstallerPanelMixin:
                         risk=risk, subject=f"_uninstaller/{program.name}",
                     )
                 if not self.settings.dry_run:
-                    QMessageBox.information(
-                        self, self._t("uninstaller_confirm_title"),
+                    _plain_box(
+                        self, QMessageBox.Information, self._t("uninstaller_confirm_title"),
                         self._t("uninstaller_protected_refused").format(programs=self._panel_confirm_list(lines)),
                     )
                 if not selected:
@@ -391,7 +405,7 @@ class UninstallerPanelMixin:
                 for program in selected:
                     command = plans[program.name].command
                     console.appendPlainText(
-                        f"[DRY-RUN] {program.name}: {command or self._uninstall_no_run_text(plans[program.name])}"
+                        f"[DRY-RUN] {program.name}: {command or self._uninstall_no_run_text(plans[program.name], program)}"
                     )
                     self._log_panel_action(
                         "_uninstaller", program.name, command, 0,
@@ -413,8 +427,8 @@ class UninstallerPanelMixin:
             ) + "\n\n" + self._t("uninstaller_confirm_queues_note").format(
                 minutes=uninstaller.UNINSTALL_TIMEOUT_SEC // 60,
             )
-            answer = QMessageBox.warning(
-                self, self._t("uninstaller_confirm_title"), warning_text,
+            answer = _plain_box(
+                self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), warning_text,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
@@ -425,6 +439,26 @@ class UninstallerPanelMixin:
                         risk=risk, warned=True, warning_text=warning_text,
                         subject=f"_uninstaller/{program.name}", decision="declined",
                     )
+                return
+            # K2: an entry from the client's hive may be planted by any of
+            # their processes and runs elevated - one dialog per entry with
+            # the exact command, default No, silent queue included.
+            for program in [p for p in selected if uninstaller.is_user_hive_entry(p) and plans[p.name].command]:
+                entry_text = self._t("uninstaller_user_entry_confirm").format(
+                    name=program.name, user=self.target_user.target_user or self.target_user.target_sid or "?",
+                    command=plans[program.name].command,
+                )
+                if _plain_box(
+                    self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), entry_text,
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                ) != QMessageBox.Yes:
+                    selected.remove(program)
+                    self._log_system_event(
+                        "risk_declined", None, "Technician declined the per-user uninstall entry - program not uninstalled.",
+                        risk=risk, warned=True, warning_text=entry_text,
+                        subject=f"_uninstaller/{program.name}", decision="declined",
+                    )
+            if not selected:
                 return
             # A running program's uninstaller fails half-way or leaves files
             # it could not delete (research G01) - ask to close it first.
