@@ -660,7 +660,7 @@ PowerShell.
   Game DVR) use it now; their undo used to write fixed Windows defaults or
   a single backup in `%ProgramData%`.
 - **Audit log + report:** every action is written to
-  `Logs/<run-id>/audit.jsonl`, and an HTML report is generated to
+  `Logs/<run-id>.jsonl`, and an HTML report is generated to
   `Reports/` after each batch.
 - **Auto-update:** when running as a packaged `.exe`, the app silently
   checks GitHub Releases (`vxkShelby/portableFixer`) at startup; if a
@@ -759,6 +759,92 @@ zip carries no `Data\settings.json`, so the settings stay), or run
 says at startup that the previous version could not be fully put back
 (the install may then mix old and new files).
 
+## If Windows or an antivirus blocks PortableFix
+
+Neither `PortableFix.exe` nor `PortableFix-Setup.exe` is signed with a
+code-signing (Authenticode) certificate yet, so Windows knows them only
+by file hash and every new version starts with no reputation.
+
+- **SmartScreen** ("Windows protected your PC"): click **More info** →
+  **Run anyway**. Verify the file first (below). For the portable
+  version, unblock the downloaded zip before extracting it (right-click →
+  Properties → **Unblock**); SmartScreen then does not ask when it runs
+  from the stick.
+- **Smart App Control** (Windows 11) blocks an unsigned app it does not
+  know, with no "Run anyway". PortableFix cannot start on such a PC until
+  it is signed. Do not turn Smart App Control off on a client's PC without
+  their consent - on some Windows 11 versions it can only be turned back
+  on by reinstalling Windows.
+- **Antivirus** products may flag a packed Python app (a PyInstaller
+  onefile that asks for administrator rights) as suspicious although it
+  does nothing harmful. Verify the file first, then add it to the
+  antivirus exclusions.
+
+**Checking that a file comes from this repository** (PowerShell):
+
+```powershell
+# the hash must equal the first line of the .sha256 from the same release
+Get-FileHash .\PortableFix-Portable.zip
+Get-Content .\PortableFix-Portable.zip.sha256 -TotalCount 1
+# signed build provenance (GitHub CLI): which workflow and commit built it
+gh attestation verify .\PortableFix-Portable.zip --repo vxkShelby/portableFixer
+gh attestation verify .\PortableFix-Setup.exe --repo vxkShelby/portableFixer
+```
+
+The zip and the installer carry the attestation. The hash of
+`App\PortableFix.exe` itself is in `Data\SHA256SUMS` after extraction
+(signed with the release key), which the app checks at every start; to
+compare it by hand use `Get-FileHash .\App\PortableFix.exe`.
+
+**Report a false positive** to the antivirus vendor: Microsoft Defender
+through
+[Microsoft Security Intelligence file submission](https://www.microsoft.com/en-us/wdsi/filesubmission)
+(as "Software developer" or "Home customer", choose "Incorrectly detected
+as malware"), other products through the false-positive form on their
+website. Include the release link and the verification result. Please
+also open a [GitHub issue](https://github.com/vxkShelby/portableFixer/issues/new)
+(antivirus name, detection name, PortableFix version).
+
+## Logs and data retention
+
+PortableFix keeps data about every run on the stick (or in
+`%TEMP%\PortableFix` when the stick is not writable), keyed by its run id:
+
+- `Logs/<run-id>.jsonl` - the audit log, `Logs/<run-id>_msi/` - MSI
+  uninstall logs;
+- `Reports/` - HTML/JSON reports, client copies and hand-off packages;
+- `Backups/<run-id>/` - registry backups, `undo.ps1`, item backups;
+- at the root of the stick, `PortableFix_Backups/` (user file backups)
+  and `PortableFix_ReinstallPrep/` (Wi-Fi passwords and the OEM key in
+  plain text).
+
+This data is **never deleted automatically** - it stays until the
+technician deletes it. Only the app's own logs rotate by themselves:
+
+- `Logs/native_crash.log` - a native crash of the current session; at the
+  next start a non-empty one is moved to `native_crash.prev.log` (only one
+  previous session is kept);
+- `Logs/qt.log` - Qt warnings, at most 512 kB per session; a larger file
+  is deleted at start and begins again;
+- `Logs/crash.log` - Python exceptions, appended;
+- `%TEMP%\PortableFixUpdate` - update logs older than 14 days are deleted
+  at start.
+
+**Deleting client data:** settings menu → **Purge client data…** - filter
+by "Older than (days)" and "Only this PC", a list of the items with their
+size, and a confirmation before they are deleted for good; the current run
+is never deleted. The same from the command line:
+
+```powershell
+App\PortableFix.exe --purge-client-data --older-than 30         # only lists what it would delete
+App\PortableFix.exe --purge-client-data --older-than 30 --yes   # deletes
+```
+
+`--pc <name>` limits it to one PC. Only direct children of the folders
+above are deleted, never anything through a junction or symlink. When the
+stick is not BitLocker-protected the app warns about it - anyone holding
+it can read the client data on it.
+
 ## Folder layout
 
 ```
@@ -797,7 +883,11 @@ ordered pipeline that stops at the first failing step:
    `PORTABLEFIX_RELEASE_SIGNING_KEY` must be set (otherwise the build does
    not even start);
 2. `App/PortableFix.exe` (PyInstaller onefile, a single executable, no
-   `_internal` subfolder), optionally signed (`-SignCommand`);
+   `_internal` subfolder, no UPX) from `scripts/PortableFix.spec`, which
+   leaves out unused Qt DLLs, plugins and translations;
+   `scripts/check_exe_budget.py` then stops the build when the exe is over
+   its size budget or holds a left-out file; optionally signed
+   (`-SignCommand`);
 3. `Data/SHA256SUMS` and its ed25519 signature (`scripts/sign_release.py`),
    then `scripts/verify_release.py --tree` (the manifest matches `App/` and
    `Modules/` exactly);

@@ -121,3 +121,50 @@ def findings(payloads) -> list[dict]:
         if len(result) >= MAX_FINDINGS:
             break
     return result
+
+
+# --- metrics (P-12 trends across visits) ------------------------------------
+
+# kind -> the numeric fields a metrics record may carry. `device` is a hash of
+# the serial number (the catalog command hashes it, the raw serial is never
+# printed), so the same disk or battery is recognised at the next visit.
+METRIC_FIELDS = {
+    "disk": ("wear_pct", "power_on_hours", "read_errors_uncorrected", "temperature_c"),
+    "battery": ("wear_pct", "full_charge_mwh", "design_mwh", "cycle_count"),
+}
+_DEVICE_RE = re.compile(r"^[0-9a-f]{16}$")
+MAX_METRICS = 20
+
+
+def clean_metric(raw) -> dict | None:
+    """A validated metrics record, or None. Only finite numbers are kept;
+    a record without any of its kind's fields is None."""
+    if not isinstance(raw, dict) or raw.get("kind") not in METRIC_FIELDS:
+        return None
+    device = raw.get("device")
+    if not isinstance(device, str) or not _DEVICE_RE.match(device):
+        return None
+    values = {
+        name: raw[name] for name in METRIC_FIELDS[raw["kind"]]
+        if isinstance(raw.get(name), (int, float)) and not isinstance(raw.get(name), bool)
+        and abs(raw[name]) < 1e12
+    }
+    if not values:
+        return None
+    name = raw.get("name")
+    return {"kind": raw["kind"], "device": device, "name": _one_line(name)[:100] if isinstance(name, str) else "", **values}
+
+
+def metrics(payloads) -> list[dict]:
+    """The valid metrics records of one action's output, first occurrence of
+    a (kind, device) wins, at most MAX_METRICS."""
+    result, seen = [], set()
+    for raw in records(payloads, "metrics"):
+        metric = clean_metric(raw)
+        if metric is None or (metric["kind"], metric["device"]) in seen:
+            continue
+        seen.add((metric["kind"], metric["device"]))
+        result.append(metric)
+        if len(result) >= MAX_METRICS:
+            break
+    return result
