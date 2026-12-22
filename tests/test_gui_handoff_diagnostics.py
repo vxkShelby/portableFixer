@@ -65,6 +65,13 @@ def fake_reports(monkeypatch, patch_popen):
     _FakeReport.procs = []
     _FakeReport.hang = False
     patch_popen(handoff, _FakeReport)
+    # The fake has no real PID for taskkill /T (tests/test_handoff.py covers
+    # the real tree kill); a real Popen that is not a report keeps it.
+    real_kill_tree = handoff.kill_process_tree
+    monkeypatch.setattr(
+        handoff, "kill_process_tree",
+        lambda proc, **kw: proc.kill() if isinstance(proc, _FakeReport) else real_kill_tree(proc, **kw),
+    )
     monkeypatch.setattr(handoff, "_has_battery", lambda: True)
     monkeypatch.setattr(handoff, "_find_winget", lambda: None)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda parent, title, default, filters: (default, filters))

@@ -382,6 +382,8 @@ def _scan_with(monkeypatch, result=None, side_effect=None):
         return result
 
     monkeypatch.setattr(winget_updates.subprocess, "run", fake_run)
+    # The module scan goes through paths.run_powershell -> run_bounded.
+    monkeypatch.setattr("portablefix.paths.run_bounded", fake_run)
     return calls
 
 
