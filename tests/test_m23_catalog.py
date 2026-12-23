@@ -828,8 +828,8 @@ def _pref(cfa=1, allowed=(), asr_ids=(), asr_actions=()):
             f"AttackSurfaceReductionRules_Ids = {arr(asr_ids)}; AttackSurfaceReductionRules_Actions = {arr(asr_actions)} }}")
 
 
-def _signature(status="Valid", signer="Contoso Games"):
-    cert = ("([pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value "
+def _signature(status="Valid", signer="Contoso Games", thumb="AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12"):
+    cert = (f"([pscustomobject]@{{ Thumbprint = {_ps_quote(thumb)} }} | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value "
             f"{{ param($t, $i) {_ps_quote(signer)} }} -PassThru)")
     return f"[pscustomobject]@{{ Status = {_ps_quote(status)}; SignerCertificate = {cert} }}"
 
@@ -856,13 +856,22 @@ def _run_cfa(tmp_path, command, events=(), pref=None, signature=None, items=(), 
         "Add-MpPreference": ("$ControlledFolderAccessAllowedApplications", add_body),
         "Remove-MpPreference": ("$ControlledFolderAccessAllowedApplications", remove_body),
         "Set-MpPreference": ("[Parameter(ValueFromRemainingArguments = $true)] $Rest", ""),
+        # A folder whose name holds "writable" grants BUILTIN\Users write access.
+        "Get-Acl": ("$LiteralPath", (
+            "$w = [string]$LiteralPath -like '*writable*'; $o = [pscustomobject]@{ W = $w }; "
+            "$o | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value { param($a, $b, $c) "
+            "if ($this.W) { [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-32-545' }; FileSystemRights = 0x2 } } "
+            "else { [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-32-545' }; FileSystemRights = 0x1 } } }; $o")),
     }
     prefix = "$__pfItems = [string[]]@(" + ", ".join(_ps_quote(i) for i in items) + "); "
-    return _run_ps(tmp_path, stubs, prefix + command, extra_env={"PF_CFA_STATE": str(state)})
+    # The test files live under the real user profile/Temp; move those
+    # roots away so only the stubbed ACL decides "user-writable".
+    env = {"PF_CFA_STATE": str(state), "PUBLIC": "Z:\\Users\\Public", "TEMP": "Z:\\Temp", "TMP": "Z:\\Temp"}
+    return _run_ps(tmp_path, stubs, prefix + command, extra_env=env)
 
 
-def _exe(tmp_path, name="game.exe") -> str:
-    path = tmp_path / "apps" / name
+def _exe(tmp_path, name="game.exe", folder="apps") -> str:
+    path = tmp_path / folder / name
     path.parent.mkdir(exist_ok=True)
     path.write_bytes(b"MZ")
     return str(path)
@@ -990,3 +999,78 @@ def test_cfa_allow_is_opt_in_and_never_overwrites_the_list():
     assert "exit" not in action.undo_command
     from portablefix.settings import PRESETS
     assert all(CFA_ALLOW_ID not in ids for ids in PRESETS.values())
+
+
+# --- security review: content-bound approval, script hosts, user-writable folders ---
+
+def _list_ids(tmp_path, events, **kwargs):
+    listed, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, events=events, allowed_state=[], **kwargs)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    return {i["label"]: i for i in _items(listed.stdout)}
+
+
+def test_cfa_allow_skips_a_file_that_changed_after_it_was_picked(tmp_path):
+    game = _exe(tmp_path)
+    picked = _list_ids(tmp_path, [_event(1123, game)])[game]["id"]
+    Path(game).write_bytes(b"MZ planted payload")  # replaced between the list and the run
+    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)], items=[picked])
+    assert result.returncode == 1
+    assert "no longer matches a blocked app" in result.stdout
+    assert _called(calls, "Add-MpPreference") == []
+
+
+def test_cfa_allow_skips_a_file_whose_signer_changed(tmp_path):
+    game = _exe(tmp_path)
+    picked = _list_ids(tmp_path, [_event(1123, game)])[game]["id"]
+    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)], items=[picked],
+                             signature=_signature(thumb="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"))
+    assert result.returncode == 1
+    assert _called(calls, "Add-MpPreference") == []
+
+
+@pytest.mark.parametrize("name", ["powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "mshta.exe", "rundll32.exe",
+                                  "python3.12.exe", "pythonw.exe", "javaw.exe", "node.exe", "MSBuild.exe", "wsl.exe"])
+def test_cfa_allow_refuses_script_hosts_even_when_validly_signed(tmp_path, name):
+    host = _exe(tmp_path, name)
+    item = _list_ids(tmp_path, [_event(1123, host)])[host]
+    assert item["risk_hint"] == "DESTRUCTIVE"
+    assert "REFUSED: it is a script host or system tool" in item["detail"]
+    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, host)], items=[item["id"]])
+    assert result.returncode == 1
+    assert f"REFUSED {host}: it is a script host" in result.stdout
+    assert _called(calls, "Add-MpPreference") == []
+    assert "PFJSON:" not in result.stdout
+
+
+def test_cfa_allow_refuses_an_app_in_a_user_writable_folder(tmp_path):
+    app = _exe(tmp_path, "game.exe", folder="writable")
+    item = _list_ids(tmp_path, [_event(1123, app)])[app]
+    assert item["risk_hint"] == "DESTRUCTIVE"
+    assert "standard users can write to" in item["detail"]
+    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, app)], items=[item["id"]])
+    assert result.returncode == 1
+    assert _called(calls, "Add-MpPreference") == []
+
+
+def test_cfa_allow_refuses_apps_under_the_profile_programdata_and_temp_roots(tmp_path):
+    # The roots alone refuse, whatever the ACL says.
+    game = _exe(tmp_path)
+    for var in ("PUBLIC", "TEMP"):
+        root = str(tmp_path / "Public") if var == "PUBLIC" else str(tmp_path)
+        script = f"$env:{var} = {_ps_quote(root)}; " + _action(CFA_ALLOW_ID).items_command
+        listed, _ = _run_cfa(tmp_path, script, events=[_event(1123, game)], allowed_state=[])
+        item = _items(listed.stdout)[0]
+        assert item["risk_hint"] == "DESTRUCTIVE" and "standard users can write to" in item["detail"], var
+
+
+def test_cfa_allow_binds_ids_to_content_and_keeps_the_deny_list_in_both_scripts():
+    action = _action(CFA_ALLOW_ID)
+    for script in (action.items_command, action.command):
+        assert "Get-FileHash -LiteralPath $p -Algorithm SHA256" in script
+        assert "SignerCertificate.Thumbprint" in script
+        assert "Get-Acl -LiteralPath" in script
+        for host in ("'powershell'", "'pwsh'", "'cmd'", "'wscript'", "'cscript'", "'mshta'", "'rundll32'", "'regsvr32'",
+                     "'python*'", "'java'", "'javaw'", "'node'", "'msbuild'", "'installutil'", "'regasm'", "'bash'", "'wsl'"):
+            assert host in script, host
+    # The refusal is checked in the command itself, before Add-MpPreference.
+    assert action.command.index("Get-PfRefusal $i") < action.command.index("Add-MpPreference -Controlled")
