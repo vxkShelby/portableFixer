@@ -141,6 +141,7 @@ fn rust_matches_python_engine() {
                     target_user: user,
                     temp_protect: case["temp_protect"].as_str(),
                     item_ids: &item_ids,
+                    scanners_lib: None,
                 };
                 plan::prepare_plan(action, mode == "dry_run", &ctx)
             }
