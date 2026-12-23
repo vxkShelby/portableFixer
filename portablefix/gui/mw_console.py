@@ -17,6 +17,7 @@ class ConsoleMixin:
     def _update_status_bar(self) -> None:
         selected = [aid for aid, cb in self._action_checkboxes.items() if cb.isChecked()]
         self._apply_run_button_dry_run_tint()
+        self._refresh_module_groups()
         self.global_select_none_button.setEnabled(bool(selected))
         self.save_preset_button.setEnabled(bool(selected))
         if self._batch_active:

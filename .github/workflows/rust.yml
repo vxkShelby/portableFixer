@@ -105,6 +105,9 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: .
         run: |
+          # On a new VM SecurityHealthService.exe writes RunAsPPL=0 about 12 minutes after boot,
+          # which can fall between the Python and the Rust run: write the same value now.
+          powershell -NoProfile -Command "Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' RunAsPPL 0 -Type DWord -EA Stop"
           python scripts/rust_oracle.py live "$RUNNER_TEMP/live.json"
           echo "PFX_LIVE_ORACLE=$RUNNER_TEMP/live.json" >> "$GITHUB_ENV"
 

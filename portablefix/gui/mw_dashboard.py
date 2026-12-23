@@ -160,7 +160,7 @@ class DashboardMixin:
         self._category_grid = QGridLayout()
         self._category_grid.setSpacing(10)
         self._category_tile_order: list[_DashboardTile] = []
-        tile_categories = [c for c in self._categories_order if c != ModuleCategory.DASHBOARD]
+        tile_categories = [c for c in self._categories_order if c not in (ModuleCategory.DASHBOARD, ModuleCategory.HARDWARE)]
         for category in tile_categories:
             tile = _DashboardTile()
             tile.setObjectName("actionCard")
@@ -207,7 +207,17 @@ class DashboardMixin:
         winget_heading = QLabel(self._t("category_winget"))
         winget_heading.setObjectName("cardHeading")
         card_layout.addWidget(winget_heading)
-        card_layout.addWidget(self._build_winget_updates_panel())
+        # One line of the live panel's state; the panel is on its own page.
+        winget_row = QHBoxLayout()
+        self._winget_status_line = QLabel(self._t("winget_scanning"))
+        self._winget_status_line.setObjectName("selectionScope")
+        self._winget_status_line.setWordWrap(True)
+        winget_row.addWidget(self._winget_status_line, 1)
+        self.winget_open_button = self._make_selection_button(
+            self._t("winget_open_page"), lambda: self._dashboard_tile_clicked(ModuleCategory.WINGET)
+        )
+        winget_row.addWidget(self.winget_open_button)
+        card_layout.addLayout(winget_row)
 
         card_layout.addStretch(1)
         return card
@@ -381,6 +391,8 @@ class DashboardMixin:
             except KeyError:
                 continue
             counts[module.category] = counts.get(module.category, 0) + 1
+            self._expanded_modules.add(module.module_id)
+        self._refresh_module_groups()
         # G13: a green "0" before anything was analyzed reads as "all fine".
         unchecked = all(v["state"] == "unknown" for v in health.area_verdicts(self._findings).values())
         for category, pill in self._dashboard_tile_count_labels.items():

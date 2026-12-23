@@ -54,6 +54,11 @@ def _real_window(qtbot, tmp_path, language="sk", is_admin=False, **settings):
     return window
 
 
+def _open_groups(window):
+    window._expanded_modules.update(window._module_groups)
+    window._refresh_module_groups()
+
+
 def _action_list(window):
     name = window._t("a11y_action_list")
     return next(s for s in window.findChildren(QScrollArea) if s.accessibleName() == name)
@@ -89,6 +94,7 @@ def test_every_page_fits_a_small_laptop(qtbot, tmp_path, real_fonts, size):
     window._more_presets_button.setChecked(True)
     window.symptom_box.setText("nejde internet pomalý počítač tlačiareň")
     window.resize(*size)
+    _open_groups(window)
     too_wide = {}
     for row in range(window.category_list.count()):
         window.category_list.setCurrentRow(row)
@@ -215,6 +221,7 @@ def test_every_small_button_is_at_least_24_px(qtbot, tmp_path):
     window = _real_window(qtbot, tmp_path, custom_presets={"mine": ["temp_cleanup"]})
     window.resize(1366, 768)
     window.show()
+    _open_groups(window)
     small, seen = set(), 0
     for row in range(window.category_list.count()):
         window.category_list.setCurrentRow(row)

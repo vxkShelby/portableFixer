@@ -6,7 +6,18 @@ import re
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics
-from PySide6.QtWidgets import QFrame, QPlainTextEdit
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from . import style
 from .. import intake
@@ -76,6 +87,69 @@ class _DashboardTile(QFrame):
             self.activated.emit()
             return
         super().keyPressEvent(event)
+
+
+class _RowKeys:
+    """Left / Right move between an action row's checkbox and its buttons.
+    The buttons are out of the Tab chain, so Tab and Up / Down go from row
+    to row instead of stopping up to three times in each."""
+
+    def keyPressEvent(self, event) -> None:
+        step = {Qt.Key.Key_Right: 1, Qt.Key.Key_Left: -1}.get(event.key())
+        if step is None:
+            super().keyPressEvent(event)
+            return
+        # The children in the order they were added; the row's layout is nested.
+        stops = [w for w in self.parentWidget().children() if isinstance(w, QAbstractButton) and w.isEnabled()]
+        target = stops.index(self) + step
+        if 0 <= target < len(stops):
+            stops[target].setFocus(Qt.FocusReason.OtherFocusReason)
+
+
+class _RowCheckBox(_RowKeys, QCheckBox):
+    pass
+
+
+class _RowPushButton(_RowKeys, QPushButton):
+    pass
+
+
+class _RowToolButton(_RowKeys, QToolButton):
+    pass
+
+
+class _ModuleGroup(QWidget):
+    """One module's rows inside a category card, under a header that folds
+    them away. The window fills in the texts (_refresh_module_groups)."""
+
+    def __init__(self, title: str, action_ids: list[str], selectable: bool):
+        super().__init__()
+        self.title = title
+        self.action_ids = action_ids
+        # False when every action opts out of bulk selection.
+        self.selectable = selectable
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(2)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.toggle = QToolButton()
+        self.toggle.setObjectName("moduleGroupHeader")
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        header.addWidget(self.toggle)
+        self.count_label = QLabel()
+        self.count_label.setObjectName("selectionScope")
+        header.addWidget(self.count_label)
+        header.addStretch(1)
+        self.select_button = QPushButton()
+        self.select_button.setObjectName("selectionBtn")
+        header.addWidget(self.select_button)
+        layout.addLayout(header)
+        self.body = QWidget()
+        self.rows = QVBoxLayout(self.body)
+        self.rows.setContentsMargins(16, 0, 0, 4)
+        self.rows.setSpacing(2)
+        layout.addWidget(self.body)
 
 
 # Banner text for each step of an in-app update (see _begin_update_step).

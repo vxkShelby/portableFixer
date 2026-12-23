@@ -50,12 +50,13 @@ class WingetPanelMixin:
         status_label.setObjectName("wingetBanner")
         status_label.setProperty("state", "ok")
         # The unavailable/failed messages carry a hint and run to a few
-        # lines; unwrapped they would stretch the whole dashboard card.
+        # lines; unwrapped they would stretch the whole page.
         status_label.setWordWrap(True)
         panel_layout.addWidget(status_label)
 
         def set_status(text: str, state: str, detail: str = "") -> None:
             status_label.setText(text)
+            self._winget_status_line.setText(text)
             # winget's own (localized) words on a failed scan - shown as-is,
             # never parsed; cleared by every other status.
             status_label.setToolTip(detail)
