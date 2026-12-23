@@ -301,6 +301,75 @@ def test_stage_update_records_the_manifest_version_not_the_tag(tmp_path):
     assert staged.version == "v99.0.0"
 
 
+@pytest.mark.parametrize("tag", ["v99.\u2070.0", "v\u0669\u0669.0.0", "v\uff19\uff19.0.0"])
+def test_stage_update_fails_closed_on_a_tag_with_non_ascii_digits(tmp_path, tag):
+    # A superscript tag used to skip the tag-vs-manifest check without a word.
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+
+    with pytest.raises(UpdateStageError, match="non-ASCII digit"):
+        stage_update(_zip(tmp_path), install_dir, version=tag)
+    assert not (install_dir / "_update_stage").exists()
+
+
+@pytest.mark.parametrize("current", [update_swap.APP_VERSION, None])
+def test_stage_update_refuses_a_signed_version_with_non_ascii_digits(tmp_path, current):
+    # "99.\u0663\u0660" (Arabic-Indic 30) was read as 99.30 and written to version.txt.
+    from signing_keys import sign_for_tests
+
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    plain = sums_for(release_files(), version=None).rsplit(b"ed25519:", 1)[0]
+    sums = sign_for_tests("#portablefix-version:99.\u0663\u0660\n".encode() + plain)
+
+    with pytest.raises(UpdateStageError, match="non-ASCII digit"):
+        stage_update(_zip(tmp_path, sums=sums), install_dir, current_version=current)
+    assert not (install_dir / "_update_stage").exists()
+
+
+def test_stage_update_skips_comment_lines_in_the_manifest(tmp_path):
+    # "# a comment" used to be read as the entry "a comment" -> "missing from the package".
+    from signing_keys import sign_for_tests
+
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    plain = sums_for(release_files()).rsplit(b"ed25519:", 1)[0]
+    staged = stage_update(_zip(tmp_path, sums=sign_for_tests(plain + b"# just a comment line\n")), install_dir)
+    assert staged.version == NEW_VERSION
+
+
+@pytest.mark.parametrize("pair", [("Stra\u00dfe", "STRASSE"), ("\u03c3", "\u03c2")])
+def test_stage_update_keeps_refusing_casefold_duplicates_ntfs_would_keep_apart(tmp_path, pair):
+    # Deliberately stricter than NTFS (update_swap._extract_and_verify); the Rust port agrees.
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    zip_path = _zip(tmp_path, extra_names={f"PortableFix\\Vendor\\{name}": b"x" for name in pair})
+
+    with pytest.raises(UpdateStageError, match="duplicate"):
+        stage_update(zip_path, install_dir)
+
+
+def test_stage_update_never_writes_more_than_the_zip_declares(tmp_path, monkeypatch):
+    # The free-space check trusts the declared sizes; extraction must not exceed them.
+    import io
+    import zipfile
+
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    zip_path = _zip(tmp_path)
+    real_open = zipfile.ZipFile.open
+
+    def bloated(self, info, *args, **kwargs):
+        if info.filename.endswith("OFL.txt"):
+            return io.BytesIO(b"x" * (10 << 20))
+        return real_open(self, info, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", bloated)
+    with pytest.raises(UpdateStageError, match="more data than it declares"):
+        stage_update(zip_path, install_dir)
+    assert not (install_dir / "_update_stage").exists()
+
+
 def test_stage_update_keeps_the_developer_switch_label_as_the_staged_version(tmp_path):
     # The dev switch names the zip, not a version (main_window matches
     # staged.version against it); only the manifest's own version is written.

@@ -6,7 +6,7 @@ generated corpus and writes every verdict to JSON:
 
 TREES_DIR receives the package folders of the "packages" cases, which the
 Rust test verifies in place (Python stages a zip of each one). Nothing
-here touches the network: urlopen is replaced by a stub that serves the
+here touches the network: urlopen (and updater._open_download) is a stub serving the
 case's bytes. Signatures use test keys, swapped into signing.PUBLIC_KEYS
 per case the way tests/conftest.py does.
 """
@@ -233,6 +233,13 @@ def release_corpus():
         "sha-url-ipv4-bracket": j(release(assets=assets(sha_url="https://[1.2.3.4]/x"))),
         "sha-url-nfkc-at": j(release(assets=assets(sha_url="https://github.com\uff20evil.example/x"))),
         "sha-url-fullwidth-host": j(release(assets=assets(sha_url="https://\uff47ithub.com/x"))),
+        "sha-malformed-before-real": j(release(assets=assets(after=[
+            {"name": "PortableFix-Portable.zip.sha256", "browser_download_url": None},
+            {"name": "PortableFix-Portable.zip.sha256"},
+        ]))),
+        "zip-malformed-before-real": j(release(assets=[
+            {"name": "PortableFix-Portable.zip", "browser_download_url": 7}, *assets(),
+        ])),
         "body-missing": j(release(body=KeyError)),
         "body-null": j(release(body=None)),
         "body-int": j(release(body=5)),
@@ -334,7 +341,7 @@ def sha_corpus():
     try:
         for case_id, (raw, keys) in cases.items():
             info = updater.UpdateInfo(version="1.30.0", package_url=ZIP_URL, sha256_url=SHA_URL, notes="")
-            urllib.request.urlopen = serve(PACKAGE, raw)
+            updater._open_download = serve(PACKAGE, raw)
             try:
                 with_keys(keys, lambda: updater.download_update(info, tmp / case_id))
                 verdict = "ok"
@@ -572,7 +579,7 @@ def main(argv: list[str]) -> int:
     if trees.exists():
         shutil.rmtree(trees)
     trees.mkdir(parents=True)
-    saved_urlopen = urllib.request.urlopen
+    saved_urlopen, saved_open_download = urllib.request.urlopen, updater._open_download
     tmp = Path(tempfile.mkdtemp(prefix="pfx-update-oracle-"))
     try:
         data = {
@@ -596,7 +603,7 @@ def main(argv: list[str]) -> int:
             "packages": package_cases(trees, tmp),
         }
     finally:
-        urllib.request.urlopen = saved_urlopen
+        urllib.request.urlopen, updater._open_download = saved_urlopen, saved_open_download
         shutil.rmtree(tmp, ignore_errors=True)
     out.write_text(json.dumps(data, ensure_ascii=True, indent=1), encoding="utf-8")
     counts = {k: len(v) for k, v in data.items() if isinstance(v, list)}
