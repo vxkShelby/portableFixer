@@ -15,6 +15,15 @@ serde-saphyr.workspace = true
 sha2.workspace = true
 fancy-regex.workspace = true
 
+[features]
+# Test-only: lets exec::run start a process in an elevated process (hosted CI
+# runners are elevated). Enabled by the dev-dependency below for this
+# crate's own tests; `pfx` never turns it on (a CI step checks).
+elevated-tests = []
+
+[dev-dependencies]
+pfx-core = { path = ".", features = ["elevated-tests"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 

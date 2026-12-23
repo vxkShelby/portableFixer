@@ -248,7 +248,8 @@ def test_main_writes_a_crash_log_when_startup_fails(tmp_path, monkeypatch):
     assert main_module.main() == 1
     assert "ValueError: modules exploded" in crash_log_path(tmp_path).read_text(encoding="utf-8")
     # G2-4: through _styled_box, which carries the sheet itself.
-    assert ("critical", "Startup failed:\nmodules exploded") in events
+    # F16: in the settings' language (Slovak by default), no longer an English literal.
+    assert ("critical", "Spustenie zlyhalo:\nmodules exploded") in events
 
 
 # --- Relaunch switches, mutexes and update leftovers ---

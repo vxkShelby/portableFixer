@@ -102,7 +102,14 @@ impl Decoder {
 pub struct Segmenter {
     decoder: Decoder,
     buf: String,
+    /// `buf[..scanned]` holds no line end: each byte is searched once
+    /// (review M4: a long line cost quadratic time).
+    scanned: usize,
 }
+
+/// A line longer than this is cut and passed on as a line of its own
+/// (review M4: memory; Python keeps buffering). Real output stays far below.
+pub const MAX_LINE_BYTES: usize = 1 << 20;
 
 impl Segmenter {
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<(String, bool)> {
@@ -112,18 +119,27 @@ impl Segmenter {
         }
         self.decoder.decode(chunk, &mut self.buf);
         let mut out = Vec::new();
-        // `\r*\n|\r+`, searched from the start each time like the Python loop.
-        while let Some(start) = self.buf.find(['\r', '\n']) {
+        // `\r*\n|\r+`, as the Python loop, but searched only past `scanned`.
+        while let Some(found) = self.buf[self.scanned..].find(['\r', '\n']) {
+            let start = self.scanned + found;
             let rest = &self.buf[start..];
             let crs = rest.len() - rest.trim_start_matches('\r').len();
             let real = rest[crs..].starts_with('\n');
             let end = start + crs + usize::from(real);
             if !real && end == self.buf.len() {
                 // A trailing \r may be the first half of a \r\n split across reads.
+                self.scanned = start;
                 break;
             }
             out.push((self.buf[..start].to_owned(), real));
             self.buf.drain(..end);
+            self.scanned = 0;
+        }
+        if self.buf.len() >= MAX_LINE_BYTES {
+            out.push((std::mem::take(&mut self.buf), true));
+            self.scanned = 0;
+        } else if !self.buf[self.scanned..].contains('\r') {
+            self.scanned = self.buf.len();
         }
         out
     }
@@ -370,6 +386,24 @@ mod tests {
 
     fn utf16(s: &str) -> Vec<u8> {
         s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_line_without_end_is_cut_and_scanned_once() {
+        // 5 MiB with no line end, then a normal line: bounded memory, linear time.
+        let mut data = vec![b'x'; 5 * MAX_LINE_BYTES];
+        data.extend_from_slice(b"\r\ntail\r\n");
+        let started = std::time::Instant::now();
+        let segs = segments_of(&data);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(segs.iter().all(|(s, real)| *real && s.len() < MAX_LINE_BYTES + 2 * READ_CHUNK_SIZE));
+        assert_eq!(segs.last(), Some(&("tail".to_owned(), true)));
+        let joined: usize = segs.iter().map(|(s, _)| s.len()).sum();
+        assert_eq!(joined, 5 * MAX_LINE_BYTES + 4, "nothing lost");
+        // A \r at a chunk's end is still the first half of \r\n.
+        let mut seg = Segmenter::default();
+        assert!(seg.feed(b"abc\r").is_empty());
+        assert_eq!(seg.feed(b"\ndef\n"), [("abc".to_owned(), true), ("def".to_owned(), true)]);
     }
 
     #[test]

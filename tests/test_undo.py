@@ -15,6 +15,74 @@ def test_create_undo_script_with_steps_includes_them(tmp_path):
     assert "Set-ItemProperty -Path X -Name Y -Value Z" in content
 
 
+def test_each_step_runs_in_its_own_try_catch_and_the_script_ends_with_a_summary(tmp_path):
+    # Review3 H1: steps used to be concatenated, so one failing step ended
+    # undo.ps1 and every older step was skipped without a word.
+    content = create_undo_script(tmp_path, "run2b", steps=["Step-One", "Step-Two\nmore"]).read_text(encoding="utf-8-sig")
+    body = content[content.index("$__pfUndoFailed = 0"):]
+    assert body == (
+        "$__pfUndoFailed = 0\n"
+        "# undo step 1 of 2\n& { try {\nStep-One\n"
+        "} catch { $script:__pfUndoFailed++; Write-Output ('FAILED: undo step 1 of 2: ' + $_.Exception.Message) } }\n"
+        "# undo step 2 of 2\n& { try {\nStep-Two\nmore\n"
+        "} catch { $script:__pfUndoFailed++; Write-Output ('FAILED: undo step 2 of 2: ' + $_.Exception.Message) } }\n"
+        "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
+        " + ' failure(s) - see the FAILED lines above.'); exit 1 }\n"
+        "Write-Output 'Undo finished: all 2 step(s) ran without a failure.'\n"
+        "exit 0\n"
+    )
+
+
+def test_a_failing_middle_step_does_not_skip_the_later_steps_and_the_script_exits_1(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    from portablefix import items as items_mod
+    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.module_engine import load_module
+
+    exe = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not exe:
+        pytest.skip("Windows PowerShell not available")
+    modules = Path(__file__).resolve().parents[1] / "Modules"
+    pua = next(
+        a for a in load_module(modules / "m23_antivirus" / "actions.yaml").actions
+        if a.id == "hard_defender_pua_enable"
+    ).undo_command
+    # A real catalog undo that fails: its backup holds no valid value.
+    (tmp_path / "PortableFix").mkdir()
+    (tmp_path / "PortableFix" / "hard_defender_pua_enable_backup.json").write_text('{"PUAProtection": "x"}')
+    path = create_undo_script(tmp_path, "runF", steps=[
+        "Write-Output 'STEP 1 RAN'",
+        "Write-Output 'nothing to restore'; return",
+        pua,
+        items_mod.undo_step("act", "throw 'item boom'", "i1", {}),
+        "Write-Output 'STEP 5 RAN'",
+    ])
+    # The ACL step needs an administrator and is not what is tested here.
+    path.write_text(path.read_text(encoding="utf-8-sig").replace(HARDEN_PS.rstrip(), ""), encoding="utf-8-sig")
+    env = dict(os.environ)
+    env["PROGRAMDATA"] = str(tmp_path)
+    result = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    out = result.stdout + result.stderr
+    for line in (
+        "STEP 1 RAN", "nothing to restore", "holds no valid PUAProtection value - nothing changed.",
+        "FAILED: undo step 3 of 5: see the message above", "FAILED to restore i1 (", "item boom",
+        "STEP 5 RAN", "Undo finished with 2 failure(s) - see the FAILED lines above.",
+    ):
+        assert line in result.stdout, out
+    assert result.stdout.index("STEP 1 RAN") < result.stdout.index("FAILED: undo step 3") < result.stdout.index("STEP 5 RAN")
+    assert result.returncode == 1, out
+
+
 def test_create_undo_script_creates_backups_dir(tmp_path):
     create_undo_script(tmp_path, "run3")
     assert (tmp_path / "Backups" / "run3").is_dir()
@@ -102,4 +170,4 @@ def test_undo_script_with_hive_hint_parses_as_powershell(tmp_path):
     # Running it must do only the real undo step - the hive hint is inert.
     result = subprocess.run([exe, "-NoProfile", "-File", str(path)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "undo-step"
+    assert result.stdout.splitlines() == ["undo-step", "Undo finished: all 1 step(s) ran without a failure."]

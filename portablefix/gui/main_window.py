@@ -976,12 +976,16 @@ class MainWindow(
                 lambda s=symptom, ids=diagnostics: self._select_symptom(s, ids),
             )
             diag_button.setEnabled(bool(diagnostics))
+            # WP-E: the buttons repeat on every tile - name the symptom.
+            diag_button.setAccessibleName(f"{diag_button.text()} - {symptom.title(language)}")
             button_row.addWidget(diag_button)
             if fixes:
-                button_row.addWidget(self._make_selection_button(
+                fixes_button = self._make_selection_button(
                     self._t("symptom_select_with_fixes"),
                     lambda s=symptom, ids=diagnostics + fixes: self._select_symptom(s, ids),
-                ))
+                )
+                fixes_button.setAccessibleName(f"{fixes_button.text()} - {symptom.title(language)}")
+                button_row.addWidget(fixes_button)
             button_row.addStretch(1)
             tile_layout.addLayout(button_row)
             tile_layout.addStretch(1)

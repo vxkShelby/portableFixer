@@ -257,6 +257,7 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "fancy-regex",
+ "pfx-core",
  "serde",
  "serde-saphyr",
  "serde_json",

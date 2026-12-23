@@ -3,8 +3,9 @@ not working?" box with one-click complaints, a dismissible first-run hint,
 "not checked yet" instead of seven identical Unknown tiles, and one
 settings menu that forwards to the existing handlers."""
 
-from PySide6.QtWidgets import QMessageBox, QPushButton
+from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton
 
+from portablefix import i18n
 from portablefix.gui.main_window import MainWindow
 from portablefix.settings import Settings, load_settings, save_settings
 
@@ -61,6 +62,30 @@ def test_first_run_hint_shows_until_dismissed_and_stays_dismissed(qtbot, tmp_pat
     assert load_settings(tmp_path).first_run_seen is True
     # A language switch rebuilds the window; the hint must not come back.
     window._on_toggle_language()
+    assert not window.first_run_banner.isVisibleTo(window)
+
+
+def test_first_run_card_explains_mode_risk_and_undo(qtbot, tmp_path):
+    # WP-E (design review improvement 20): the card names the three things a
+    # newcomer must know before the first live run, for Narrator too.
+    window = _plain_window(qtbot, tmp_path)
+    texts = " ".join(label.text() for label in window.first_run_banner.findChildren(QLabel))
+    for key in ("first_run_hint", "first_run_point_mode", "first_run_point_risk", "first_run_point_undo"):
+        assert i18n.translate(key, "en") in texts
+    assert i18n.translate("first_run_point_undo", "en") in window.first_run_banner.accessibleDescription()
+
+
+def test_help_in_the_gear_menu_brings_the_dismissed_card_back_on_the_dashboard(qtbot, tmp_path):
+    window = _plain_window(qtbot, tmp_path)
+    window.show()
+    window._dismiss_first_run_hint()
+    window.category_list.setCurrentRow(window.category_list.count() - 1)
+    _menu_action(window, "Help - getting started").trigger()
+    assert window.first_run_banner.isVisibleTo(window)
+    assert window.category_list.currentRow() == 0
+    # Reopening is not a reset: the next start opens without the card.
+    assert load_settings(tmp_path).first_run_seen is True
+    window._dismiss_first_run_hint()
     assert not window.first_run_banner.isVisibleTo(window)
 
 

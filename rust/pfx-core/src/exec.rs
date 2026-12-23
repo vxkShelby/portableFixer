@@ -19,11 +19,26 @@
 //!
 //! The executable and its arguments come from [`crate::plan`]; nothing here
 //! builds command text.
+//!
+//! Hardening (review M3, M4, L1, L2), enforced here so no caller of the
+//! library can skip it:
+//! * [`run`] refuses in an elevated process and refuses a plan prepared from
+//!   an action above SAFE ([`REFUSED_EXIT_CODE`]); the only way past the
+//!   first is the `elevated-tests` feature, which only this crate's own
+//!   tests enable;
+//! * output is bounded: a back-pressured channel, at most [`MAX_CAPTURED_BYTES`]
+//!   kept, at most [`MAX_PFJSON_RECORDS`] records, lines cut at
+//!   [`crate::output::MAX_LINE_BYTES`];
+//! * the child gets System32's powershell.exe or nothing (no bare-name
+//!   search), System folders first on PATH, no code-loading CLR/compat
+//!   variables, and no handle pfx inherited from its own parent.
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)] // the one module that starts processes
 
+use crate::model::RiskLevel;
 use crate::output::{clean_line, is_pfjson, parse_check_state, parse_pfjson, Segmenter, READ_CHUNK_SIZE};
 use crate::plan::ExecutionPlan;
 use crate::value::Value;
+use std::ffi::OsString;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,6 +48,14 @@ use std::time::{Duration, Instant};
 pub const TIMEOUT_EXIT_CODE: i64 = -2;
 pub const CANCELLED_EXIT_CODE: i64 = -3;
 pub const POWERSHELL_NOT_FOUND_EXIT_CODE: i64 = -4;
+/// [`run`] refused the plan (elevated process, or an action above SAFE).
+pub const REFUSED_EXIT_CODE: i64 = -5;
+/// Output kept for the audit log; what comes after is shown, not kept.
+pub const MAX_CAPTURED_BYTES: usize = 1 << 20;
+pub const MAX_PFJSON_RECORDS: usize = 2000;
+/// Chunks in flight between the reader thread and the watchdog: the pipe
+/// blocks the child when the console (or redaction) is slower.
+const QUEUED_CHUNKS: usize = 64;
 pub const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(300);
 pub const HARD_CAP: Duration = Duration::from_secs(7200);
 pub const CHECK_INACTIVITY: Duration = Duration::from_secs(60);
@@ -42,22 +65,106 @@ pub const CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 pub const PIPE_DRAIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(250);
 
-/// `paths.powershell_executable()`: System32's Windows PowerShell 5.1 when it
-/// is there, else the bare name (a PATH lookup) - never %PATH% first.
-pub fn powershell_executable() -> String {
+/// `paths.powershell_executable()`, stricter: System32's Windows PowerShell
+/// 5.1 (GetSystemDirectoryW) or None. Python falls back to %SystemRoot% and
+/// then the bare name, which Windows searches in pfx.exe's own folder first
+/// (review L2): a `powershell.exe` next to pfx on the stick would win.
+pub fn powershell_executable() -> Option<String> {
     #[cfg(windows)]
-    let system32 = crate::win::system_directory().or_else(|| {
-        std::env::var("SystemRoot").or_else(|_| std::env::var("WINDIR")).ok().map(|r| format!("{r}\\System32"))
-    });
+    let system32 = crate::win::system_directory();
     #[cfg(not(windows))]
     let system32: Option<String> = None;
-    if let Some(dir) = system32 {
-        let candidate = crate::plan::win_join(&dir, &["WindowsPowerShell", "v1.0", "powershell.exe"]);
-        if std::path::Path::new(&candidate).is_file() {
-            return candidate;
-        }
+    let candidate = crate::plan::win_join(&system32?, &["WindowsPowerShell", "v1.0", "powershell.exe"]);
+    std::path::Path::new(&candidate).is_file().then_some(candidate)
+}
+
+#[cfg(feature = "elevated-tests")]
+static ALLOW_ELEVATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only opt-out of the elevation refusal: hosted CI runners are
+/// elevated, and the executor tests must still run there. Exists only with
+/// the `elevated-tests` feature, which pfx-core's own dev-dependency on
+/// itself turns on; `pfx` (release or debug) never enables it.
+#[cfg(feature = "elevated-tests")]
+pub fn allow_elevated_for_tests() {
+    ALLOW_ELEVATED.store(true, Ordering::SeqCst);
+}
+
+fn elevated() -> bool {
+    #[cfg(feature = "elevated-tests")]
+    if ALLOW_ELEVATED.load(Ordering::SeqCst) {
+        return false;
     }
-    "powershell".into()
+    #[cfg(windows)]
+    return crate::win::is_elevated();
+    #[cfg(not(windows))]
+    false
+}
+
+/// Why [`run`] must not start `plan` at all (review M3): the gates the CLI
+/// also checks (for its message), here at the one place every run passes.
+pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
+    if elevated {
+        return Some(
+            "this process is elevated - pfx runs nothing as an administrator (that is the broker's job)".into(),
+        );
+    }
+    match plan.risk {
+        Some(risk) if risk != RiskLevel::Safe => {
+            Some(format!("the action is {} - only SAFE actions are applied (the broker comes later)", risk.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// Variables that make powershell.exe (.NET Framework) or Windows load
+/// other code, or change how a bare command name resolves (review L1).
+fn dropped_variable(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_"].iter().any(|p| upper.starts_with(p))
+        || ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"]
+            .contains(&upper.as_str())
+}
+
+/// The child's environment: pfx's own, minus [`dropped_variable`] (without
+/// PSModulePath, PowerShell rebuilds it from the registry), with the system
+/// values (from GetSystemDirectoryW / GetSystemWindowsDirectoryW, not the
+/// environment) for SystemRoot, windir, ComSpec and PATHEXT, and the System
+/// folders ahead of the inherited PATH (catalog commands call `winget`,
+/// which lives on the user's PATH).
+pub fn child_environment(
+    current: impl Iterator<Item = (OsString, OsString)>,
+    system32: &str,
+    windows: &str,
+) -> Vec<(OsString, OsString)> {
+    const FIXED: [&str; 5] = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH"];
+    let mut old_path = OsString::new();
+    let mut env: Vec<(OsString, OsString)> = current
+        .filter(|(k, v)| {
+            let name = k.to_string_lossy();
+            if name.eq_ignore_ascii_case("PATH") {
+                old_path = v.clone();
+            }
+            !dropped_variable(&name) && !FIXED.contains(&name.to_ascii_uppercase().as_str())
+        })
+        .collect();
+    let mut path = OsString::from(format!(
+        "{system32};{windows};{system32}\\Wbem;{system32}\\WindowsPowerShell\\v1.0\\;{system32}\\OpenSSH\\"
+    ));
+    if !old_path.is_empty() {
+        path.push(";");
+        path.push(&old_path);
+    }
+    for (k, v) in [
+        ("SystemRoot", windows.to_owned()),
+        ("windir", windows.to_owned()),
+        ("ComSpec", format!("{system32}\\cmd.exe")),
+        ("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".to_owned()),
+    ] {
+        env.push((k.into(), v.into()));
+    }
+    env.push(("Path".into(), path));
+    env
 }
 
 /// Lets another thread end the run (`ProcessCanceller`): a cancel before the
@@ -165,7 +272,15 @@ fn command(program: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args);
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        if let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) {
+            cmd.env_clear().envs(child_environment(std::env::vars_os(), &system32, &windows));
+        }
+        // std starts every child with handle inheritance on: what pfx itself
+        // inherited from its parent must not reach PowerShell (review L1).
+        crate::win::stop_handle_inheritance();
+    }
     cmd
 }
 
@@ -190,12 +305,18 @@ struct Sink<'a, 'b> {
     out: RunOutcome,
     emit: &'b mut dyn FnMut(&str),
     redact: Option<Redact<'a>>,
+    kept_bytes: usize,
 }
+
+/// The line that replaces everything past [`MAX_CAPTURED_BYTES`] in the audit text.
+pub const TRUNCATED_MARKER: &str = "[PortableFix] Further output not kept in the audit log (over 1 MiB).";
 
 impl Sink<'_, '_> {
     fn say(&mut self, line: &str, keep: bool) {
-        if keep {
-            self.out.captured_output.push(line.to_owned());
+        if keep && self.kept_bytes <= MAX_CAPTURED_BYTES {
+            self.kept_bytes += line.len() + 1;
+            let fits = self.kept_bytes <= MAX_CAPTURED_BYTES;
+            self.out.captured_output.push(if fits { line.to_owned() } else { TRUNCATED_MARKER.to_owned() });
         }
         match self.redact {
             Some(redact) => (self.emit)(&redact(line)),
@@ -207,8 +328,8 @@ impl Sink<'_, '_> {
     fn line(&mut self, line: &str, real: bool) {
         if real && is_pfjson(line) {
             // Machine-readable records (G02/G05): kept out of the console and the audit text.
-            if let Some(payload) = parse_pfjson(line) {
-                self.out.pfjson.push(payload);
+            if self.out.pfjson.len() < MAX_PFJSON_RECORDS {
+                self.out.pfjson.extend(parse_pfjson(line));
             }
             return;
         }
@@ -218,12 +339,21 @@ impl Sink<'_, '_> {
 
 /// Runs `plan` to completion on this thread, passing every live line to `emit`.
 pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit: &mut dyn FnMut(&str)) -> RunOutcome {
-    let mut sink = Sink { out: RunOutcome::default(), emit, redact: opts.redact };
+    let mut sink = Sink { out: RunOutcome::default(), emit, redact: opts.redact, kept_bytes: 0 };
     let Some(args) = plan.args.as_ref() else {
         sink.say(&format!("[DRY-RUN] {}", plan.display_command), true);
         return sink.out;
     };
-    let program = opts.program.clone().unwrap_or_else(powershell_executable);
+    if let Some(why) = refusal(plan, elevated()) {
+        sink.say(&format!("[PortableFix] Refused: {why}."), false);
+        sink.out.exit_code = REFUSED_EXIT_CODE;
+        return sink.out;
+    }
+    let Some(program) = opts.program.clone().or_else(powershell_executable) else {
+        sink.say("[PortableFix] PowerShell was not found on this system.", false);
+        sink.out.exit_code = POWERSHELL_NOT_FOUND_EXIT_CODE;
+        return sink.out;
+    };
     if let (Some(check), "run") = (&opts.check, plan.mode) {
         if run_check(check, &program, cancel, &mut sink.out) == "APPLIED" {
             sink.out.skipped_applied = true;
@@ -315,7 +445,7 @@ fn run_process(
     drop(cmd);
     let Ok(mut child) = spawned else { return not_started };
     let Some(killer) = Killer::attach(&mut child) else { return ProcessResult { end: End::Failed, pipe_held: false } };
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUED_CHUNKS);
     // shortcut: a reader blocked on a pipe an orphan holds stays behind as a
     // detached thread until the orphan ends - one per such run, as in Python.
     std::thread::spawn(move || {
@@ -445,4 +575,127 @@ fn cleanup(plan: &ExecutionPlan, program: &str, cancel: &CancelHandle, say: &mut
     killer.kill(&mut child);
     let _ = child.wait();
     say("[PortableFix] Cleanup after termination did not finish.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(risk: Option<RiskLevel>) -> ExecutionPlan {
+        ExecutionPlan { mode: "run", display_command: "x".into(), args: Some(vec![]), cleanup_args: None, risk }
+    }
+
+    #[test]
+    fn run_refuses_when_elevated_and_above_safe() {
+        assert!(refusal(&plan(None), true).unwrap().contains("elevated"));
+        assert!(refusal(&plan(Some(RiskLevel::Safe)), true).is_some());
+        assert!(refusal(&plan(Some(RiskLevel::Moderate)), false).unwrap().contains("MODERATE"));
+        assert_eq!(refusal(&plan(Some(RiskLevel::Safe)), false), None);
+        assert_eq!(refusal(&plan(None), false), None, "read-only plans (check, items, preview) run");
+    }
+
+    #[test]
+    fn the_child_environment_is_sanitized() {
+        let current = [
+            ("Path", r"C:\evil;C:\Users\u\AppData\Local\Microsoft\WindowsApps"),
+            ("SystemRoot", r"C:\evil"),
+            ("PATHEXT", ".PS1;.EXE"),
+            ("PSModulePath", r"C:\evil\Modules"),
+            ("COR_ENABLE_PROFILING", "1"),
+            ("cor_profiler_path", r"C:\evil\x.dll"),
+            ("COMPlus_ETWEnabled", "0"),
+            ("APPDOMAIN_MANAGER_ASM", "evil"),
+            ("__COMPAT_LAYER", "RunAsInvoker"),
+            ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
+            ("USERNAME", "u"),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let env = child_environment(current.into_iter(), r"C:\Windows\system32", r"C:\Windows");
+        let get = |name: &str| {
+            let found: Vec<_> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)).collect();
+            assert!(found.len() <= 1, "{name} twice");
+            found.first().map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+        for gone in ["PSModulePath", "COR_ENABLE_PROFILING", "cor_profiler_path", "COMPlus_ETWEnabled"] {
+            assert_eq!(get(gone), None, "{gone}");
+        }
+        assert_eq!(get("APPDOMAIN_MANAGER_ASM"), None);
+        assert_eq!(get("__COMPAT_LAYER"), None);
+        assert_eq!(get("SystemRoot").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get("windir").as_deref(), Some(r"C:\Windows"));
+        assert_eq!(get("ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
+        assert!(get("PATHEXT").unwrap().starts_with(".COM;.EXE"));
+        let path = get("PATH").unwrap();
+        assert!(path.starts_with(r"C:\Windows\system32;C:\Windows;"), "{path}");
+        assert!(path.ends_with(r";C:\evil;C:\Users\u\AppData\Local\Microsoft\WindowsApps"), "{path}");
+        assert_eq!(get("TEMP").as_deref(), Some(r"C:\Users\u\AppData\Local\Temp"));
+        assert_eq!(get("USERNAME").as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn captured_output_and_pfjson_are_bounded() {
+        let mut emitted = 0usize;
+        let mut emit = |_: &str| emitted += 1;
+        let mut sink = Sink { out: RunOutcome::default(), emit: &mut emit, redact: None, kept_bytes: 0 };
+        let line = "x".repeat(1000);
+        for _ in 0..2000 {
+            sink.line(&line, true);
+        }
+        for _ in 0..(MAX_PFJSON_RECORDS + 10) {
+            sink.line("PFJSON:{\"a\":1}", true);
+        }
+        let kept: usize = sink.out.captured_output.iter().map(|l| l.len() + 1).sum();
+        assert!(kept <= MAX_CAPTURED_BYTES + TRUNCATED_MARKER.len() + 1, "{kept}");
+        assert_eq!(sink.out.captured_output.last().map(String::as_str), Some(TRUNCATED_MARKER));
+        assert_eq!(sink.out.captured_output.iter().filter(|l| *l == TRUNCATED_MARKER).count(), 1);
+        assert_eq!(sink.out.pfjson.len(), MAX_PFJSON_RECORDS);
+        drop(sink);
+        assert_eq!(emitted, 2000, "every line is still shown");
+    }
+
+    #[test]
+    fn powershell_is_system32_or_nothing() {
+        // Never a bare name a PATH (or pfx.exe's folder) search could resolve.
+        if let Some(exe) = powershell_executable() {
+            assert!(std::path::Path::new(&exe).is_absolute(), "{exe}");
+            assert!(exe.to_lowercase().ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"), "{exe}");
+        } else if cfg!(windows) {
+            panic!("Windows PowerShell 5.1 is on every supported Windows");
+        }
+    }
+
+    /// Review M2: if pfx dies mid-run (panic=abort, a killed console), the job
+    /// handle closes without Drop and KILL_ON_JOB_CLOSE ends the whole tree;
+    /// a normal end lets a deliberately started program live on.
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_pfx_takes_the_tree_with_it() {
+        let ping = |n: &str| {
+            let system32 = crate::win::system_directory().unwrap();
+            let mut cmd = command(&format!("{system32}\\PING.EXE"), &["-n".into(), n.into(), "127.0.0.1".into()]);
+            cmd.stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null());
+            let mut child = cmd.spawn().expect("ping starts");
+            let killer = Killer::attach(&mut child).expect("resumed");
+            (child, killer)
+        };
+        let gone_within = |child: &mut Child, secs: u64| {
+            let until = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < until {
+                if child.try_wait().unwrap().is_some() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            false
+        };
+        let (mut crashed, killer) = ping("60");
+        killer.job.expect("a job").close_as_if_crashed();
+        assert!(gone_within(&mut crashed, 5), "the child outlived its dead parent's job");
+
+        let (mut normal, killer) = ping("60");
+        drop(killer);
+        assert!(!gone_within(&mut normal, 2), "a normal end must not kill the child");
+        let _ = normal.kill();
+        let _ = normal.wait();
+    }
 }

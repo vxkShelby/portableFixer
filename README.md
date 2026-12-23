@@ -37,11 +37,11 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M03 | Oprava | Disk: SMART, verdikt zdravia diskov, NTFS scan/SpotFix, TRIM, chkdsk pri reštarte |
 | M04 | Oprava | Integrita systému: DISM, SFC, AppX, WMI, prehľad aplikácie Xbox a Gaming Services |
 | M05 | Oprava | Windows Update: reset služieb a cache, DLL, detekcia, stav Windows 10 ESU (koniec Consumer ESU 12. 10. 2027) |
-| M06 | Oprava | Sieť: DNS, hosts, DHCP, Winsock, TCP/IP |
+| M06 | Oprava | Sieť: DNS, hosts, DHCP, Winsock, TCP/IP, zablokovaný prístup hosťa k zdieľaniu SMB (udalosť 31017) |
 | M07 | Diagnostika | Autostart: registry Run, Startup, úlohy, služby, WMI, IFEO backdoor, služby bez úvodzoviek, súpis bez položiek Microsoftu (podpis, SHA256) |
 | M08 | Zabezpečenie | Defender, firewall, UAC audit + rýchly sken, WPBT disable |
 | M09 | Oprava | Tuning: plán napájania, vizuálne efekty, End Task, Sticky Keys, klasické menu, HAGS, Game DVR (úpravy registra s undo na presný pôvodný stav), Storage Sense (prehľad a mesačné čistenie s presným undo), hry: pripravenosť na anti-cheat (TPM, Secure Boot, VBS), prehľad herných nastavení (Game Mode, HAGS, VRR, obnovovacia frekvencia), vypnutie integrity pamäte (znižuje zabezpečenie, mimo „Vybrať všetko“) |
-| M10 | Diagnostika | Drivery: problémové zariadenia (+ reštart), ovládače tretích strán, sieť/GPU, záloha/obnova |
+| M10 | Diagnostika | Drivery: problémové zariadenia (+ reštart), ovládače tretích strán, sieť/GPU, resety grafického ovládača (TDR, udalosť 4101), záloha/obnova |
 | M11 | — | Reporting (HTML report po každej dávke, nie katalóg) |
 | M12 | Diagnostika | Online: test pripojenia po vrstvách, DNS, proxy |
 | M13 | Čistenie | Debloat: telemetria, naplánované úlohy, Fast Startup, reklamy v Exploreri, Recall/Click to Do, história aktivít, poloha, Spotlight, spätná väzba |
@@ -52,9 +52,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením, súbory, ktoré OneDrive nesynchronizuje (rezervované názvy, dlhé cesty) |
 | M19 | Oprava | Voliteľné funkcie Windows: prehľad, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Oprava | Aktualizácia softvéru cez winget: zoznam, zastaraný softvér, update all, Visual C++ a DirectX knižnice (prehľad, inštalácia Visual C++ v14) |
-| M21 | Oprava | Hardvérové senzory: PawnIO stav/inštalácia (CPU teplota/hodinky cez LibreHardwareMonitor), opotrebenie batérie (verdikt), test pamäte RAM pri reštarte a jeho výsledok |
+| M21 | Oprava | Hardvérové senzory: PawnIO stav/inštalácia (CPU teplota/hodinky cez LibreHardwareMonitor), opotrebenie batérie (verdikt), test pamäte RAM pri reštarte a jeho výsledok, obmedzovanie výkonu CPU firmvérom (udalosť 37) |
 | M22 | Čistenie | Hlbšie čistenie: osamotené uninstall položky, duplicitné súbory, nefunkčné odkazy (.lnk), bezpečné prepísanie voľného miesta |
-| M23 | Antivírus | Microsoft Defender: stav, história hrozieb s verdiktom, aktualizácia definícií, rýchly/úplný/offline sken, výnimky, ochrana pred PUA |
+| M23 | Antivírus | Microsoft Defender: stav, história hrozieb s verdiktom, aktualizácia definícií, rýchly/úplný/offline sken, výnimky, ochrana pred PUA, riadený prístup k priečinkom a pravidlá ASR (prehľad blokovaní s podpisom) |
 | M24 | Antivírus | Druhý názor: AdwCleaner, Microsoft Safety Scanner a Kaspersky KVRT - sken bez čistenia, spustený len s overeným podpisom; odstránenie nálezov je samostatná DESTRUCTIVE akcia |
 | M25 | Diagnostika | Spánok a zobudenie (len čítanie): čo PC naposledy zobudilo (`powercfg /lastwake`), časovače zobudenia, zariadenia, ktoré smú zobudiť PC, čo bráni uspatiu (`/requests`), stav Modern Standby a správa Sleep Study. Text powercfg sa vypíše tak, ako ho dá Windows; úspech určuje návratový kód |
 | M26 | Oprava | Opravné nástroje: dá sa Windows opraviť preinštalovaním na mieste (edícia, zostava, voľné miesto, služby Windows Update, neopravené poškodenie v záznamoch CBS/DISM, postup - nič sa nesťahuje), úplný reset siete (`netcfg -d`, najprv uloží konfiguráciu, treba reštart), obnovenie cache ikon, návod na opravu zavádzania (príkazy `bcdboot`, nikdy sa nespustia automaticky), reset klienta OneDrive (`onedrive.exe /reset`, úplná resynchronizácia; z PortableFix spusteného ako správca len vypíše príkaz) |
@@ -175,13 +175,16 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   MachineGuid, IMEI), časti licenčných kľúčov
   (`XXXXX-XXXXX-…`, `PartialProductKey`), názvy Wi-Fi sietí (SSID, aj
   riadok `NetProfile.Name`), AD domény a DNS prípony (`Domain : …`,
-  WORKGROUP ostáva), e-mailové adresy, strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
+  WORKGROUP ostáva), e-mailové adresy, DHCPv6 DUID, heslá a tokeny
+  v príkazových riadkoch a URL (`--password`, `/pass:`, `password=`,
+  `?token=`, `sig=`, `Bearer …`, `http://user:heslo@`), strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
   lokálnych účtov značkami ako `<ip>` či `<serial>`. Názov počítača a
   údaje zo Zákazky zostanú - pozor, názov počítača ako `JANKO-NTB` môže
   sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením
   (`Version : 2.0.0.0`, stĺpec `DriverVersion` v tabuľke), hashe a GUID
   sa nemenia; loopback, masky a verejné DNS (8.8.8.8, 1.1.1.1) tiež nie.
-  Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
+  Redigovanie je len najlepšou snahou: riadi sa označeniami a tvarom
+  hodnôt, preto report pred odovzdaním skontrolujte. Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
   viditeľne uvedie („Redigované pre klienta“) a JSON má `"redacted": true`.
   Táto kópia sa zapíše ako `Reports\pc_<beh>_client.html/.json`; technikov
   `Reports\<počítač>_<beh>.html/.json` ostáva úplný a bez redakcie (číta ho

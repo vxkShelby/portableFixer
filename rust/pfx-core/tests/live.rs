@@ -34,6 +34,8 @@ fn rust_executor_matches_python_live() {
         eprintln!("SKIPPED: set PFX_LIVE_ORACLE to the output of `python scripts/rust_oracle.py live <file>`");
         return;
     };
+    // Hosted runners are elevated: the explicit, test-only opt-out (feature elevated-tests).
+    exec::allow_elevated_for_tests();
     let oracle: Json = serde_json::from_str(&std::fs::read_to_string(path).expect("live oracle")).expect("JSON");
     let (modules, _) = load_all_modules(&repo_root().join("Modules"), None, &LoadPolicy::default());
     let actions: HashMap<&str, &ActionDef> =

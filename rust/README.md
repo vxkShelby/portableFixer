@@ -27,6 +27,17 @@ package; no network, no download, no swap), **target-user detection**
 **Ctrl+C** handler. Still not shipped, still nothing elevated: the broker is
 only designed (`docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`).
 
+**Hardening** after the security review
+(`research/fable-2026-12/REVIEW_RUST_PHASE1_2A.md`, items M1-M7, L1, L2,
+L12): the catalog is verified by default and rooted at pfx.exe's folder; a
+release build starts nothing from an unverified catalog; the elevation and
+SAFE-only gates sit in `exec::run`; a dead pfx takes its child tree with it
+and a real run is on record before it starts; child output is bounded; the
+child gets a sanitized environment and no inherited handles; `pfx undo`
+refuses a file PortableFix did not write; `pfx verify` is never vacuously
+ok; cargo-deny bans networking/process crates, windows-sys features and new
+build scripts. See "Threat notes" and "Deviations".
+
 ## Layout
 
 | Crate | Mirrors (Python) | What it does |
@@ -57,14 +68,14 @@ run the same bytes; CI regenerates the file and fails if it is stale.
 ## Use
 
 ```
-pfx catalog [--root DIR] [--verified]          # JSON: modules, actions, symptoms, errors
+pfx catalog [--root DIR] [--unverified]        # JSON: modules, actions, symptoms, errors
 pfx plan <action-id> [--mode run|dry-run|check|items|undo] [--user SID]
          [--profile PATH] [--admin-protection] [--item ID]... [--temp-protect PATH]
-         [--state-dir DIR] [--run-id ID] [--root DIR] [--verified] [--script]
+         [--state-dir DIR] [--run-id ID] [--root DIR] [--unverified] [--script]
 pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]] [--item ID]...
-        [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--verified]
-pfx check <action-id> [--user SID ...]          # APPLIED / NOT_APPLIED / UNKNOWN
-pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1, never runs it
+        [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--unverified]
+pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED / UNKNOWN
+pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1 + SHA-256, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 ```
@@ -100,12 +111,19 @@ that root is a junction. The target user is `--user` when given, else
 detected like `target_user.detect()` (audit: name, SID, status). Ctrl+C
 cancels the run (tree killed, cleanup command, audit entry written).
 
-`--root` is the PortableFix folder (default: current folder). `--verified`
-loads only modules that match the signed manifest, parsed from the very
-bytes that were hashed. `plan` prints JSON (`--script`: the script only);
-the executable is shown as `<System32>\WindowsPowerShell\v1.0\powershell.exe`
-because `exec` resolves it with `GetSystemDirectoryW`, never `%PATH%` (the
-bare name only when that file is missing, exactly like Python).
+`--root` is the PortableFix folder (default: the folder of pfx.exe, never
+the current one; made absolute before it reaches a script). The catalog is
+**verified** by default: only modules that match the signed manifest load,
+parsed from the very bytes that were hashed (`--verified` is still accepted).
+`--unverified` loads every module, UserModules/ too, for development from a
+checkout (which has no signed manifest); a **release build then refuses
+`run` and `check`** (a DRY-RUN preview is code too) and only `catalog` and
+`plan` print. A debug build (`cargo build -p pfx`) may run `--unverified`;
+CI uses it for the end-to-end steps. `plan` prints JSON (`--script`: the
+script only); the executable is shown as
+`<System32>\WindowsPowerShell\v1.0\powershell.exe` because `exec` resolves
+it with `GetSystemDirectoryW`, never `%PATH%`, and runs nothing when that
+file is missing (exit -4).
 
 ## Build and test
 
@@ -134,7 +152,7 @@ the Windows Python wrote. The differential test is skipped when
   metrics, check state, verdicts, 100 `ops:` undo cases from synthetic v1/v2
   state files incl. refused ones, `undo_outcome` for every action x exit code
   x target user x payloads (~1900), undo.ps1, audit lines),
-  `redaction_differential.rs` (127 cases);
+  `redaction_differential.rs` (156 cases);
 - `live.rs`: `rust_oracle.py live` runs read-only checks, previews and SAFE
   read actions (plus `ipconfig /flushdns`) and a few raw scripts (PFJSON,
   `exit -1`, UTF-16 from `cmd /u`, `\r` progress, stderr) with Python's
@@ -143,7 +161,9 @@ the Windows Python wrote. The differential test is skipped when
 - `exec.rs`: stub children (cmd.exe / sh): held pipe, timeouts and Cancel
   ending the whole tree (a grandchild writing to the pipe must die),
   Cancel before the start, the cleanup command, the check, the redaction hook;
-- the CI job then runs `pfx run`/`check`/`undo` (DRY-RUN, the refusals) and
+- the CI job then runs `pfx run`/`check`/`undo` (DRY-RUN, the refusals;
+  the debug build with `--unverified`, since a checkout has no signed
+  manifest, plus the release build's refusal of an unverified catalog) and
   `rust_oracle.py check-audit` reads every line Rust wrote back with
   Python's `AuditEntry` and requires the same bytes;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
@@ -186,10 +206,34 @@ and sizes (no zip parser; the differential gets them from Python's
 (`casefold.rs`, compared with the runner's Python in CI).
 
 About 55 crates end up in the binary's graph (`cargo tree -e normal`),
-mostly the RustCrypto and serde families. `deny.toml` (cargo-deny in CI)
-allows only MIT / Apache-2.0 / BSD-3-Clause / Unicode-3.0, fails on any
-RUSTSEC advisory, and bans tokio, reqwest, hyper, OpenSSL and `serde_yaml`.
-`Cargo.lock` is committed and every CI cargo call uses `--locked`.
+mostly the RustCrypto and serde families. `Cargo.lock` is committed and
+every CI cargo call uses `--locked`.
+
+**Supply chain** (`deny.toml`, cargo-deny in CI; review M7):
+
+- licenses: only MIT / Apache-2.0 / BSD-3-Clause / Unicode-3.0;
+- advisories: any RUSTSEC advisory, unmaintained or unsound notice, or a
+  yanked version fails;
+- bans: async runtimes, OpenSSL/native-tls/rustls, every HTTP and socket
+  crate (reqwest, hyper, h2, ureq, curl, isahc, attohttpc, minreq, surf,
+  socket2, mio), process crates (duct, subprocess, command-group),
+  `serde_yaml`; the networking, WinHTTP/WinINet, Shell and COM features of
+  `windows-sys`; and any build script outside the twelve crates that have
+  one today (`[bans.build]`);
+- sources: crates.io only, no git.
+
+`clippy.toml` forbids `std::process::Command` and the `std::net` socket
+types and connect/bind/DNS calls in workspace code; a CI step fails when
+`allow(unsafe_code)` appears outside `win.rs`, `allow(clippy::disallowed_*)`
+outside `exec.rs`, when `pfx/src/main.rs` loses `#![forbid(unsafe_code)]`,
+or when `pfx` reaches the test-only `elevated-tests` feature. Not covered:
+code inside dependencies (clippy cannot see it; cargo-deny's crate and
+feature bans are the line there) and whether `disallowed_methods` fires in
+code expanded from an external macro (not testable without such a crate).
+
+The **Rust CI job is a candidate for a required check**: until branch
+protection requires it, a pull request can merge with clippy or cargo-deny
+red.
 
 ## Deviations from Python
 
@@ -199,8 +243,13 @@ two can never silently disagree on a catalog that loads in both:
 - **YAML booleans are YAML 1.2** (`true`/`false` only). PyYAML also reads
   `yes`/`no`/`on`/`off` as booleans; serde-saphyr's 1.1 mode would also read
   `y`/`n`, which PyYAML keeps as text (so `exclude_from_select_all: y` would
-  flip). Legacy octal `0755` is read like PyYAML. Sexagesimal (`1:30`),
-  timestamps and `0o17` are text in Rust; none occurs in the catalog.
+  flip). Legacy octal `0755` is read like PyYAML. Sexagesimal (`1:30`)
+  and timestamps are text in Rust; `0o17` (15), `1e3` and `1.0e3` (floats)
+  are numbers in Rust but text in PyYAML, `.inf` is refused; none occurs in
+  the catalog (pinned by `value::yaml_1_1_edge_cases_are_pinned`; merge
+  keys, `1_000`, `0b101`, a BOM and two documents behave as in PyYAML). A
+  10^8-node alias bomb is refused by serde-saphyr's budget (measured: 6 s
+  in a debug build).
   So an unquoted `yes` never loads in both: Python rejects a bool in a text
   field, Rust rejects text in a bool field.
 - **Duplicate YAML keys** are an error (PyYAML keeps the last one).
@@ -244,8 +293,58 @@ Phase 2a:
   is approximated (control, separator and a few format characters).
 - **Redaction**: see the top of `redaction.rs` (case folding of İ/ı,
   `isalpha`, regex engine limits - each masks more rather than less).
+  Redaction itself is best effort, in both ports: it matches labels and
+  value shapes, so a secret or name printed without either (an unlabelled
+  password, an unquoted connection-string password with a blank) stays.
+  Known limitations of the secret rules (all rules run on the original text
+  and the union of their spans is masked): a command-line value runs to the
+  next blank (over-masks a following option); an unquoted value or URL token
+  is masked for its first 512 characters only (the rest of a longer one
+  stays); an unquoted assignment value ends at ";" or a blank.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
+
+Hardening (review; each is stricter than Python, which the differential
+tests do not exercise at these sizes or inputs):
+
+- **PowerShell** is System32's (`GetSystemDirectoryW`) or nothing: no
+  `%SystemRoot%` fallback and no bare `powershell` (Windows would search
+  pfx.exe's own folder first). Exit -4.
+- **Child environment**: pfx's own minus the variables that load code or
+  change resolution (`COR_*`, `COMPLUS_*`, `DOTNET_*`, `CORECLR_*`,
+  `APPDOMAIN_MANAGER_*`, `__COMPAT_LAYER`, `PSExecutionPolicyPreference`,
+  `PSModuleAnalysisCachePath`, `PSModulePath` - PowerShell rebuilds the last
+  from the registry); `SystemRoot`, `windir`, `ComSpec`, `PATHEXT` from the
+  system; the System folders ahead of the inherited `PATH` (which stays,
+  for `winget`). Python passes its environment unchanged. The working
+  folder is still inherited: `user_restore_from_other_pc` reads the drive
+  PortableFix runs from with `Get-Location`.
+- **Inherited handles**: inheritance is cleared on every handle pfx holds
+  before a child starts (std has no stable handle list).
+- **Kill on close**: the Job Object has KILL_ON_JOB_CLOSE, cleared on a
+  normal end; if pfx dies mid-run the tree dies with it (Python's child
+  runs on).
+- **Output bounds**: a line is cut at 1 MiB, at most 1 MiB of output is kept
+  for the audit log (then one "Further output not kept" line), at most 2000
+  PFJSON records, an audit line over 8 MiB keeps a note instead of the
+  output. Python keeps everything.
+- **`action_started`**: `pfx run --apply` writes a `_system` audit entry
+  (`subject` = module/action, exit code null) before the change starts and
+  refuses to start when it cannot. Python writes the action's entry only
+  at the end.
+- **Undo inputs**: an ops state file over 1 MiB, or a link/junction, is
+  refused (Python reads any); `pfx undo` refuses an undo.ps1 over 4 MiB, a
+  link, one without BOM, not UTF-8, with another run's header, or with a
+  control character other than tab and CRLF (a bare CR is refused), or a
+  bidi/invisible format character (U+200B-200F, U+2028-202E, U+2060-2069,
+  U+FEFF after the BOM). A per-item `prior` with two keys
+  differing only in case is dropped (PowerShell refuses such a hashtable
+  literal at parse time - tested - so Python's undo.ps1 would fail whole).
+- **Gates in the library**: `exec::run` refuses an elevated process and a
+  plan prepared from an action above SAFE (exit -5); elevation also counts
+  an enabled Administrators group (UAC off, built-in Administrator).
+- **`pfx verify`** reports a missing `Modules/` and a signed manifest that
+  lists no `Modules/*/actions.yaml` (Python's check passes such a tree).
 
 Phase 2b (update verification, `update.rs`; each one refuses where Python
 goes on, and the differential test lists the cases):
@@ -291,17 +390,58 @@ goes on, and the differential test lists the cases):
   items, target user, temp protection, ops state, variables, helpers.
 - DRY-RUN without a preview builds no argv at all.
 
+- **Rollback (replay)**: nothing compares `#portablefix-version:` with a
+  minimum, as in Python's integrity check. Someone who can write the stick
+  can put back an older, genuinely signed release (modules, Vendor and the
+  manifest together) and it verifies. The updater refuses a downgrade
+  (`update.rs`); the runtime check does not. A compiled-in minimum would
+  need bumping at every release; deferred to the broker, which will hold
+  the last version it saw.
+- **One key, no domain separation**: the release key signs both
+  `Data/SHA256SUMS` and the zip's `.sha256`. Tested: a signed `.sha256`
+  used as SHA256SUMS fails closed (every real file is "not in the manifest",
+  every module is blocked) and `pfx verify` reports it as listing no module.
+- `pfx verify` is never vacuously ok: a missing `Modules/`, or a signed
+  manifest that lists no `Modules/*/actions.yaml`, is a finding.
+- **Default root**: the folder of pfx.exe, not the current folder (a shell
+  opened in a downloaded folder no longer supplies the catalog), and the
+  catalog is verified unless `--unverified`; a release build runs nothing
+  from an unverified catalog, DRY-RUN previews included.
+
 **Execution** (`exec.rs`, `win.rs`, `pfx run`)
 
 - The executable is System32's powershell.exe from GetSystemDirectoryW
-  (S6 G5: %SystemRoot%/%WINDIR% can be per-user values); the arguments are
-  the plan's, never re-quoted by hand (Rust's std quoting = MSVC rules).
+  (S6 G5: %SystemRoot%/%WINDIR% can be per-user values), with no fallback;
+  the arguments are the plan's, never re-quoted by hand (Rust's std quoting
+  = MSVC rules).
 - An elevated process runs **nothing** (phases 2a and 2b): `pfx run` (DRY-RUN and
   preview included), `pfx check` and the item listing refuse before any
-  PowerShell starts (`exec_refusal` in `pfx/src/main.rs`). `--apply` is SAFE
-  only on top of that - a bug here cannot reach anything a standard user
-  could not already do. Elevation is read from the token; a failed query
-  counts as elevated (refuses).
+  PowerShell starts. The gate is in `pfx_core::exec::run` itself (exit -5),
+  so a GUI, a second binary or the broker linking `pfx-core` cannot skip
+  it; the CLI checks first only for its message. The one way past it is
+  `exec::allow_elevated_for_tests`, which exists only with the
+  `elevated-tests` feature that pfx-core's own dev-dependency turns on
+  (hosted CI runners are elevated); no CLI flag or variable reaches it and a
+  CI step checks `pfx` does not. Elevation is read from the token
+  (`TokenIsElevated`) or an enabled Administrators group; a failed query
+  counts as elevated (refuses). UAC switched off and Administrator
+  Protection were not tested on real machines.
+- SAFE only: `exec::run` also refuses a plan `plan::prepare_plan` built
+  from an action above SAFE (risk is carried in the plan). A caller that
+  builds its own plan from raw text (`build_execution_plan`) supplies the
+  script itself, so that gate cannot cover it - the elevation gate does.
+- The child runs with a sanitized environment (see Deviations), no handle
+  pfx inherited from its own parent (a broker's pipe or token would
+  otherwise reach PowerShell), and in a Job Object with KILL_ON_JOB_CLOSE:
+  if pfx is killed, closed or aborts on a panic, the tree ends with it;
+  `--apply` writes an `action_started` audit entry first, so an unfinished
+  change is on record. Residual: the handle sweep walks handle values (no
+  stable handle-list API in std); a process with strict handle checks must
+  not use it - the broker needs a raw `CreateProcessW` with
+  `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+- Child output is bounded in memory and time (see Deviations): a bounded
+  channel gives the pipe back-pressure, each byte is scanned for a line end
+  once.
 - **scanners.ps1** (`$__pfScannersLib`) is dot-sourced from the app folder.
   Phase 2b: with `--verified` it is read once, hashed against the signed
   SHA256SUMS and those bytes are written (`create_new`) to
@@ -320,8 +460,41 @@ goes on, and the differential test lists the cases):
   validates every captured value by type before it becomes a literal.
 - `pfx undo <run-id>` accepts `[A-Za-z0-9_.-]` only, no leading dot: no
   path from the command line reaches the file system.
+- **undo.ps1 and the ops state files are not authenticated** (review M5;
+  the same design as Python): they sit in the state folder, usually on the
+  stick (FAT/exFAT, no ACLs). A key that could sign them would sit next to
+  them, so signing or an HMAC is out of scope until the broker keeps state
+  under ACL-protected `%ProgramData%`. What is done: state-file values are
+  type-checked and quoted (keys, services and tasks come from the catalog
+  only); both files are size-capped and refused when they are a link;
+  `pfx undo` shows only a file shaped like the one PortableFix writes
+  (BOM, UTF-8, this run's header, no control, bare-CR or bidi/format
+  characters) and prints its
+  SHA-256 with the `Get-FileHash` check to do before running it as an
+  administrator. What remains: whoever can write that folder between the
+  run and the undo chooses the prior *values* an administrator restores,
+  and can replace undo.ps1 by a well-formed one - the hash shown only
+  helps if the user compares it.
 - Residual: an output reader blocked on a pipe an orphan holds stays as a
   detached thread until the orphan ends (as in Python); the run itself ends.
+
+**Review items that were "Suspected"**, as far as they could be tested:
+
+- L12 (PowerShell and case-duplicate hashtable keys): confirmed on Windows
+  CI (`tests/exec.rs`, parse error "Duplicate keys"); fixed in `clean_prior`.
+- M6 (a signed `.sha256` reused as SHA256SUMS): fails closed, tested
+  (`integrity.rs`).
+- I3 (YAML 1.1 against 1.2): pinned, see Deviations.
+- M3 (`TokenIsElevated`): elevated hosted runner refused, standard user
+  accepted (CI). UAC off, the built-in Administrator and Administrator
+  Protection were not testable there; the enabled-Administrators-group
+  check covers the first two.
+- L2 (search order of a bare `powershell`): moot, there is no bare name.
+- L13 (cargo-deny-action image): the base image is pinned by digest; the
+  cargo-deny binary inside it is downloaded by version at image build
+  without a checksum (upstream; the action itself is pinned by SHA).
+- Not tested: `disallowed_methods` inside external macro expansions (needs
+  such a crate), regex worst cases in redaction (L8).
 
 ## Next (phase 3: the broker)
 

@@ -13,11 +13,11 @@ from portablefix.ps_helpers import helpers_for
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m06_network" / "actions.yaml"
 
 
-def test_m06_catalog_loads_20_actions_in_repair_category():
+def test_m06_catalog_loads_21_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m06_network"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 20
+    assert len(module.actions) == 21
 
 
 def test_m06_catalog_risk_distribution():
@@ -25,7 +25,7 @@ def test_m06_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 7
+    assert len(by_risk[RiskLevel.SAFE]) == 8
     assert len(by_risk[RiskLevel.MODERATE]) == 10
     assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 3
     assert RiskLevel.DESTRUCTIVE not in by_risk
@@ -55,6 +55,7 @@ def test_m06_catalog_covers_expected_ids():
         "net_time_sync_repair",
         "net_dns_client_restart",
         "net_dns_cache_report",
+        "net_smb_client_block_events_report",
     }
 
 
@@ -182,7 +183,7 @@ def test_m06_catalog_set_public_dns_verifies_it_actually_applied():
     assert "-EA Stop" in action.command
     assert "exit 1" in action.command
     assert "-EA Stop" in action.undo_command
-    assert "exit 1" in action.undo_command
+    assert "throw 'see the message above'" in action.undo_command
 
 
 def test_m06_catalog_print_spooler_reset_restart_failure_exits_non_zero():
@@ -1032,3 +1033,70 @@ def test_tcpip_reset_fails_without_administrator_and_runs_nothing(tmp_path):
     result, calls = _tcpip_reset(tmp_path, admin=False)
     assert result.returncode == 1, result.stdout + result.stderr
     assert calls == []
+
+
+# --- Wave 3 WP3: net_smb_client_block_events_report ----------------------------------
+
+SMB_ID = "net_smb_client_block_events_report"
+SMB_NO_EVENTS = ("$PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new("
+                 "[System.Exception]::new('Nenašli sa žiadne udalosti.'), 'NoMatchingEventsFound', 'ObjectNotFound', $null))")
+
+
+def _smb_event(server, hours_ago=1):
+    xml = f"<Event><EventData><Data Name='ServerName'>\\\\{server}</Data></EventData></Event>"
+    return (f"([pscustomobject]@{{ Id = 31017; TimeCreated = (Get-Date).AddHours(-{hours_ago}) }} | "
+            f"Add-Member -MemberType ScriptMethod -Name ToXml -Value {{ {_ps_quote(xml)} }} -PassThru)")
+
+
+def _run_smb(tmp_path, servers=(), signing=True):
+    events = ("@(" + ", ".join(_smb_event(s, i + 1) for i, s in enumerate(servers)) + ")") if servers else SMB_NO_EVENTS
+    stubs = [
+        f"function Get-WinEvent {{ [CmdletBinding()] param($FilterHashtable) {events} }}",
+        "function Get-SmbClientConfiguration { [CmdletBinding()] param() "
+        f"[pscustomobject]@{{ RequireSecuritySignature = ${str(signing).lower()}; EnableInsecureGuestLogons = $false }} }}",
+        "function Set-SmbClientConfiguration { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments = $true)] $Rest) "
+        "Add-Content -LiteralPath $global:PfLog -Value 'Set-SmbClientConfiguration' }",
+    ]
+    return _run_ps(tmp_path, stubs, ["Get-WinEvent", "Get-SmbClientConfiguration", "Set-SmbClientConfiguration"],
+                   _action(SMB_ID).command)
+
+
+def _smb_verdict(stdout):
+    lines = [line for line in stdout.splitlines() if line.startswith("VERDICT: ")]
+    assert len(lines) == 1, stdout
+    return lines[0]
+
+
+def test_smb_empty_log_is_a_clean_nothing_found_with_the_signing_note(tmp_path):
+    result, calls = _run_smb(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "This PC requires SMB signing (RequireSecuritySignature): True" in result.stdout
+    verdict = _smb_verdict(result.stdout)
+    assert verdict.startswith("VERDICT: NOTHING FOUND")
+    assert "requires SMB signing" in verdict
+    assert calls == []
+
+
+def test_smb_rejected_guest_logons_grouped_per_server_and_switches_only_printed(tmp_path):
+    result, calls = _run_smb(tmp_path, servers=["NAS01", "nas01", "PRINTBOX"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Server \\\\NAS01 - 2 time(s)" in result.stdout
+    assert "Server \\\\PRINTBOX - 1 time(s)" in result.stdout
+    assert _smb_verdict(result.stdout).startswith("VERDICT: GUEST ACCESS BLOCKED - Windows refused a guest (no password) logon to 2 server(s)")
+    assert "Last resort, NOT run by PortableFix" in result.stdout
+    assert calls == []  # the client-side switches are never run
+
+
+def test_smb_server_names_are_masked_in_the_client_copy(tmp_path):
+    from portablefix.redaction import redact_text
+    result, _ = _run_smb(tmp_path, servers=["NAS01"])
+    redacted = redact_text(result.stdout)
+    assert "NAS01" not in redacted
+    assert "time(s), last" in redacted
+
+
+def test_smb_report_never_changes_the_client_configuration():
+    command = _action(SMB_ID).command
+    code_only = command.replace("'Last resort, NOT run by PortableFix and not recommended by Microsoft: Set-SmbClientConfiguration", "")
+    assert "Set-SmbClientConfiguration" not in code_only
+    assert _action(SMB_ID).risk == RiskLevel.SAFE
