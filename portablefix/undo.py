@@ -109,20 +109,6 @@ def run_command(path: Path, sha256: str) -> str:
     )
 
 
-def reg_import_step(backup: Path) -> str:
-    """The undo step that re-imports a .reg backup only while it is the file
-    that was just written; it stays open so it cannot be swapped in between.
-    Raises OSError when the backup cannot be read."""
-    path = ps_str(str(backup))
-    sha256 = hashlib.sha256(backup.read_bytes()).hexdigest()
-    return (
-        f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'Read'); try {{ "
-        "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)) -replace '-'; "
-        f"if ($h -ne '{sha256}') {{ throw 'the registry backup changed since it was made - not imported.' }}; "
-        f"reg import {path} }} finally {{ $f.Close() }}"
-    )
-
-
 def _step_lines(steps: list[str]) -> list[str]:
     # Review3 H1: each step in its own scope and try/catch, so a failing
     # step (catalog undos throw, never exit) cannot skip the older ones.

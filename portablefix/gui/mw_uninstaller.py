@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from . import style
-from .. import panel_safety, paths, undo, uninstall_plan, uninstaller
+from .. import backup_acl, panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
 from .mw_common import _ignore_deleted
@@ -321,7 +321,10 @@ class UninstallerPanelMixin:
                     key_name = uninstaller.registry_key_name(orphan.registry_hive, orphan.registry_path)
                     return f'reg delete "{key_name}" /f'
 
-                backup_dir = self.state_dir / "Backups" / self.run_id
+                # Not in the state folder: undo.ps1 imports these as an
+                # administrator, and that folder may be writable without one.
+                secured = backup_acl.secured_backup_dir()
+                backup_dir = (secured or self.state_dir / "Backups") / self.run_id
                 removed = 0
                 for orphan in chosen:
                     command = delete_command(orphan)
@@ -330,13 +333,9 @@ class UninstallerPanelMixin:
                     # No backup, no delete: a wrongly flagged entry (e.g. a
                     # program on a drive that reappears later) must stay
                     # recoverable with "reg import".
-                    undo_step = ""
-                    if uninstaller.backup_registry_key(orphan.registry_hive, orphan.registry_path, backup_path):
-                        try:
-                            undo_step = undo.reg_import_step(backup_path)
-                        except OSError:
-                            pass
-                    if not undo_step:
+                    if secured is None or not uninstaller.backup_registry_key(
+                        orphan.registry_hive, orphan.registry_path, backup_path,
+                    ):
                         console.appendPlainText(self._t("uninstaller_orphan_backup_failed").format(name=orphan.name))
                         self._log_panel_action(
                             "_uninstaller", action_id, command, 1,
@@ -349,8 +348,12 @@ class UninstallerPanelMixin:
                     if deleted:
                         removed += 1
                         # The .reg backup makes this reversible - undo.ps1
-                        # re-imports it.
-                        self._undo_steps.append(undo_step)
+                        # re-imports it (ps_str: a ’ in the path ended '...', K8).
+                        from ..ops import ps_str
+                        self._undo_steps.append(
+                            f"reg import {ps_str(str(backup_path))}; "
+                            "if ($LASTEXITCODE -ne 0) { throw 'the registry backup could not be imported.' }"
+                        )
                     else:
                         output += "\nDeleting the registry entry failed."
                         console.appendPlainText(f"[{self._t('status_failed')}] {orphan.name}")

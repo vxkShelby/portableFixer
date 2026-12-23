@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from portablefix import undo
-from portablefix.backup_acl import HARDEN_PS, references_backup_dir
+from portablefix.backup_acl import HARDEN_PS, references_backup_dir, secured_backup_dir
 from portablefix.executor import POWERSHELL_PREFIX, build_execution_plan
 from portablefix.module_engine import load_module
 
@@ -122,6 +122,15 @@ def test_hardening_fails_closed_or_locks_the_folder(tmp_path):
     rules = [ln for ln in lines if ln.startswith("RULE=")]
     assert {r.split()[0] for r in rules} == {"RULE=S-1-5-18", "RULE=S-1-5-32-544"}, msg
     assert all(r.endswith("inherited=False") for r in rules), msg
+
+
+def test_secured_backup_dir_is_none_unless_the_folder_was_locked(tmp_path, monkeypatch):
+    _powershell()
+    import ctypes
+
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    expected = tmp_path / "PortableFix" if ctypes.windll.shell32.IsUserAnAdmin() else None
+    assert secured_backup_dir() == expected
 
 
 # --- the catalogs ---------------------------------------------------------------

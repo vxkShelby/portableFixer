@@ -11,6 +11,12 @@ SIDs only (locale-free), is Windows PowerShell 5.1 compatible and fails
 closed: any problem prints a message and exits 1 before the command runs.
 """
 
+import os
+import subprocess
+from pathlib import Path
+
+from .paths import run_powershell
+
 # S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
 # S-1-5-80-956008885-... TrustedInstaller (may own files, never gets access).
 _PS = r"""
@@ -41,6 +47,17 @@ try {
 # Collapsed to one line: it travels inside a -Command argument and into
 # undo.ps1 unchanged. Constant, so the generated plan text is stable.
 HARDEN_PS = " ".join(line.strip() for line in _PS.strip().splitlines()) + " "
+
+
+def secured_backup_dir() -> Path | None:
+    """The folder, locked by the step above, for a backup the app itself
+    writes; None when it could not be secured."""
+    try:
+        if run_powershell(HARDEN_PS, timeout=60).returncode != 0:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(os.environ["ProgramData"]) / "PortableFix"
 
 
 def references_backup_dir(text: str) -> bool:

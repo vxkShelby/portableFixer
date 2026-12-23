@@ -445,7 +445,8 @@ class MainWindow(
         # quiet mode runs it - loud mode has no button for it.
         self._startup_update_check_skipped = False
         self._undo_script_path: Path | None = None
-        # False once a resumed batch brought undo steps nothing vouches for.
+        # False once a step came from a file nothing vouches for (the resume
+        # file, the state file of an ops action).
         self._undo_steps_verified = True
         # (len(_undo_steps), len(_irreversible_actions), len(_hive_backups))
         # last written to undo.ps1 - the lists only ever grow, so the lengths
@@ -2560,6 +2561,7 @@ class MainWindow(
                 )
                 if outcome.steps or outcome.irreversible:
                     self._undo_steps.extend(outcome.steps)
+                    self._undo_steps_verified = self._undo_steps_verified and outcome.verified
                     if outcome.irreversible:
                         self._irreversible_actions.append(outcome.irreversible)
                     self._write_undo_script()

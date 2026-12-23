@@ -283,3 +283,12 @@ def test_loader_reads_items_command(tmp_path):
 def test_loader_refuses_a_bad_items_command(tmp_path, body):
     with pytest.raises(ModuleLoadError):
         _load(tmp_path, body)
+
+
+def test_an_undo_step_with_values_from_the_state_file_is_not_vouched_for(monkeypatch):
+    # The state file lies in a folder that may be writable without admin rights.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(action_service.ops, "undo_step", lambda *a: "Undo-One")
+    outcome = action_service.undo_outcome(SimpleNamespace(id="x", ops=["op"]), 0, language="en")
+    assert outcome.steps == ["Undo-One"] and outcome.verified is False

@@ -1,6 +1,5 @@
 from portablefix.undo import (
-    _record_sha256, _recorded_sha256, create_undo_script, read_run_script, reg_import_step, run_command,
-    saved_steps_verified,
+    _record_sha256, _recorded_sha256, create_undo_script, read_run_script, run_command, saved_steps_verified,
 )
 
 
@@ -271,33 +270,3 @@ def test_script_hashes_are_kept_in_the_registry(monkeypatch):
         assert _recorded_sha256("run_r") == "ab" * 32 and _recorded_sha256("run_x") is None
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
-
-
-def test_reg_import_step_refuses_a_changed_backup(tmp_path):
-    import shutil
-    import subprocess
-
-    import pytest
-
-    exe = shutil.which("powershell.exe")
-    if not exe:
-        pytest.skip("Windows PowerShell not available")
-    folder = tmp_path / "it's $here"
-    folder.mkdir()
-    backup = folder / "x.reg"
-    # Only the header: the real reg.exe reads it and changes nothing.
-    backup.write_bytes("Windows Registry Editor Version 5.00\r\n\r\n".encode("utf-16"))
-    path = create_undo_script(tmp_path, "run_reg", steps=[reg_import_step(backup)])
-
-    def run():
-        return subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)],
-                              capture_output=True, text=True, timeout=60)
-
-    # reg.exe reports into a stream PowerShell 5.1 wraps, so LASTEXITCODE is checked.
-    path.write_text(path.read_text(encoding="utf-8-sig").replace("} finally {", "; \"REG=$LASTEXITCODE\" } finally {"),
-                    encoding="utf-8-sig")
-    done = run()
-    assert done.returncode == 0 and "REG=0" in done.stdout, done
-    backup.write_bytes(backup.read_bytes() + "\r\n".encode("utf-16-le"))
-    refused = run()
-    assert refused.returncode == 1 and "not imported" in refused.stdout and "REG=" not in refused.stdout, refused

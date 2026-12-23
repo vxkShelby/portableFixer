@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from portablefix import elevation, undo
+from portablefix import backup_acl, elevation, undo
 from portablefix.audit_log import audit_log_path
 from portablefix.gui.main_window import MainWindow
 from portablefix.settings import Settings
@@ -4361,6 +4361,7 @@ def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtb
         Path(dest_file).write_text("REGEDIT", encoding="utf-8")
         return True
 
+    monkeypatch.setattr(backup_acl, "secured_backup_dir", lambda: tmp_path / "Secured")
     monkeypatch.setattr(uninstaller, "backup_registry_key", fake_backup)
     monkeypatch.setattr(uninstaller, "remove_registry_key", lambda hive, path: removed.append(path) or True)
     # Reach the leftover panel through a DRY-RUN preview, then switch
@@ -4383,7 +4384,7 @@ def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtb
     qtbot.waitUntil(lambda: removed == [orphans[1].registry_path], timeout=10000)
     assert len(shown) == 1 and "Tool Unbackupable" in shown[0] and "Tool Backed Up" in shown[0]
     assert removed == [orphans[1].registry_path]
-    backup_file = tmp_path / "Backups" / "run_orphan_real" / "uninstall_Tool_Backed_Up.reg"
+    backup_file = tmp_path / "Secured" / "run_orphan_real" / "uninstall_Tool_Backed_Up.reg"
     assert backup_file.is_file()
     assert window._t("uninstaller_orphan_backup_failed").format(name="Tool Unbackupable") in _panel_console_text(card)
     entries = {
@@ -6969,6 +6970,7 @@ def test_orphan_cleanup_creates_a_restore_point_before_deleting(qtbot, tmp_path,
         Path(dest_file).write_text("REGEDIT", encoding="utf-8")
         return True
 
+    monkeypatch.setattr(backup_acl, "secured_backup_dir", lambda: tmp_path / "Secured")
     monkeypatch.setattr(uninstaller, "backup_registry_key", fake_backup)
     monkeypatch.setattr(uninstaller, "remove_registry_key", lambda hive, path: removed.append(path) or True)
     window, card = _uninstaller_window(

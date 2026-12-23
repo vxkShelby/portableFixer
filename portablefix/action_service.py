@@ -233,6 +233,9 @@ class UndoOutcome:
     steps: list[str] = field(default_factory=list)
     # One "not reversible" line for undo.ps1's header, or "".
     irreversible: str = ""
+    # False: a step holds values read from a file in the state folder, which
+    # may be writable without administrator rights - undo.ps1 stays unverified.
+    verified: bool = True
 
 
 def _irreversible_text(action: ActionDef, language: str, exit_code: int, problem: str = "") -> str:
@@ -271,7 +274,7 @@ def undo_outcome(
         except ops.OpsStateError as exc:
             return UndoOutcome(irreversible=_irreversible_text(action, language, exit_code, str(exc)))
         if step is not None:
-            return UndoOutcome(steps=[step])
+            return UndoOutcome(steps=[step], verified=False)
         if exit_code != 0:
             # Refused before capturing anything - so nothing changed.
             return UndoOutcome()
