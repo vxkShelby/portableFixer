@@ -56,7 +56,7 @@ class ConsoleMixin:
         self._set_console_collapsed(not self._console_collapsed)
 
     def _console_toolbar_height(self) -> int:
-        # From a button, not the panel: its nested toolbar row can still hold
+        # From a button, not the panel: the panel's nested toolbar row keeps
         # the size from before the stylesheet reached the buttons.
         return self.console_collapse_button.sizeHint().height()
 
