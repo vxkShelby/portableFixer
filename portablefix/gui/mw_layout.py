@@ -1,5 +1,7 @@
 """Building the main window's widgets."""
 
+from dataclasses import replace
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
@@ -138,6 +140,7 @@ class LayoutMixin:
         self.job_button.setToolTip(f"{self._t('job_tooltip')} (Ctrl+J)")
         top_bar.addWidget(self.job_button)
         self._refresh_job_button()
+        self.job_button.setVisible(not self.settings.home_mode)
         self.dry_run_checkbox = QCheckBox(self._t("dry_run_toggle"))
         self.dry_run_checkbox.setChecked(self.settings.dry_run)
         self.dry_run_checkbox.toggled.connect(self._on_dry_run_toggled)
@@ -198,14 +201,24 @@ class LayoutMixin:
             ModuleCategory.UNINSTALLER: "category_uninstaller",
             ModuleCategory.DASHBOARD: "category_dashboard",
         }
+        # Home mode (wave 3 U1) lists SAFE actions only: the rows below are
+        # built from this list, so a non-SAFE action gets no checkbox at all
+        # and nothing (preset, symptom, resume) can tick it. self.modules
+        # stays whole for lookups and the report.
+        home_mode = self.settings.home_mode
+        listed_modules = self.modules
+        if home_mode:
+            listed_modules = [replace(m, actions=[a for a in m.actions if a.risk == RiskLevel.SAFE]) for m in self.modules]
+            listed_modules = [m for m in listed_modules if m.actions]
         self._categories_order: list[ModuleCategory] = []
-        for module in self.modules:
+        for module in listed_modules:
             if module.category not in self._categories_order:
                 self._categories_order.append(module.category)
         # Uninstaller has no YAML-declared actions of its own (installed
         # programs are dynamic, discovered at dialog-open time, not a fixed
-        # catalog) - always show its sidebar entry regardless of modules.
-        if ModuleCategory.UNINSTALLER not in self._categories_order:
+        # catalog) - always show its sidebar entry regardless of modules,
+        # except in Home mode, which leaves uninstalling to the technician.
+        if not home_mode and ModuleCategory.UNINSTALLER not in self._categories_order:
             self._categories_order.append(ModuleCategory.UNINSTALLER)
         # Dashboard is a pure navigation/overview screen, not module-backed -
         # always shown first so it's the default landing view.
@@ -213,7 +226,7 @@ class LayoutMixin:
 
         risk_tab_order = [RiskLevel.SAFE, RiskLevel.MODERATE, RiskLevel.DESTRUCTIVE, RiskLevel.REQUIRES_REBOOT]
         self._risk_action_ids: dict[RiskLevel, list[str]] = {r: [] for r in risk_tab_order}
-        for module in self.modules:
+        for module in listed_modules:
             for action in module.actions:
                 self._risk_action_ids[action.risk].append(action.id)
         self._risk_tabs_order = [r for r in risk_tab_order if self._risk_action_ids[r]]
@@ -247,6 +260,13 @@ class LayoutMixin:
 
         center_layout = QVBoxLayout()
         center_layout.setSpacing(8)
+        if home_mode:
+            home_notice = QLabel(self._t("home_mode_notice"))
+            home_notice.setObjectName("emptyState")
+            home_notice.setWordWrap(True)
+            home_notice.setAccessibleName(home_notice.text())
+            self.home_mode_notice = home_notice
+            center_layout.addWidget(home_notice)
 
         global_select_row = QHBoxLayout()
         global_select_row.setSpacing(6)
@@ -336,7 +356,7 @@ class LayoutMixin:
         self._category_action_ids: dict[ModuleCategory, list[str]] = {}
         self._category_select_buttons: dict[ModuleCategory, tuple[QPushButton, QPushButton, QPushButton]] = {}
         self._category_module_action_counts: dict[ModuleCategory, int] = {}
-        for module in self.modules:
+        for module in listed_modules:
             self._category_module_action_counts[module.category] = (
                 self._category_module_action_counts.get(module.category, 0) + len(module.actions)
             )
@@ -398,7 +418,7 @@ class LayoutMixin:
                 # (list installed, export, source management).
                 card_layout.addLayout(_make_select_buttons_row())
             self._category_action_ids[category] = []
-            for module in self.modules:
+            for module in listed_modules:
                 if module.category != category:
                     continue
                 for action in module.actions:

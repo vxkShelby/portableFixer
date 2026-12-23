@@ -97,3 +97,25 @@ def test_review_dialog_lets_a_keyboard_user_reach_the_list_and_describes_the_blo
     assert "Wipe it" in dialog.items_view.accessibleDescription()
     assert dialog.items_view.accessibleName() == i18n.translate("review_items_a11y", "en").format(count=1)
     assert preflight.Issue("no_admin", preflight.BLOCKER).text("en") in dialog.accessibleDescription()
+
+
+def test_every_first_run_wizard_page_names_its_focusable_widgets(qtbot):
+    from portablefix.gui import first_run
+    from portablefix.settings import Settings
+
+    wizard = first_run.build(Settings(language="en"))
+    qtbot.addWidget(wizard)
+    wizard.show()
+    for _ in range(len(wizard.pageIds())):
+        names = [_name(w) for w in _focusable(wizard, wizard)]
+        assert names and all(names), names
+        assert sorted({n for n in names if names.count(n) > 1}) == []
+        wizard.next()
+
+
+def test_gear_menu_entries_including_home_mode_and_help_are_named_once(make_window):
+    window = make_window(language="en", run_id="run_a11y_menu")
+    texts = [a.text() for a in window._settings_menu.actions() if not a.isSeparator()]
+    assert all(texts) and len(texts) == len(set(texts))
+    for key in ("home_mode_toggle", "settings_menu_help"):
+        assert i18n.translate(key, "en") in texts

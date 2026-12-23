@@ -108,7 +108,25 @@ def _fake_main_env(monkeypatch, base_dir, events):
     monkeypatch.setattr(main_module, "is_admin", lambda: False)
     monkeypatch.setattr(main_module, "MainWindow", MagicMock())
     monkeypatch.setattr(main_module, "IntegrityCheckRunner", MagicMock(return_value=runner))
+    # A real wizard would wait for a click (U4); tests opt in.
+    monkeypatch.setattr(main_module.first_run, "run_once", lambda settings: False)
     return main_module
+
+
+def test_main_saves_the_first_run_wizard_choices_before_building_the_window(tmp_path, monkeypatch):
+    events = []
+    main_module = _fake_main_env(monkeypatch, tmp_path, events)
+
+    def wizard(settings):
+        settings.first_run_seen, settings.home_mode = True, True
+        return True
+
+    monkeypatch.setattr(main_module.first_run, "run_once", wizard)
+    main_module.main()
+    from portablefix.settings import load_settings
+
+    assert load_settings(main_module.get_base_dir()).home_mode is True
+    assert main_module.MainWindow.call_args.kwargs["settings"].home_mode is True
 
 
 def test_main_stops_the_integrity_check_after_the_event_loop_ends(tmp_path, monkeypatch):
