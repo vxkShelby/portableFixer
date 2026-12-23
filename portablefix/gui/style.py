@@ -624,7 +624,9 @@ QToolButton#actionDetailToggle:focus {
 }
 
 /* ---- inputs ---- */
-QLineEdit, QComboBox, QSpinBox {
+/* QSpinBox stays native: a styled one loses its arrows, and the build has no
+   image to draw them with (the combo box keeps the style's own arrow). */
+QLineEdit, QComboBox {
     background-color: $inset;
     border: 1px solid $control_border;
     border-radius: 6px;
@@ -638,31 +640,11 @@ QLineEdit {
 QComboBox {
     min-width: 80px;
 }
-/* The arrows are triangles made of borders: the build has no image for them. */
-QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
-    background: transparent;
-    border: none;
-    width: 18px;
-}
-QComboBox::down-arrow, QSpinBox::down-arrow {
-    width: 0;
-    height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid $text_soft;
-}
-QSpinBox::up-arrow {
-    width: 0;
-    height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-bottom: 5px solid $text_soft;
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+QLineEdit:focus, QComboBox:focus {
     border: 2px solid $accent;
     padding: 2px 7px;
 }
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {
+QLineEdit:disabled, QComboBox:disabled {
     background-color: $bg;
     border: 1px solid $line_strong;
     color: $disabled;
