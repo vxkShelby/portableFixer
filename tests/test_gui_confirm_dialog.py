@@ -1,0 +1,147 @@
+"""WP-D: the shared confirmation, the undo entry point, cancel feedback and
+error boxes (design review F3, F6, F8, F11)."""
+
+import json
+import socket
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton
+
+from portablefix.audit_log import audit_log_path
+from portablefix.gui import main_window as mw
+from portablefix.gui.confirm_dialog import ConfirmDialog, ask
+from portablefix.undo import create_undo_script
+
+_TEXT = "Really uninstall (3)?\n\n• <b>A</b>\n… and 2 more\n\nCannot be undone."
+
+
+def _dialog(**options):
+    return ConfirmDialog(
+        "Uninstall?", _TEXT, "Uninstall (3)", language="en", risk="DESTRUCTIVE",
+        listed="• <b>A</b>\n… and 2 more", lines=["<b>A</b>", "B", "C"], **options,
+    )
+
+
+def test_confirm_dialog_names_the_verb_defaults_to_cancel_and_lists_every_item(qtbot):
+    dialog = _dialog()
+    qtbot.addWidget(dialog)
+    assert dialog.confirm_button.text() == "Uninstall (3)"
+    assert dialog.cancel_button.isDefault() and not dialog.confirm_button.isDefault()
+    # The log's text is capped; the box shows all of them, as plain text.
+    assert dialog.items_view.toPlainText() == "• <b>A</b>\n• B\n• C"
+    assert dialog.items_view.focusPolicy() & Qt.FocusPolicy.TabFocus
+    labels = {w.text(): w for w in dialog.findChildren(QLabel)}
+    for part in ("Really uninstall (3)?", "Cannot be undone."):
+        assert labels[part].textFormat() == Qt.TextFormat.PlainText
+    assert any("Irreversible" in text for text in labels)
+    assert dialog.accessibleDescription() == _TEXT
+
+
+def test_enter_and_escape_do_not_confirm(qtbot):
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+        dialog = _dialog()
+        qtbot.addWidget(dialog)
+        dialog.show()
+        qtbot.keyClick(dialog, key)
+        assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Rejected
+
+
+@pytest.mark.parametrize("button, expected", [("confirm_button", True), ("cancel_button", False)])
+def test_ask_is_true_only_for_the_confirm_button(qtbot, monkeypatch, button, expected):
+    def run(dialog):
+        getattr(dialog, button).click()
+        return dialog.result()
+
+    monkeypatch.setattr(ConfirmDialog, "exec", run)
+    assert ask(None, "t", "Sure?", "Do it", language="en") is expected
+
+
+def _history_window(make_window, tmp_path):
+    files = {}
+    for run_id, day in (("run_with", 1), ("run_without", 2)):
+        data = {"run_id": run_id, "generated_at": f"2026-09-0{day}T10:00:00+00:00",
+                "actions": [{"exit_code": 0, "dry_run": False}]}
+        files[f"Reports/{socket.gethostname()}_{run_id}.json"] = json.dumps(data)
+    create_undo_script(tmp_path, "run_with", steps=["Undo-One"], irreversible=["Gone for good"])
+    create_undo_script(tmp_path, "run_without", irreversible=["Gone for good"])
+    return make_window(run_id="run_now", files=files)
+
+
+def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    window = _history_window(make_window, tmp_path)
+    buttons = [
+        b for i in range(window._history_layout.count())
+        for b in window._history_layout.itemAt(i).widget().findChildren(QPushButton) if b.text() == window._t("history_undo")
+    ]
+    assert len(buttons) == 1 and "2026-09-01" in buttons[0].accessibleName()
+
+    buttons[0].click()
+
+    dialog = window._undo_dialog
+    script = dialog.findChild(QPlainTextEdit)
+    assert script.isReadOnly() and "Undo-One" in script.toPlainText() and "Gone for good" in script.toPlainText()
+    path = tmp_path / "Backups" / "run_with" / "undo.ps1"
+    assert str(path) in dialog.findChild(QLineEdit).text()
+    entries = [json.loads(line) for line in audit_log_path(tmp_path, "run_now").read_text(encoding="utf-8").splitlines()]
+    assert [(e["action_id"], "run_with" in e["output"]) for e in entries] == [("undo_script_opened", True)]
+    # Only the folder is ever handed to Windows, never the script itself.
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == window._t("open_report_folder")).click()
+    assert [p.replace("/", "\\") for p in opened] == [str(path.parent)]
+
+
+def test_undo_of_a_script_that_is_gone_opens_nothing(make_window, tmp_path):
+    window = _history_window(make_window, tmp_path)
+    (tmp_path / "Backups" / "run_with" / "undo.ps1").unlink()
+    window._show_undo_dialog("run_with")
+    assert window._undo_dialog is None
+    assert window.statusBar().currentMessage() == window._t("undo_script_missing")
+
+
+def test_cancel_says_it_waits_and_the_bar_names_the_running_action(make_window, qtbot, monkeypatch):
+    spoken = []
+    monkeypatch.setattr(mw, "_announce_to_screen_reader", lambda widget, text: spoken.append(text))
+    window = make_window(run_id="run_cancel", dry_run=False)
+    # The action never starts: the batch stays on it until the test ends it.
+    monkeypatch.setattr(window, "_proceed_to_action", lambda module, action: None)
+    window._action_checkboxes["one"].setChecked(True)
+    window.run_selected_actions()
+    assert window.progress_label.text() == "One" and window.progress_label.isVisibleTo(window)
+
+    window.cancel_button.click()
+
+    text = window._t("batch_cancelling")
+    assert window.statusBar().currentMessage() == text == window.progress_label.text() == spoken[-1]
+    assert text in window.console.toPlainText()
+    window._run_next()
+    assert not window.progress_label.isVisibleTo(window)
+    qtbot.waitUntil(lambda: window._report_runner is None, timeout=10000)
+
+
+def test_error_box_names_the_operation_and_can_open_the_log(make_window, tmp_path, monkeypatch):
+    window = make_window(run_id="run_error")
+    opened, seen = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+
+    def click_open_log(box):
+        seen.append(box.windowTitle())
+        next(b for b in box.buttons() if b.text() == window._t("open_log")).click()
+
+    monkeypatch.setattr(QMessageBox, "exec", click_open_log)
+    window._show_error(None, "Visits log", "Could not save.", "disk full")
+
+    log = tmp_path / "Logs" / "crash.log"
+    assert seen == ["Visits log"] and "Visits log: disk full" in log.read_text(encoding="utf-8")
+    assert [p.replace("/", "\\") for p in opened] == [str(log)]
+
+
+def test_an_internal_error_leaves_one_open_log_button(make_window):
+    window = make_window(run_id="run_internal")
+    window.internal_error.emit()
+    window.internal_error.emit()
+    QApplication.processEvents()
+    buttons = [b for b in window.statusBar().findChildren(QPushButton) if b.text() == window._t("open_log")]
+    assert len(buttons) == 1

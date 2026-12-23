@@ -1,4 +1,4 @@
-from portablefix.undo import create_undo_script
+from portablefix.undo import create_undo_script, read_run_script
 
 
 def test_create_undo_script_with_no_steps_writes_header_only(tmp_path):
@@ -171,3 +171,25 @@ def test_undo_script_with_hive_hint_parses_as_powershell(tmp_path):
     result = subprocess.run([exe, "-NoProfile", "-File", str(path)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["undo-step", "Undo finished: all 1 step(s) ran without a failure."]
+
+
+def test_read_run_script_returns_only_the_script_written_for_that_run(tmp_path):
+    path = create_undo_script(tmp_path, "run_a", steps=["Undo-One"], irreversible=["Gone"])
+    assert "Undo-One" in read_run_script(tmp_path, "run_a")
+    assert read_run_script(tmp_path, "missing") is None
+
+    create_undo_script(tmp_path, "run_empty", irreversible=["Gone"])
+    assert read_run_script(tmp_path, "run_empty") is None
+
+    # A report on the stick names the run id - it must not lead elsewhere.
+    for run_id in ("..", "../Backups/run_a", "..\\Backups\\run_a", "", "C:run_a", "run_a\n"):
+        assert read_run_script(tmp_path, run_id) is None
+
+    text = path.read_text(encoding="utf-8-sig")
+    other = tmp_path / "Backups" / "run_b" / "undo.ps1"
+    other.parent.mkdir()
+    other.write_text(text, encoding="utf-8-sig")
+    assert read_run_script(tmp_path, "run_b") is None  # another run's script
+    lines = text.splitlines()
+    path.write_text("\n".join([*lines[:2], "# computer: OTHER-PC", *lines[3:]]), encoding="utf-8-sig")
+    assert read_run_script(tmp_path, "run_a") is None  # another PC's script

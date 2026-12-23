@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -26,8 +27,9 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from . import style
-from .. import handoff, intake, preflight, report, retention, snapshot
+from .. import handoff, intake, preflight, report, retention, snapshot, undo
 from .batch_review import build_review, live_run_lines
+from ..ops import ps_str
 from .mw_common import _elapsed_text, _thread_running
 
 
@@ -301,16 +303,9 @@ class ReportsMixin:
                 self._t("rerun_failed"), lambda: self._select_failed_again(failed_ids, dialog)
             ))
         if self._undo_steps and self._undo_script_path is not None:
-            # Mirrors the "Open report" button above exactly - the undo
-            # script already exists on disk whenever there are reversible
-            # steps, but until now there was no UI entry point to find it.
-            undo_script_path = self._undo_script_path
-            open_undo_button = QPushButton(self._t("open_undo_script"))
-            open_undo_button.setObjectName("selectionBtn")
-            open_undo_button.clicked.connect(
-                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(undo_script_path)))
-            )
-            button_row.addWidget(open_undo_button)
+            button_row.addWidget(self._make_selection_button(
+                self._t("open_undo_script"), lambda: self._show_undo_dialog(self.run_id)
+            ))
         diag_checkbox = self._make_handoff_diagnostics_checkbox()
         button_row.addWidget(diag_checkbox)
         handoff_button = self._make_selection_button(
@@ -337,6 +332,52 @@ class ReportsMixin:
         dialog.activateWindow()
         open_button.setFocus()
         self._summary_dialog = dialog
+
+    def _show_undo_dialog(self, run_id: str) -> None:
+        """Shows the undo.ps1 of one run and how to run it. Only shows it:
+        the script lies on the stick, so PortableFix does not run it with its
+        own administrator rights - the technician reads it first."""
+        text = undo.read_run_script(self.state_dir, run_id)
+        if text is None:
+            self.statusBar().showMessage(self._t("undo_script_missing"), 15000)
+            return
+        path = undo.undo_script_path(self.state_dir, run_id)
+        self._log_system_event("undo_script_opened", 0, f"Undo script of run {run_id} shown, not run.")
+        if self._undo_dialog is not None:
+            self._undo_dialog.close()
+            self._undo_dialog.deleteLater()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self._t("undo_dialog_title").format(run_id=run_id))
+        dialog.setStyleSheet(style.stylesheet())
+        dialog.resize(760, 480)
+        layout = QVBoxLayout(dialog)
+        intro = QLabel(self._t("undo_dialog_intro"))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        script_view = QPlainTextEdit(text)
+        script_view.setReadOnly(True)
+        script_view.setTabChangesFocus(True)
+        script_view.setAccessibleName(dialog.windowTitle())
+        script_view.setAccessibleDescription(intro.text())
+        layout.addWidget(script_view, 1)
+        command_label = QLabel(self._t("undo_dialog_command"))
+        command_label.setWordWrap(True)
+        layout.addWidget(command_label)
+        command = QLineEdit(f"powershell -NoProfile -ExecutionPolicy Bypass -File {ps_str(str(path))}")
+        command.setReadOnly(True)
+        command.setAccessibleName(command_label.text())
+        layout.addWidget(command)
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        button_row.addWidget(self._make_selection_button(
+            self._t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
+        ))
+        button_row.addWidget(self._make_selection_button(
+            self._t("open_report_folder"), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        ))
+        layout.addLayout(button_row)
+        self._undo_dialog = dialog
+        dialog.show()
 
     def _select_failed_again(self, action_ids: list[str], dialog: QDialog) -> None:
         # Ticked directly, not through "select all": that sweep skips
@@ -402,7 +443,7 @@ class ReportsMixin:
             return None
         except OSError as exc:
             self._append_console(self._t("handoff_failed"))
-            self._show_error(parent, self._t("handoff_failed_dialog"), str(exc))
+            self._show_error(parent, self._t("handoff_button"), self._t("handoff_failed_dialog"), str(exc))
             return None
         self._show_handoff_saved(saved)
         return saved
@@ -449,7 +490,7 @@ class ReportsMixin:
             return
         if error:
             self._append_console(self._t("handoff_failed"))
-            self._show_error(parent, self._t("handoff_failed_dialog"), detail)
+            self._show_error(parent, self._t("handoff_button"), self._t("handoff_failed_dialog"), detail)
             return
         self._append_console(self._t("handoff_saved").format(path=saved))
         self._show_handoff_saved(saved)
