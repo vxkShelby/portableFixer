@@ -638,6 +638,26 @@ QLineEdit {
 QComboBox {
     min-width: 80px;
 }
+/* The arrows are triangles made of borders: the build has no image for them. */
+QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {
+    background: transparent;
+    border: none;
+    width: 18px;
+}
+QComboBox::down-arrow, QSpinBox::down-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid $text_soft;
+}
+QSpinBox::up-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid $text_soft;
+}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border: 2px solid $accent;
     padding: 2px 7px;
@@ -675,6 +695,22 @@ QComboBox QAbstractItemView::item {
 QMenu::item {
     padding: 5px 12px 5px 28px;
     border-radius: 4px;
+}
+/* Same look as a check box: a styled item draws no tick of its own. */
+QMenu::indicator {
+    width: 14px;
+    height: 14px;
+    margin-left: 6px;
+    border: 1px solid $control_border;
+    border-radius: 3px;
+    background: $inset;
+}
+QMenu::indicator:exclusive {
+    border-radius: 8px;
+}
+QMenu::indicator:checked {
+    background: $accent;
+    border-color: $accent;
 }
 QMenu::item:selected {
     background-color: rgba($accent_rgb, $tint);
