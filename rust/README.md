@@ -1,4 +1,4 @@
-# PortableFix in Rust (staged port, phases 1 and 2a)
+# PortableFix in Rust (staged port, phases 1, 2a and 2b)
 
 The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
@@ -16,7 +16,16 @@ an elevated process; `pfx undo` only shows undo.ps1. Only
 `pfx-core/src/exec.rs` may start a process (`clippy.toml` forbids
 `std::process::Command` everywhere else, CI runs `cargo clippy -D warnings`);
 nothing opens a socket. `unsafe` is denied workspace-wide and allowed only in
-`pfx-core/src/win.rs` (five Win32 calls, each block with its invariant).
+`pfx-core/src/win.rs` (each block with its invariant).
+
+Phase 2b adds the **updater's verification** (`update.rs`, `pfx
+update-verify`: release JSON, signed `.sha256`, zip hash, an extracted
+package; no network, no download, no swap), **target-user detection**
+(`target.rs`), the **%TEMP% self-protection** (`temp.rs`, so `user_temp` /
+`system_temp` may `--apply`), the **verified scanners.ps1 copy** for
+`--verified`, a child that starts **inside** its Job Object, and a
+**Ctrl+C** handler. Still not shipped, still nothing elevated: the broker is
+only designed (`docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`).
 
 ## Layout
 
@@ -34,8 +43,11 @@ nothing opens a socket. `unsafe` is denied workspace-wide and allowed only in
 | `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
 | `pfx-core` `audit`, `pyjson` | `audit_log.py`, Python's `json` | audit lines byte-identical to `json.dumps(asdict(entry))` |
 | `pfx-core` `redaction` | `redaction.py` | masking for the client (`redact_text`, `redact_data`) |
-| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `socket.gethostname` | GetSystemDirectoryW, token elevation, host name, Job Object |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify` |
+| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `target_user.Win32Api`, `socket.gethostname` | GetSystemDirectoryW, GetSystemWindowsDirectoryW, token elevation, host name, Job Object, resuming the suspended child, Ctrl+C, WTS/LSA/registry calls of target-user detection |
+| `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
+| `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
+| `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
+| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -54,7 +66,23 @@ pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]]
 pfx check <action-id> [--user SID ...]          # APPLIED / NOT_APPLIED / UNKNOWN
 pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
+pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 ```
+
+`update-verify` takes what the updater downloads, already on disk:
+`<release.json>` is the GitHub "latest release" response (the release
+manifest: tag, assets, URLs), `<zip.sha256>` the signed
+`PortableFix-Portable.zip.sha256` (the ed25519 signature is its last line,
+`signing.py`; there is no separate .sig file), `--file` the zip, `--stage`
+an extracted package (the folder holding `App\`). The checks run in Python's
+order with Python's messages: newer than `--current` (the tag is not
+signed), the asset names and the https + host allow-list, the signature
+with the compiled-in key, the 64-digit hash, the zip's hash (streamed),
+then layout, the signed SHA256SUMS (read once: signature, version, hashes
+from the same bytes), downgrade refusal, every file's hash, no unlisted
+file under App/Modules/Vendor, and the tag against the signed version.
+Inputs are capped (release JSON 8 MiB, .sha256 64 KiB, SHA256SUMS 16 MiB;
+Python has no cap). JSON out, exit 0 only when everything passed.
 
 `pfx run` follows `cli._Run.run_action` for one action: DRY-RUN by default
 (the action's `preview_command` runs, if it has one; otherwise nothing does),
@@ -65,10 +93,12 @@ the state check before and after a real run, the audit entry in
 ported). Exit codes: 0 OK, 1 failed or refused, 2 skipped or a finding above
 "ok". An elevated process is refused for every command that starts
 PowerShell (run, DRY-RUN, check), and `--verified` for actions that load
-scanners.ps1 (see Threat notes). `--apply` refusals in phase 2a: risk above SAFE,
-`restarts_pc`, and `user_temp` / `system_temp` (their %TEMP% self-protection
-is not ported). `--user` takes the target user explicitly (detection is not
-ported); the audit entry then records its SID with an empty status.
+scanners.ps1 (see Threat notes). `--apply` refusals: risk above SAFE and `restarts_pc`.
+Every run (DRY-RUN too) computes the %TEMP% self-protection like
+`cli._Run.run_action` and refuses when the app folder is the temp root or
+that root is a junction. The target user is `--user` when given, else
+detected like `target_user.detect()` (audit: name, SID, status). Ctrl+C
+cancels the run (tree killed, cleanup command, audit entry written).
 
 `--root` is the PortableFix folder (default: current folder). `--verified`
 loads only modules that match the signed manifest, parsed from the very
@@ -85,8 +115,10 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 python ../scripts/rust_oracle.py oracle %TEMP%\oracle.json     # Windows
 python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs read-only/SAFE plans
+python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
+set PFX_UPDATE_ORACLE=%TEMP%\update.json
 cargo test --locked -- --nocapture
 ```
 
@@ -113,7 +145,17 @@ the Windows Python wrote. The differential test is skipped when
   Cancel before the start, the cleanup command, the check, the redaction hook;
 - the CI job then runs `pfx run`/`check`/`undo` (DRY-RUN, the refusals) and
   `rust_oracle.py check-audit` reads every line Rust wrote back with
-  Python's `AuditEntry` and requires the same bytes.
+  Python's `AuditEntry` and requires the same bytes;
+- phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
+  `check_for_update`, `download_update`, `_safe_parts` and `stage_update`
+  with urlopen stubbed and test keys on ~330 generated cases: valid, bad
+  signature, wrong key, truncated, appended lines, downgrade, odd and
+  reserved names, path traversal, huge declared sizes, unicode, trailing
+  garbage, malformed JSON) - every verdict must agree except the listed
+  deviations, where Rust must refuse; `phase2b_live.rs` (target-user
+  resolution, `detect()` on the runner, the %TEMP% protection on real
+  folders with a junction); and a CI step runs `pfx` under a **non-elevated**
+  token (a throwaway standard local user, see the broker document, section 12).
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
@@ -136,7 +178,12 @@ Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, JobObjects, Threading, SystemInformation) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW - raw bindings, no runtime, fast to build | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Console, Diagnostics_ToolHelp, JobObjects, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user) - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+
+Phase 2b adds **no new crate**: zip entries are checked from their names
+and sizes (no zip parser; the differential gets them from Python's
+`zipfile`), and `str.casefold` is a generated 297-entry table
+(`casefold.rs`, compared with the runner's Python in CI).
 
 About 55 crates end up in the binary's graph (`cargo tree -e normal`),
 mostly the RustCrypto and serde families. `deny.toml` (cargo-deny in CI)
@@ -175,9 +222,11 @@ Phase 2a:
 
 - **Kill-tree** uses a Job Object; `taskkill /F /T` only when Windows
   refuses to assign the job. Stricter than Python: a grandchild whose parent
-  already exited is ended too. The job is assigned right after
-  CreateProcess (shortcut noted in `exec.rs`); no KILL_ON_JOB_CLOSE, so a
-  program an action starts on purpose survives a normal end, as in Python.
+  already exited is ended too. Phase 2b: the child is created suspended,
+  put into the job, then resumed, so nothing it starts is outside the job
+  (std's `Command` keeps the pipes; PROC_THREAD_ATTRIBUTE_JOB_LIST would
+  need a raw CreateProcessW). No KILL_ON_JOB_CLOSE, so a program an action
+  starts on purpose survives a normal end, as in Python.
 - **Watchdog** checks every 0.25 s (Python: every 5 s); a timeout fires
   sooner after the limit, never earlier. Activity = a completed line, as in
   Python.
@@ -186,8 +235,8 @@ Phase 2a:
 - **undo.ps1** is written byte for byte like Python's text-mode
   `write_text`: BOM, CRLF on Windows (every `\n`, also inside a step), LF
   on other systems (`undo::undo_script_bytes`).
-- No **Ctrl+C** handler yet: Python's CLI cancels the child on
-  KeyboardInterrupt; `pfx` ends and the PowerShell child keeps running.
+- **Ctrl+C** (phase 2b) cancels like Python's KeyboardInterrupt handler; then
+  Python stops, while `pfx` still writes the audit entry (exit code -3).
 - **JSON**: integers beyond 64 bits read as floats, `NaN`/`Infinity` are
   refused (`pyjson.rs`); an unreadable ops state file gives another error
   text than Python's (`json` messages are not ported) - the undo outcome is
@@ -198,6 +247,20 @@ Phase 2a:
   `isalpha`, regex engine limits - each masks more rather than less).
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
+
+Phase 2b (update verification, `update.rs`; each one refuses where Python
+goes on, and the differential test lists the cases):
+
+- A version or tag with a **non-ASCII digit-like character** is an error.
+  Python's `parse_version` uses `str.isdigit` + `int()`: it reads
+  Arabic-Indic or fullwidth digits as numbers and crashes (ValueError) on
+  superscripts.
+- **JSON** `NaN` / lone surrogate escapes in the release JSON are refused.
+- Non-canonical **base64** in the signature line (as in phase 1).
+- A **bracketed host** in a URL is checked with Rust's IPv6 parser, not
+  `ipaddress` (none is trusted either way; only the reason can differ).
+- **Size caps** on the files `update-verify` reads.
+- **Links** in an extracted package are refused (zipfile never makes one).
 
 ## Threat notes
 
@@ -239,20 +302,21 @@ Phase 2a:
 - The executable is System32's powershell.exe from GetSystemDirectoryW
   (S6 G5: %SystemRoot%/%WINDIR% can be per-user values); the arguments are
   the plan's, never re-quoted by hand (Rust's std quoting = MSVC rules).
-- An elevated process runs **nothing** in phase 2a: `pfx run` (DRY-RUN and
+- An elevated process runs **nothing** (phases 2a and 2b): `pfx run` (DRY-RUN and
   preview included), `pfx check` and the item listing refuse before any
   PowerShell starts (`exec_refusal` in `pfx/src/main.rs`). `--apply` is SAFE
   only on top of that - a bug here cannot reach anything a standard user
   could not already do. Elevation is read from the token; a failed query
   counts as elevated (refuses).
 - **scanners.ps1** (`$__pfScannersLib`) is dot-sourced from the app folder.
-  Python, when elevated, first copies it from bytes hashed against the
-  signed SHA256SUMS into an admin-only folder; that copy is not ported, so
-  `--verified` refuses every action that references the variable (the
-  catalog is verified, scanners.ps1 would not be). Without `--verified` and
-  not elevated, the file is read with the user's own rights - the same
-  trust as any script the user could run. Residual: port the verified copy
-  before the broker (phase 2b, S6 G4).
+  Phase 2b: with `--verified` it is read once, hashed against the signed
+  SHA256SUMS and those bytes are written (`create_new`) to
+  `%WINDIR%\Temp\PortableFix-scanners-<random>.ps1`, which the plan
+  dot-sources and pfx deletes after the run (`_verified_scanners_copy`).
+  Run non-elevated the copy belongs to the user (same trust as the user's
+  own scripts); the admin-only property Python relies on appears when the
+  broker (elevated) makes it. Without `--verified` the app folder's file is
+  used, as in Python's non-elevated path.
 - `--redact` masks every console line derived from command output or
   PFJSON findings (one redaction closure for the shown lines and the
   `Finding` lines); the audit log keeps the full record, as in Python.
@@ -265,16 +329,11 @@ Phase 2a:
 - Residual: an output reader blocked on a pipe an orphan holds stays as a
   detached thread until the orphan ends (as in Python); the run itself ends.
 
-## Next (phase 2b)
+## Next (phase 3: the broker)
 
-1. Updater verification (the swap stays PowerShell, per the proposal): port
-   the manifest/signature checks the updater runs on a downloaded release,
-   reuse `integrity.rs`, differential against `updater.py` on fixtures.
-2. Broker design, written before code: `pfx --broker` behind a named pipe
-   with a caller-only DACL, accepting only (module, action, item ids) from
-   its own `--verified` catalog, consent shown by the broker for anything
-   above SAFE, `undo.ps1` run by the broker; reviewed against S6 (G1-G5).
-3. Before the broker can apply anything: target-user detection
-   (`target_user.detect`), the %TEMP% self-protection, the verified scanners
-   copy (S6 G4), restore point / hive backup steps, a Ctrl+C handler, and
-   PROC_THREAD_ATTRIBUTE_JOB_LIST so no child can start outside the job.
+The protocol, threat model and the hardware checks that must come first are
+in `docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`. Still
+missing before it could apply anything elevated: the pipe server and
+framing, the broker's own consent window, restore point and hive backup
+verbs, running undo.ps1 by run id, the client side in the Python GUI,
+Authenticode for `pfx.exe`, and the real-hardware list (section 11).

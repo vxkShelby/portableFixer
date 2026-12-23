@@ -219,6 +219,19 @@ mod windows {
     }
 
     #[test]
+    fn a_grandchild_started_at_once_is_in_the_job_too() {
+        // The child starts suspended and runs only once the job holds it: a
+        // grandchild it starts in its very first instant must die with it.
+        let cancel = CancelHandle::default();
+        cancel.cancel();
+        let (out, _, took) =
+            run_with("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1", RunOptions::default(), &cancel);
+        assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
+        assert!(!out.pipe_held, "a grandchild escaped the job");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    #[test]
     fn powershell_is_found_in_system32() {
         let exe = exec::powershell_executable().to_lowercase();
         assert!(exe.ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"), "{exe}");

@@ -18,6 +18,7 @@ pathlib joins with the OS separator.
 import dataclasses
 import json
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -41,6 +42,7 @@ from portablefix import (  # noqa: E402
     action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, symptoms, undo,
 )
 from portablefix import items as items_mod  # noqa: E402
+from portablefix import target_user  # noqa: E402
 from portablefix.module_engine import load_all_modules  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 
@@ -454,7 +456,75 @@ def live(state_dir: Path) -> dict:
             "shown": shown, "pfjson": json.dumps(run.pfjson), "check_state": run.check_state,
             "skipped": run.skipped_applied,
         })
-    return {"state_dir": str(state_dir), "app_dir": str(paths.get_base_dir()), "cases": results}
+    return {
+        "state_dir": str(state_dir), "app_dir": str(paths.get_base_dir()), "cases": results,
+        "phase2b": phase2b(actions),
+    }
+
+
+_ME, _CLIENT, _OTHER = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002", "S-1-5-21-1-2-3-1003"
+# (process_sid, session_id, explorer_sids, session_user_sid, admin_approval_type)
+RESOLVE_CASES = [
+    (_ME, 1, [_ME], None, None), (_ME, 1, [_CLIENT], None, None), (_ME, 1, [_CLIENT], None, 2),
+    (_ME, 1, [_CLIENT], None, 1), (_ME, 1, [_CLIENT, _CLIENT], _ME, None), (_ME, 1, [_CLIENT, _OTHER], _OTHER, None),
+    (_ME, 1, [_CLIENT, _OTHER], None, None), (_ME, 1, [_CLIENT, _OTHER], _ME, None), (_ME, 1, [], _CLIENT, None),
+    (_ME, 1, [], None, None), (_ME, None, [], None, None), (_ME, 1, ["s-1-5-21-1-2-3-1001"], None, None),
+    (_ME.lower(), 1, [_ME], None, None), (None, 1, [_ME], None, None), ("S-1-5", 1, [_ME], None, None),
+    (_ME + "\n", 1, [_ME], None, None), (_ME, 1, ["garbage", _CLIENT + "\n", ""], "S-1-x", None),
+    (_ME, 1, [_OTHER, _CLIENT], _CLIENT, 2), (_ME, 1, ["S-1-5-21-1-2-3-\u0663"], None, None),
+]
+
+
+def phase2b(actions) -> dict:
+    """Phase 2b (live JSON, this machine): target-user resolution on a
+    table, detect() itself, and the %TEMP% self-protection - the junction
+    and case cases on real folders under %TEMP%."""
+    names = {_CLIENT: "PC\\client", _OTHER: "PC\\other"}
+    resolve = []
+    for process_sid, session, explorers, session_user, approval in RESOLVE_CASES:
+        got = target_user.resolve(
+            process_sid, "PC\\tech", session, explorers, session_user, lambda s: names.get(s, ""), approval,
+        )
+        resolve.append({
+            "process_sid": process_sid, "session_id": session, "explorer_sids": explorers,
+            "session_user_sid": session_user, "admin_approval_type": approval, "result": dataclasses.asdict(got),
+        })
+    sessions = [[own, console, target_user.pick_session(own, console)]
+                for own in (None, 0, 1, 5) for console in (None, 0, 1, 2, 0xFFFFFFFF)]
+
+    base = Path(tempfile.gettempdir()) / "pfx-oracle-phase2b"
+    junction = base / "Link"
+    if junction.exists():
+        os.rmdir(junction)  # the junction only, never its target
+    shutil.rmtree(base, ignore_errors=True)
+    root = base / "Root"
+    app = root / "Stick" / "PortableFix"
+    app.mkdir(parents=True)
+    import _winapi
+    _winapi.CreateJunction(str(root), str(junction))
+    resolved = root.resolve()
+    child_cases = [
+        (app, root, resolved), (root, root, resolved), (app, junction, junction.resolve()),
+        (junction / "Stick" / "PortableFix", junction, junction.resolve()), (base, root, resolved),
+        (Path(str(app).upper()), root, resolved), (app, Path(str(root) + "\\"), resolved),
+        (app, Path(str(root).replace("\\", "/")), resolved), (app, root, None), (root / "Stick", root, resolved),
+        (root / "Missing" / "x", root, resolved),
+    ]
+    children = []
+    for a, raw, res in child_cases:
+        got = paths._compute_protected_child(a, raw, res)
+        children.append({"app": str(a), "raw": str(raw), "resolved": None if res is None else str(res),
+                         "result": None if got is None else str(got)})
+    protection = []
+    for action_id in ("user_temp", "system_temp"):
+        for app_dir in (ROOT, app, Path(tempfile.gettempdir())):
+            protect, refusal = action_service.temp_protection(actions[action_id], app_dir)
+            protection.append({"action": action_id, "app_dir": str(app_dir),
+                               "protect": None if protect is None else str(protect), "refusal": refusal})
+    return {
+        "resolve": resolve, "pick_session": sessions, "detect": dataclasses.asdict(target_user.detect()),
+        "protected_child": children, "temp_protection": protection,
+    }
 
 
 def check_audit(path: Path) -> int:

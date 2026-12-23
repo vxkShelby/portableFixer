@@ -119,7 +119,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+/// SHA-256 of a file, streamed (lower-case hex).
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 65536];
@@ -141,7 +142,7 @@ pub fn rel_posix(base: &Path, path: &Path) -> Option<String> {
 
 /// Files under `root`, never descending into a symlink or junction (Rust's
 /// `is_symlink` is true for both on Windows); each one skipped goes to `links`.
-fn real_files(root: &Path, links: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn real_files(root: &Path, links: &mut Vec<PathBuf>) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -236,6 +237,37 @@ pub fn blocked_module_dirs(base: &Path, keys: &[[u8; 32]]) -> HashSet<String> {
 /// S6 (G3): UserModules/ folders the signed manifest does not cover.
 pub fn blocked_user_module_dirs(base: &Path, keys: &[[u8; 32]]) -> HashSet<String> {
     blocked_dirs(base, "UserModules", &["UserModules"], keys)
+}
+
+/// `action_service._verified_scanners_copy` (S6 G4): scanners.ps1 is read
+/// once, those bytes are checked against the signed Data/SHA256SUMS and
+/// written to a new file in `dest_dir` (the Windows Temp folder, whose
+/// files a standard user can neither read nor change when an administrator
+/// made them). The caller deletes the copy after the run.
+pub fn verified_scanners_copy(app_dir: &Path, keys: &[[u8; 32]], dest_dir: &Path) -> Result<PathBuf, String> {
+    let rel = crate::plan::SCANNERS_LIB_REL;
+    let expected = signed_hashes(app_dir, keys).get(rel).map(str::to_owned);
+    let data = std::fs::read(app_dir.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+    if expected.as_deref() != Some(sha256_hex(&data).as_str()) {
+        return Err(format!("{rel} does not match the signed Data/SHA256SUMS - not run"));
+    }
+    use std::hash::{BuildHasher, RandomState};
+    use std::io::Write;
+    for attempt in 0u32..16 {
+        // RandomState is seeded from the OS's random source (tempfile.mkstemp's role).
+        let suffix = RandomState::new().hash_one((std::process::id(), attempt));
+        let path = dest_dir.join(format!("PortableFix-scanners-{suffix:016x}.ps1"));
+        // create_new = O_EXCL: never opens a file someone planted under that name.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("no free file name in {}", dest_dir.display()))
 }
 
 #[cfg(test)]
@@ -338,6 +370,24 @@ mod tests {
         assert_eq!(check_integrity(&dir, &TARGET_DIRS, true, &release_keys()), [MANIFEST]);
         assert!(signed_hashes(&dir, &release_keys()).iter().next().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_scanners_copy_holds_the_verified_bytes() {
+        let base = tree("scanners");
+        let rel = crate::plan::SCANNERS_LIB_REL;
+        std::fs::create_dir_all(base.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(base.join(rel), b"function Invoke-Scan {}").unwrap();
+        let body = format!("{}  {rel}\n", sha256_hex(b"function Invoke-Scan {}"));
+        std::fs::write(base.join(MANIFEST), sign(body.as_bytes())).unwrap();
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let copy = verified_scanners_copy(&base, &keys(), &out).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"function Invoke-Scan {}");
+        std::fs::write(base.join(rel), b"evil").unwrap();
+        assert!(verified_scanners_copy(&base, &keys(), &out).unwrap_err().contains("does not match"));
+        assert!(verified_scanners_copy(&base, &[[7; 32]], &out).is_err(), "unsigned for this key");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

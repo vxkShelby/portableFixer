@@ -9,16 +9,38 @@
 //!   Windows (GetComputerNameExW, ComputerNamePhysicalDnsHostname).
 //! * [`Job`] - a Job Object: the whole process tree ends with one call,
 //!   also children whose parent already exited (`taskkill /T` misses those).
+//! * [`resume_process`] - the child starts suspended and runs only once the
+//!   job holds it, so nothing it starts can escape the job (phase 2b).
+//! * [`on_ctrl_c`] - SetConsoleCtrlHandler: Ctrl+C cancels the run (phase 2b).
+//! * [`windows_directory`] - GetSystemWindowsDirectoryW (`paths._windows_dir`).
+//! * [`Win32Api`] - the calls of `target_user.Win32Api` (phase 2b).
 #![allow(unsafe_code)]
 
 use std::os::windows::io::AsRawHandle;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
-use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW,
+use std::sync::OnceLock;
+use windows_sys::core::{BOOL, PWSTR};
+use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, IsValidSid, LookupAccountNameW, LookupAccountSidW, TokenElevation, TokenUser, PSID,
+    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+};
+use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
+    WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_PROCESS_INFOW,
+};
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+};
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
 pub fn system_directory() -> Option<String> {
@@ -96,5 +118,376 @@ impl Drop for Job {
         // does not end the processes: a program a command started on purpose
         // keeps running after a normal end, as with the Python executor.
         unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// `paths._windows_dir()` without the environment fallback (the caller adds it).
+pub fn windows_directory() -> Option<String> {
+    let mut buf = [0u16; 260];
+    // SAFETY: as in system_directory: a writable buffer of the length passed.
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (0 < len && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Resumes every thread of a process started with CREATE_SUSPENDED (a new
+/// process has exactly one). False when none could be resumed: the caller
+/// must then kill the process, which would otherwise hang forever.
+pub fn resume_process(pid: u32) -> bool {
+    // SAFETY: a thread snapshot of the whole system; the handle is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return false;
+    }
+    let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut resumed = false;
+    // SAFETY: entry is a THREADENTRY32 whose dwSize is set, as both calls require.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: OpenThread returns a handle we own (or null); it is closed right after use.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if !thread.is_null() {
+                // SAFETY: thread is the valid handle opened above, with THREAD_SUSPEND_RESUME.
+                resumed |= unsafe { ResumeThread(thread) } != u32::MAX;
+                // SAFETY: closed exactly once.
+                unsafe { CloseHandle(thread) };
+            }
+        }
+        // SAFETY: as for Thread32First.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: the snapshot handle this function opened.
+    unsafe { CloseHandle(snapshot) };
+    resumed
+}
+
+static CTRL_C: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs on the thread Windows creates for a console event.
+unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
+    if ctrl_type != CTRL_C_EVENT && ctrl_type != CTRL_BREAK_EVENT {
+        return 0; // close/logoff/shutdown: the default handling
+    }
+    if let Some(action) = CTRL_C.get() {
+        action();
+    }
+    1 // handled: pfx keeps running to end the child tree and write its records
+}
+
+/// Calls `action` on Ctrl+C / Ctrl+Break instead of ending pfx (Python's
+/// CLI cancels the child on KeyboardInterrupt). Once per process.
+pub fn on_ctrl_c(action: impl Fn() + Send + Sync + 'static) -> bool {
+    if CTRL_C.set(Box::new(action)).is_err() {
+        return false;
+    }
+    // SAFETY: ctrl_handler is a 'static function with the PHANDLER_ROUTINE signature.
+    unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) != 0 }
+}
+
+/// A NUL-terminated UTF-16 copy of `s`.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The text a PWSTR points to, up to its NUL.
+///
+/// SAFETY (caller): `p` is null or points to a NUL-terminated UTF-16 string
+/// that stays valid for the call.
+unsafe fn from_pwstr(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    // SAFETY: the caller guarantees a NUL-terminated string; we stop at the NUL.
+    while unsafe { *p.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: the len units before the NUL are part of the same string.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) })
+}
+
+/// "S-1-5-..." for a SID pointer, None when invalid.
+///
+/// SAFETY (caller): `sid` is null or points to a SID valid for the call.
+unsafe fn sid_to_string(sid: PSID) -> Option<String> {
+    // SAFETY: IsValidSid only reads the SID the caller vouches for.
+    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+        return None;
+    }
+    let mut out: PWSTR = std::ptr::null_mut();
+    // SAFETY: out receives a LocalAlloc'ed string, freed below.
+    if unsafe { ConvertSidToStringSidW(sid, &mut out) } == 0 {
+        return None;
+    }
+    // SAFETY: out is the NUL-terminated string ConvertSidToStringSidW returned.
+    let text = unsafe { from_pwstr(out) };
+    // SAFETY: freed exactly once, with the allocator that made it.
+    unsafe { LocalFree(out.cast()) };
+    Some(text)
+}
+
+/// `target_user.Win32Api`: the real calls behind [`crate::target::detect`].
+pub struct Win32Api;
+
+impl Win32Api {
+    fn session_string(session_id: u32, class: WTS_INFO_CLASS) -> String {
+        let mut buf: PWSTR = std::ptr::null_mut();
+        let mut size = 0u32;
+        // SAFETY: buf receives memory WTS allocates; it is freed with WTSFreeMemory below.
+        let ok =
+            unsafe { WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, class, &mut buf, &mut size) };
+        if ok == 0 {
+            return String::new();
+        }
+        // SAFETY: for these string classes buf is a NUL-terminated UTF-16 string.
+        let text = unsafe { from_pwstr(buf) };
+        // SAFETY: freed exactly once.
+        unsafe { WTSFreeMemory(buf.cast()) };
+        text
+    }
+
+    /// RegGetValueW from HKLM; `flags` restricts the type (RRF_RT_*).
+    fn hklm_value(subkey: &str, value: &str, flags: u32) -> Option<Vec<u8>> {
+        let (subkey, value) = (wide(subkey), wide(value));
+        let mut size = 0u32;
+        // SAFETY: a size query: null data pointer, size receives the byte count.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if rc != 0 || size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        // SAFETY: data has exactly `size` writable bytes; size is updated to what was written.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        (rc == 0).then(|| {
+            data.truncate(size as usize);
+            data
+        })
+    }
+}
+
+impl crate::target::Api for Win32Api {
+    fn process_sid(&self) -> Option<String> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: as in is_elevated; the token handle is closed below.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let mut needed = 0u32;
+        // SAFETY: a size query (null buffer, length 0).
+        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
+        // u64 elements: TOKEN_USER holds a pointer, so the buffer must be pointer-aligned.
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: buf holds at least `needed` writable, 8-byte-aligned bytes.
+        let ok = needed > 0
+            && unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) } != 0;
+        let sid = if ok {
+            // SAFETY: on success buf starts with a TOKEN_USER whose Sid points into buf.
+            unsafe { sid_to_string((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+        } else {
+            None
+        };
+        // SAFETY: the token this function opened.
+        unsafe { CloseHandle(token) };
+        sid
+    }
+
+    fn process_session_id(&self) -> Option<u32> {
+        let mut session = 0u32;
+        // SAFETY: session is a valid out pointer.
+        (unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } != 0).then_some(session)
+    }
+
+    fn console_session_id(&self) -> Option<u32> {
+        // SAFETY: no arguments.
+        Some(unsafe { WTSGetActiveConsoleSessionId() })
+    }
+
+    fn processes(&self) -> Vec<crate::target::ProcessOwner> {
+        let mut info: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        // SAFETY: info receives an array of `count` entries WTS allocates; freed below.
+        if unsafe { WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut info, &mut count) } == 0 {
+            return Vec::new();
+        }
+        // SAFETY: on success info points to `count` initialised entries.
+        let entries = unsafe { std::slice::from_raw_parts(info, count as usize) };
+        let result = entries
+            .iter()
+            .map(|e| crate::target::ProcessOwner {
+                session_id: e.SessionId,
+                // SAFETY: both point into the WTS array, valid until WTSFreeMemory.
+                name: unsafe { from_pwstr(e.pProcessName) },
+                sid: unsafe { sid_to_string(e.pUserSid) },
+            })
+            .collect();
+        // SAFETY: freed exactly once, after the last use of entries.
+        unsafe { WTSFreeMemory(info.cast()) };
+        result
+    }
+
+    fn session_user(&self, session_id: u32) -> String {
+        let user = Self::session_string(session_id, WTSUserName);
+        if user.is_empty() {
+            return user;
+        }
+        let domain = Self::session_string(session_id, WTSDomainName);
+        if domain.is_empty() {
+            user
+        } else {
+            format!("{domain}\\{user}")
+        }
+    }
+
+    fn account_name(&self, sid: &str) -> String {
+        let mut psid: PSID = std::ptr::null_mut();
+        // SAFETY: psid receives a LocalAlloc'ed SID, freed below.
+        if unsafe { ConvertStringSidToSidW(wide(sid).as_ptr(), &mut psid) } == 0 {
+            return String::new();
+        }
+        let (mut name_len, mut domain_len, mut use_) = (0u32, 0u32, SID_NAME_USE::default());
+        // SAFETY: a size query: null buffers, the lengths receive the sizes.
+        unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                psid,
+                std::ptr::null_mut(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                &mut domain_len,
+                &mut use_,
+            )
+        };
+        let mut result = String::new();
+        if name_len > 0 {
+            let mut name = vec![0u16; name_len as usize];
+            let mut domain = vec![0u16; domain_len.max(1) as usize];
+            // SAFETY: both buffers have the lengths passed, in UTF-16 units.
+            let ok = unsafe {
+                LookupAccountSidW(
+                    std::ptr::null(),
+                    psid,
+                    name.as_mut_ptr(),
+                    &mut name_len,
+                    domain.as_mut_ptr(),
+                    &mut domain_len,
+                    &mut use_,
+                )
+            };
+            if ok != 0 {
+                let (name, domain) = (
+                    String::from_utf16_lossy(&name[..name_len as usize]),
+                    String::from_utf16_lossy(&domain[..domain_len as usize]),
+                );
+                result = if domain.is_empty() { name } else { format!("{domain}\\{name}") };
+            }
+        }
+        // SAFETY: the SID ConvertStringSidToSidW allocated, freed once.
+        unsafe { LocalFree(psid.cast()) };
+        result
+    }
+
+    fn account_sid(&self, account: &str) -> Option<String> {
+        let account: Vec<u16> = wide(account);
+        let (mut sid_len, mut domain_len, mut use_) = (0u32, 0u32, SID_NAME_USE::default());
+        // SAFETY: a size query: null buffers, the lengths receive the sizes.
+        unsafe {
+            LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                std::ptr::null_mut(),
+                &mut sid_len,
+                std::ptr::null_mut(),
+                &mut domain_len,
+                &mut use_,
+            )
+        };
+        if sid_len == 0 {
+            return None;
+        }
+        let mut sid = vec![0u64; (sid_len as usize).div_ceil(8)];
+        let mut domain = vec![0u16; domain_len.max(1) as usize];
+        // SAFETY: sid has at least sid_len aligned bytes, domain domain_len units.
+        let ok = unsafe {
+            LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                sid.as_mut_ptr().cast(),
+                &mut sid_len,
+                domain.as_mut_ptr(),
+                &mut domain_len,
+                &mut use_,
+            )
+        };
+        // SAFETY: on success sid holds a valid SID.
+        (ok != 0).then(|| unsafe { sid_to_string(sid.as_mut_ptr().cast()) }).flatten()
+    }
+
+    fn admin_approval_type(&self) -> Option<u32> {
+        let data = Self::hklm_value(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            "TypeOfAdminApprovalMode",
+            RRF_RT_REG_DWORD,
+        )?;
+        Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
+    }
+
+    fn profile_path(&self, sid: &str) -> String {
+        let subkey = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
+        // RRF_RT_REG_SZ also returns a REG_EXPAND_SZ value, expanded (ExpandEnvironmentStrings).
+        let Some(data) = Self::hklm_value(&subkey, "ProfileImagePath", RRF_RT_REG_SZ) else { return String::new() };
+        let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn ctrl_c_runs_the_action_and_is_handled() {
+        static HITS: AtomicU32 = AtomicU32::new(0);
+        assert!(on_ctrl_c(|| {
+            HITS.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(!on_ctrl_c(|| {}), "a second handler is refused");
+        // SAFETY: calling the handler the way Windows does, on this thread.
+        assert_eq!(unsafe { ctrl_handler(CTRL_C_EVENT) }, 1);
+        // SAFETY: as above.
+        assert_eq!(unsafe { ctrl_handler(CTRL_BREAK_EVENT) }, 1);
+        // SAFETY: as above; 2 = CTRL_CLOSE_EVENT keeps the default handling.
+        assert_eq!(unsafe { ctrl_handler(2) }, 0);
+        assert_eq!(HITS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_process_sid_is_a_sid() {
+        use crate::target::Api;
+        let sid = Win32Api.process_sid().expect("this process has a user SID");
+        assert!(crate::plan::is_valid_sid(&sid), "{sid}");
+        assert!(!Win32Api.account_name(&sid).is_empty());
+        assert_eq!(Win32Api.account_sid(&Win32Api.account_name(&sid)).as_deref(), Some(sid.as_str()));
     }
 }
