@@ -18,7 +18,8 @@ window is open (not during an update: the catalog is being replaced).
 
 --json, with any of the above but --help, prints one JSON object at the end
 instead of text - also when the run is refused because the window is open or
-an update is being installed: "exit_code", "messages" (the text lines) and, by command,
+an update is being installed: "exit_code", "messages" (the text lines) and,
+by command,
 "actions" (--list-actions), "symptoms" (--symptom) or "run_id", "dry_run",
 "results", "findings" and "report" (--preset).
 

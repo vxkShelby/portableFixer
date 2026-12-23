@@ -285,10 +285,14 @@ def test_loader_refuses_a_bad_items_command(tmp_path, body):
         _load(tmp_path, body)
 
 
-def test_an_undo_step_with_values_from_the_state_file_is_not_vouched_for(monkeypatch):
+def test_an_undo_step_from_the_state_file_is_vouched_for_only_with_the_hash_the_run_printed(monkeypatch):
     # The state file lies in a folder that may be writable without admin rights.
     from types import SimpleNamespace
 
-    monkeypatch.setattr(action_service.ops, "undo_step", lambda *a: "Undo-One")
-    outcome = action_service.undo_outcome(SimpleNamespace(id="x", ops=["op"]), 0, language="en")
+    seen = []
+    monkeypatch.setattr(action_service.ops, "undo_step", lambda *a: seen.append(a[3]) or "Undo-One")
+    action = SimpleNamespace(id="x", ops=["op"])
+    outcome = action_service.undo_outcome(action, 0, language="en")
     assert outcome.steps == ["Undo-One"] and outcome.verified is False
+    outcome = action_service.undo_outcome(action, 0, language="en", payloads=[{"ops_state_sha256": "AB" * 32}])
+    assert outcome.steps == ["Undo-One"] and outcome.verified is True and seen == [None, "ab" * 32]
