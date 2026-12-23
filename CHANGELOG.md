@@ -29,6 +29,10 @@ this repository.
   1.25.0 and finds a problem by its pasted error code (`0x80073712`).
 - Command line for scripts: `--list-actions`, `--symptom "<text>"` and
   `--json`.
+- Running a telemetry, printer removal, System Restore or Windows feature action
+  again on a later day no longer overwrites the original values that undo needs.
+- Undo of Clear Windows Update policy leftovers refuses a backup file that
+  holds any other registry key.
 - "Undo…" in the run history shows the undo script of that run and the command
   to run it. PortableFix does not run it by itself.
 - Uninstalling, winget and closing during a batch ask in one dialog: the risk,

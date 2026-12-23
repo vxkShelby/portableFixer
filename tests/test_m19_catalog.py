@@ -290,9 +290,9 @@ def test_m6_feature_rerun_keeps_the_visits_backup_and_undo_consumes_it(tmp_path,
     run(action.undo_command, after)
     assert log.read_text(encoding="utf-8-sig").splitlines() == [undo_call]
     assert not bk.exists()
-    # a backup older than 12 h belongs to an earlier visit: replaced
+    # its age does not matter: the feature still is as the action left it
     run(action.command, before)
     stamp = bk.stat().st_mtime - 13 * 3600
     os.utime(bk, (stamp, stamp))
-    assert "kept for undo" not in run(action.command, after).stdout
-    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == after
+    assert "kept for undo" in run(action.command, after).stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == before
