@@ -207,6 +207,25 @@ pub fn check_integrity(base: &Path, dirs: &[&str], required: bool, keys: &[[u8; 
     mismatches
 }
 
+/// `check_integrity` passes vacuously when the signed manifest lists no
+/// file under a folder that is not there (review M6): a stick holding only
+/// some old, validly signed manifest would read "ok". These are the extra
+/// findings for `pfx verify`: no `Modules/` folder, or a manifest without
+/// one `Modules/*/actions.yaml`. (A verified load needs no such rule: a
+/// module the manifest does not list is never loaded.)
+pub fn undersized(base: &Path, keys: &[[u8; 32]]) -> Vec<String> {
+    let mut findings = Vec::new();
+    if !base.join("Modules").is_dir() {
+        findings.push("Modules/ (missing)".to_owned());
+    }
+    let listed =
+        signed_hashes(base, keys).iter().any(|(rel, _)| rel.starts_with("Modules/") && rel.ends_with("/actions.yaml"));
+    if !listed {
+        findings.push(format!("{MANIFEST} (lists no Modules/*/actions.yaml)"));
+    }
+    findings
+}
+
 /// rel path -> sha256 from the signed part of the manifest; empty when
 /// missing or not signed by a release key.
 pub fn signed_hashes(base: &Path, keys: &[[u8; 32]]) -> Hashes {
@@ -369,6 +388,25 @@ mod tests {
         assert_eq!(blocked_module_dirs(&dir, &keys()), HashSet::from([ALL_MODULES.into()]));
         assert_eq!(check_integrity(&dir, &TARGET_DIRS, true, &release_keys()), [MANIFEST]);
         assert!(signed_hashes(&dir, &release_keys()).iter().next().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_or_foreign_signed_manifest_is_not_ok() {
+        let dir = tree("undersized");
+        assert!(undersized(&dir, &keys()).is_empty());
+        // Review M6 (was Suspected): a validly signed file of another kind -
+        // the zip's `<hex>  PortableFix-Portable.zip` - used as SHA256SUMS.
+        let foreign = format!("{}  PortableFix-Portable.zip\n", "ab".repeat(32));
+        std::fs::write(dir.join(MANIFEST), sign(foreign.as_bytes())).unwrap();
+        assert!(!check_integrity(&dir, &TARGET_DIRS, true, &keys()).is_empty(), "fails closed: files not listed");
+        assert_eq!(blocked_module_dirs(&dir, &keys()), HashSet::from([ALL_MODULES.into()]));
+        assert_eq!(undersized(&dir, &keys()).len(), 1);
+        // The vacuous case: the folders gone, the foreign manifest still "matches".
+        std::fs::remove_dir_all(dir.join("Modules")).unwrap();
+        std::fs::remove_dir_all(dir.join("Vendor")).unwrap();
+        assert!(check_integrity(&dir, &TARGET_DIRS, true, &keys()).is_empty(), "what verify used to call ok");
+        assert_eq!(undersized(&dir, &keys()).len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

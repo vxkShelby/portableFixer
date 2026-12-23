@@ -193,7 +193,23 @@ pub fn append_entry(state_dir: &Path, run_id: &str, entry: &AuditEntry) -> std::
         std::fs::create_dir_all(parent)?;
     }
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(format!("{}\n", entry.to_line()).as_bytes())
+    file.write_all(format!("{}\n", bounded_line(entry)).as_bytes())
+}
+
+/// One audit line stays readable (review M4): the executor keeps at most
+/// 1 MiB of output, which JSON escaping can still grow about six-fold.
+pub const MAX_AUDIT_LINE: usize = 8 << 20;
+
+/// [`AuditEntry::to_line`], with the output replaced by a note when the
+/// line would exceed [`MAX_AUDIT_LINE`] (Python writes any length).
+pub fn bounded_line(entry: &AuditEntry) -> String {
+    let line = entry.to_line();
+    if line.len() <= MAX_AUDIT_LINE {
+        return line;
+    }
+    let mut short = entry.clone();
+    short.output = format!("[PortableFix] Output not kept: the audit line would have been {} bytes.", line.len());
+    short.to_line()
 }
 
 /// `round(x, 2)` for the duration (ties to even on the binary value, like Python).
@@ -205,6 +221,17 @@ pub fn round2(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_audit_line_drops_the_output_only() {
+        let mut entry = AuditEntry::new("m", "a", "c", Some(0), &"\u{1}".repeat(2 << 20));
+        entry.run_id = "r".into();
+        let line = bounded_line(&entry);
+        assert!(line.len() <= MAX_AUDIT_LINE);
+        assert!(line.contains("Output not kept") && line.contains(r#""run_id": "r""#), "{line}");
+        let small = AuditEntry::new("m", "a", "c", Some(0), "fine");
+        assert_eq!(bounded_line(&small), small.to_line());
+    }
 
     #[test]
     fn timestamps_are_python_isoformat() {

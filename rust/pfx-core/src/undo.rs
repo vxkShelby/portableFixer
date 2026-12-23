@@ -386,13 +386,54 @@ pub fn ops_undo_script(action_id: &str, op_list: &[Op], state: &Value, state_pat
 pub fn ops_undo_step(action_id: &str, op_list: &[Op], state_path: Option<&Path>) -> R<Option<String>> {
     let Some(path) = state_path.filter(|p| p.is_file()) else { return Ok(None) };
     let shown = path.display().to_string();
-    let text =
-        std::fs::read(path).map_err(|e| UndoError(format!("state file {shown} could not be read: {e}"))).and_then(
-            |b| String::from_utf8(b).map_err(|e| UndoError(format!("state file {shown} could not be read: {e}"))),
-        )?;
+    let text = read_capped_regular_file(path, MAX_STATE_FILE)
+        .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()))
+        .map_err(|e| UndoError(format!("state file {shown} could not be read: {e}")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let state = pyjson::loads(text).map_err(|e| UndoError(format!("state file {shown} could not be read: {e}")))?;
     ops_undo_script(action_id, op_list, &state, Some(&shown)).map(Some)
+}
+
+/// An ops state file is a few KiB; anything bigger was not written by a run.
+pub const MAX_STATE_FILE: u64 = 1 << 20;
+/// undo.ps1 of the largest run stays far below this.
+pub const MAX_UNDO_SCRIPT: u64 = 4 << 20;
+
+/// The file's bytes, refused when it is a link or junction (the folder is
+/// user-writable: review M5), not a plain file, or longer than `cap`.
+pub fn read_capped_regular_file(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("not a plain file (a link or junction?)".into());
+    }
+    if meta.len() > cap {
+        return Err(format!("{} bytes, more than a run writes ({cap})", meta.len()));
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(cap + 1).read_to_end(&mut data)).map_err(|e| e.to_string())?;
+    if data.len() as u64 > cap {
+        return Err("grew while it was read".into());
+    }
+    Ok(data)
+}
+
+/// What `pfx undo` may show (review M5): undo.ps1 is not signed (a key on
+/// the stick would sit next to the file it protects), so this only refuses
+/// what [`create_undo_script`] never writes - a missing BOM, non-UTF-8, the
+/// header of another run, terminal control characters (review L7) - and
+/// returns the text without the BOM.
+pub fn check_undo_script(data: &[u8], run_id: &str) -> Result<String, String> {
+    let body = data.strip_prefix(b"\xef\xbb\xbf").ok_or("no UTF-8 BOM - not written by PortableFix")?;
+    let text = std::str::from_utf8(body).map_err(|_| "not UTF-8 - not written by PortableFix")?;
+    let mut lines = text.lines();
+    if lines.next() != Some("# PortableFix undo script") || lines.next() != Some(&format!("# run_id: {run_id}")) {
+        return Err(format!("the header is not the one PortableFix writes for run {run_id}"));
+    }
+    if let Some(c) = text.chars().find(|&c| c.is_control() && !matches!(c, '\t' | '\r' | '\n')) {
+        return Err(format!("holds the control character U+{:04X} - not written by PortableFix", u32::from(c)));
+    }
+    Ok(text.to_owned())
 }
 
 // --- per-item undo (items.py) -------------------------------------------------
@@ -420,6 +461,11 @@ fn clean_prior(prior: Option<&Value>) -> R<Vec<(String, Value)>> {
             Value::Str(s) if is_prior_key(s) => s.clone(),
             other => return err(format!("invalid prior key {}", repr(other))),
         };
+        // PowerShell refuses `@{ a = 1; A = 2 }` at parse time, which stops
+        // the whole undo.ps1 (review L12; Python's items.py accepts them).
+        if clean.iter().any(|(seen, _): &(String, Value)| seen.eq_ignore_ascii_case(&key)) {
+            return err(format!("prior key {key} twice (keys are case-insensitive)"));
+        }
         match v {
             Value::Null | Value::Bool(_) => {}
             Value::Int(i) if !(-(1i128 << 63)..(1i128 << 64)).contains(i) => {
@@ -682,6 +728,31 @@ mod tests {
             {{"i": 2, "op": "task_state", "path": "\\Pf\\T", "existed": true, "enabled": true}}]}}"#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn prior_keys_differing_only_in_case_are_refused() {
+        let prior = pyjson::loads(r#"{"Name": "a", "name": "b"}"#).unwrap();
+        assert!(clean_prior(Some(&prior)).unwrap_err().0.contains("twice"));
+        let fine = pyjson::loads(r#"{"Name": "a", "Value": 1}"#).unwrap();
+        assert_eq!(clean_prior(Some(&fine)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_what_create_undo_script_writes_is_shown() {
+        let dir = std::env::temp_dir().join(format!("pfx-undo-check-{}", std::process::id()));
+        let path = create_undo_script(&dir, "r1", &["Write-Output undo".into()], &[], &[]).unwrap();
+        let data = read_capped_regular_file(&path, MAX_UNDO_SCRIPT).unwrap();
+        let text = check_undo_script(&data, "r1").unwrap();
+        assert!(text.starts_with("# PortableFix undo script"));
+        assert!(check_undo_script(&data, "r2").is_err(), "another run's script");
+        assert!(check_undo_script(&data[3..], "r1").is_err(), "no BOM");
+        let mut esc = data.clone();
+        esc.extend_from_slice(b"Write-Output '\x1b]0;fake title\x07'\n");
+        assert!(check_undo_script(&esc, "r1").unwrap_err().contains("U+001B"));
+        assert!(check_undo_script(b"\xef\xbb\xbf# PortableFix undo script\n# run_id: r1\n\xff", "r1").is_err());
+        assert!(read_capped_regular_file(&path, 10).unwrap_err().contains("more than"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
