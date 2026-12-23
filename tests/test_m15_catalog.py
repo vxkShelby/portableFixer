@@ -976,7 +976,7 @@ def _task_stubs(tmp_path, secure_boot="on", state="Disabled"):
 
 
 def _task_calls(log):
-    return log.read_text(encoding="utf-8-sig").split()
+    return log.read_text(encoding="utf-8-sig").splitlines()
 
 
 @pytest.mark.parametrize("secure_boot", ["off", "unsupported"])
@@ -1013,9 +1013,9 @@ def test_task_repair_enables_a_disabled_task_and_undo_disables_it_again(tmp_path
     # Never writes AvailableUpdates and never starts the task by hand.
     assert "AvailableUpdates" not in action.command and "Start-ScheduledTask" not in action.command
 
-    result = _run_ps(stubs[:2] + stubs[2:], TASK_NAMES, action.undo_command, extra_env={"ProgramData": str(data)})
+    result = _run_ps(stubs, TASK_NAMES, action.undo_command, extra_env={"ProgramData": str(data)})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert _task_calls(log)[-1] == "disable"
+    assert _task_calls(log)[-1] == "disable \\Microsoft\\Windows\\PI\\Secure-Boot-Update"
     assert "cannot be taken back" in result.stdout
     assert not (data / "PortableFix" / "boot_secureboot_ca2023_task_repair_backup.json").exists()
 
