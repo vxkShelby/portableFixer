@@ -254,9 +254,8 @@ two can never silently disagree on a catalog that loads in both:
   field, Rust rejects text in a bool field.
 - **Duplicate YAML keys** are an error (PyYAML keeps the last one).
 - **Unknown keys** in an action or at a module's top level are an error.
-- The signature's base64 must be canonical (Python accepts non-zero
-  trailing bits); `verify_strict` rejects small-order keys and
-  non-canonical signatures.
+- `verify_strict` rejects small-order keys and non-canonical signatures.
+  (The signature's base64 must be canonical in both: Python checks it too.)
 - A plan whose script exceeds **30,000 UTF-16 units** is refused (Python
   has no guard; CreateProcess caps the whole command line at 32,767). The
   longest real plan today is about 18,500.
@@ -340,12 +339,7 @@ tests do not exercise at these sizes or inputs):
 Phase 2b (update verification, `update.rs`; each one refuses where Python
 goes on, and the differential test lists the cases):
 
-- A version or tag with a **non-ASCII digit-like character** is an error.
-  Python's `parse_version` uses `str.isdigit` + `int()`: it reads
-  Arabic-Indic or fullwidth digits as numbers and crashes (ValueError) on
-  superscripts.
 - **JSON** `NaN` / lone surrogate escapes in the release JSON are refused.
-- Non-canonical **base64** in the signature line (as in phase 1).
 - A **bracketed host** in a URL is checked with Rust's IPv6 parser, not
   `ipaddress` (none is trusted either way; only the reason can differ).
 - **Size caps** on the files `update-verify` reads.

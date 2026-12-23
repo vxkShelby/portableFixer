@@ -50,6 +50,17 @@ def test_unsigned_tampered_or_foreign_signatures_fail():
     assert signing.verified_body(other) is None
 
 
+def test_a_non_canonical_base64_signature_is_refused():
+    # b64decode ignores set padding bits, so one signature had several spellings (the Rust port refuses them too).
+    signed = signing.sign(b"aa  x\n", TEST_SEED)
+    body, sig = signed.rstrip(b"\n").rsplit(b"ed25519:", 1)
+    alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    tweaked = sig[:85] + bytes([alphabet[alphabet.index(sig[85]) ^ 1]]) + b"=="
+    assert tweaked != sig and base64.b64decode(tweaked) == base64.b64decode(sig)
+    assert signing.verified_body(signed) == body
+    assert signing.verified_body(body + b"ed25519:" + tweaked + b"\n") is None
+
+
 def test_any_trusted_key_verifies_and_only_those(monkeypatch):
     # Rotation (S5): a backup key listed after the current one is accepted
     # too; an empty tuple trusts nothing (fail closed).
