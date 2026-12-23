@@ -12,11 +12,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m08_security" / "actions.yaml"
 
 
-def test_m08_catalog_loads_29_actions_in_security_category():
+def test_m08_catalog_loads_30_actions_in_security_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m08_security"
     assert module.category == ModuleCategory.SECURITY
-    assert len(module.actions) == 29
+    assert len(module.actions) == 30
 
 
 def test_m08_catalog_risk_distribution():
@@ -24,7 +24,7 @@ def test_m08_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 20
+    assert len(by_risk[RiskLevel.SAFE]) == 21
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "hard_uac_restore_default",
         "sec_wpbt_disable",
@@ -72,6 +72,7 @@ def test_m08_catalog_only_hardening_actions_have_undo_command():
         "sec_suspicious_scheduled_tasks",
         "sec_wdigest_status",
         "sec_exploit_mitigation_baseline",
+        "hello_pin_status_report",
     ):
         assert by_id[not_undoable].undo_command is None, not_undoable
 
@@ -165,6 +166,7 @@ def test_m08_catalog_covers_expected_audit_surfaces():
         "sec_exploit_mitigation_baseline",
         "sec_lsa_runasppl_status",
         "sec_smart_app_control_status",
+        "hello_pin_status_report",
     }
 
 
@@ -611,3 +613,62 @@ def test_local_accounts_report_matches_admins_by_sid_and_flags_risky_accounts():
     assert " - no password required: stary" in result.stdout
     assert " - enabled but unused for over 180 days: stary" in result.stdout
     assert "Guest" not in result.stdout.split("CHECK:")[1]  # disabled guest is fine
+
+
+# --- WP1: Windows Hello PIN status ------------------------------------------
+
+def _hello_run(start_types=None, tpm="ready", ngc="present", events=()):
+    """start_types: {service: start type} (None = service missing); tpm:
+    ready / notready / denied; ngc: present / missing / denied; events: IDs."""
+    from report_rig import run_ps
+
+    types = {"NgcSvc": "Manual", "NgcCtnrSvc": "Manual", "KeyIso": "Manual", "WbioSrvc": "Automatic"}
+    types.update(start_types or {})
+    table = "; ".join(f"'{n}' = '{t}'" for n, t in types.items() if t)
+    service = ("function Get-Service { [CmdletBinding()] param([string] $Name) $t = @{ " + table + " }; "
+               "if ($t.ContainsKey($Name)) { [pscustomobject]@{ Name = $Name; Status = 'Stopped'; StartType = $t[$Name] } } }")
+    tpm_stub = ("function Get-Tpm { [CmdletBinding()] param() "
+                + {"ready": "[pscustomobject]@{ TpmPresent = $true; TpmReady = $true } }",
+                   "notready": "[pscustomobject]@{ TpmPresent = $true; TpmReady = $false } }",
+                   "denied": "throw 'Prístup zamietnutý' }"}[tpm])
+    item = ("function Get-Item { [CmdletBinding()] param([string] $LiteralPath, [switch] $Force) "
+            + {"present": "[pscustomobject]@{ FullName = $LiteralPath } }",
+               "missing": "throw [System.Management.Automation.ItemNotFoundException]::new('Nenájdené') }",
+               "denied": "throw [UnauthorizedAccessException]::new('Prístup zamietnutý') }"}[ngc])
+    ids = ", ".join(f"[pscustomobject]@{{ Id = {i} }}" for i in events)
+    winevent = ("function Get-WinEvent { [CmdletBinding()] param($FilterHashtable) "
+                + (f"@({ids}) }}" if events else "throw 'Nenašli sa žiadne udalosti.' }"))
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hello_pin_status_report")
+    result = run_ps(action.command, [service, tpm_stub, item, winevent],
+                    names=("Get-Service", "Get-Tpm", "Get-Item", "Get-WinEvent"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    verdicts = [line for line in result.stdout.splitlines() if line.startswith("VERDICT: ")]
+    assert len(verdicts) == 1, result.stdout
+    return result.stdout, verdicts[0]
+
+
+def test_hello_pin_all_fine_is_ok_and_points_to_i_forgot_my_pin():
+    out, verdict = _hello_run(events=(1, 2, 2))
+    assert verdict.startswith("VERDICT: OK")
+    assert "NgcSvc: Stopped, start type Manual" in out
+    assert "Windows Hello errors in the last 7 days (event ID: count): 2: 2, 1: 1" in out
+    assert "I forgot my PIN" in out and "account password is known" in out
+
+
+def test_hello_pin_disabled_service_or_tpm_not_ready_is_attention():
+    _, verdict = _hello_run(start_types={"NgcCtnrSvc": "Disabled"})
+    assert verdict.startswith("VERDICT: ATTENTION") and "NgcCtnrSvc is disabled" in verdict
+    _, verdict = _hello_run(start_types={"KeyIso": None}, tpm="notready")
+    assert "KeyIso is missing" in verdict and "TPM is present but not ready" in verdict
+    # The biometric service alone never blocks the PIN.
+    _, verdict = _hello_run(start_types={"WbioSrvc": "Disabled"})
+    assert verdict.startswith("VERDICT: OK")
+
+
+@pytest.mark.parametrize("ngc, text", [("missing", "no PIN is set up"), ("denied", "belongs to SYSTEM")])
+def test_hello_pin_reports_the_ngc_folder_without_touching_it(ngc, text):
+    out, _ = _hello_run(ngc=ngc, tpm="denied")
+    assert text in out and "TPM: not readable" in out
+    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hello_pin_status_report").command
+    for word in ("Remove-Item", "takeown", "icacls", "Set-Acl", ".Message"):
+        assert word not in command
