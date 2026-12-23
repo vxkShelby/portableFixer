@@ -2929,6 +2929,9 @@ def test_failure_hint_maps_exit_codes_and_access_denied():
     assert _failure_hint(executor.POWERSHELL_NOT_FOUND_EXIT_CODE, []) == "failure_hint_powershell"
     assert _failure_hint(1, ["Set-Item : Access is denied."]) == "failure_hint_denied"
     assert _failure_hint(1, ["boom"]) == "failure_hint_generic"
+    assert _failure_hint(3010, []) == "failure_hint_reboot"
+    assert _failure_hint(1, ["The file is being used by another process."]) == "failure_hint_in_use"
+    assert _failure_hint(1, ["Chyba 0x80072EE7"]) == "failure_hint_network"
 
 
 def test_batch_summary_without_comparable_metrics_shows_no_metrics(qtbot, tmp_path):
@@ -4136,8 +4139,8 @@ def _uninstaller_window(qtbot, tmp_path, monkeypatch, run_id, programs, dry_run,
     monkeypatch.setattr(uninstaller, "list_installed_programs", lambda *a, **k: list(programs))
     monkeypatch.setattr(uninstaller, "find_orphaned_uninstall_entries", lambda *a, **k: list(orphans))
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
-    # The panel's plain-text dialogs (tested on their own below) answer
-    # through the static QMessageBox.warning/information the tests patch.
+    # The panel's plain-text box (tested on its own below) answers through
+    # the static QMessageBox.warning/information the tests patch.
     monkeypatch.setattr(mw_uninstaller, "_plain_box", lambda parent, icon, title, text, *a: (
         QMessageBox.information if icon == QMessageBox.Information else QMessageBox.warning
     )(parent, title, text, *a))

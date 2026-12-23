@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import job_forms, style
+from . import confirm_dialog, job_forms, style
 from .batch_review import BatchReview, BatchReviewDialog, ReviewDecision, build_review
 from .items_dialog import ItemsDialog
 from .mw_common import (
@@ -93,6 +93,17 @@ from ..version import APP_VERSION
 # keeps all of them).
 PREVIEW_MAX_LINES = 30
 
+# The codes are there for Windows in other languages than English.
+_OUTPUT_HINTS = (
+    ("failure_hint_denied", ("access is denied",)),
+    ("failure_hint_in_use", ("being used by another process", "0x80070020")),
+    ("failure_hint_network", (
+        "remote name could not be resolved", "no such host is known", "unable to connect to the remote server",
+        "0x80072ee7", "0x80072ee2", "0x80072efd",
+    )),
+)
+
+
 def _failure_hint(exit_code: int, output_lines: list[str]) -> str:
     """i18n key of the next step for a failed action (batch summary)."""
     if exit_code == TIMEOUT_EXIT_CODE:
@@ -101,8 +112,12 @@ def _failure_hint(exit_code: int, output_lines: list[str]) -> str:
         return "failure_hint_cancelled"
     if exit_code == POWERSHELL_NOT_FOUND_EXIT_CODE:
         return "failure_hint_powershell"
-    if any("access is denied" in line.lower() for line in output_lines):
-        return "failure_hint_denied"
+    if exit_code in (3010, 1641):  # ERROR_SUCCESS_REBOOT_REQUIRED / _INITIATED
+        return "failure_hint_reboot"
+    output = "\n".join(output_lines).lower()
+    for key, markers in _OUTPUT_HINTS:
+        if any(marker in output for marker in markers):
+            return key
     return "failure_hint_generic"
 
 
@@ -233,9 +248,8 @@ class MainWindow(
         self.state_dir = state_dir
         # main.py sets it when the background integrity check is done.
         self.integrity_mismatches: list | None = None
-        self.internal_error.connect(
-            lambda: self.statusBar().showMessage(self._t("internal_error_see_log"), 15000)
-        )
+        self.internal_error.connect(self._on_internal_error)
+        self._open_log_button: QPushButton | None = None
         self.settings = settings
         self.is_admin = is_admin
         self.run_id = run_id
@@ -360,6 +374,7 @@ class MainWindow(
         # areas and the recommended fixes come from these.
         self._findings: dict[str, dict] = {}
         self._summary_dialog: QDialog | None = None
+        self._undo_dialog: QDialog | None = None
         self._closed = False
         # Per-run job details for the report header. Kept on self (not in a
         # widget) so a language toggle's full UI rebuild doesn't lose them;
@@ -377,6 +392,8 @@ class MainWindow(
         self._write_failures = 0
         self._tray_icon: QSystemTrayIcon | None = None
         self._cancel_requested = False
+        # The batch's action shown beside the progress bar.
+        self._current_action_id = ""
         self._close_after_restore_point = False
         self._close_waiting_for = None  # the runner whose finished retries close()
         self._pending_update_info = None
@@ -574,6 +591,13 @@ class MainWindow(
             return
         self.run_selected_actions()
 
+    def _confirm_close_during_batch(self) -> bool:
+        return confirm_dialog.ask(
+            self, self._t("app_title"), self._t("confirm_close_during_batch"), self._t("confirm_close_verb"),
+            # Not "Cancel" - next to a running batch that reads as stopping it.
+            cancel_text=self._t("confirm_close_keep_running"), language=self.settings.language,
+        )
+
     def closeEvent(self, event) -> None:
         rp_runner = self._pending_restore_point_runner
         waiting_key = "closing_waiting_restore_point"
@@ -605,14 +629,7 @@ class MainWindow(
             # and close for real once the restore point has finished.
             if not self._close_after_restore_point:
                 if self._batch_active and not self._closing_for_update:
-                    proceed = QMessageBox.question(
-                        self,
-                        self._t("app_title"),
-                        self._t("confirm_close_during_batch"),
-                        QMessageBox.Yes | QMessageBox.No,
-                        QMessageBox.No,  # G11: interrupting is the risky answer
-                    )
-                    if proceed != QMessageBox.Yes:
+                    if not self._confirm_close_during_batch():
                         event.ignore()
                         return
                 self._close_after_restore_point = True
@@ -632,14 +649,7 @@ class MainWindow(
             event.ignore()
             return
         if self._batch_active and not self._close_after_restore_point and not self._closing_for_update:
-            proceed = QMessageBox.question(
-                self,
-                self._t("app_title"),
-                self._t("confirm_close_during_batch"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,  # G11
-            )
-            if proceed != QMessageBox.Yes:
+            if not self._confirm_close_during_batch():
                 event.ignore()
                 return
         # ponytail: plain-Python flag (safe even if a delayed cross-thread
@@ -1398,13 +1408,32 @@ class MainWindow(
             shown.append(self._t("uninstaller_and_more").format(count=len(lines) - limit))
         return "\n".join(shown)
 
-    def _show_error(self, parent: QWidget | None, text: str, detail: str = "") -> None:
-        """What happened and what to do next; the raw exception is only under
-        'Show Details' for the technician."""
-        box = QMessageBox(QMessageBox.Icon.Warning, self._t("app_title"), text, QMessageBox.StandardButton.Ok, parent or self)
+    def _show_error(self, parent: QWidget | None, title: str, text: str, detail: str = "") -> None:
+        """What failed (title), what happened and what to do next; the raw
+        exception is only under 'Show Details' and in crash.log."""
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.Ok, parent or self)
+        log_button = None
         if detail:
             box.setDetailedText(detail)
+            diagnostics.write_crash_log(self.state_dir, OSError(f"{title}: {detail}"))
+            if diagnostics.crash_log_path(self.state_dir).is_file():
+                log_button = box.addButton(self._t("open_log"), QMessageBox.ButtonRole.ActionRole)
+                box.setDefaultButton(QMessageBox.StandardButton.Ok)
+                box.setEscapeButton(QMessageBox.StandardButton.Ok)
         box.exec()
+        if log_button is not None and box.clickedButton() is log_button:
+            self._open_crash_log()
+
+    def _open_crash_log(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(diagnostics.crash_log_path(self.state_dir))))
+
+    def _on_internal_error(self) -> None:
+        self.statusBar().showMessage(self._t("internal_error_see_log"), 15000)
+        if self._open_log_button is None:
+            # Stays after the message is gone; no box, these can repeat.
+            self._open_log_button = self._make_selection_button("", self._open_crash_log)
+            self.statusBar().addPermanentWidget(self._open_log_button)
+        self._open_log_button.setText(self._t("open_log"))
 
     def _load_eta_history(self) -> dict[str, float]:
         # A preview takes no real time, so it gets no estimate.
@@ -1456,6 +1485,13 @@ class MainWindow(
         self._cancel_requested = True
         self._queue = []
         self.cancel_button.setEnabled(False)
+        if self._batch_active:
+            # A running PowerShell step can take a while to stop.
+            text = self._t("batch_cancelling")
+            self._append_console(text)
+            self.statusBar().showMessage(text)
+            _announce_to_screen_reader(self, text)
+            self._refresh_progress_label()
         if self._runner is not None:
             self._runner.cancel()
         # G7: the batch's restore point can take its whole 120 s timeout;
@@ -1465,6 +1501,14 @@ class MainWindow(
         # G21: a card's Preview holds Run off - Cancel stops it too.
         if self._preview_runner is not None:
             self._preview_runner.cancel()
+
+    def _refresh_progress_label(self) -> None:
+        if self._cancel_requested:
+            text = self._t("batch_cancelling")
+        else:
+            text = self._find_action(self._current_action_id)[1].label(self.settings.language)
+        self.progress_label.setText(text)
+        self.progress_label.setVisible(True)
 
     def _undo_text(self, action: ActionDef) -> str:
         return self._t("undo_chip_yes" if action.has_undo else "undo_chip_no")
@@ -1982,6 +2026,7 @@ class MainWindow(
                     self.cancel_button.setEnabled(False)
                     self.progress_bar.setValue(self._queue_total)
                     self.progress_bar.setVisible(False)
+                    self.progress_label.setVisible(False)
                     self._apply_selection(list(self._action_checkboxes), "none")
                     self._update_status_bar()
                 if self._restarting and self._restart_report_path is not None:
@@ -2063,6 +2108,8 @@ class MainWindow(
             )
             self.statusBar().showMessage(running_text)
             _announce_to_screen_reader(self, running_text)
+            self._current_action_id = action_id
+            self._refresh_progress_label()
             self.progress_bar.setValue(position - 1)
             self._update_progress_eta([action_id, *self._queue])
 

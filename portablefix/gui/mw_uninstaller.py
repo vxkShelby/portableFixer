@@ -19,6 +19,7 @@ from pathlib import Path
 from . import style
 from .. import panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
+from . import confirm_dialog
 from .mw_common import _ignore_deleted
 
 
@@ -280,17 +281,16 @@ class UninstallerPanelMixin:
                     return
                 if self._panel_refused_without_admin(console):
                     return
-                warning_text = self._t("uninstaller_orphan_confirm_text").format(
-                    count=len(chosen),
-                    entries=self._panel_confirm_list([
-                        f"{o.name} ({uninstaller.registry_key_name(o.registry_hive, o.registry_path)})" for o in chosen
-                    ]),
-                )
-                answer = _plain_box(
-                    self, QMessageBox.Warning, self._t("uninstaller_leftovers_heading"), warning_text,
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                )
-                if answer != QMessageBox.Yes:
+                lines = [
+                    f"{o.name} ({uninstaller.registry_key_name(o.registry_hive, o.registry_path)})" for o in chosen
+                ]
+                listed = self._panel_confirm_list(lines)
+                warning_text = self._t("uninstaller_orphan_confirm_text").format(count=len(chosen), entries=listed)
+                if not confirm_dialog.ask(
+                    self, self._t("uninstaller_leftovers_heading"), warning_text,
+                    self._t("confirm_delete_entries").format(count=len(chosen)),
+                    language=self.settings.language, risk=risk, listed=listed, lines=lines,
+                ):
                     for orphan in chosen:
                         self._log_system_event(
                             "risk_declined", None, "Technician declined the leftover registry cleanup - entry not deleted.",
@@ -426,17 +426,18 @@ class UninstallerPanelMixin:
             # A silent uninstall runs with no uninstaller window at all -
             # the only chance to stop it is this dialog, so say so; and say
             # which queue each program is in (research G15).
+            lines = [self._uninstall_queue_line(p, plans[key_of(p)]) for p in selected]
+            listed = self._panel_confirm_list(lines)
             warning_text = self._t("uninstaller_confirm_text").format(
-                count=len(selected),
-                programs=self._panel_confirm_list([self._uninstall_queue_line(p, plans[key_of(p)]) for p in selected]),
+                count=len(selected), programs=listed,
             ) + "\n\n" + self._t("uninstaller_confirm_queues_note").format(
                 minutes=uninstaller.UNINSTALL_TIMEOUT_SEC // 60,
             )
-            answer = _plain_box(
-                self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), warning_text,
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
+            if not confirm_dialog.ask(
+                self, self._t("uninstaller_confirm_title"), warning_text,
+                self._t("confirm_uninstall").format(count=len(selected)),
+                language=self.settings.language, risk=risk, listed=listed, lines=lines,
+            ):
                 # Logged like a declined catalog action (_dispatch_action).
                 for program in selected:
                     self._log_system_event(
@@ -455,10 +456,10 @@ class UninstallerPanelMixin:
                 ) + "\n\n" + self._t("uninstaller_user_entry_runs_as_technician").format(
                     user=self.target_user.target_user or self.target_user.target_sid or "?",
                 )
-                if _plain_box(
-                    self, QMessageBox.Warning, self._t("uninstaller_confirm_title"), entry_text,
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-                ) != QMessageBox.Yes:
+                if not confirm_dialog.ask(
+                    self, self._t("uninstaller_confirm_title"), entry_text, self._t("confirm_run_command"),
+                    language=self.settings.language, risk=risk,
+                ):
                     selected.remove(program)
                     self._log_system_event(
                         "risk_declined", None, "Technician declined the per-user uninstall entry - program not uninstalled.",

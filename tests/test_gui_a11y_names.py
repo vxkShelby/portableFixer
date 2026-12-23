@@ -147,7 +147,9 @@ def test_every_page_of_the_window_names_its_focusable_widgets(make_window, monke
 
 def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_path):
     from portablefix import retention
+    from portablefix.gui.confirm_dialog import ConfirmDialog
     from portablefix.gui.hw_tests import TESTS, HwTestDialog
+    from portablefix.undo import create_undo_script
 
     window = make_window(language="en", run_id="run_a11y_dialogs")
     window._open_job_dialog()
@@ -159,6 +161,10 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
     window._show_batch_summary(tmp_path / "report.html")
     dialogs.append(window._summary_dialog)
     dialogs += [HwTestDialog(check, "en", window) for check in TESTS]
+    create_undo_script(tmp_path, "run_a11y_dialogs", steps=["Undo-One"])
+    window._show_undo_dialog("run_a11y_dialogs")
+    dialogs.append(window._undo_dialog)
+    dialogs.append(ConfirmDialog("Title", "Sure?\n\n• A\n\nNo way back.", "Do it", language="en", listed="• A", lines=["A"]))
     for dialog in dialogs:
         dialog.show()
         assert _unnamed(dialog) == [], dialog.windowTitle()

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import health, history, pfjson, symptoms
+from .. import health, history, pfjson, symptoms, undo
 from ..models import ModuleCategory, RiskLevel
 from ..settings import PRESETS
 from .mw_common import DASHBOARD_SYMPTOM_CHIPS, HISTORY_MAX_ROWS, _DashboardTile
@@ -321,6 +321,12 @@ class DashboardMixin:
                 )
                 open_button.setAccessibleName(f"{self._t('history_open')} - {run.display_date()}")
                 row_layout.addWidget(open_button)
+            if undo.read_run_script(self.state_dir, run.run_id) is not None:
+                undo_button = self._make_selection_button(
+                    self._t("history_undo"), lambda rid=run.run_id: self._show_undo_dialog(rid)
+                )
+                undo_button.setAccessibleName(f"{self._t('history_undo')} - {run.display_date()}")
+                row_layout.addWidget(undo_button)
             handoff_button = self._make_selection_button(
                 self._t("handoff_button"),
                 lambda rid=run.run_id: self._save_handoff_package(
