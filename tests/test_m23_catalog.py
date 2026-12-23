@@ -14,11 +14,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m23_antivirus" / "actions.yaml"
 
 
-def test_m23_catalog_loads_11_actions_in_antivirus_category():
+def test_m23_catalog_loads_10_actions_in_antivirus_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m23_antivirus"
     assert module.category == ModuleCategory.ANTIVIRUS
-    assert len(module.actions) == 11
+    assert len(module.actions) == 10
 
 
 def test_m23_catalog_covers_expected_ids():
@@ -35,14 +35,13 @@ def test_m23_catalog_covers_expected_ids():
         "hard_defender_pua_enable",
         "sec_defender_offline_scan",
         "sec_defender_cfa_asr_report",
-        "sec_defender_cfa_allow_blocked_app",
     }
 
 
 def test_m23_catalog_only_setting_changes_have_undo_command():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
-    for undoable in ("hard_defender_clear_exclusions", "hard_defender_pua_enable", "sec_defender_cfa_allow_blocked_app"):
+    for undoable in ("hard_defender_clear_exclusions", "hard_defender_pua_enable"):
         assert by_id[undoable].undo_command is not None, undoable
     for not_undoable in ("sec_defender_status", "sec_defender_update", "sec_defender_quickscan", "sec_defender_exclusions_list",
                          "sec_defender_threat_history", "sec_defender_fullscan", "sec_defender_offline_scan",
@@ -59,7 +58,7 @@ def test_m23_catalog_risk_distribution():
                                               "sec_defender_cfa_asr_report"}
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "sec_defender_update", "sec_defender_quickscan", "hard_defender_clear_exclusions",
-        "sec_defender_fullscan", "hard_defender_pua_enable", "sec_defender_cfa_allow_blocked_app",
+        "sec_defender_fullscan", "hard_defender_pua_enable",
     }
     assert set(by_risk[RiskLevel.REQUIRES_REBOOT]) == {"sec_defender_offline_scan"}
     assert RiskLevel.DESTRUCTIVE not in by_risk
@@ -801,7 +800,6 @@ def test_quickscan_refuses_when_defender_is_not_the_active_antivirus(tmp_path, s
 # --- Wave 3 WP3: Controlled folder access / ASR report and allow-list -------
 
 CFA_REPORT_ID = "sec_defender_cfa_asr_report"
-CFA_ALLOW_ID = "sec_defender_cfa_allow_blocked_app"
 
 
 def _no_events_body():
@@ -915,162 +913,8 @@ def test_cfa_report_defender_off_is_not_available(tmp_path):
     assert _verdict(result.stdout).startswith("VERDICT: NOT AVAILABLE")
 
 
-def _items(stdout):
-    return [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
-
-
-def test_cfa_allow_lists_blocked_apps_with_signer_and_unsigned_as_destructive(tmp_path):
-    game = _exe(tmp_path)
-    tool = _exe(tmp_path, "tool.exe")
-    already = _exe(tmp_path, "ok.exe")
-    sig = ("if ($LiteralPath -like '*tool.exe') { [pscustomobject]@{ Status = 'NotSigned'; SignerCertificate = $null } } "
-           "else { " + _signature() + " }")
-    result, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, allowed_state=[already], signature=sig,
-                         events=[_event(1123, game), _event(1123, game), _event(1123, tool), _event(1123, already)])
-    assert result.returncode == 0, result.stdout + result.stderr
-    items = {i["label"]: i for i in _items(result.stdout)}
-    assert set(items) == {game, tool}
-    assert items[game]["risk_hint"] == "MODERATE" and "signed by Contoso Games" in items[game]["detail"]
-    assert items[game]["detail"].startswith("Blocked 2 time(s)")
-    assert items[tool]["risk_hint"] == "DESTRUCTIVE" and "NOT validly signed" in items[tool]["detail"]
-    assert all(i["id"].startswith("cfa-") for i in items.values())
-
-
-def test_cfa_allow_adds_with_add_mppreference_and_undo_removes_it(tmp_path):
-    game = _exe(tmp_path)
-    other = _exe(tmp_path, "other.exe")
-    events = [_event(1123, game), _event(1123, other)]
-    listed, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, events=events, allowed_state=[])
-    game_id = next(i["id"] for i in _items(listed.stdout) if i["label"] == game)
-
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=events, items=[game_id])
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _called(calls, "Add-MpPreference") == [f"Add-MpPreference ControlledFolderAccessAllowedApplications={game}"]
-    assert _called(calls, "Set-MpPreference") == []
-    undo = [json.loads(line[len("PFJSON:"):])["undo"] for line in result.stdout.splitlines() if line.startswith("PFJSON:")]
-    assert undo == [{"id": game_id, "prior": {"Path": game}}]
-    assert (tmp_path / "cfa_allowed.txt").read_text(encoding="utf-8").split() == [game]
-
-    back, back_calls = _run_cfa(tmp_path, f"$__pfItem = {_ps_quote(game_id)}; $__pfPrior = @{{ Path = {_ps_quote(game)} }}; "
-                                + _action(CFA_ALLOW_ID).undo_command)
-    assert back.returncode == 0, back.stdout + back.stderr
-    assert _called(back_calls, "Remove-MpPreference") == [f"Remove-MpPreference ControlledFolderAccessAllowedApplications={game}"]
-    assert (tmp_path / "cfa_allowed.txt").read_text(encoding="utf-8").split() == []
-
-
-def test_cfa_allow_write_dropped_by_tamper_protection_fails_without_undo(tmp_path):
-    game = _exe(tmp_path)
-    listed, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, events=[_event(1123, game)], allowed_state=[])
-    game_id = _items(listed.stdout)[0]["id"]
-    result, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)], items=[game_id],
-                         add_ignored=True)
-    assert result.returncode == 1
-    assert "Tamper Protection or a policy" in result.stdout
-    assert "PFJSON:" not in result.stdout
-
-
-def test_cfa_allow_add_error_exits_one(tmp_path):
-    game = _exe(tmp_path)
-    listed, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, events=[_event(1123, game)], allowed_state=[])
-    result, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)],
-                         items=[_items(listed.stdout)[0]["id"]], add_error=True)
-    assert result.returncode == 1
-    assert "HRESULT 0x80070005" in result.stdout
-
-
-def test_cfa_allow_refuses_the_masked_non_admin_list(tmp_path):
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, items=["cfa-0123456789abcdef"],
-                             pref=_pref(1, allowed=["N/A: Must be and administrator to view exclusions"]))
-    assert result.returncode == 1
-    assert "needs administrator" in result.stdout
-    assert _called(calls, "Add-MpPreference") == []
-
-
-def test_cfa_allow_is_opt_in_and_never_overwrites_the_list():
-    action = _action(CFA_ALLOW_ID)
-    assert action.risk == RiskLevel.MODERATE
-    assert action.exclude_from_select_all is True
-    assert action.items_command and action.preview_command and action.undo_command
-    for script in (action.items_command, action.command, action.undo_command, action.preview_command):
-        assert "Set-MpPreference" not in script
-    assert "Add-MpPreference -ControlledFolderAccessAllowedApplications" in action.command
-    assert "Remove-MpPreference -ControlledFolderAccessAllowedApplications" in action.undo_command
-    # A per-item undo step must never end undo.ps1 for the other items.
-    assert "exit" not in action.undo_command
-    from portablefix.settings import PRESETS
-    assert all(CFA_ALLOW_ID not in ids for ids in PRESETS.values())
-
-
-# --- security review: content-bound approval, script hosts, user-writable folders ---
-
-def _list_ids(tmp_path, events, **kwargs):
-    listed, _ = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).items_command, events=events, allowed_state=[], **kwargs)
-    assert listed.returncode == 0, listed.stdout + listed.stderr
-    return {i["label"]: i for i in _items(listed.stdout)}
-
-
-def test_cfa_allow_skips_a_file_that_changed_after_it_was_picked(tmp_path):
-    game = _exe(tmp_path)
-    picked = _list_ids(tmp_path, [_event(1123, game)])[game]["id"]
-    Path(game).write_bytes(b"MZ planted payload")  # replaced between the list and the run
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)], items=[picked])
-    assert result.returncode == 1
-    assert "no longer matches a blocked app" in result.stdout
-    assert _called(calls, "Add-MpPreference") == []
-
-
-def test_cfa_allow_skips_a_file_whose_signer_changed(tmp_path):
-    game = _exe(tmp_path)
-    picked = _list_ids(tmp_path, [_event(1123, game)])[game]["id"]
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, game)], items=[picked],
-                             signature=_signature(thumb="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"))
-    assert result.returncode == 1
-    assert _called(calls, "Add-MpPreference") == []
-
-
-@pytest.mark.parametrize("name", ["powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "mshta.exe", "rundll32.exe",
-                                  "python3.12.exe", "pythonw.exe", "javaw.exe", "node.exe", "MSBuild.exe", "wsl.exe"])
-def test_cfa_allow_refuses_script_hosts_even_when_validly_signed(tmp_path, name):
-    host = _exe(tmp_path, name)
-    item = _list_ids(tmp_path, [_event(1123, host)])[host]
-    assert item["risk_hint"] == "DESTRUCTIVE"
-    assert "REFUSED: it is a script host or system tool" in item["detail"]
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, host)], items=[item["id"]])
-    assert result.returncode == 1
-    assert f"REFUSED {host}: it is a script host" in result.stdout
-    assert _called(calls, "Add-MpPreference") == []
-    assert "PFJSON:" not in result.stdout
-
-
-def test_cfa_allow_refuses_an_app_in_a_user_writable_folder(tmp_path):
-    app = _exe(tmp_path, "game.exe", folder="writable")
-    item = _list_ids(tmp_path, [_event(1123, app)])[app]
-    assert item["risk_hint"] == "DESTRUCTIVE"
-    assert "standard users can write to" in item["detail"]
-    result, calls = _run_cfa(tmp_path, _action(CFA_ALLOW_ID).command, events=[_event(1123, app)], items=[item["id"]])
-    assert result.returncode == 1
-    assert _called(calls, "Add-MpPreference") == []
-
-
-def test_cfa_allow_refuses_apps_under_the_profile_programdata_and_temp_roots(tmp_path):
-    # The roots alone refuse, whatever the ACL says.
-    game = _exe(tmp_path)
-    for var in ("PUBLIC", "TEMP"):
-        root = str(tmp_path / "Public") if var == "PUBLIC" else str(tmp_path)
-        script = f"$env:{var} = {_ps_quote(root)}; " + _action(CFA_ALLOW_ID).items_command
-        listed, _ = _run_cfa(tmp_path, script, events=[_event(1123, game)], allowed_state=[])
-        item = _items(listed.stdout)[0]
-        assert item["risk_hint"] == "DESTRUCTIVE" and "standard users can write to" in item["detail"], var
-
-
-def test_cfa_allow_binds_ids_to_content_and_keeps_the_deny_list_in_both_scripts():
-    action = _action(CFA_ALLOW_ID)
-    for script in (action.items_command, action.command):
-        assert "Get-FileHash -LiteralPath $p -Algorithm SHA256" in script
-        assert "SignerCertificate.Thumbprint" in script
-        assert "Get-Acl -LiteralPath" in script
-        for host in ("'powershell'", "'pwsh'", "'cmd'", "'wscript'", "'cscript'", "'mshta'", "'rundll32'", "'regsvr32'",
-                     "'python*'", "'java'", "'javaw'", "'node'", "'msbuild'", "'installutil'", "'regasm'", "'bash'", "'wsl'"):
-            assert host in script, host
-    # The refusal is checked in the command itself, before Add-MpPreference.
-    assert action.command.index("Get-PfRefusal $i") < action.command.index("Add-MpPreference -Controlled")
+def test_cfa_write_action_is_not_in_the_catalog():
+    # Deferred after security review: a path-based CFA exemption cannot be
+    # bound to the approved file content without a residual window.
+    assert "sec_defender_cfa_allow_blocked_app" not in {a.id for a in load_module(CATALOG_PATH).actions}
+    assert "Add-MpPreference -ControlledFolderAccessAllowedApplications" not in CATALOG_PATH.read_text(encoding="utf-8")
