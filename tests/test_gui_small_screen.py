@@ -1,13 +1,15 @@
 """WP-C (design review F5, F14, F15): the window fits a 1366 x 768 laptop,
 fixed heights follow the Windows text size, no button is under 24 px.
 
-The offscreen platform may have no real fonts, so this checks scroll ranges
-and size hints, not pixel positions."""
+The offscreen platform draws every letter as a wide box, so the page-width
+test loads the fonts the stylesheet names."""
 
+import os
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QToolButton, QWidget
 
@@ -29,6 +31,18 @@ LONG_PRESETS = {f"{i:02d} ".ljust(MAX_PRESET_NAME_LENGTH, "m"): ["temp_cleanup"]
 def text_scale():
     yield style.set_text_scale
     style.set_text_scale(1.0)
+
+
+@pytest.fixture
+def real_fonts(qtbot):
+    folder = Path(os.environ["WINDIR"]) / "Fonts"
+    files = [folder / name for name in ("segoeui.ttf", "segoeuib.ttf", "seguisb.ttf", "consola.ttf")]
+    files += sorted((REPO / "Vendor" / "Fonts").glob("*.ttf"))
+    ids = [QFontDatabase.addApplicationFont(str(path)) for path in files]
+    assert "Segoe UI" in QFontDatabase.families()
+    yield
+    for font_id in ids:
+        QFontDatabase.removeApplicationFont(font_id)
 
 
 def _real_window(qtbot, tmp_path, language="sk", is_admin=False, **settings):
@@ -66,7 +80,7 @@ def test_flow_layout_wraps_and_skips_hidden_items(qtbot):
 
 
 @pytest.mark.parametrize("size", [(1366, 768), (1280, 720)])
-def test_every_page_fits_a_small_laptop(qtbot, tmp_path, size):
+def test_every_page_fits_a_small_laptop(qtbot, tmp_path, real_fonts, size):
     for name, text in _run("20260901T100000Z_a", "2026-09-01T10:00:00+00:00").items():
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
@@ -155,12 +169,14 @@ def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, 
     assert bars[0].height() >= bars[0].fontMetrics().height()
 
 
-def test_the_folded_console_keeps_its_toolbar_whole(make_window, text_scale):
+def test_the_folded_console_keeps_its_toolbar_whole(qtbot, make_window, text_scale):
     text_scale(2.0)
     window = make_window()
     window.show()
     assert window._console_collapsed
-    assert window._console_panel.height() >= window.console_collapse_button.sizeHint().height()
+    button = window.console_collapse_button
+    qtbot.waitUntil(lambda: window._console_panel.height() >= button.sizeHint().height(), timeout=5_000)
+    assert button.height() >= button.sizeHint().height()
 
 
 def test_form_fields_follow_the_text_size(qtbot, make_window, text_scale):

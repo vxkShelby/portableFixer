@@ -649,6 +649,7 @@ class LayoutMixin:
         self._console_container_layout.addWidget(self.console)
         self._console_panel = QWidget()
         self._console_panel.setLayout(self._console_container_layout)
+        self._console_panel.installEventFilter(self)
 
         self._main_splitter = QSplitter(Qt.Orientation.Vertical)
         self._main_splitter.addWidget(body_widget)

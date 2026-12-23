@@ -55,8 +55,8 @@ class ConsoleMixin:
         self._set_console_collapsed(not self._console_collapsed)
 
     def _console_toolbar_height(self) -> int:
-        # From a button, not the panel: the panel's hint is measured before the
-        # stylesheet reaches its buttons, which cut them off at a larger text size.
+        # From a button, not the panel: its nested toolbar row can still hold
+        # the size from before the stylesheet reached the buttons.
         return self.console_collapse_button.sizeHint().height()
 
     def _set_console_collapsed(self, collapsed: bool) -> None:

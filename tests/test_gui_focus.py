@@ -71,6 +71,9 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
     settings = Settings(language="en", theme=theme, quiet_mode=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_focus")
     qtbot.addWidget(window)
+    # Wide: without real fonts every letter is a wide box, and a row that does
+    # not fit is scrolled out of the picture.
+    window.resize(2400, 1000)
     window.show()
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
