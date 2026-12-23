@@ -11,6 +11,7 @@ from scripts import check_env
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / "requirements-build.lock"
 DEV_LOCK = ROOT / "requirements-dev.lock"
+SIGN_LOCK = ROOT / "requirements-sign.lock"
 DEV_ONLY = ("pytest", "pytest-qt", "pytest-timeout", "ruff")
 
 
@@ -24,7 +25,7 @@ def _lock_entries(lock: Path = LOCK) -> dict[str, tuple[str, int]]:
     return entries
 
 
-@pytest.mark.parametrize("lock", [LOCK, DEV_LOCK], ids=lambda p: p.name)
+@pytest.mark.parametrize("lock", [LOCK, DEV_LOCK, SIGN_LOCK], ids=lambda p: p.name)
 def test_every_lock_entry_carries_hashes(lock):
     entries = _lock_entries(lock)
     assert entries
@@ -54,6 +55,12 @@ def test_the_test_jobs_install_what_the_release_builds_with():
     assert {name: (build[name][0], dev.get(name, ("missing",))[0]) for name in build if dev.get(name, ("",))[0] != build[name][0]} == {}
 
 
+def test_the_signing_job_installs_pynacl_alone_at_the_build_locks_versions():
+    build, sign = _lock_entries(LOCK), _lock_entries(SIGN_LOCK)
+    assert set(sign) == {"pynacl", "cffi", "pycparser"}
+    assert {name: version for name, (version, _) in sign.items()} == {name: build[name][0] for name in sign}
+
+
 def test_release_workflow_installs_the_locked_requirements():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "pip install --require-hashes -r requirements-build.lock" in text
@@ -64,6 +71,21 @@ def test_no_test_job_installs_without_hashes():
     installs = re.findall(r"pip install .*", text)
     assert installs
     assert [line for line in installs if "--require-hashes" not in line] == []
+
+
+def test_the_test_jobs_run_every_part_of_the_split_suite():
+    # tests.yml deals the test files out by "KofN": a part missing from a
+    # list would silently drop its tests.
+    text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    lists = re.findall(r"\[[^\[\]]*unit-\d+of[^\[\]]*\]", text)
+    assert len(lists) == 3  # test; test-py314 on a pull request and on main
+    for parts in lists:
+        found = re.findall(r"(unit|gui)-(\d+)of(\d+)", parts)
+        for kind in {kind for kind, _, _ in found}:
+            numbers = [int(k) for name, k, _ in found if name == kind]
+            assert {int(n) for name, _, n in found if name == kind} == {len(numbers)}
+            assert sorted(numbers) == list(range(1, len(numbers) + 1))
+    assert [("gui-" in parts) for parts in lists] == [True, False, True]
 
 
 def test_find_drift_names_a_missing_and_a_different_version(tmp_path):

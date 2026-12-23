@@ -3,6 +3,7 @@ scripts/PortableFix.spec leaves out of it (proposal P-5)."""
 
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -57,6 +58,28 @@ def test_over_budget_or_a_banned_file_fails():
     assert any("exe is" in p for p in problems)
     assert any("unpacked" in p for p in problems)
     assert any("opengl32sw.dll" in p for p in problems)
+
+
+def test_a_banned_pure_python_module_inside_the_pyz_is_found(monkeypatch):
+    # Review L8: the outer archive shows only PYZ.pyz.
+    class FakeReader:
+        toc = {"PYZ.pyz": (0, 5, 9, 0, "z"), "python312.dll": (5, 5, 7, 1, "b")}
+
+        def __init__(self, path):
+            pass
+
+        def open_embedded_archive(self, name):
+            assert name == "PYZ.pyz"
+            return SimpleNamespace(toc={"setuptools._vendor": (1, 0, 3), "main_window": (0, 3, 3)})
+
+    monkeypatch.setitem(sys.modules, "PyInstaller", ModuleType("PyInstaller"))
+    monkeypatch.setitem(sys.modules, "PyInstaller.archive", ModuleType("PyInstaller.archive"))
+    monkeypatch.setitem(sys.modules, "PyInstaller.archive.readers", SimpleNamespace(CArchiveReader=FakeReader))
+
+    entries = check_exe_budget.read_entries("x.exe")
+
+    assert sum(entries.values()) == 16
+    assert check(1, entries) == ["banned file in the archive: setuptools/_vendor"]
 
 
 def test_main_reports_problems_with_exit_1(monkeypatch, tmp_path):

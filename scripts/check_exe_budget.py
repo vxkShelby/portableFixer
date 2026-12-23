@@ -43,6 +43,7 @@ BANNED = (
     "pyside6/translations/*",
     "libcrypto-3-x64.dll",  # Qt's OpenSSL for plugins/tls; Python's is libcrypto-3.dll
     "libssl-3-x64.dll",
+    "pywin/*",  # the Python half of pythonwin
     "pythonwin/*",  # win32ui (MFC); only pywin32's makepy GUI imports it
     "setuptools/*",  # only cffi's build-time helpers import it
 )
@@ -76,8 +77,14 @@ def check(exe_size: int, entries: dict[str, int]) -> list[str]:
 def read_entries(exe_path: str) -> dict[str, int]:
     from PyInstaller.archive.readers import CArchiveReader
 
+    archive = CArchiveReader(exe_path)
     # toc values: (offset, compressed length, uncompressed length, flag, type)
-    return {name: entry[2] for name, entry in CArchiveReader(exe_path).toc.items()}
+    entries = {name: entry[2] for name, entry in archive.toc.items()}
+    # Pure-Python modules sit inside the PYZ under dotted names. Size 0: the
+    # PYZ's own entry already counts them.
+    for name in [name for name, entry in archive.toc.items() if entry[4] == "z"]:
+        entries.update({module.replace(".", "/"): 0 for module in archive.open_embedded_archive(name).toc})
+    return entries
 
 
 def main(argv: list[str]) -> int:

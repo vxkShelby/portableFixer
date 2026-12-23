@@ -5,6 +5,10 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
+# The folders the manifest covers. Vendor/ too (research G32): its DLLs are
+# loaded into the process. Never UserModules/ - the shop's own actions are not
+# in the release manifest.
+TARGET_DIRS = ("App", "Modules", "Vendor")
 
 # The release version travels inside the signed manifest body (the GitHub
 # tag is not signed) as one line with no whitespace: parse_sha256sums_text

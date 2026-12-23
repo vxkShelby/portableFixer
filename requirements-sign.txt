@@ -1,0 +1,4 @@
+# All the release's signing job installs (release.yml, job sign): ed25519 and
+# nothing else, at the versions of the build lock. Refresh that lock first.
+-c requirements-build.lock
+PyNaCl
