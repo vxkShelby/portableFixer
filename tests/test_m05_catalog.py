@@ -14,11 +14,11 @@ from portablefix.ps_helpers import helpers_for
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m05_windows_update" / "actions.yaml"
 
 
-def test_m05_catalog_loads_12_actions_in_repair_category():
+def test_m05_catalog_loads_16_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m05_windows_update"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 12
+    assert len(module.actions) == 16
 
 
 def test_m05_catalog_risk_distribution():
@@ -33,6 +33,9 @@ def test_m05_catalog_risk_distribution():
         "wu_driver_updates_report",
         "os_win10_esu_status",
         "wu_pause_status_report",
+        "wu_failure_code_triage",
+        "wu_safeguard_hold_report",
+        "wu_policy_leftovers_report",
     }
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "wu_stop_services",
@@ -40,6 +43,7 @@ def test_m05_catalog_risk_distribution():
         "wu_reregister_dlls",
         "wu_pause_updates_7d",
         "wu_full_reset",
+        "wu_policy_leftovers_clear",
     }
     assert set(by_risk[RiskLevel.REQUIRES_REBOOT]) == {"wu_uninstall_last_update"}
     assert RiskLevel.DESTRUCTIVE not in by_risk
@@ -61,6 +65,10 @@ def test_m05_catalog_covers_expected_ids():
         "wu_uninstall_last_update",
         "os_win10_esu_status",
         "wu_pause_status_report",
+        "wu_failure_code_triage",
+        "wu_safeguard_hold_report",
+        "wu_policy_leftovers_report",
+        "wu_policy_leftovers_clear",
     }
 
 
@@ -83,6 +91,9 @@ def test_m05_catalog_undo_commands_present_only_on_stop_services_and_reset_cache
     assert by_id["wu_driver_updates_report"].undo_command is None
     assert by_id["wu_uninstall_last_update"].undo_command is None
     assert by_id["os_win10_esu_status"].undo_command is None
+    for report in ("wu_failure_code_triage", "wu_safeguard_hold_report", "wu_policy_leftovers_report"):
+        assert by_id[report].undo_command is None, report
+    assert by_id["wu_policy_leftovers_clear"].undo_command is not None
 
 
 def test_m05_catalog_driver_updates_report_uses_wua_com_api_not_trigger_detection():
@@ -843,3 +854,255 @@ def test_wu_pause_run_again_while_paused_keeps_the_original_backup(tmp_path):
     assert "kept for undo" in result.stdout
     assert backup == original
     assert _ux(result.stdout)["PauseUpdatesExpiryTime"] != soon  # extended to 7 days
+
+
+# --- WP1: failure code triage, safeguard holds, policy leftovers -----------
+#
+# The commands run against a fake registry (a hashtable behind
+# Get-ItemProperty / Get-ChildItem / Test-Path / Remove-Item) and stubbed
+# event log, dsregcmd, CIM and reg.exe; the guard exits 97 unless every name
+# resolves to the stub, so nothing on the host is read or changed.
+
+WP1_POLICY = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"
+WP1_APPCOMPAT = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags"
+WP1_REG_NAMES = ["Get-ItemProperty", "Get-ChildItem", "Test-Path", "Remove-Item"]
+WP1_MANAGED_NAMES = ["dsregcmd.exe", "Get-CimInstance", "reg.exe"]
+
+
+def _wp1_action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def _wp1_registry_stubs(registry: dict) -> list:
+    """registry: {"HKLM:\\...\\Key": {value: data}}; lookups ignore case."""
+    data = _ps_quote(json.dumps(registry))
+    return [
+        "$global:PFREG = @{}; foreach ($k in @((ConvertFrom-Json " + data + ").PSObject.Properties)) { "
+        "$h = [ordered]@{}; foreach ($v in @($k.Value.PSObject.Properties)) { $h[$v.Name] = $v.Value }; $global:PFREG[$k.Name] = $h }",
+        "function Get-ItemProperty { [CmdletBinding()] param([string]$LiteralPath, [string]$Name) "
+        "$h = $global:PFREG[$LiteralPath]; if ($null -eq $h) { return }; if ($Name -and -not $h.Contains($Name)) { return }; [pscustomobject]$h }",
+        "function Get-ChildItem { [CmdletBinding()] param([string]$LiteralPath) $pre = $LiteralPath + '\\'; "
+        "foreach ($k in @($global:PFREG.Keys)) { if ($k.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase) -and -not $k.Substring($pre.Length).Contains('\\')) "
+        "{ [pscustomobject]@{ PSChildName = $k.Substring($pre.Length); PSPath = $k } } } }",
+        "function Test-Path { [CmdletBinding()] param([string]$LiteralPath) if ($LiteralPath -like 'HKLM:*') { return $global:PFREG.ContainsKey($LiteralPath) }; "
+        "Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath }",
+        "function Remove-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [switch]$Force) if ($LiteralPath -like 'HKLM:*') { "
+        "foreach ($k in @($global:PFREG.Keys)) { if (($k -eq $LiteralPath) -or $k.StartsWith($LiteralPath + '\\', [StringComparison]::OrdinalIgnoreCase)) { $global:PFREG.Remove($k) } }; return }; "
+        "Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $LiteralPath -Force }",
+    ]
+
+
+def _wp1_managed_stubs(log: Path, entra=False, domain=False) -> list:
+    lg = _ps_quote(str(log))
+    return [
+        "function dsregcmd.exe { '+------+'; ' Stav zariadenia'; ('             AzureAdJoined : ' + " + ("'YES'" if entra else "'NO'") + "); "
+        "'          EnterpriseJoined : NO'; '              DomainJoined : NO' }",
+        "function Get-CimInstance { [CmdletBinding()] param($ClassName) [pscustomobject]@{ PartOfDomain = " + ("$true" if domain else "$false") + " } }",
+        "function reg.exe { Add-Content -LiteralPath " + lg + " -Value ('reg ' + ($args -join ' ')); "
+        "if ($args[0] -eq 'export') { Set-Content -LiteralPath $args[2] -Value 'Windows Registry Editor Version 5.00' }; $global:LASTEXITCODE = 0 }",
+    ]
+
+
+def _wp1_run(stubs: list, names: list, script: str, extra_env=None):
+    guard = (
+        "foreach ($n in " + ", ".join(_ps_quote(n) for n in names) + ") { "
+        "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
+        f"{{ exit {STUB_GUARD_EXIT} }} }}"
+    )
+    env_lines = [f"$env:{k} = {_ps_quote(v)}" for k, v in (extra_env or {}).items()]
+    full = "; ".join(["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + stubs + [guard, helpers_for(script) + script])
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
+        env=dict(os.environ), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != STUB_GUARD_EXIT, "a system lookup was not stubbed - refusing to run the real one"
+    return result
+
+
+def _wp1_verdict(stdout: str) -> str:
+    lines = [line for line in stdout.splitlines() if line.startswith("VERDICT: ")]
+    assert len(lines) == 1, stdout
+    return lines[0]
+
+
+# wu_failure_code_triage --------------------------------------------------------
+
+TRIAGE_MAP = {
+    "0x80073712": "dism_restorehealth",
+    "0x800F081F": "dism_restorehealth_from_source",
+    "0x800f0831": "inplace_repair_readiness",
+    "0x800f0922": "boot_esp_free_space_report",
+    "0x80070643": "boot_winre_status",
+    "0x80240022": "wu_full_reset",
+    "0x80070005": "wu_policy_leftovers_report",
+    "0x80004005": "windows-update-error-reference",
+}
+
+
+def _run_triage(events: list, operational_only=False):
+    """events: (code, days_ago, via_xml). The System log answers unless
+    operational_only; the event text is localized on purpose."""
+    made = []
+    for code, days, via_xml in events:
+        if via_xml:
+            made.append(f"(New-PfEv '' {days} '{code}')")
+        else:
+            made.append(f"(New-PfEv '{code}' {days} '')")
+    stubs = [
+        "function New-PfEv($code, $days, $xmlCode) { $o = [pscustomobject]@{ TimeCreated = (Get-Date).AddDays(-$days); "
+        "Message = 'Zlyhanie inštalácie: Systém Windows nemohol nainštalovať aktualizáciu.'; "
+        "Properties = @([pscustomobject]@{ Value = 'Aktualizácia KB5099999' }, [pscustomobject]@{ Value = $code }); X = $xmlCode }; "
+        "$o | Add-Member ScriptMethod ToXml { if (-not $this.X) { throw 'bez XML' }; "
+        "'<Event><EventData><Data Name=\"updateTitle\">KB</Data><Data Name=\"errorCode\">' + $this.X + '</Data></EventData></Event>' }; $o }",
+        "function Get-WinEvent { [CmdletBinding()] param($FilterHashtable) "
+        f"$want = $(if (${'true' if operational_only else 'false'}) {{ 'Microsoft-Windows-WindowsUpdateClient/Operational' }} else {{ 'System' }}); "
+        "if ($FilterHashtable.LogName -ne $want -or $FilterHashtable.Id -ne 20) { throw 'Nenašli sa žiadne udalosti.' }; "
+        + (", ".join(made) if made else "throw 'Nenašli sa žiadne udalosti.'") + " }",
+    ]
+    return _wp1_run(stubs, ["Get-WinEvent"], _wp1_action("wu_failure_code_triage").command)
+
+
+def test_triage_maps_every_code_to_its_next_action():
+    events = [(code, i + 1, False) for i, code in enumerate(TRIAGE_MAP)]
+    result = _run_triage(events)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = {line.split(":", 1)[0]: line for line in result.stdout.splitlines() if line.startswith("0x")}
+    for code, target in TRIAGE_MAP.items():
+        assert target in lines[code.lower()], (code, lines.get(code.lower()))
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: FAILURES FOUND - 8 failed install(s) with 8 error code(s)")
+
+
+def test_triage_groups_by_code_reads_xml_event_data_and_falls_back_to_operational_log():
+    events = [("0x80073712", 2, True), ("0x80073712", 5, False), ("0x800f0922", 9, True)]
+    result = _run_triage(events, operational_only=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout.splitlines()
+    first = next(line for line in out if line.startswith("0x"))
+    assert first.startswith("0x80073712: 2 failed install(s), last on ")
+    assert any(line.startswith("0x800f0922: 1 failed install(s)") for line in out)
+
+
+def test_triage_without_failures_is_ok():
+    result = _run_triage([])
+    assert result.returncode == 0
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: OK")
+
+
+def test_triage_names_only_existing_actions_and_never_parses_the_message():
+    from portablefix.module_engine import load_all_modules
+
+    modules, errors = load_all_modules(CATALOG_PATH.parent.parent)
+    assert errors == []
+    known = {a.id for m in modules for a in m.actions}
+    command = _wp1_action("wu_failure_code_triage").command
+    named = set(re.findall(r"\b(?:wu|dism|boot|inplace)_[a-z0-9_]+\b", command))
+    assert named and named <= known, named - known
+    assert ".Message" not in command
+
+
+# wu_safeguard_hold_report ------------------------------------------------------
+
+def _run_hold(registry: dict):
+    return _wp1_run(_wp1_registry_stubs(registry), WP1_REG_NAMES, _wp1_action("wu_safeguard_hold_report").command)
+
+
+def test_hold_with_a_safeguard_id_is_reported_with_the_release_health_lookup():
+    result = _run_hold({
+        WP1_APPCOMPAT + "\\Appraiser\\GWX": {"GStatus": 0},
+        WP1_APPCOMPAT + "\\TargetVersionUpgradeExperienceIndicators\\GE25H2": {"GStatus": 0, "GatedBlockId": "59739237", "GatedBlockReason": "Other"},
+        WP1_APPCOMPAT + "\\TargetVersionUpgradeExperienceIndicators\\NI23H2": {"GStatus": 2, "GatedBlockId": "None"},
+    })
+    assert result.returncode == 0, result.stdout + result.stderr
+    verdict = _wp1_verdict(result.stdout)
+    assert verdict.startswith("VERDICT: HOLD") and "GE25H2: safeguard ID 59739237" in verdict
+    assert "NI23H2" not in verdict and "release-health" in verdict and "outdated" in verdict
+    assert "Opt" not in result.stdout and "DisableWUfBSafeguards" not in result.stdout
+
+
+def test_hold_gwx_only_without_an_id():
+    result = _run_hold({WP1_APPCOMPAT + "\\Appraiser\\GWX": {"GStatus": 0}})
+    assert "safeguard ID not recorded" in _wp1_verdict(result.stdout)
+
+
+def test_hold_target_version_policy_is_pinned():
+    result = _run_hold({
+        WP1_APPCOMPAT + "\\Appraiser\\GWX": {"GStatus": 2},
+        WP1_POLICY: {"TargetReleaseVersion": 1, "TargetReleaseVersionInfo": "24H2", "ProductVersion": "Windows 11"},
+    })
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: PINNED BY POLICY - the Windows Update policy keeps this PC on Windows 11 24H2")
+
+
+def test_hold_nothing_recorded_is_no_block():
+    result = _run_hold({WP1_APPCOMPAT + "\\Appraiser\\GWX": {"GStatus": 2}})
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: NO BLOCK FOUND")
+
+
+# wu_policy_leftovers_report / wu_policy_leftovers_clear ------------------------
+
+LEFTOVERS = {
+    WP1_POLICY: {"WUServer": "http://wsus.old.local:8530", "DisableWindowsUpdateAccess": 1},
+    WP1_POLICY + "\\AU": {"NoAutoUpdate": 1, "UseWUServer": 1},
+}
+MDM_ENROLLED = {"HKLM:\\SOFTWARE\\Microsoft\\Enrollments\\{6c4b2e4a-0000-4000-8000-000000000001}": {"ProviderID": "MS DM Server"}}
+
+
+def _run_policy(action_field: str, action_id: str, tmp_path, registry: dict, entra=False, domain=False):
+    log = tmp_path / "reg_calls.log"
+    if not log.exists():
+        log.write_text("", encoding="utf-8")
+    stubs = _wp1_registry_stubs(registry) + _wp1_managed_stubs(log, entra=entra, domain=domain)
+    script = getattr(_wp1_action(action_id), action_field)
+    result = _wp1_run(stubs, WP1_REG_NAMES + WP1_MANAGED_NAMES, script, extra_env={"ProgramData": str(tmp_path / "pd")})
+    return result, log.read_text(encoding="utf-8-sig").splitlines()
+
+
+def test_policy_report_leftovers_on_a_home_pc(tmp_path):
+    result, _ = _run_policy("command", "wu_policy_leftovers_report", tmp_path, LEFTOVERS)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for line in ("WUServer = http://wsus.old.local:8530", "NoAutoUpdate = 1", "UseWUServer = 1"):
+        assert line in result.stdout
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: LEFTOVER POLICY ON A HOME PC - 4 Windows Update policy value(s)")
+
+
+@pytest.mark.parametrize("entra, domain, extra", [(True, False, {}), (False, True, {}), (False, False, MDM_ENROLLED)])
+def test_policy_report_managed_pc_is_left_alone(tmp_path, entra, domain, extra):
+    result, _ = _run_policy("command", "wu_policy_leftovers_report", tmp_path, {**LEFTOVERS, **extra}, entra=entra, domain=domain)
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: MANAGED")
+
+
+def test_policy_report_without_values_is_no_policy(tmp_path):
+    result, _ = _run_policy("command", "wu_policy_leftovers_report", tmp_path, {})
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: NO POLICY")
+
+
+@pytest.mark.parametrize("entra, domain, extra", [(True, False, {}), (False, True, {}), (False, False, MDM_ENROLLED)])
+def test_policy_clear_refuses_on_a_managed_pc(tmp_path, entra, domain, extra):
+    for field in ("preview_command", "command"):
+        result, calls = _run_policy(field, "wu_policy_leftovers_clear", tmp_path, {**LEFTOVERS, **extra}, entra=entra, domain=domain)
+        assert calls == []
+    assert result.returncode == 1 and "refusing" in result.stdout and "Nothing was changed" in result.stdout
+    assert not (tmp_path / "pd").exists()
+
+
+def test_policy_clear_backs_up_removes_and_undo_imports_the_backup(tmp_path):
+    result, calls = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
+    assert result.returncode == 0, result.stdout + result.stderr
+    backups = list((tmp_path / "pd" / "PortableFix" / "wu_policy_backup").glob("WindowsUpdate_*.reg"))
+    assert len(backups) == 1
+    assert calls == [f"reg export HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate {backups[0]} /y"]
+    assert "Removed the Windows Update policy key" in result.stdout
+
+    result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls[-1] == f"reg import {backups[0]}"
+    assert not (backups[0].parent / "last_backup.json").exists()
+
+
+def test_policy_clear_without_a_policy_key_changes_nothing(tmp_path):
+    result, calls = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {})
+    assert result.returncode == 0 and "nothing to remove" in result.stdout and calls == []
+
+
+def test_policy_clear_is_out_of_select_all():
+    assert _wp1_action("wu_policy_leftovers_clear").exclude_from_select_all
