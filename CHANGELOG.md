@@ -12,7 +12,8 @@ this repository.
 
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
-  cleanups could delete them. Data already in the old folder stays there.
+  cleanups could delete them. Data already in the old folder stays there,
+  so settings start from the defaults in the new one.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
 - Two starts at the same moment no longer wait 60 seconds for each other
@@ -23,6 +24,8 @@ this repository.
 - Screen readers get a name for every field and list in the main window and
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
+- Undo of the High Performance plan switch no longer changes the plan to
+  Balanced when the action ran twice or had not switched anything.
 
 ## 1.25.0 - 2026-12-23
 

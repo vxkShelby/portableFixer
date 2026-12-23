@@ -398,7 +398,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   Presné predošlé hodnoty (typ, hodnotu aj to, či existovali) uloží do
   `%ProgramData%\PortableFix\storage_sense_backup_<SID>.json` a undo ich presne
   obnoví, hodnoty, ktoré predtým neexistovali, zmaže; bez zálohy undo
-  odmietne bežať. Opakované zapnutie do 12 hodín ponechá prvú zálohu toho istého
+  odmietne bežať. Opakované zapnutie do 12 hodín - alebo aj neskôr, kým sú
+  hodnoty stále tie, ktoré nastavil PortableFix - ponechá prvú zálohu toho istého
   používateľa, takže undo vráti pôvodný stav. **HKCU je hive
   používateľa, pod ktorým PortableFix beží** - obe akcie (aj ESU) vypíšu jeho meno a SID a upozornia, ak je
   prihlásený iný používateľ (technik zvýšil práva vlastným účtom).

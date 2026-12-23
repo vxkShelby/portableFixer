@@ -746,3 +746,38 @@ def test_taskmgr_backup_is_per_user_and_the_old_name_still_restores(tmp_path):
     assert "belongs to another user" in foreign.stdout and "THROWN" in foreign.stdout
     _, state = _reg_run(tmp_path, action.undo_command, state, sid=a)
     assert state == before and list(folder.iterdir()) == []
+
+
+def test_taskmgr_run_again_after_an_update_takes_over_the_old_named_backup_of_the_same_user(tmp_path):
+    # The run saved the already cleared values under the new per-user name, and undo prefers that file.
+    action = _by_id("sec_restore_taskmgr_regedit")
+    a, b = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+    keys = {sid: f"Registry::HKEY_USERS\\{sid}{POLICY}" for sid in (a, b)}
+    folder = tmp_path / "PortableFix"
+    folder.mkdir()
+    legacy = folder / "taskmgr_regedit_backup.json"  # written by 1.25.0 for user A earlier in the visit
+    legacy.write_text(json.dumps([{"Path": keys[a], "DisableTaskMgr": 1, "DisableRegistryTools": None}]), encoding="utf-8")
+    cleared = {keys[a]: {}, keys[b]: {}}
+    _reg_run(tmp_path, action.command, cleared, sid=b)
+    assert legacy.exists()  # another user's backup is left alone
+    result, state = _reg_run(tmp_path, action.command, cleared, sid=a)
+    assert "kept for undo" in result.stdout and not legacy.exists()
+    _, state = _reg_run(tmp_path, action.undo_command, state, sid=a)
+    assert state[keys[a]] == {"DisableTaskMgr": 1}
+
+
+@pytest.mark.parametrize("record, restored", [
+    ({"RunAsPPL": 2, "Wrote": "unchanged"}, {"RunAsPPL": 0}),  # a no-op run's record: replaced by a run that writes
+    ({"RunAsPPL": "absent", "Wrote": 2}, {}),  # the visit's first real change: kept
+], ids=["after-a-no-op-run", "after-a-real-run"])
+def test_lsa_protection_undo_works_after_a_second_run_in_the_visit_that_writes(tmp_path, record, restored):
+    action, lsa = _by_id("hard_lsa_protection_enable"), "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa"
+    command = action.command.replace("[Environment]::OSVersion.Version.Build", "22631")  # CI is Server 2022
+    assert command != action.command
+    bk = tmp_path / "PortableFix" / "hard_lsa_protection_enable_backup.json"
+    bk.parent.mkdir()
+    bk.write_text(json.dumps(record), encoding="utf-8")
+    _, state = _reg_run(tmp_path, command, {lsa: {"RunAsPPL": 0}})  # turned off by hand since the first run
+    assert state == {lsa: {"RunAsPPL": 2}}
+    _, state = _reg_run(tmp_path, action.undo_command, state)
+    assert state == {lsa: restored} and not bk.exists()
