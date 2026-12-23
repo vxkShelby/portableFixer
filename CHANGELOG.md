@@ -24,6 +24,15 @@ this repository.
 - Screen readers get a name for every field and list in the main window and
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
+- The window fits a 1366 x 768 laptop: presets, symptom chips and tiles wrap
+  onto more rows, and from the fifth saved preset on they fold behind "More
+  presets".
+- Without administrator rights the top bar shows a short "read-only" label;
+  the explanation and the restart button have a row of their own.
+- Text boxes, the search box and the winget progress bars grow with the
+  Windows text size, and the small buttons are at least 24 pixels high.
+- Tab moves on from the multi-line fields of the job, intake and branding
+  forms instead of typing a tab character.
 - "What is not working?" knows 11 more problems (new Windows version not
   offered, PIN, OneDrive, Office activation, anti-cheat, Xbox app, missing
   DLL, blocked saving, keyboard layout and more), uses the reports added in

@@ -242,6 +242,7 @@ def test_a_language_toggle_keeps_the_console_as_the_technician_left_it(qtbot, tm
 
 def test_presets_and_my_presets_share_one_row_next_to_the_select_menu(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path, custom_presets={"Mine": ["hello"]})
+    window.resize(2400, 1000)  # the row wraps when it does not fit; letters are wide without real fonts
     window.show()
     built_in = window._preset_buttons["quick_clean"]
     custom = window._preset_buttons["custom:Mine"]
