@@ -40,7 +40,8 @@ def parse_sha256sums_text(text: str) -> dict[str, str]:
     result: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
-        if not line:
+        # A comment (the version line among them) is never an entry: a digest never starts with '#'.
+        if not line or line.startswith("#"):
             continue
         parts = line.split(None, 1)
         if len(parts) != 2:
