@@ -32,6 +32,12 @@ this repository.
   Windows text size, and the small buttons are at least 24 pixels high.
 - Tab moves on from the multi-line fields of the job, intake and branding
   forms instead of typing a tab character.
+- "What is not working?" knows 11 more problems (new Windows version not
+  offered, PIN, OneDrive, Office activation, anti-cheat, Xbox app, missing
+  DLL, blocked saving, keyboard layout and more), uses the reports added in
+  1.25.0 and finds a problem by its pasted error code (`0x80073712`).
+- Command line for scripts: `--list-actions`, `--symptom "<text>"` and
+  `--json`.
 - Running a telemetry, printer removal, System Restore or Windows feature action
   again on a later day no longer overwrites the original values that undo needs.
 - Undo of Clear Windows Update policy leftovers refuses a backup file that

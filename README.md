@@ -69,7 +69,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   úplné zobrazenie pre technika.
 - **Čo nefunguje?** Pole na Prehľade - napíš, čo klient povedal
   („Outlook sa neotvára“, „nejde internet“, „pomaly sa spúšťa“, SK aj EN,
-  s diakritikou aj bez) a zobrazia sa 3 najbližšie problémy s riadkom
+  s diakritikou aj bez) alebo vlož kód chyby (`0x80073712`) a zobrazia sa 3 najbližšie problémy s riadkom
   *prečo*. **Vybrať diagnostiku** označí SAFE diagnostiky, **Diagnostika +
   opravy** aj nadväzujúce opravy; nič sa nespustí, kým technik nedá
   **Vykonať vybrané** a neschváli v kontrole všetko nad SAFE. Mapa je v
@@ -122,6 +122,14 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   problém), 3 nepodporovaný Windows,
   4 čaká sa na reštart (ostrý beh odmietla kontrola pred spustením, alebo
   prešla akcia, ktorá ho vyžaduje), 5 spustené z %TEMP%.
+- **Pre skripty:** `--list-actions` vypíše všetky akcie (ID, riziko, modul,
+  názov), `--symptom "<text alebo kód chyby>"` vypíše to isté, čo pole *Čo
+  nefunguje?*: najbližšie problémy, ich diagnostiky a opravy; nič nespustí
+  a skončí kódom 2, keď nič nenájde. `--json` pri ktoromkoľvek príkaze
+  vypíše na konci jeden JSON objekt namiesto textu (`exit_code`, `messages`
+  a podľa príkazu `actions`, `symptoms` alebo `run_id`, `dry_run`,
+  `results`, `findings`, `report`). Okno PortableFix musí byť zatvorené,
+  inak príkaz skončí kódom 1 a obyčajným textom.
 - **Vlastné akcie (`UserModules/`):** katalógy v `UserModules/<id>/actions.yaml`
   (rovnaký formát ako `Modules/`) sa načítajú vedľa vstavaných, v okne aj v
   reporte majú odznak **vlastná** a aktualizácia ich nemení ani nemaže.

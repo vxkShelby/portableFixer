@@ -6,7 +6,19 @@
     PortableFix.exe --export-preset <name> <file.json>
     PortableFix.exe --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD]
     PortableFix.exe --purge-client-data [--older-than DAYS] [--pc NAME] [--yes]
+    PortableFix.exe --list-actions [--language sk|en]
+    PortableFix.exe --symptom "<text>" [--language sk|en]
     PortableFix.exe --help
+
+--list-actions prints every action of the catalog: id, risk, module, name.
+--symptom prints what the "What is not working?" box would suggest for a
+complaint or an error code: the closest problems, their SAFE diagnostics and
+the fixes with their risk. Both run nothing.
+
+--json, with any of the above but --help, prints one JSON object at the end
+instead of text: "exit_code", "messages" (the text lines) and, by command,
+"actions" (--list-actions), "symptoms" (--symptom) or "run_id", "dry_run",
+"results", "findings" and "report" (--preset).
 
 --visits lists every past run of every PC on the stick (from Reports/*.json):
 date, computer, technician, customer, actions, failures, work time. It writes
@@ -27,7 +39,8 @@ Every action goes through portablefix/action_service.py like in the window,
 so the audit log, undo.ps1 and the report are the same files.
 
 Exit codes follow Tron's convention: 0 OK, 1 error (an action failed or the
-run was refused), 2 warning (something was skipped, or a diagnostic found
+run was refused), 2 warning (something was skipped, no problem matches the
+--symptom text, part of the catalog did not load, or a diagnostic found
 a problem - an Attention/Critical finding, research G02), 3 unsupported OS,
 4 a restart is pending (a live run refused by the pre-flight check, or a
 successful action that needs one), 5 running from %TEMP%.
@@ -58,7 +71,7 @@ from pathlib import Path
 
 from . import (
     action_service, diagnostics, health, hive_backup, intake, paths, preflight, report, restore_point, retention,
-    snapshot, undo, visits,
+    snapshot, symptoms, undo, visits,
 )
 from . import items as items_mod
 from .audit_log import append_entry, make_entry
@@ -74,7 +87,7 @@ EXIT_UNSUPPORTED_OS = 3
 EXIT_REBOOT_PENDING = 4
 EXIT_FROM_TEMP = 5
 
-CLI_SWITCHES = ("--preset", "--export-preset", "--visits", "--purge-client-data", "--help", "-h")
+CLI_SWITCHES = ("--preset", "--export-preset", "--visits", "--purge-client-data", "--list-actions", "--symptom", "--help", "-h")
 # What --accept-risk allows; REQUIRES_REBOOT counts as MODERATE.
 _RISK_RANK = {RiskLevel.SAFE: 0, RiskLevel.MODERATE: 1, RiskLevel.REQUIRES_REBOOT: 1, RiskLevel.DESTRUCTIVE: 2}
 _MAX_PRESET_ACTIONS = 500
@@ -107,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--older-than", type=int, metavar="DAYS")
     parser.add_argument("--pc")
     parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--list-actions", action="store_true")
+    parser.add_argument("--symptom", metavar="TEXT")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--out")
     parser.add_argument("--accept-risk", choices=("MODERATE", "DESTRUCTIVE"))
@@ -189,6 +205,8 @@ class Deps:
     save_hives: object = hive_backup.save_hives
     take_snapshot: object = None
     out: object = None
+    # What --json prints besides the exit code and the text lines.
+    result: dict = field(default_factory=dict)
 
 
 class _Run:
@@ -207,6 +225,8 @@ class _Run:
         self.checks: dict[str, str] = {}
         self.findings: dict[str, dict] = {}
         self.selected: dict[str, list[str]] = {}
+        self.results: list[dict] = []
+        deps.result.update(run_id=self.run_id, dry_run=self.dry_run, results=self.results)
         self.failed = False
         self.warned = False
         self.reboot_pending = False
@@ -423,6 +443,7 @@ class _Run:
                 self.write_undo()
         status = "already applied - skipped" if run.skipped_applied else ("OK" if code == 0 else f"FAILED (exit {code})")
         self.say(f"[PortableFix] {action.id}: {status}")
+        self.results.append({"id": action.id, "exit_code": code, "already_applied": run.skipped_applied})
         return code
 
     def execute(self) -> int:
@@ -468,6 +489,7 @@ class _Run:
                     self.warned = True
                     break
         self.log_system(intake.BATCH_DURATION_EVENT, 0, intake.batch_duration_output(time.monotonic() - started))
+        self.deps.result["findings"] = list(self.findings.values())
         snapshot_after = self.deps.take_snapshot(checks=self.checks)
         try:
             html_path, _ = report.generate_report(
@@ -477,6 +499,7 @@ class _Run:
                 branding=self.settings.branding_info(),
             )
             self.say(f"[PortableFix] Report: {html_path}")
+            self.deps.result["report"] = str(html_path)
         except OSError as exc:
             self.say(f"[PortableFix] Could not write the report: {exc}")
             self.failed = True
@@ -506,6 +529,39 @@ def export_visits(args, state_dir: Path, settings: Settings, out) -> int:
     if html_path:
         out(f"[PortableFix] Visits ({len(rows)}): {visits.write_html(rows, Path(html_path), language)}")
     return EXIT_OK
+
+
+def list_actions(modules: list[ModuleDef], language: str, deps: Deps) -> int:
+    """--list-actions: the catalog, one action per line."""
+    deps.result["actions"] = [
+        {"id": a.id, "module": m.module_id, "risk": a.risk.value, "label": a.label(language),
+         "description": a.description(language), "picks_items": bool(a.items_command)}
+        for m in modules for a in m.actions
+    ]
+    for entry in deps.result["actions"]:
+        deps.out(f"{entry['id']} [{entry['risk']}] {entry['module']} - {entry['label']}")
+    return EXIT_OK
+
+
+def suggest_symptoms(text: str, modules: list[ModuleDef], assets_dir: Path, language: str, deps: Deps) -> int:
+    """--symptom: the window's suggestions for a complaint; runs nothing."""
+    actions = {a.id: a for m in modules for a in m.actions}
+    table, errors = symptoms.load(Path(assets_dir) / "Modules" / symptoms.SYMPTOMS_FILE, actions)
+    for error in errors:
+        deps.out(f"[PortableFix] {error}")
+    found = deps.result["symptoms"] = [
+        {**symptoms.plan(match.symptom, actions, language), "score": match.score, "matched": list(match.matched_words)}
+        for match in symptoms.suggest(table, text)
+    ]
+    for entry in found:
+        deps.out(f"{entry['title']} ({entry['symptom']})")
+        deps.out(f"  {entry['why']}")
+        for kind, key in (("diagnostic", "diagnostics"), ("fix", "fixes")):
+            for action in entry[key]:
+                deps.out(f"  {kind}: {action['id']} [{action['risk']}] {action['label']}")
+    if not found:
+        deps.out("[PortableFix] No known problem matches this text.")
+    return EXIT_WARNING if errors or not found else EXIT_OK
 
 
 def purge_client_data(args, state_dir: Path, stick_root: Path, out) -> int:
@@ -542,6 +598,20 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
     """The headless run for sys.argv-style `argv`; returns the exit code."""
     deps = deps or Deps()
     out = deps.out = deps.out or say
+    # Read from argv, not args: a refused command line is JSON too.
+    if "--json" not in argv[1:] or "--help" in argv[1:] or "-h" in argv[1:]:
+        return _run_command(argv, assets_dir, deps)
+    lines: list[str] = []
+    deps.out = lines.append
+    code = _run_command(argv, assets_dir, deps)
+    deps.out = out
+    # ASCII only (\uXXXX): survives any code page the caller decodes with.
+    out(json.dumps({"exit_code": code, **deps.result, "messages": lines}, indent=2))
+    return code
+
+
+def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
+    out = deps.out
     state_dir = None
     # Redirected to a file or an RMM agent, stdout is the locale code page
     # with strict errors: a line with "→" or a Cyrillic program name then
@@ -579,12 +649,18 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
             return export_visits(args, state_dir, settings, out)
         if args.purge_client_data:
             return purge_client_data(args, state_dir, Path(Path(assets_dir).anchor or assets_dir), out)
-        if not args.preset:
+        query = args.list_actions or args.symptom is not None
+        if not query and not args.preset:
             raise CliError("--preset is required")
-        preset = load_preset(args.preset, settings)
+        preset = None if query else load_preset(args.preset, settings)
         modules, errors = load_catalog(assets_dir, settings.allow_modified_modules)
         for error in errors:
             out(f"[PortableFix] Module not loaded: {error}")
+        language = args.language or settings.language
+        if query:
+            code = (list_actions(modules, language, deps) if args.list_actions
+                    else suggest_symptoms(args.symptom, modules, assets_dir, language, deps))
+            return EXIT_WARNING if errors else code
         if deps.is_admin is None:
             from .elevation import is_admin
             deps.is_admin = is_admin
@@ -595,7 +671,6 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
             deps.probes = lambda: preflight.system_probes(is_admin=deps.is_admin, busy_tasks=lambda: [])
         if deps.take_snapshot is None:
             deps.take_snapshot = lambda checks=None: snapshot.take_snapshot(disk_usage=shutil.disk_usage, checks=checks)
-        language = args.language or settings.language
         batch = _Run(args, preset, modules, state_dir, settings, language, deps, storage_fallback)
         out(f"[PortableFix] {'LIVE' if args.live else 'DRY-RUN'} preset {preset.name}, run {batch.run_id}")
         code = batch.execute()
