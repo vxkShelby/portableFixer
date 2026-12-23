@@ -91,9 +91,14 @@ jobs:
         working-directory: .
         run: |
           pip install --require-hashes -r requirements-dev.lock
-          # The PowerShell texts the crate embeds must be the ones Python runs.
-          python scripts/rust_oracle.py resources rust/pfx-core/resources/ps_text.json
-          git diff --exit-code -- rust/pfx-core/resources/ps_text.json
+          # The texts the crates embed must be the ones Python uses (status also sees a new or missing file).
+          python scripts/rust_oracle.py resources
+          stale=$(git status --porcelain -- 'rust/*/resources')
+          if [ -n "$stale" ]; then
+            git --no-pager diff --stat -- 'rust/*/resources'
+            echo "::error::Stale generated files: $(echo $stale). Run 'python scripts/rust_oracle.py resources' in the repository root and commit rust/."
+            exit 1
+          fi
           python scripts/rust_oracle.py oracle "$RUNNER_TEMP/oracle.json"
           echo "PFX_ORACLE=$RUNNER_TEMP/oracle.json" >> "$GITHUB_ENV"
           # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
