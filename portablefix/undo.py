@@ -62,7 +62,25 @@ def create_undo_script(
             # administrator: refuse to run (exit 1) unless that folder is
             # locked to SYSTEM/Administrators and free of planted files.
             lines.extend(["# Secure the backup folder before importing from it:", HARDEN_PS.rstrip(), ""])
-        lines.extend(steps)
+        # Review3 H1: each step in its own scope and try/catch, so a failing
+        # step (catalog undos throw, never exit) cannot skip the older ones.
+        # items/ops steps catch per item and count into the same total.
+        lines.append("$__pfUndoFailed = 0")
+        total = len(steps)
+        for number, step in enumerate(steps, 1):
+            lines.extend([
+                f"# undo step {number} of {total}",
+                "& { try {",
+                step,
+                "} catch { $script:__pfUndoFailed++; "
+                f"Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}",
+            ])
+        lines.extend([
+            "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
+            " + ' failure(s) - see the FAILED lines above.'); exit 1 }",
+            f"Write-Output 'Undo finished: all {total} step(s) ran without a failure.'",
+            "exit 0",
+        ])
     else:
         lines.append("# No reversible changes were made in this run.")
 

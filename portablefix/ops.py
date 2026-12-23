@@ -814,7 +814,7 @@ def _guarded(lines: list[str], what: str) -> str:
     # never the other actions' steps further down undo.ps1.
     body = "; ".join(lines)
     return (
-        f"try {{ {body} }} catch {{ Write-Output ('FAILED to restore ' + {ps_str(what)} + ' ('"
+        f"try {{ {body} }} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED to restore ' + {ps_str(what)} + ' ('"
         " + [string]$_.FullyQualifiedErrorId + ', HRESULT 0x' + ('{0:X8}' -f $_.Exception.HResult) + '): '"
         " + $_.Exception.Message) }"
     )
