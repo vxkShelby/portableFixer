@@ -42,11 +42,9 @@ this repository.
   and with `--json` a refused start (window open, update running) is JSON too.
 - "Diagnostics + fixes" for a BitLocker key prompt no longer ticks the Secure
   Boot 2023 certificate task repair; the text names it for ticking by hand.
-- Guided restore from another PC: a backup of a version up to 1.25.0 that holds
-  long-path files missing from its manifest is no longer refused as a whole.
-  The verified files are restored, the unlisted ones are left out and listed,
-  and the run ends as incomplete. Unlisted files on short paths still refuse
-  the backup.
+- Guided restore and backup check: a file named `Count`, `Keys`, `Remove` or
+  `ContainsKey` directly in the backup's `Files` folder no longer breaks the
+  comparison with the manifest.
 - Running a telemetry, printer removal, System Restore or Windows feature action
   again on a later day no longer overwrites the original values that undo needs.
 - Undo of Clear Windows Update policy leftovers refuses a backup file that

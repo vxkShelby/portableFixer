@@ -1436,42 +1436,12 @@ def test_p14_files_on_long_paths_are_backed_up_verified_restored_and_undone(tmp_
         undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, record["id"], record["prior"]), extra_stubs=stubs)
         assert "Removed 1 restored file(s)" in undo.stdout, undo.stdout + undo.stderr
         assert not restored.exists() and kept.exists()
-        # A long-path file the manifest does not list (a backup of a version up to
-        # 1.25.0 can hold such files): never copied, named, and the run is incomplete.
-        extra = Path(_long(box.drive / "PortableFix_Backups" / backup.name / "Files" / rel / "unlisted.txt"))
+        # A long-path file the manifest does not list is caught, not copied unchecked.
+        extra = Path(_long(box.drive / "PortableFix_Backups" / backup.name / "Files" / rel / "planted.txt"))
         extra.write_bytes(b"x")
-        preview = box.run(_action(RESTORE_ID).preview_command, extra_stubs=stubs)
-        assert "SKIPPED, not in the manifest: 1 file(s)" in preview.stdout, preview.stdout + preview.stderr
         result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
-        assert result.returncode == 1 and "Restored 1 file(s)" in result.stdout, result.stdout + result.stderr
-        assert "SKIPPED, not in the manifest: 1 file(s)" in result.stdout and "unlisted.txt" in result.stdout
-        assert "Restore INCOMPLETE - not restored: 1 file(s) the manifest does not list" in result.stdout
-        assert restored.read_bytes() == b"mine.txt" and not os.path.exists(_long(box.profile / rel / "unlisted.txt"))
-        # Should robocopy copy an excluded file after all, it is removed and reported.
-        os.remove(restored)
-        no_xf = ("function robocopy { $a = @(); $skip = $false; foreach ($x in $args) { $x = [string]$x; "
-                 "if ($x -eq '/XF') { $skip = $true; continue }; if ($skip -and -not $x.StartsWith('/')) { continue }; "
-                 "$skip = $false; $a += $x.Replace('E:\\', (Get-PSDrive E).Root.TrimEnd('\\') + '\\') }; robocopy.exe @a }")
-        result = box.run(_action(RESTORE_ID).command, extra_stubs=[*stubs, no_xf])
-        assert result.returncode == 1 and "was copied and removed again" in result.stdout, result.stdout + result.stderr
-        assert restored.read_bytes() == b"mine.txt" and not os.path.exists(_long(box.profile / rel / "unlisted.txt"))
-        # An unlisted name Windows would rewrite (trailing dot) refuses the whole backup.
-        odd = Path(str(extra) + ".")
-        odd.write_bytes(b"x")
-        os.remove(restored)
-        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
-        assert result.returncode == 1 and "Not in the manifest: 2 file(s)" in result.stdout, result.stdout + result.stderr
+        assert result.returncode == 1 and "Not in the manifest: 1 file(s)" in result.stdout, result.stdout + result.stderr
         assert not restored.exists()
-        os.remove(odd)
-        restored.write_bytes(b"mine.txt")
-        # With an unlisted file on a short path too, the whole backup is refused as before.
-        short = box.drive / "PortableFix_Backups" / backup.name / "Files" / "Documents" / "planted.exe"
-        short.write_bytes(b"MZ")
-        os.remove(restored)
-        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
-        assert result.returncode == 1 and "Not in the manifest: 2 file(s)" in result.stdout, result.stdout + result.stderr
-        assert not restored.exists()
-        short.unlink()
         extra.unlink()
         # A junction that deep is seen too, so nothing is written through it.
         victim = tmp_path / "victim"
@@ -1557,7 +1527,8 @@ def test_p14_restore_rechecks_subfolders_right_before_each_copy(tmp_path):
     assert "behind a junction or link" in result.stdout and list(victim.iterdir()) == []
 
 
-@pytest.mark.parametrize("damage", ["changed", "missing", "extra", "manifest_edited", "info_missing_hash"])
+@pytest.mark.parametrize("damage", ["changed", "missing", "extra", "extra_Count", "extra_Keys", "manifest_edited",
+                                    "info_missing_hash"])
 def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path, damage):
     old = Box(tmp_path / "old")
     _populate(old)
@@ -1572,6 +1543,9 @@ def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path,
         (files / "Pictures" / "dovolenka.jpg").unlink()
     elif damage == "extra":
         _write(files / "Desktop" / "planted.exe", b"MZ")
+    elif damage.startswith("extra_"):
+        # A hashtable key with the name of a member must not hide the member.
+        _write(files / damage[6:], b"MZ")
     elif damage == "manifest_edited":
         manifest = backup / "manifest-sha256.csv"
         manifest.write_bytes(manifest.read_bytes() + b'"Desktop/x.txt","0","' + _sha(b"").encode() + b'"\r\n')
@@ -1587,6 +1561,29 @@ def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path,
     assert box.calls("robocopy") == []
     assert not (box.profile / "Desktop").exists()
     assert not (tmp_path / "new" / "ProgramData").exists()
+
+
+def test_p14_listed_files_named_like_hashtable_members_do_not_break_the_check(tmp_path):
+    # $ok.Keys with a key "Keys" was that file's hash, not the list of files.
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    [backup] = box.backups()
+    (backup / "manifest-info.json").unlink()
+    manifest = backup / "manifest-sha256.csv"
+    rows = b""
+    for name in ("Count", "Keys", "ContainsKey", "Remove"):
+        _write(backup / "Files" / name, b"x")
+        rows += f'"{name}","1","{_sha(b"x")}"\r\n'.encode()
+    manifest.write_bytes(manifest.read_bytes() + rows)
+    assert "Would copy" in box.run(_action(RESTORE_ID).preview_command, extra_stubs=[_pick(backup.name)]).stdout
+    result = _restore(box)
+    assert result.returncode == 0 and "file(s) verified (SHA-256)" in result.stdout, result.stdout + result.stderr
+    assert (box.profile / "Desktop").exists()
+    (backup / "Files" / "Keys").write_bytes(b"y")
+    result = _restore(box)
+    assert result.returncode == 1 and "Changed: Keys" in result.stdout, result.stdout + result.stderr
 
 
 def test_p14_restore_without_the_clients_profile_refuses(tmp_path):
