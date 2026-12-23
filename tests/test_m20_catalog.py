@@ -11,14 +11,14 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m20_software_updates" / "actions.yaml"
 
 
-def test_m20_catalog_loads_5_actions_in_winget_category():
+def test_m20_catalog_loads_7_actions_in_winget_category():
     # winget_list_outdated/winget_update_all were retired in favor of the
     # dynamic per-package update panel (portablefix/winget_updates.py) -
     # this catalog now only covers the actions that stayed static one-liners.
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m20_software_updates"
     assert module.category == ModuleCategory.WINGET
-    assert len(module.actions) == 5
+    assert len(module.actions) == 7
 
 
 def test_m20_catalog_risk_distribution():
@@ -28,8 +28,11 @@ def test_m20_catalog_risk_distribution():
         by_risk.setdefault(action.risk, []).append(action.id)
     assert set(by_risk[RiskLevel.SAFE]) == {
         "winget_list_installed", "winget_export_installed", "winget_source_list",
+        "runtime_vcredist_directx_report",
     }
-    assert set(by_risk[RiskLevel.MODERATE]) == {"winget_source_reset", "winget_app_installer_repair"}
+    assert set(by_risk[RiskLevel.MODERATE]) == {
+        "winget_source_reset", "winget_app_installer_repair", "runtime_vcredist_install",
+    }
     assert RiskLevel.DESTRUCTIVE not in by_risk
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
 
@@ -45,8 +48,8 @@ def test_m20_catalog_no_action_has_undo():
 def test_m20_catalog_every_action_guards_missing_winget():
     module = load_module(CATALOG_PATH)
     for action in module.actions:
-        if action.id == "winget_app_installer_repair":
-            continue  # it is the repair for a missing winget
+        if action.id in ("winget_app_installer_repair", "runtime_vcredist_directx_report"):
+            continue  # the repair for a missing winget / a file-only report
         assert "Get-Command winget" in action.command, action.id
 
 
@@ -56,6 +59,7 @@ def test_m20_catalog_covers_expected_ids():
     assert ids == {
         "winget_list_installed", "winget_export_installed",
         "winget_source_list", "winget_source_reset", "winget_app_installer_repair",
+        "runtime_vcredist_directx_report", "runtime_vcredist_install",
     }
 
 
@@ -141,3 +145,55 @@ def test_m20_catalog_source_reset_exit_code_reflects_actual_result():
     action = next(a for a in module.actions if a.id == "winget_source_reset")
     assert "$LASTEXITCODE" in action.command
     assert "exit 1" in action.command
+
+
+# --- Wave 3 WP2: Visual C++ runtime report and install ---------------------------
+
+def _vc_action(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def _fake_windir(tmp_path, missing=()):
+    windir = tmp_path / "Windows"
+    for sub, names in (("System32", ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "d3dx9_43.dll", "xinput1_3.dll")),
+                       ("SysWOW64", ("vcruntime140.dll", "msvcp140.dll", "d3dx9_43.dll", "xinput1_3.dll"))):
+        (windir / sub).mkdir(parents=True)
+        for name in names:
+            if f"{sub}/{name}" not in missing:
+                (windir / sub / name).write_text("", encoding="utf-8")
+    return windir
+
+
+def _run_vc(windir, script):
+    exe = os.environ.get("PORTABLEFIX_TEST_PWSH") or shutil.which("powershell") or shutil.which("pwsh")
+    if not exe:
+        pytest.skip("no PowerShell available")
+    # Uninstall keys are read with Get-ItemProperty; stubbed so the host's list never matters.
+    stubs = ("function Get-ItemProperty { [CmdletBinding()] param($Path) "
+             "[pscustomobject]@{ DisplayName = 'Microsoft Visual C++ 2015-2022 Redistributable (x64)'; DisplayVersion = '14.40' } }; "
+             "if ((Get-Command Get-ItemProperty).CommandType -ne 'Function') { exit 97 }; ")
+    result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", f"$env:WINDIR = '{windir}'; " + stubs + script],
+                            capture_output=True, text=True, timeout=120,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert result.returncode != 97
+    return result
+
+
+def test_vcredist_install_is_skipped_by_its_check_when_the_runtime_is_present(tmp_path):
+    action = _vc_action("runtime_vcredist_install")
+    assert action.needs_internet and action.undo_command is None
+    assert "No undo" in action.description_en
+    for package in ("Microsoft.VCRedist.2015+.x64", "Microsoft.VCRedist.2015+.x86"):
+        assert "winget install --id $id" in action.command and package in action.command
+    assert _run_vc(_fake_windir(tmp_path), action.check_command).stdout.strip() == "APPLIED"
+
+
+def test_vcredist_check_and_report_name_a_missing_vcruntime140_1(tmp_path):
+    windir = _fake_windir(tmp_path, missing=("System32/vcruntime140_1.dll", "SysWOW64/xinput1_3.dll"))
+    assert _run_vc(windir, _vc_action("runtime_vcredist_install").check_command).stdout.strip() == "NOT_APPLIED"
+    result = _run_vc(windir, _vc_action("runtime_vcredist_directx_report").command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2015-2022 Redistributable (x64)" in result.stdout
+    verdict = next(line for line in result.stdout.splitlines() if line.startswith("VERDICT: "))
+    assert verdict.startswith("VERDICT: MISSING") and "x64 vcruntime140_1.dll" in verdict
+    assert "xinput1_3.dll" in result.stdout
