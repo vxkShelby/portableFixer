@@ -624,8 +624,12 @@ QToolButton#actionDetailToggle:focus {
 }
 
 /* ---- inputs ---- */
-/* QSpinBox stays native: a styled one loses its arrows, and the build has no
-   image to draw them with (the combo box keeps the style's own arrow). */
+/* QSpinBox keeps the style's frame and arrows (a bordered one loses the
+   arrows, and the build has no image to draw them with): colours only. */
+QSpinBox {
+    background-color: $inset;
+    color: $text;
+}
 QLineEdit, QComboBox {
     background-color: $inset;
     border: 1px solid $control_border;
