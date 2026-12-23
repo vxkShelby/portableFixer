@@ -30,7 +30,7 @@ from . import elevation, signing
 from .paths import powershell_executable
 from .sha256sums import _sha256_unless_stopped, parse_manifest_version, parse_sha256sums_text
 from .update_swap_script import SWAP_SCRIPT
-from .version import APP_VERSION, is_newer, parse_version
+from .version import APP_VERSION, is_foreign_digit, is_newer, parse_version
 
 # Same values as the subprocess constants, spelled out so the flags can be
 # built (and tested) on any platform.
@@ -568,8 +568,7 @@ def stage_update(
         raise UpdateStageError(f"could not remove the previous staged update {stage_dir}: {exc}") from exc
     try:
         staged = _extract_and_verify(zip_path, install_dir, stage_dir, should_stop, progress, current_version)
-        tagged = version if version and _VERSION_RE.fullmatch(version) else None
-        if tagged and staged.version and parse_version(tagged) != parse_version(staged.version):
+        if version and staged.version and _is_version_tag(version) and parse_version(version) != parse_version(staged.version):
             raise UpdateStageError(f"the release is tagged {version} but its SHA256SUMS says version {staged.version}")
         if staged.version or version:
             (stage_dir / "version.txt").write_text(staged.version or version, encoding="utf-8")
@@ -590,7 +589,16 @@ def stage_update(
     return staged
 
 
-_VERSION_RE = re.compile(r"[vV]?\d+(\.\d+)*")
+_VERSION_RE = re.compile(r"[vV]?[0-9]+(\.[0-9]+)*")
+
+
+def _is_version_tag(tag: str) -> bool:
+    """A tag of the form v1.2.3 (checked against the signed version; other
+    tags, like a dev zip's name, are not). A non-ASCII digit anywhere is a
+    ValueError: it must fail closed, never skip the check."""
+    if any(is_foreign_digit(ch) for ch in tag):
+        raise ValueError(f"non-ASCII digit in the tag {tag!r}")
+    return _VERSION_RE.fullmatch(tag) is not None
 
 
 def _extract_and_verify(zip_path, install_dir, stage_dir, should_stop, progress, current_version) -> StagedUpdate:
@@ -610,6 +618,10 @@ def _extract_and_verify(zip_path, install_dir, stage_dir, should_stop, progress,
                 continue
             if len(parts) < 2:
                 raise UpdateStageError(f"file outside the package folder: {info.filename!r}")
+            # Deliberately stricter than NTFS's one-to-one upcase table: casefold
+            # also pairs names NTFS keeps apart (ß/SS, and per the review σ/ς).
+            # Refusing names a real release never uses beats a hand-made table
+            # that could miss a pair NTFS does merge. Same rule in the Rust port.
             key = "/".join(parts).casefold()
             if key in seen:
                 # Windows would silently overwrite one with the other.
@@ -640,8 +652,11 @@ def _extract_and_verify(zip_path, install_dir, stage_dir, should_stop, progress,
                     chunk = src.read(_CHUNK)
                     if not chunk:
                         break
-                    dst.write(chunk)
                     done += len(chunk)
+                    if done > total:
+                        # The free-space check trusted the declared sizes; never write past them.
+                        raise UpdateStageError("the update package holds more data than it declares")
+                    dst.write(chunk)
                     if progress is not None:
                         progress(done, total)
 
@@ -693,7 +708,9 @@ def _verify_manifest(root: Path, should_stop, current_version: str | None) -> st
     if manifest_version is None:
         if getattr(sys, "frozen", False):
             raise UpdateStageError("the update's SHA256SUMS names no version - it could be an older release")
-    elif current_version is not None and not is_newer(manifest_version, current_version):
+    elif current_version is None:
+        parse_version(manifest_version)  # ValueError for a version no client could read: never into version.txt
+    elif not is_newer(manifest_version, current_version):
         raise UpdateStageError(
             f"the update's SHA256SUMS says version {manifest_version}, not newer than the running {current_version}"
         )

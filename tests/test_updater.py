@@ -60,6 +60,90 @@ def test_is_newer_treats_prerelease_tag_as_not_newer_than_next_release():
     assert is_newer("1.2.3-rc10", "1.2.4") is False
 
 
+@pytest.mark.parametrize("version", ["1.\u0663\u0660", "\uff11.30", "1.\u00b3\u2070", "1.\u216b", "1.\u00bd", "1.2\u0663"])
+def test_parse_version_fails_closed_on_non_ascii_digits(version):
+    # Arabic-Indic and fullwidth digits used to be read as numbers, superscripts crashed int().
+    with pytest.raises(ValueError, match="non-ASCII digit"):
+        parse_version(version)
+
+
+def test_parse_version_caps_the_component_length_itself():
+    from portablefix.version import MAX_COMPONENT_DIGITS
+
+    assert is_newer("1." + "9" * MAX_COMPONENT_DIGITS, "1.0") is True
+    with pytest.raises(ValueError, match="longer than"):
+        parse_version("1." + "0" * (MAX_COMPONENT_DIGITS + 1))
+
+
+def test_check_for_update_reports_a_failed_check_for_a_tag_with_non_ascii_digits():
+    with patch("portablefix.updater.urllib.request.urlopen", return_value=_mock_response(_release_json(tag="v1.\u0663\u0660"))):
+        assert check_for_update("1.0.0") == UpdateCheckFailed("ValueError")
+
+
+def test_check_for_update_skips_malformed_assets_instead_of_failing():
+    zip_url = "https://github.com/vxkShelby/portableFixer/releases/download/v1.1.0/PortableFix-Portable.zip"
+    body = json.dumps({
+        "tag_name": "v1.1.0",
+        "assets": [
+            "x", [1], {"name": None}, {"x": 1},
+            {"name": "PortableFix-Portable.zip", "browser_download_url": 7},
+            {"name": "PortableFix-Portable.zip", "browser_download_url": zip_url},
+            {"name": "PortableFix-Portable.zip.sha256", "browser_download_url": None},
+            {"name": "PortableFix-Portable.zip.sha256"},
+            {"name": "PortableFix-Portable.zip.sha256", "browser_download_url": zip_url + ".sha256"},
+        ],
+    }).encode("utf-8")
+    with patch("portablefix.updater.urllib.request.urlopen", return_value=_mock_response(body)):
+        info = check_for_update("1.0.0")
+    assert info.package_url == zip_url
+    assert info.sha256_url == zip_url + ".sha256"
+
+
+def test_check_for_update_still_takes_the_first_well_formed_asset_even_when_untrusted():
+    # Skipping malformed entries must not turn into shopping for a trusted URL.
+    body = json.dumps({"tag_name": "v1.1.0", "assets": [
+        {"name": "PortableFix-Portable.zip", "browser_download_url": "http://evil.example/x.zip"},
+        json.loads(_release_json())["assets"][0],
+    ]}).encode("utf-8")
+    with patch("portablefix.updater.urllib.request.urlopen", return_value=_mock_response(body)):
+        assert check_for_update("1.0.0") == UpdateCheckFailed("newer release without a trusted package")
+
+
+@pytest.mark.parametrize("target, allowed", [
+    ("https://release-assets.githubusercontent.com/github-production-release-asset/1/2", True),
+    ("https://objects.githubusercontent.com/x", True),
+    ("https://evil.example/PortableFix-Portable.zip", False),
+    ("http://release-assets.githubusercontent.com/x", False),
+])
+def test_downloads_follow_redirects_only_to_trusted_hosts(target, allowed):
+    import urllib.request
+
+    handler = updater_module._TrustedRedirectHandler()
+    req = urllib.request.Request("https://github.com/vxkShelby/portableFixer/releases/download/v1/x.zip")
+    if allowed:
+        assert handler.redirect_request(req, None, 302, "Found", {}, target).full_url == target
+    else:
+        with pytest.raises(urllib.error.HTTPError, match="untrusted host"):
+            handler.redirect_request(req, None, 302, "Found", {}, target)
+
+
+def test_downloads_use_the_redirect_checking_opener(monkeypatch):
+    seen = []
+
+    class _Opener:
+        def open(self, url, timeout):
+            seen.append((url, timeout))
+            return "resp"
+
+    def build(*handlers):
+        seen.append(handlers)
+        return _Opener()
+
+    monkeypatch.setattr(updater_module.urllib.request, "build_opener", build)
+    assert updater_module._open_download("https://github.com/x", timeout=5) == "resp"
+    assert seen == [(updater_module._TrustedRedirectHandler,), ("https://github.com/x", 5)]
+
+
 def _release_json(tag="v1.1.0", with_sha=True, zip_name="PortableFix-Portable.zip"):
     assets = [{
         "name": zip_name,
@@ -182,7 +266,7 @@ def test_download_update_passes_a_timeout_to_the_package_download(tmp_path):
             return _mock_download_response(content)
         return _mock_response(sign_for_tests(expected_hash.encode("utf-8")))
 
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         download_update(info, tmp_path / "dest")
 
     assert (info.package_url, DOWNLOAD_TIMEOUT_SEC) in calls
@@ -204,7 +288,7 @@ def test_download_update_succeeds_when_hash_matches(tmp_path):
             return _mock_download_response(content)
         return _mock_response(sign_for_tests(expected_hash.encode("utf-8")))
 
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         result_path = download_update(info, tmp_path / "dest")
 
     assert result_path.read_bytes() == content
@@ -226,7 +310,7 @@ def test_download_update_raises_and_cleans_up_on_hash_mismatch(tmp_path):
         return _mock_response(sign_for_tests(wrong_hash.encode("utf-8")))
 
     dest = tmp_path / "dest"
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         with pytest.raises(UpdateVerificationError):
             download_update(info, dest)
 
@@ -246,7 +330,7 @@ def test_download_update_cleans_up_partial_file_on_read_failure(tmp_path):
     mock_resp.read.side_effect = [b"partial", ConnectionError("connection dropped")]
     mock_resp.__enter__.return_value = mock_resp
 
-    with patch("portablefix.updater.urllib.request.urlopen", return_value=mock_resp):
+    with patch("portablefix.updater._open_download", return_value=mock_resp):
         with pytest.raises(ConnectionError):
             download_update(info, dest)
 
@@ -268,7 +352,7 @@ def test_download_update_cleans_up_the_zip_when_the_sha256_fetch_fails(tmp_path)
         raise urllib.error.URLError("timed out")
 
     dest = tmp_path / "dest"
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         with pytest.raises(urllib.error.URLError):
             download_update(info, dest)
     assert not (dest / "PortableFix-update.zip").exists()
@@ -294,7 +378,7 @@ def test_download_update_reports_progress_via_content_length(tmp_path):
         return _mock_response(sign_for_tests(expected_hash.encode("utf-8")))
 
     calls = []
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         download_update(info, tmp_path / "dest", on_progress=lambda d, t: calls.append((d, t)))
 
     assert calls == [(60, 100), (100, 100)]
@@ -323,7 +407,7 @@ def test_download_update_reports_zero_total_when_content_length_missing(tmp_path
         return _mock_response(sign_for_tests(expected_hash.encode("utf-8")))
 
     calls = []
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         download_update(info, tmp_path / "dest", on_progress=lambda d, t: calls.append((d, t)))
 
     assert calls == [(3, 0)]
@@ -455,7 +539,7 @@ def test_download_update_stops_between_chunks_and_deletes_the_partial_file(tmp_p
     mock_resp.__enter__.return_value = mock_resp
     stop_after = iter([False, True])
 
-    with patch("portablefix.updater.urllib.request.urlopen", return_value=mock_resp) as urlopen:
+    with patch("portablefix.updater._open_download", return_value=mock_resp) as urlopen:
         with pytest.raises(updater_module.UpdateDownloadCancelled):
             download_update(info, tmp_path / "dest", should_stop=lambda: next(stop_after))
 
@@ -530,7 +614,7 @@ def test_download_update_rejects_empty_or_malformed_manifest(tmp_path, manifest)
         return _mock_response(sign_for_tests(manifest))
 
     dest = tmp_path / "dest"
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         with pytest.raises(UpdateVerificationError):
             download_update(info, dest)
     assert not (dest / "PortableFix-update.zip").exists()
@@ -551,7 +635,7 @@ def test_download_update_accepts_uppercase_manifest_hash_with_filename(tmp_path)
             return _mock_download_response(content)
         return _mock_response(manifest)
 
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         result_path = download_update(info, tmp_path / "dest")
     assert result_path.read_bytes() == content
 
@@ -810,7 +894,7 @@ def test_download_update_refuses_a_manifest_not_signed_with_the_release_key(tmp_
         return _mock_response(manifest)
 
     dest = tmp_path / "dest"
-    with patch("portablefix.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("portablefix.updater._open_download", side_effect=fake_urlopen):
         with pytest.raises(UpdateVerificationError, match="not signed"):
             download_update(info, dest)
     assert not (dest / "PortableFix-update.zip").exists()

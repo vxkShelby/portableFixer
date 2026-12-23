@@ -91,6 +91,10 @@ pub fn parse_sha256sums_text(text: &str) -> Hashes {
     let mut result = Hashes::default();
     for line in splitlines(text) {
         let line = strip(line);
+        // A comment (the version line among them) is never an entry, as in sha256sums.py.
+        if line.starts_with('#') {
+            continue;
+        }
         let Some(cut) = line.find(is_space) else { continue };
         let digest = &line[..cut];
         let rel = strip(&line[cut..]);
@@ -326,7 +330,7 @@ mod tests {
     #[test]
     fn manifest_parsing_matches_python() {
         let h = parse_sha256sums_text(
-            "#portablefix-version:1.2\n ABC  Modules/a b.yaml \r\nlonely\n\ndef\tVendor/x\nAAA  Modules/a b.yaml\n",
+            "#portablefix-version:1.2\n ABC  Modules/a b.yaml \r\nlonely\n\ndef\tVendor/x\n  # a comment\nAAA  Modules/a b.yaml\n",
         );
         assert_eq!(h.get("Modules/a b.yaml"), Some("aaa"));
         assert_eq!(h.get("Vendor/x"), Some("def"));

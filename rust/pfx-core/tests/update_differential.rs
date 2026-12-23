@@ -18,17 +18,8 @@ use std::path::Path;
 
 /// (section, case id, why Rust differs). Rust's verdict must be a refusal.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
-    ("versions", "1.\u{663}\u{660}", "non-ASCII decimal digits are refused (Python reads them)"),
-    ("versions", "1.\u{216b}", "a non-ASCII numeric character is refused (Python stops at it)"),
-    ("versions", "1.\u{bd}", "a non-ASCII numeric character is refused (Python stops at it)"),
-    ("versions", "\u{ff11}.30", "fullwidth digits are refused (Python reads them)"),
-    ("releases", "tag-arabic-indic", "non-ASCII digits in the tag are refused"),
-    ("releases", "tag-fullwidth", "non-ASCII digits in the tag are refused"),
     ("releases", "nan", "JSON NaN is refused (pyjson)"),
     ("releases", "lone-surrogate", "a lone surrogate escape is refused (serde_json)"),
-    ("sha256", "signature-noncanonical-b64", "non-canonical base64 is refused (as in integrity.rs)"),
-    ("packages", "tag-superscript", "a non-ASCII digit in the tag is refused (Python skips the tag check)"),
-    ("packages", "version-arabic-indic", "non-ASCII digits in the signed version are refused"),
 ];
 
 fn deviation(section: &str, id: &str) -> Option<&'static str> {

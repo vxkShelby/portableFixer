@@ -616,6 +616,7 @@ def _make_stage(install, version, days_old=0):
         ("1.13.0", 2, False),  # abandoned
         ("1.12.0", 0, False),  # already installed (or older)
         (None, 0, False),  # unknown version
+        ("1.\u00b3\u2070", 0, False),  # unreadable version: removed, never a startup crash
     ],
 )
 def test_cleanup_update_leftovers_keeps_only_a_fresh_newer_stage(tmp_path, version, days_old, kept):
