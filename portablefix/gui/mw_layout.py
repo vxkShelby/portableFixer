@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import style
 from .. import paths, preflight, target_user
-from ..models import ModuleCategory, RiskLevel
+from ..models import ActionDef, ModuleCategory, RiskLevel
 from ..version import APP_VERSION
 from .mw_common import CONSOLE_MAX_LINES, _DashboardTile, _UPDATE_PHASE_KEYS
 
@@ -104,6 +104,33 @@ class LayoutMixin:
         self.first_run_banner.setVisible(True)
         self._first_run_close.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def _build_mode_switch(self) -> QWidget:
+        """Preview only | Apply changes. No QButtonGroup on purpose: in an
+        exclusive group an arrow key could move the choice to the live mode."""
+        self.mode_switch = QWidget()
+        row = QHBoxLayout(self.mode_switch)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        self.mode_preview_button = QPushButton(self._t("mode_preview"))
+        self.mode_live_button = QPushButton(self._t("mode_live"))
+        self.mode_live_button.setProperty("live", "true")
+        for button, dry_run, tip in (
+            (self.mode_preview_button, True, "mode_preview_tip"), (self.mode_live_button, False, "mode_live_tip"),
+        ):
+            button.setObjectName("modeBtn")
+            button.setCheckable(True)
+            button.setToolTip(self._t(tip))
+            button.clicked.connect(lambda _checked=False, d=dry_run: self._on_dry_run_toggled(d))
+            row.addWidget(button)
+        return self.mode_switch
+
+    def _undo_chip(self, action: ActionDef) -> QLabel:
+        chip = QLabel(("↶ " if action.has_undo else "") + self._undo_text(action))
+        chip.setObjectName("riskBadge")
+        chip.setProperty("risk", "UNDO" if action.has_undo else "NOUNDO")
+        chip.setToolTip(self._t("undo_chip_yes_tip" if action.has_undo else "review_note_no_undo"))
+        return chip
+
     def _build_ui(self) -> None:
         self.setWindowTitle(f"{self._t('app_title')} v{APP_VERSION}")
         style.set_theme(self.settings.theme)
@@ -141,10 +168,7 @@ class LayoutMixin:
         top_bar.addWidget(self.job_button)
         self._refresh_job_button()
         self.job_button.setVisible(not self.settings.home_mode)
-        self.dry_run_checkbox = QCheckBox(self._t("dry_run_toggle"))
-        self.dry_run_checkbox.setChecked(self.settings.dry_run)
-        self.dry_run_checkbox.toggled.connect(self._on_dry_run_toggled)
-        top_bar.addWidget(self.dry_run_checkbox)
+        top_bar.addWidget(self._build_mode_switch())
         self.language_button = QPushButton(self.settings.language.upper())
         self.language_button.clicked.connect(self._on_toggle_language)
         # The button shows the current language; say what a click does.
@@ -154,6 +178,11 @@ class LayoutMixin:
         top_bar.addWidget(self.language_button)
         top_bar.addWidget(self._build_settings_button())
         root_layout.addLayout(top_bar)
+        self.live_mode_banner = QLabel(self._t("live_mode_banner"))
+        self.live_mode_banner.setObjectName("liveModeBanner")
+        self.live_mode_banner.setWordWrap(True)
+        root_layout.addWidget(self.live_mode_banner)
+        self._sync_mode_switch()
 
         self.target_user_banner = self._build_target_user_banner()
         root_layout.addWidget(self.target_user_banner)
@@ -439,6 +468,8 @@ class LayoutMixin:
                     badge.setToolTip(action.risk.value)
                     badge.setProperty("risk", action.risk.value)
                     row.addWidget(badge)
+                    if action.risk != RiskLevel.SAFE:
+                        row.addWidget(self._undo_chip(action))
                     if not self.is_admin and preflight.profile_for([(module, action)]).needs_admin:
                         # Same predicate as the pre-flight "no_admin" blocker:
                         # say it here, not only after "Run".
@@ -629,7 +660,7 @@ class LayoutMixin:
             self.run_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
             self.language_button.setEnabled(False)
-            self.dry_run_checkbox.setEnabled(False)
+            self.mode_switch.setEnabled(False)
             self.restart_admin_button.setEnabled(False)
             self.progress_bar.setMaximum(self._queue_total)
             self.progress_bar.setValue(self._queue_total - len(self._queue))

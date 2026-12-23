@@ -111,7 +111,7 @@ def warning_text_for(action: ActionDef, language: str) -> str:
         key = "review_note_destructive_undo" if action.has_undo else "review_note_destructive"
     else:
         key = "review_note_risky"
-    text = f"[{action.risk.value}] {action.label(language)}\n\n{i18n.translate(key, language)}"
+    text = f"[{i18n.risk_text(action.risk.value, language, glyph=False)}] {action.label(language)}\n\n{i18n.translate(key, language)}"
     if action.risk == RiskLevel.REQUIRES_REBOOT:
         text += " " + i18n.translate("review_note_reboot", language)
     if not action.has_undo and action.risk != RiskLevel.DESTRUCTIVE:
@@ -138,6 +138,27 @@ def build_review(
     # Stable sort: within a tier the batch's own order is kept.
     review_items.sort(key=lambda item: _RISK_ORDER.get(item.risk, 9))
     return BatchReview(tuple(review_items), result, language, hive_backup_bytes, tuple(notes), estimate_seconds)
+
+
+def live_run_lines(review: BatchReview) -> list[str]:
+    """What a live run of the same batch would stop and ask about - for the
+    summary of a preview. Empty when it would start without the dialog."""
+    if not review.needs_confirmation:
+        return []
+
+    def t(key: str) -> str:
+        return i18n.translate(key, review.language)
+
+    lines = [f"{t('review_blocker')}: {issue.text(review.language)}" for issue in review.preflight.blockers]
+    lines += [f"{t('review_warning')}: {issue.text(review.language)}" for issue in review.preflight.warnings]
+    lines.append(t("review_restore_point_yes" if review.restore_point_planned else "review_restore_point_no"))
+    for key, labels in (
+        ("review_irreversible_list", [item.label for item in review.items if item.irreversible]),
+        ("review_reboot_list", [item.label for item in review.items if item.needs_reboot]),
+    ):
+        if labels:
+            lines.append(t(key).format(actions=", ".join(labels)))
+    return lines
 
 
 class BatchReviewDialog(QDialog):

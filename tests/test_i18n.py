@@ -99,9 +99,22 @@ def test_every_literal_key_passed_to_translate_exists():
     assert missing == []
 
 
-def test_slovak_copy_uses_formal_address_and_one_name_for_dry_run():
-    # Review G14: the UI addresses the technician formally ("Skontrolujte"),
-    # calls the mode DRY-RUN everywhere and has no "appka"/"bod obnovy".
+def test_dry_run_jargon_only_where_it_is_explained_or_labels_console_lines():
+    # Improvement 17: the mode is "Preview only". DRY-RUN stays on the switch,
+    # in the texts that explain it and next to "[DRY-RUN]" console output.
+    allowed = {
+        "mode_preview", "wizard_dry_run_title", "wizard_dry_run_body", "first_run_point_mode",
+        "handoff_diag_dry_run_note", "uninstaller_dry_run_notice", "winget_update_dry_run_notice",
+        "winget_std_dry_run_notice",
+    }
+    for lang, strings in _STRINGS.items():
+        assert {key for key, text in strings.items() if "DRY-RUN" in text} <= allowed, lang
+        assert not [k for k, text in strings.items() if "Sťažnosť klienta" in text or "client complaint box" in text]
+
+
+def test_slovak_copy_uses_formal_address():
+    # Review G14: the UI addresses the technician formally ("Skontrolujte")
+    # and has no "appka"/"bod obnovy".
     informal = re.compile(
         r"\b(skontroluj|skús|spusti|klikni|použi|vyber|reštartuj|stiahni|stiahneš|uvoľni|pošli|nahlás|nedávaj"
         r"|rozbaľ|ponechaj|vypni|upravuješ|nezopakuješ|nenainštaluješ|appk\w*|bod obnovy|len náhľad)\b",
