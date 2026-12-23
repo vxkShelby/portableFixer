@@ -137,6 +137,20 @@ def test_main_leaves_the_start_card_alone_without_the_wizard(tmp_path, monkeypat
     main_module.MainWindow.return_value.first_run_banner.setVisible.assert_not_called()
 
 
+def test_main_starts_in_preview_on_another_pc_and_says_so(tmp_path, monkeypatch):
+    from portablefix.settings import Settings, load_settings, save_settings
+
+    main_module = _fake_main_env(monkeypatch, tmp_path, [])
+    base_dir = main_module.get_base_dir()
+    save_settings(base_dir, Settings(language="en", dry_run=False, last_host="another-pc"))
+    main_module.main()
+    assert main_module.MainWindow.call_args.kwargs["settings"].dry_run is True
+    [call] = main_module.MainWindow.return_value._append_console.call_args_list
+    assert "Preview only" in call.args[0]
+    saved = load_settings(base_dir)
+    assert saved.dry_run is True and saved.last_host == main_module.socket.gethostname()
+
+
 def test_main_stops_the_integrity_check_after_the_event_loop_ends(tmp_path, monkeypatch):
     # Destroying the window while its IntegrityCheckRunner still hashes
     # aborts the process (see test_integrity) - main() must stop it first.

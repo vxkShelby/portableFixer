@@ -321,7 +321,7 @@ class MainWindow(
         # may have read the audit log before it, so one more rewrite follows.
         self._report_refresh_pending = False
         self._batch_active = False
-        # DRY-RUN as it was when the running batch started: the checkbox is
+        # DRY-RUN as it was when the running batch started: the mode switch is
         # locked for the batch, and every batch-engine decision reads this.
         self._batch_dry_run = settings.dry_run
         self._snapshot_before: dict = {}
@@ -1427,10 +1427,15 @@ class MainWindow(
         if self._preview_runner is not None:
             self._preview_runner.cancel()
 
+    def _undo_text(self, action: ActionDef) -> str:
+        return self._t("undo_chip_yes" if action.has_undo else "undo_chip_no")
+
     def _action_accessible_name(self, action: ActionDef, status_text: str = "") -> str:
         # "riziko"/"risk" translated - Narrator reads the whole name in the
         # UI language, and a lone English word mid-sentence is jarring.
         name = f"{action.label(self.settings.language)} — {self._t('a11y_risk')}: {self._risk_text(action.risk, glyph=False)}"
+        if action.risk != RiskLevel.SAFE:
+            name += f", {self._undo_text(action)}"
         if status_text:
             name += f", {status_text}"
         return name
@@ -1553,7 +1558,7 @@ class MainWindow(
             self.dashboard_analyze_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
             self.language_button.setEnabled(False)
-            self.dry_run_checkbox.setEnabled(False)
+            self.mode_switch.setEnabled(False)
             self.restart_admin_button.setEnabled(False)
             self.progress_bar.setMaximum(self._queue_total)
             self.progress_bar.setValue(0)
@@ -1599,7 +1604,7 @@ class MainWindow(
         if self.settings.dry_run != pending.dry_run:
             # The continued batch runs in the mode of its first half - but
             # never silently: the review screen says the mode was switched.
-            self.dry_run_checkbox.setChecked(pending.dry_run)
+            self._on_dry_run_toggled(pending.dry_run)
             self._resume_mode_note = "review_note_resumed_dry_run" if pending.dry_run else "review_note_resumed_real_run"
             self._append_console(self._t(self._resume_mode_note))
         self._apply_selection(list(self._action_checkboxes), "none")
@@ -1885,7 +1890,7 @@ class MainWindow(
             self._apply_run_button_dry_run_tint()
             self.dashboard_analyze_button.setEnabled(True)
             self.language_button.setEnabled(True)
-            self.dry_run_checkbox.setEnabled(True)
+            self.mode_switch.setEnabled(True)
             self.restart_admin_button.setEnabled(True)
             if write_failed:
                 self._report_write_failure()

@@ -29,8 +29,9 @@ PowerShell.
    On the first start a wizard asks for the language and the view (Home
    or Technician mode), then a card with getting-started tips opens on the
    Dashboard. Bring the card back with ⚙ > **Help - getting started**.
-4. Check the actions you want, verify in **DRY-RUN** mode (on by
-   default), then turn DRY-RUN off and run for real.
+4. Check the actions you want, verify them in **Preview only (DRY-RUN)**
+   mode (on by default), then switch to **Apply changes** at the top and
+   run for real.
 
 ## Modules
 
@@ -72,7 +73,7 @@ PowerShell.
   said ("Outlook does not open", "no internet", "slow startup", Slovak or
   English) and the 3 closest problems appear with a *why* line. **Select
   diagnostics** ticks the SAFE diagnostics, **Diagnostics + fixes** the
-  related fixes too; nothing runs until the technician presses **Run
+  related fixes too; nothing changes until the technician presses **Apply
   selected** and approves everything above SAFE in the review. The map is
   `Modules/symptoms.yaml`.
 - **Presets:** built-in (Quick clean, Full diagnostic, Privacy debloat) and
@@ -616,7 +617,9 @@ PowerShell.
   numeric values and CIM enum names decide, never localized text.
 - **DRY-RUN:** on by default — actions only print (or run a read-only
   preview), nothing changes. So a DRY-RUN asks for no confirmation and
-  makes no pre-flight check or restore point.
+  makes no restore point; its summary lists what you will have to confirm
+  before changes are applied. On a different PC than last time the app
+  always starts in Preview only mode.
 - **Restore point:** once per batch, before the first action that
   **changes the system**, a System Restore Point is created on the
   system drive (best-effort; on failure the app asks whether to continue

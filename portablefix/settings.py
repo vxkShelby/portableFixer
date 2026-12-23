@@ -88,6 +88,19 @@ class Settings:
     # keeps today's full ("Tech") view; the CLI ignores it.
     home_mode: bool = False
     theme: str = DEFAULT_THEME
+    # The PC of the last session, so a stick last used live does not open
+    # live on the next client's PC (start_on_host).
+    last_host: str = ""
+
+    def start_on_host(self, host: str) -> bool:
+        """Back to DRY-RUN on another (or an unknown) PC; the same PC keeps
+        the saved mode. True when a saved live mode was switched off."""
+        same = bool(host) and host.casefold() == self.last_host.casefold()
+        self.last_host = host
+        if same or self.dry_run:
+            return False
+        self.dry_run = True
+        return True
 
     def branding_info(self) -> dict:
         """The branding as report.py takes it (see branding.clean_branding)."""
@@ -126,6 +139,7 @@ def load_settings(base_dir: Path) -> Settings:
     quiet_mode = data.get("quiet_mode")
     redact = data.get("redact_for_client")
     allow_modified = data.get("allow_modified_modules")
+    last_host = data.get("last_host")
     logo = branding.decode_logo(data.get("branding_logo"))
     return Settings(
         language=language if language in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE,
@@ -150,6 +164,7 @@ def load_settings(base_dir: Path) -> Settings:
         first_run_seen=data.get("first_run_seen") is True,
         home_mode=data.get("home_mode") is True,
         theme=data.get("theme") if data.get("theme") in SUPPORTED_THEMES else DEFAULT_THEME,
+        last_host=last_host if isinstance(last_host, str) else "",
         branding_company=branding.clean_text(data.get("branding_company"), branding.MAX_COMPANY_LENGTH),
         branding_company_id=branding.clean_text(data.get("branding_company_id"), branding.MAX_COMPANY_ID_LENGTH),
         branding_contact=branding.clean_text(data.get("branding_contact"), branding.MAX_CONTACT_LENGTH),

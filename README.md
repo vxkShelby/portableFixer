@@ -28,8 +28,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
    Pri prvom spustení sprievodca ponúkne jazyk a zobrazenie (domáci režim
    alebo režim technika) a potom sa na Prehľade otvorí karta s úvodnými
    tipmi. Kartu vrátiš cez ⚙ > **Pomocník – úvodné tipy**.
-4. Zaškrtni akcie, over v **DRY-RUN** režime (predvolene zapnutý), potom
-   DRY-RUN vypni a spusti naostro.
+4. Zaškrtni akcie, over ich v režime **Iba náhľad (DRY-RUN)** (predvolene
+   zapnutý), potom hore prepni na **Vykonať zmeny** a spusti naostro.
 
 ## Moduly
 
@@ -72,7 +72,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   s diakritikou aj bez) a zobrazia sa 3 najbližšie problémy s riadkom
   *prečo*. **Vybrať diagnostiku** označí SAFE diagnostiky, **Diagnostika +
   opravy** aj nadväzujúce opravy; nič sa nespustí, kým technik nedá
-  **Spustiť vybrané** a neschváli v kontrole všetko nad SAFE. Mapa je v
+  **Vykonať vybrané** a neschváli v kontrole všetko nad SAFE. Mapa je v
   `Modules/symptoms.yaml` (frázy, synonymá, akcie); nepoznané ID alebo
   diagnostika, ktorá nie je SAFE, sa pri štarte ohlási a preskočí.
 - **Predvoľby:** vstavané (Rýchle čistenie, Plná diagnostika, Privacy
@@ -602,7 +602,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   CIM, nikdy lokalizovaný text.
 - **DRY-RUN:** predvolene zapnutý — akcie sa len vypíšu (alebo spustia
   read-only náhľad), nič sa nemení. Preto sa v DRY-RUN nič nepotvrdzuje
-  a pre-flight kontrola ani bod obnovenia sa nerobia.
+  a bod obnovenia sa nerobí; súhrn vypíše, čo bude treba potvrdiť pred
+  vykonaním zmien. Na inom počítači ako naposledy sa aplikácia vždy
+  spustí v režime Iba náhľad.
 - **Bod obnovenia:** raz za dávku, pred prvou akciou, ktorá **mení
   systém**, sa vytvorí System Restore Point na systémovom disku
   (best-effort; pri zlyhaní sa aplikácia opýta, či pokračovať).

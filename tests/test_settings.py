@@ -48,6 +48,20 @@ def test_load_settings_returns_defaults_when_top_level_is_not_an_object(tmp_path
     assert load_settings(tmp_path) == Settings()
 
 
+def test_live_mode_is_kept_on_the_same_pc_and_dropped_on_another(tmp_path):
+    save_settings(tmp_path, Settings(dry_run=False, last_host="PC-A"))
+    same = load_settings(tmp_path)
+    assert same.start_on_host("pc-a") is False and same.dry_run is False
+    other = load_settings(tmp_path)
+    assert other.start_on_host("PC-B") is True
+    assert other.dry_run is True and other.last_host == "PC-B"
+    # A file from before last_host, or an unreadable name: the safe mode.
+    assert Settings(dry_run=False).start_on_host("PC-A") is True
+    assert Settings(dry_run=False).start_on_host("") is True
+    # Already in preview: nothing to announce.
+    assert Settings(last_host="PC-A").start_on_host("PC-B") is False
+
+
 def test_load_settings_string_dry_run_keeps_dry_run_on(tmp_path):
     # "false" is a truthy string; a malformed value must never turn DRY-RUN off.
     _write_raw(tmp_path, json.dumps({"dry_run": "false"}))

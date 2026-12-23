@@ -1,5 +1,6 @@
 """Report refresh, batch summary and the technician hand-off package."""
 
+import dataclasses
 import os
 import socket
 
@@ -25,7 +26,8 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from . import style
-from .. import handoff, intake, report, retention, snapshot
+from .. import handoff, intake, preflight, report, retention, snapshot
+from .batch_review import build_review, live_run_lines
 from .mw_common import _elapsed_text, _thread_running
 
 
@@ -146,6 +148,18 @@ class ReportsMixin:
             box_layout.addWidget(note)
         return box
 
+    def _live_run_lines(self) -> list[str]:
+        """The gate a preview skips (design review F7), as of now."""
+        items = [self._find_action(action_id) for action_id, _ in self._batch_results]
+        profile = preflight.profile_for(items)
+        # The disk health probe can take a minute behind a busy dialog - left
+        # to the live run, and said so.
+        probes = dataclasses.replace(self._preflight_probes(), disk_health=lambda: None)
+        lines = live_run_lines(build_review(items, preflight.run_preflight(profile, probes), self.settings.language))
+        if profile.stresses_disk:
+            lines.append(self._t("live_run_asks_disk"))
+        return lines
+
     def _show_batch_summary(self, html_path: Path) -> None:
         dialog = QDialog(self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -175,6 +189,14 @@ class ReportsMixin:
             note = QLabel(self._t("dry_run_batch_note"))
             note.setObjectName("summaryDryRunNote")
             layout.addWidget(note)
+        live_lines = self._live_run_lines() if self._batch_dry_run else []
+        if live_lines:
+            live_lines.insert(0, self._t("live_run_asks_title"))
+            live_label = QLabel("\n".join(live_lines))
+            live_label.setObjectName("summaryLiveRunAsks")
+            live_label.setTextFormat(Qt.TextFormat.PlainText)
+            live_label.setWordWrap(True)
+            layout.addWidget(live_label)
 
         rows_container = QWidget()
         rows_layout = QVBoxLayout(rows_container)
@@ -185,6 +207,7 @@ class ReportsMixin:
         copy_lines = [header.text()]
         if self._batch_dry_run:
             copy_lines.append(self._t("dry_run_batch_note"))
+        copy_lines += live_lines
         # Failed first: that is what the technician has to act on (stable
         # sort keeps the run order inside each group).
         for action_id, exit_code in sorted(self._batch_results, key=lambda result: result[1] == 0):
