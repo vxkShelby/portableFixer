@@ -5,8 +5,10 @@
 //! a grandchild that holds the pipe.
 
 use pfx_core::exec::{
-    self, CancelHandle, RunOptions, CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, TIMEOUT_EXIT_CODE,
+    self, CancelHandle, RunOptions, CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, REFUSED_EXIT_CODE,
+    TIMEOUT_EXIT_CODE,
 };
+use pfx_core::model::RiskLevel;
 use pfx_core::plan::ExecutionPlan;
 use std::time::{Duration, Instant};
 
@@ -25,10 +27,15 @@ fn shell(script: &str) -> (String, Vec<String>) {
 
 fn plan(script: &str) -> (ExecutionPlan, String) {
     let (program, args) = shell(script);
-    (ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), cleanup_args: None }, program)
+    (
+        ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), cleanup_args: None, risk: None },
+        program,
+    )
 }
 
 fn run_with(script: &str, opts: RunOptions, cancel: &CancelHandle) -> (exec::RunOutcome, Vec<String>, Duration) {
+    // Hosted runners are elevated; exec::run refuses there unless a test opts out.
+    exec::allow_elevated_for_tests();
     let (plan, program) = plan(script);
     let opts = RunOptions { program: Some(program), ..opts };
     let mut shown = Vec::new();
@@ -57,14 +64,21 @@ fn output_pfjson_and_exit_code() {
     let (plan, program) = if cfg!(windows) {
         let args = ["-NoProfile", "-NonInteractive", "-Command", lines].map(String::from).to_vec();
         (
-            ExecutionPlan { mode: "run", display_command: lines.into(), args: Some(args), cleanup_args: None },
-            exec::powershell_executable(),
+            ExecutionPlan {
+                mode: "run",
+                display_command: lines.into(),
+                args: Some(args),
+                cleanup_args: None,
+                risk: None,
+            },
+            exec::powershell_executable().expect("System32 PowerShell"),
         )
     } else {
         plan(lines)
     };
     let opts = RunOptions { program: Some(program), ..Default::default() };
     let mut shown = Vec::new();
+    exec::allow_elevated_for_tests();
     let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!(out.exit_code, 3);
     assert_eq!(out.captured_output, ["one", "two"]);
@@ -75,11 +89,31 @@ fn output_pfjson_and_exit_code() {
 
 #[test]
 fn dry_run_runs_nothing() {
-    let plan =
-        ExecutionPlan { mode: "dry_run", display_command: "Remove-Item x".into(), args: None, cleanup_args: None };
+    let plan = ExecutionPlan {
+        mode: "dry_run",
+        display_command: "Remove-Item x".into(),
+        args: None,
+        cleanup_args: None,
+        risk: None,
+    };
     let mut shown = Vec::new();
     let out = exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!((out.exit_code, shown), (0, vec!["[DRY-RUN] Remove-Item x".to_owned()]));
+}
+
+#[test]
+fn run_itself_refuses_an_action_above_safe() {
+    // Review M3: the gate is in exec::run, not only in the CLI.
+    let marker = std::env::temp_dir().join(format!("pfx-refused-{}.txt", std::process::id()));
+    let (mut plan, program) = plan(&format!("echo ran> {}", marker.display()));
+    plan.risk = Some(RiskLevel::Moderate);
+    let opts = RunOptions { program: Some(program), ..Default::default() };
+    let mut shown = Vec::new();
+    exec::allow_elevated_for_tests();
+    let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
+    assert_eq!(out.exit_code, REFUSED_EXIT_CODE);
+    assert!(shown[0].starts_with("[PortableFix] Refused: the action is MODERATE"), "{shown:?}");
+    assert!(!marker.exists(), "the refused plan ran");
 }
 
 #[test]
@@ -87,6 +121,7 @@ fn a_missing_program_is_powershell_not_found() {
     let (plan, _) = plan("x");
     let opts = RunOptions { program: Some("/nonexistent/pfx-no-such-program".into()), ..Default::default() };
     let mut shown = Vec::new();
+    exec::allow_elevated_for_tests();
     let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!(out.exit_code, POWERSHELL_NOT_FOUND_EXIT_CODE);
     assert_eq!(shown, ["[PortableFix] PowerShell was not found on this system."]);
@@ -201,6 +236,7 @@ mod windows {
         let mut shown = Vec::new();
         let started = Instant::now();
         let opts = RunOptions { program: Some(program), ..Default::default() };
+        exec::allow_elevated_for_tests();
         let out = exec::run(&plan, &opts, &cancel, &mut |l| shown.push(l.to_owned()));
         assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
         assert!(!out.pipe_held, "a grandchild survived the cancel");
@@ -231,9 +267,32 @@ mod windows {
         assert!(took < Duration::from_secs(10), "{took:?}");
     }
 
+    /// Review L12 (was Suspected): PowerShell refuses a hashtable literal with
+    /// keys that differ only in case at PARSE time, so one such step would
+    /// stop the whole undo.ps1. `undo::clean_prior` now refuses those keys.
+    #[test]
+    fn powershell_rejects_case_duplicate_hashtable_keys() {
+        let exe = exec::powershell_executable().unwrap();
+        let script = "$h = @{ Name = 1; name = 2 }; Write-Output reached";
+        let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec();
+        let plan = ExecutionPlan {
+            mode: "run",
+            display_command: script.into(),
+            args: Some(args),
+            cleanup_args: None,
+            risk: None,
+        };
+        let opts = RunOptions { program: Some(exe), ..Default::default() };
+        exec::allow_elevated_for_tests();
+        let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
+        assert_ne!(out.exit_code, 0);
+        assert!(!out.captured_output.iter().any(|l| l == "reached"), "{:?}", out.captured_output);
+        assert!(out.captured_output.iter().any(|l| l.contains("Duplicate keys")), "{:?}", out.captured_output);
+    }
+
     #[test]
     fn powershell_is_found_in_system32() {
-        let exe = exec::powershell_executable().to_lowercase();
+        let exe = exec::powershell_executable().unwrap().to_lowercase();
         assert!(exe.ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"), "{exe}");
     }
 }

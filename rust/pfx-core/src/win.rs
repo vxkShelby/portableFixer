@@ -4,7 +4,8 @@
 //!
 //! * [`system_directory`] - GetSystemDirectoryW (`paths._system32_dir`):
 //!   never %SystemRoot% / %WINDIR%, which a standard user can override.
-//! * [`is_elevated`] - TokenElevation of this process.
+//! * [`is_elevated`] - TokenElevation of this process, or an enabled
+//!   Administrators group in its token (UAC off, built-in Administrator).
 //! * [`computer_name`] - what Python's `socket.gethostname()` returns on
 //!   Windows (GetComputerNameExW, ComputerNamePhysicalDnsHostname).
 //! * [`Job`] - a Job Object: the whole process tree ends with one call,
@@ -14,22 +15,30 @@
 //! * [`on_ctrl_c`] - SetConsoleCtrlHandler: Ctrl+C cancels the run (phase 2b).
 //! * [`windows_directory`] - GetSystemWindowsDirectoryW (`paths._windows_dir`).
 //! * [`Win32Api`] - the calls of `target_user.Win32Api` (phase 2b).
+//! * [`stop_handle_inheritance`] - no handle pfx inherited reaches a child.
 #![allow(unsafe_code)]
 
 use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
-use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetHandleInformation, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, IsValidSid, LookupAccountNameW, LookupAccountSidW, TokenElevation, TokenUser, PSID,
-    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, IsValidSid, LookupAccountNameW, LookupAccountSidW,
+    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
-use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -39,7 +48,8 @@ use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcessToken, OpenThread, ResumeThread,
+    THREAD_SUSPEND_RESUME,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -64,6 +74,32 @@ pub fn computer_name() -> Option<String> {
 /// True when this process runs with an elevated (administrator) token.
 /// Any failure counts as elevated: the callers refuse to act then.
 pub fn is_elevated() -> bool {
+    token_elevated() || administrators_enabled()
+}
+
+/// Defence in depth (review M3): the Administrators group enabled in this
+/// thread's token. A UAC-filtered token has it deny-only (false); UAC off,
+/// the built-in Administrator and SYSTEM-like tokens have it enabled.
+fn administrators_enabled() -> bool {
+    // SECURITY_MAX_SID_SIZE (68 bytes), DWORD-aligned as a SID is.
+    let mut sid = [0u32; 17];
+    let mut size = std::mem::size_of_val(&sid) as u32;
+    // SAFETY: sid is a writable, aligned buffer of `size` bytes; no domain SID is needed for a builtin group.
+    if unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut size)
+    } == 0
+    {
+        return true;
+    }
+    let mut member: BOOL = 0;
+    // SAFETY: a null token means this thread's (impersonation or primary) token; sid is the valid SID built above.
+    if unsafe { CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) } == 0 {
+        return true;
+    }
+    member != 0
+}
+
+fn token_elevated() -> bool {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
     // closing; token receives a real handle we close below.
@@ -92,10 +128,40 @@ pub fn is_elevated() -> bool {
 pub struct Job(HANDLE);
 
 impl Job {
+    /// A job that ends its processes when its last handle closes without
+    /// [`Drop`] (pfx killed, panic=abort): review M2. Drop clears that first.
     pub fn new() -> Option<Job> {
         // SAFETY: null attributes and a null name create a private, unnamed job.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        (!handle.is_null()).then_some(Job(handle))
+        if handle.is_null() {
+            return None;
+        }
+        let job = Job(handle);
+        // Refused (rare): the job still ends the tree on a kill, as before.
+        job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        Some(job)
+    }
+
+    fn set_limits(&self, flags: u32) -> bool {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: info is a JOBOBJECT_EXTENDED_LIMIT_INFORMATION and its exact size is passed; self.0 is our job.
+        unsafe {
+            SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0
+        }
+    }
+
+    /// Closes the handle the way a crash does: without clearing KILL_ON_JOB_CLOSE.
+    #[cfg(test)]
+    pub(crate) fn close_as_if_crashed(self) {
+        // SAFETY: the job handle this value owns; forget() keeps Drop from closing it again.
+        unsafe { CloseHandle(self.0) };
+        std::mem::forget(self);
     }
 
     /// False when Windows refused (the caller then falls back to taskkill).
@@ -114,10 +180,43 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: closed exactly once, here. Without KILL_ON_JOB_CLOSE this
-        // does not end the processes: a program a command started on purpose
-        // keeps running after a normal end, as with the Python executor.
+        // A normal end: a program a command started on purpose keeps running,
+        // as with the Python executor. Only a dead pfx ends the tree.
+        self.set_limits(0);
+        // SAFETY: closed exactly once, here.
         unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Clears HANDLE_FLAG_INHERIT on every handle of this process (review L1):
+/// std starts children with inheritance on, so whatever pfx itself inherited
+/// from its parent (a broker's pipe, a token) would reach PowerShell. std
+/// makes its own inheritable copies of the child's stdio during spawn,
+/// after this. The standard library has no stable handle list, so the table
+/// is walked by value (multiples of 4) until every counted handle was seen.
+/// shortcut: a process with ProcessStrictHandleCheckPolicy would fault on
+/// an unused value; pfx never sets it - a broker must use a raw CreateProcessW
+/// with PROC_THREAD_ATTRIBUTE_HANDLE_LIST instead.
+pub fn stop_handle_inheritance() {
+    let mut count = 0u32;
+    // SAFETY: the current-process pseudo-handle and a valid out pointer.
+    if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) } == 0 {
+        return;
+    }
+    let mut seen = 0u32;
+    let mut value = 4usize;
+    while seen < count && value < (1 << 26) {
+        let handle = value as HANDLE;
+        let mut flags = 0u32;
+        // SAFETY: GetHandleInformation only reads the table entry; an unused value just fails.
+        if unsafe { GetHandleInformation(handle, &mut flags) } != 0 {
+            seen += 1;
+            if flags & HANDLE_FLAG_INHERIT != 0 {
+                // SAFETY: as above, for a handle that exists; only the inherit flag changes.
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+            }
+        }
+        value += 4;
     }
 }
 
@@ -480,6 +579,37 @@ mod tests {
         // SAFETY: as above; 2 = CTRL_CLOSE_EVENT keeps the default handling.
         assert_eq!(unsafe { ctrl_handler(2) }, 0);
         assert_eq!(HITS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn inherited_handles_do_not_reach_a_child() {
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let mut copy: HANDLE = std::ptr::null_mut();
+        // SAFETY: an inheritable duplicate of a file handle we own, closed below.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                file.as_raw_handle() as HANDLE,
+                GetCurrentProcess(),
+                &mut copy,
+                0,
+                1,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert_ne!(ok, 0);
+        let inherit = |h: HANDLE| {
+            let mut flags = 0u32;
+            // SAFETY: h is a valid handle of this process.
+            assert_ne!(unsafe { GetHandleInformation(h, &mut flags) }, 0);
+            flags & HANDLE_FLAG_INHERIT != 0
+        };
+        assert!(inherit(copy));
+        stop_handle_inheritance();
+        assert!(!inherit(copy), "an inheritable handle survived the sweep");
+        // SAFETY: the duplicate made above, closed once.
+        unsafe { CloseHandle(copy) };
     }
 
     #[test]
