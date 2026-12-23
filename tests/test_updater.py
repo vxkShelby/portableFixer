@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 import urllib.error
 from pathlib import Path
@@ -786,6 +787,10 @@ def test_installer_starts_the_app_in_the_install_root_and_ships_data_by_allowlis
         body = iss.split(section, 1)[1].split("\n[", 1)[0]
         for name in ("_update_stage", "App.old", "Modules.old", "Vendor.old"):
             assert f'Type: filesandordirs; Name: "{{app}}\\{name}"' in body, (section, name)
+    # Setup refuses a folder where a name it deletes whole is not PortableFix's.
+    deleted = set(re.findall(r'^Type: filesandordirs; Name: "\{app\}\\(.+?)"', iss, re.M))
+    guarded = re.search(r"Names := \[(.*?)\];", iss, re.S).group(1)
+    assert deleted == set(re.findall(r"'([^']+)'", guarded))
 
 
 def test_release_zip_ships_the_icon_and_data_by_allowlist():

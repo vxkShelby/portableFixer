@@ -40,6 +40,7 @@ PrivilegesRequiredOverridesAllowed=commandline dialog
 DisableProgramGroupPage=yes
 OutputDir={#RepoRoot}\Output
 OutputBaseFilename=PortableFix-Setup
+LicenseFile={#RepoRoot}\LICENSE
 SetupIconFile={#RepoRoot}\portablefix.ico
 UninstallDisplayIcon={app}\portablefix.ico
 Compression=lzma2
@@ -65,6 +66,10 @@ Source: "{#RepoRoot}\Modules\*"; DestDir: "{app}\Modules"; Flags: ignoreversion 
 Source: "{#RepoRoot}\Vendor\*"; DestDir: "{app}\Vendor"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\PortableFix.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\portablefix.ico"; DestDir: "{app}"; Flags: ignoreversion
+
+; The two delete sections below take whole folders by name. That is safe only
+; because PrepareToInstall ([Code]) refuses a folder where any of these names
+; belongs to something else; tests/test_updater.py keeps its list complete.
 
 ; What an in-app update leaves behind when it was interrupted: its staged
 ; package and the backups of the replaced folders. They belong to the version
@@ -117,3 +122,27 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\PortableFix.cmd"; WorkingDi
 ; The launcher and WorkingDir as on the shortcuts; left out, the working
 ; directory would default to App\.
 Filename: "{app}\PortableFix.cmd"; WorkingDir: "{app}"; Description: "Launch {#MyAppName} now"; Flags: nowait postinstall skipifsilent runminimized
+
+[Code]
+// The install, the in-app update and the uninstall replace or delete these
+// folders whole, so installing over another program's App\ would lose it.
+// PortableFix.cmd counts as "ours" too: an antivirus may have removed the
+// exe, and reinstalling is the repair for that.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  if FileExists(ExpandConstant('{app}\PortableFix.cmd')) or FileExists(ExpandConstant('{app}\App\PortableFix.exe')) then
+    Exit;
+  Names := ['App', 'Modules', 'Vendor', '_update_stage', 'App.old', 'Modules.old', 'Vendor.old',
+    'App.failed', 'Modules.failed', 'Vendor.failed'];
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if DirExists(ExpandConstant('{app}\') + Names[I]) then
+    begin
+      Result := ExpandConstant('{app}') + ' already contains a folder named "' + Names[I] +
+        '" that does not belong to PortableFix, and installing here would delete it. Run Setup again and choose an empty folder.';
+      Exit;
+    end;
+end;
