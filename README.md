@@ -175,13 +175,16 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   MachineGuid, IMEI), časti licenčných kľúčov
   (`XXXXX-XXXXX-…`, `PartialProductKey`), názvy Wi-Fi sietí (SSID, aj
   riadok `NetProfile.Name`), AD domény a DNS prípony (`Domain : …`,
-  WORKGROUP ostáva), e-mailové adresy, strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
+  WORKGROUP ostáva), e-mailové adresy, DHCPv6 DUID, heslá a tokeny
+  v príkazových riadkoch a URL (`--password`, `/pass:`, `password=`,
+  `?token=`, `sig=`, `Bearer …`, `http://user:heslo@`), strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
   lokálnych účtov značkami ako `<ip>` či `<serial>`. Názov počítača a
   údaje zo Zákazky zostanú - pozor, názov počítača ako `JANKO-NTB` môže
   sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením
   (`Version : 2.0.0.0`, stĺpec `DriverVersion` v tabuľke), hashe a GUID
   sa nemenia; loopback, masky a verejné DNS (8.8.8.8, 1.1.1.1) tiež nie.
-  Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
+  Redigovanie je len najlepšou snahou: riadi sa označeniami a tvarom
+  hodnôt, preto report pred odovzdaním skontrolujte. Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
   viditeľne uvedie („Redigované pre klienta“) a JSON má `"redacted": true`.
   Táto kópia sa zapíše ako `Reports\pc_<beh>_client.html/.json`; technikov
   `Reports\<počítač>_<beh>.html/.json` ostáva úplný a bez redakcie (číta ho

@@ -168,13 +168,16 @@ PowerShell.
   fragments (`XXXXX-XXXXX-…`, `PartialProductKey`), Wi-Fi network
   names (SSID, also the `NetProfile.Name` line), AD domains and DNS
   suffixes (`Domain : …`, WORKGROUP stays), e-mail addresses, the
+  DHCPv6 DUID, passwords and tokens in command lines and URLs (`--password`,
+  `/pass:`, `password=`, `?token=`, `sig=`, `Bearer …`, `http://user:pw@`), the
   machine part of account SIDs (also Entra `S-1-12-1-…`) and the local account names with markers
   such as `<ip>` or `<serial>`. The computer name and the Job details
   stay - note that a computer name like `JANKO-NTB` can itself identify
   the owner. Versions with a part above 255
   (`10.0.26100.1`) or with a label (`Version : 2.0.0.0`, a `DriverVersion`
   table column), hashes and GUIDs are left alone, and so are loopback,
-  masks and public DNS (8.8.8.8, 1.1.1.1). An unlabelled short four-part
+  masks and public DNS (8.8.8.8, 1.1.1.1). Redaction is best effort: it goes
+  by labels and value shapes, so check the report before it leaves. An unlabelled short four-part
   number (`driver 10.1.18.2`) becomes `<ip>`. The report says so visibly at the top ("Redacted
   for the client") and its JSON has `"redacted": true`. That redacted copy
   is written as `Reports\pc_<run>_client.html/.json`; the technician's own

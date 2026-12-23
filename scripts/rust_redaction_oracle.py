@@ -152,6 +152,55 @@ _TEXTS = [
     # Non-ASCII words and Python \w details.
     "Používateľ Ľubomír: C:\\Users\\Ľubo\\x Ľubo² and Ľubo_x ľubo",
     "IP ١٩٢.١٦٨.١.١ and x²192.168.1.1",
+    # Office licence output and work OneDrive folder names (wave 3 WP4).
+    "Last 5 characters of installed product key: 2WC00\n"
+    '"UserPrincipalName":  "jan.novak@contoso.sk",\n"TenantId":  "72f988bf-86f1-41af-91ab-2d7cd011db47",\n'
+    "Tenant ID : 72f988bf-86f1-41af-91ab-2d7cd011db47",
+    r"OneDrive folder: C:\Users\jnovak\OneDrive - Contoso Ltd" "\n"
+    r"  C:\Users\jnovak\OneDrive - Contoso Ltd\Plans\CON.txt  <- reserved name" "\n"
+    r"Documents = D:\Data\OneDrive - Contoso Ltd\Documents : inside OneDrive" "\n"
+    r"OneDrive - Contoso Ltd : inside OneDrive" "\n" r"C:\Users\jnovak\OneDrive\Documents",
+    # Secrets in command lines and URLs, SSID forms, DUID (review 3 M4, L1).
+    "curl --password Tajne123 ftp://x\nwget --ftp-pass X1 --user=a\ncmd --api-key=abc123 --verbose",
+    'tool --token "a b c" next\ncmdkey /add:srv /user:jan /pass:Tajne123\nplink -ssh -pw Tajne123 root@host',
+    "New-LocalUser -Name x -Password Tajne123\nsshpass -p Tajne123 ssh x\nmysqldump -u root -pTajne123 db",
+    "password=X; server=db\nServer=db;User Id=sa;Password=Tajne123;\nDB_PASSWORD=hunter2 AWS_SECRET_ACCESS_KEY=abcd",
+    '{"api_key": "abc 123", "x": 1} {\'secret\': \'x y\'} token: abc',
+    "https://x/api?apikey=abc123&q=1 https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbC%2Bd%3D&se=1",
+    "https://app/cb?code=4/0AY0e&state=x&access_token=ya29.x&X-Amz-Signature=abc",
+    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc\nAuthorization: Basic dXNlcjpUYWpuZTEyMw==\n"
+    "Proxy-Authorization: NTLM TlRMTVNTUAAB\ncurl -H 'bearer 0123456789abcdefXYZ'",
+    "POST https://hooks.slack.com/services/T000/B000/XXXXXXXX ok https://discord.com/api/webhooks/1/abc "
+    "https://x.webhook.office.com/webhookb2/a@b/IncomingWebhook/c/d",
+    "http://peter:Tajne123@proxy:3128\nProxyServer : http://peter:Tajne123@proxy.firma.sk:3128",
+    '    SSID name              : "Novakovci 5G"\n    Profil všetkých používateľov : Novakovci 5G\n'
+    "    Profil všech uživatelů : Novakovci 5G",
+    "Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G\n"
+    'Profile "Novakovci 5G" is deleted from interface "Wi-Fi".',
+    "   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-2C-3D-4E-5F-00-1A-2B-3C-4D-5E\n"
+    "DUID 00:03:00:01:00:1a:2b:3c:4d:5e:6f MAC 00-1A-2B-3C-4D-5E",
+    "PasswordLastSet : 1.1.2024\nPassword last set   1/1/2024\nPasswordRequired : True",
+    "Basic authentication enabled, Microsoft Basic Display Adapter, Bearer token required",
+    "Get-Item -PassThru -Passive; $pwd = Get-Location\n--pass-file C:\\x --no-password --verbose --password",
+    "mysql -u root -p -P 3306\nhttps://example.com/path/token/x?page=2&lang=sk",
+    "Number of SSIDs : 1\nProfile Novakovci is good\nStarted 12:34:56, Key: value, ssh://git@host/repo, http://host:8080/a@b",
+    # Security review: quoted tool passwords, escaped quotes, userinfo forms, ";,&-" in values.
+    "sshpass -p 'Taj ne' ssh x; mysql -u r -p\"a b\" db",
+    r'{"output": "--password \"a b\" -x, password=\"c d\", \"api_key\": \"e f\""}',
+    "password=&quot;a b&quot; x.cgi?a=1&amp;token=abc&amp;b=2 &#x27;secret&#x27;: &#x27;g h&#x27;",
+    "http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r http://@h http://Git@h",
+    "password=a,b&c!;x token: -abc,def --password=-xyz --pass=a;b --token -next pwd=a\\b\\\"",
+    "sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db --pass=a;b\n"
+    "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b http://jan:p@ss#w@proxy/x",
+    "--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b\n"
+    "password=;a;b x password=; y sshpass -p a;--token=b mysql -u r -pa;b\n"
+    '--pass=a;--token b x --pass=a;--token "b c" y --pass=a;password="b c" z --pass=a;--token=b\n'
+    'password=;secret="x y" token: "" https://x/api?apikey=abc123&q=1 a&amp;token=b&amp;c=1\n'
+    "--token " + "x" * 600 + " ?token=" + "y" * 600 + "\n"
+    "password=a&b;c=1 password=a&lt;b;c=1 password=a&#39;b&#X27;c&quot;d PASSWORD=a&AMP;b\n"
+    "--pass=" + "a;" * 2000 + " --pass=" + ";" * 2000 + "x",
+    "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
+    "--" + "a-" * 3000 +" ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
 ]
 
 _WITH_ARGS = [
