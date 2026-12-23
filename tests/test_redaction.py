@@ -685,3 +685,22 @@ def test_a_labelled_domain_account_is_masked_elsewhere_too():
 ])
 def test_redaction_leftovers(text, expected):
     assert redact_text(text) == expected
+
+
+# Wave 3 WP4: Office licence output and work OneDrive folder names.
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Last 5 characters of installed product key: 2WC00", f"Last 5 characters of installed product key: {KEY}"),
+    ('"UserPrincipalName":  "jan.novak@contoso.sk",', f'"UserPrincipalName":  "{EMAIL}",'),
+    ('"TenantId":  "72f988bf-86f1-41af-91ab-2d7cd011db47",', f'"TenantId":  "{KEY_ID}",'),
+    (r"OneDrive folder: C:\Users\jnovak\OneDrive - Contoso Ltd",
+     rf"OneDrive folder: C:\Users\{USER}\OneDrive - {DOMAIN}"),
+    (r"  C:\Users\jnovak\OneDrive - Contoso Ltd\Plans\CON.txt  <- reserved name",
+     rf"  C:\Users\{USER}\OneDrive - {DOMAIN}\Plans\CON.txt  <- reserved name"),
+    (r"Documents = D:\Data\OneDrive - Contoso Ltd\Documents : inside OneDrive",
+     rf"Documents = D:\Data\OneDrive - {DOMAIN}\Documents : inside OneDrive"),
+    (r"OneDrive - Contoso Ltd : inside OneDrive", rf"OneDrive - {DOMAIN} : inside OneDrive"),
+    # The personal OneDrive folder carries no organisation.
+    (r"C:\Users\jnovak\OneDrive\Documents", rf"C:\Users\{USER}\OneDrive\Documents"),
+])
+def test_office_licence_and_onedrive_org_are_masked(text, expected):
+    assert redact_text(text) == expected

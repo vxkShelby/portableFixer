@@ -119,10 +119,17 @@ _REGISTERED_OWNER = re.compile(
     re.IGNORECASE,
 )
 
-# The partial product key line of SoftwareLicensingProduct (five characters).
+# The partial product key line of SoftwareLicensingProduct and of Office's
+# ospp.vbs /dstatus (five characters).
 _PARTIAL_KEY = re.compile(
-    r"(?P<key>\bPartialProductKey\"?[ \t]*[:=][ \t]*\"?)(?P<value>[A-Za-z0-9]{5})\b",
+    r"(?P<key>\b(?:PartialProductKey|Last 5 characters of installed product key)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<value>[A-Za-z0-9]{5})\b",
 )
+
+# The organisation in a work OneDrive folder name ("OneDrive - Contoso Ltd",
+# m18 onedrive_sync_blockers_report and UserFolder values): up to the next
+# path separator, quote, column gap, " :" or the end of the line.
+_ONEDRIVE_ORG = re.compile(r"(?P<key>\bOneDrive - )(?P<value>[^\\/:*?\"<>|\r\n\t]+?)(?=[\\/\"']|[ \t]{2}|[ \t]+:|[ \t]*(?:\r|\n|$))")
 
 # "SSID : name" as netsh wlan prints it (the field names are not localized)
 # and "SSID": "..." in JSON. BSSID is a MAC and handled by _MAC. The network
@@ -194,7 +201,7 @@ def _account_parts(match: re.Match) -> tuple[str, str] | None:
 # ordinary GUIDs - driver, product and package IDs - readable.
 _GUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
 _KEY_ID = re.compile(
-    rf"(?P<key>\b(?:Recovery key ID|KeyProtectorId)\"?[ \t]*[:=][ \t]*\"?)\{{?{_GUID}\}}?(?:,[ \t]*\{{?{_GUID}\}}?)*",
+    rf"(?P<key>\b(?:Recovery key ID|KeyProtectorId|TenantId|Tenant ID)\"?[ \t]*[:=][ \t]*\"?)\{{?{_GUID}\}}?(?:,[ \t]*\{{?{_GUID}\}}?)*",
     re.IGNORECASE,
 )
 
@@ -436,6 +443,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_DEVICE_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
     text = _sub(_REGISTERED_OWNER, text, (), lambda m: m.group("key") + USER)
     text = _sub(_PARTIAL_KEY, text, kept, lambda m: m.group("key") + KEY)
+    text = _sub(_ONEDRIVE_ORG, text, kept, lambda m: m.group("key") + DOMAIN)
     text = _sub(_SECRET_LABEL, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_RECOVERY_PASSWORD, text, kept, lambda m: KEY)
     text = _sub(_MAC, text, kept, lambda m: MAC)
