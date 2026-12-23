@@ -238,7 +238,10 @@ _QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
 # A command-line value runs up to a blank or a double quote; in an assignment
 # (a connection string) ";" ends it too, but not the ";" of an HTML entity.
 # Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
-_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\")){1,512}"
+# The runs are bounded to 512 units to keep the search linear; a value that
+# reaches the bound is masked on by the rule's tail pattern (_SECRET_RULES).
+_UNQUOTED_UNIT = r"(?!&quot;)[^\s\"\\]|\\(?!\")"
+_UNQUOTED = rf"(?!<key>)(?:{_UNQUOTED_UNIT}){{1,512}}"
 _ASSIGNED_UNIT = r"&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s\";\\]|\\(?!\")"
 _UNQUOTED_ASSIGNED = rf"(?!<key>)(?:;(?![\w -]+[=:])(?:{_ASSIGNED_UNIT}){{0,512}}|(?:{_ASSIGNED_UNIT}){{1,512}})"
 # http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
@@ -317,32 +320,41 @@ def _userinfo_spans(match: re.Match) -> list[tuple[int, int, str]]:
     return spans + [(start + len(user) + 1, end, KEY)]
 
 
-# Each rule with its spans and whether a match may hold another match of the
+# Each rule with its spans, whether a match may hold another match of the
 # same rule (a value running to the blank can swallow the next key: the
-# search goes on from the value's start, not the match's end).
+# search goes on from the value's start, not the match's end) and the tail
+# of an unquoted value that reached the 512-unit bound.
+_VALUE_LIMIT = 512
 _SECRET_RULES = (
-    (_URL_USERINFO, _userinfo_spans, False),
-    (_URL_SECRET, _secret_spans, True),
-    (_WEBHOOK, _secret_spans, True),
-    (_TOOL_PASSWORD, _secret_spans, True),
-    (_CLI_SECRET, _secret_spans, True),
-    (_ASSIGNED_SECRET, _secret_spans, True),
-    (_AUTH_TOKEN, _secret_spans, False),
+    (_URL_USERINFO, _userinfo_spans, False, None),
+    (_URL_SECRET, _secret_spans, True, re.compile(r"[^&\s\"'#<>\\]*")),
+    (_WEBHOOK, _secret_spans, True, re.compile(r"[^\s\"'<>]*")),
+    (_TOOL_PASSWORD, _secret_spans, True, re.compile(rf"(?:{_UNQUOTED_UNIT})*")),
+    (_CLI_SECRET, _secret_spans, True, re.compile(rf"(?:{_UNQUOTED_UNIT})*", re.IGNORECASE)),
+    (_ASSIGNED_SECRET, _secret_spans, True, re.compile(rf"(?:{_ASSIGNED_UNIT})*", re.IGNORECASE)),
+    (_AUTH_TOKEN, _secret_spans, False, None),
 )
 
 
 def _mask_secrets(text: str, kept: tuple[str, ...]) -> str:
     """Every secret rule runs on the original text and the union of their
     value spans is masked - one long value cannot hide the key of another
-    secret. Values are at most 512 characters, so the overlapping search
-    stays linear."""
+    secret. Values are searched for at most 512 characters, so the
+    overlapping search stays linear; an unquoted value that reached the bound
+    is masked on to its real end, once per run (a later match of the rule
+    whose value starts inside an extended value is not extended again)."""
     spans = _kept_spans(text, kept)
     found: list[tuple[int, int, str]] = []
-    for pattern, spans_of, nested in _SECRET_RULES:
-        position = 0
+    for pattern, spans_of, nested, tail in _SECRET_RULES:
+        position = extended = 0
         while (match := pattern.search(text, position)) is not None:
             if not (spans and _inside(match.start(), match.end(), spans)):
-                found.extend(spans_of(match))
+                values = spans_of(match)
+                start, end = match.span("value") if tail else (0, 0)
+                if end - start >= _VALUE_LIMIT and start >= extended and values == [(start, end, KEY)]:
+                    extended = tail.match(text, end).end()
+                    values = [(start, extended, KEY)]
+                found.extend(values)
             position = max(match.start() + 1, match.start("value") if nested else match.end())
     if not found:
         return text

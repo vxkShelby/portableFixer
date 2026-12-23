@@ -14,11 +14,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m15_boot_platform" / "actions.yaml"
 
 
-def test_m15_catalog_loads_10_actions_in_repair_category():
+def test_m15_catalog_loads_13_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m15_boot_platform"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 10
+    assert len(module.actions) == 13
 
 
 def test_m15_catalog_risk_distribution():
@@ -33,12 +33,15 @@ def test_m15_catalog_risk_distribution():
         "boot_safe_mode_status",
         "boot_secureboot_ca2023_status",
         "boot_winre_status",
+        "boot_esp_free_space_report",
     }
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "boot_clear_safe_mode_flag",
         "boot_enable_f8_legacy_recovery",
         "boot_winre_enable",
         "boot_bitlocker_suspend_once",
+        "boot_secureboot_ca2023_task_repair",
+        "bitlocker_prevent_auto_encryption",
     }
     assert RiskLevel.DESTRUCTIVE not in by_risk
     assert RiskLevel.REQUIRES_REBOOT not in by_risk
@@ -48,7 +51,7 @@ def test_m15_catalog_reversible_actions_have_undo():
     module = load_module(CATALOG_PATH)
     by_id = {a.id: a for a in module.actions}
     for undoable in ("boot_enable_f8_legacy_recovery", "boot_clear_safe_mode_flag", "boot_winre_enable",
-                     "boot_bitlocker_suspend_once"):
+                     "boot_bitlocker_suspend_once", "boot_secureboot_ca2023_task_repair"):
         assert by_id[undoable].undo_command is not None, undoable
     for not_undoable in (
         "boot_bcd_report",
@@ -57,8 +60,11 @@ def test_m15_catalog_reversible_actions_have_undo():
         "boot_safe_mode_status",
         "boot_secureboot_ca2023_status",
         "boot_winre_status",
+        "boot_esp_free_space_report",
     ):
         assert by_id[not_undoable].undo_command is None, not_undoable
+    # ops: undo is generated from the captured state.
+    assert by_id["bitlocker_prevent_auto_encryption"].has_undo
 
 
 def test_m15_catalog_covers_expected_ids():
@@ -75,6 +81,9 @@ def test_m15_catalog_covers_expected_ids():
         "boot_secureboot_ca2023_status",
         "boot_winre_status",
         "boot_bitlocker_suspend_once",
+        "boot_esp_free_space_report",
+        "boot_secureboot_ca2023_task_repair",
+        "bitlocker_prevent_auto_encryption",
     }
 
 
@@ -889,3 +898,166 @@ def test_bitlocker_suspend_once_success_needs_the_volume_to_read_suspended(tmp_p
     assert result.returncode == 1, result.stdout + result.stderr
     assert "suspended for the next restart only" not in result.stdout
     assert not (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").exists()
+
+
+# --- WP1: system partition free space, Secure Boot task, device encryption ---
+
+ESP_ID = "boot_esp_free_space_report"
+EFI_GUID = "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}"
+
+
+def _run_esp(free_mb=None, list_fails=False):
+    """One EFI partition of 100 MB with `free_mb` MB free (None = volume
+    unreadable), plus a data partition that must be ignored."""
+    parts = (
+        "@([pscustomobject]@{ GptType = '" + EFI_GUID + "'; IsSystem = $true; DiskNumber = 0; PartitionNumber = 1; Size = 100MB }, "
+        "[pscustomobject]@{ GptType = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; IsSystem = $false; DiskNumber = 0; PartitionNumber = 3; Size = 200GB })"
+    )
+    volume = "throw 'Prístup zamietnutý'" if free_mb is None else f"[pscustomobject]@{{ SizeRemaining = {free_mb}MB }}"
+    stubs = [
+        "function Get-Partition { [CmdletBinding()] param() " + ("throw 'Prístup zamietnutý'" if list_fails else parts) + " }",
+        "function Get-Volume { [CmdletBinding()] param($Partition) " + volume + " }",
+    ]
+    return _run_ps(stubs, ["Get-Partition", "Get-Volume"], _action(ESP_ID).command)
+
+
+def test_esp_low_free_space_is_attention_and_names_kb3086249():
+    result = _run_esp(free_mb=9)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "EFI system partition: disk 0, partition 1, size 100 MB, free 9 MB" in result.stdout
+    verdict = _verdict(result.stdout)
+    assert verdict.startswith("VERDICT: ATTENTION") and "KB3086249" in verdict and "0x800f0922" in verdict
+    assert "partition 3" not in result.stdout
+
+
+def test_esp_enough_free_space_is_ok():
+    result = _run_esp(free_mb=40)
+    assert result.returncode == 0
+    assert _verdict(result.stdout).startswith("VERDICT: OK")
+
+
+def test_esp_unreadable_volume_or_partition_list_fails():
+    result = _run_esp(free_mb=None)
+    assert result.returncode == 1 and _verdict(result.stdout).startswith("VERDICT: UNKNOWN")
+    result = _run_esp(list_fails=True)
+    assert result.returncode == 1 and "needs administrator" in result.stdout
+
+
+def test_esp_report_is_read_only():
+    command = _action(ESP_ID).command
+    for word in ("Resize-Partition", "mountvol", "Remove-Item", "Set-Partition", "diskpart"):
+        assert word not in command
+
+
+TASK_ID = "boot_secureboot_ca2023_task_repair"
+TASK_NAMES = ["Confirm-SecureBootUEFI", "Get-ScheduledTask", "Enable-ScheduledTask", "Disable-ScheduledTask"]
+
+
+def _task_stubs(tmp_path, secure_boot="on", state="Disabled"):
+    """Confirm-SecureBootUEFI per `secure_boot` (on/off/unsupported), a task
+    whose state lives in a file, and Enable/Disable that log and update it."""
+    st = tmp_path / "task_state.txt"
+    if state is not None:
+        st.write_text(state, encoding="utf-8")
+    log = tmp_path / "task_calls.log"
+    log.write_text("", encoding="utf-8")
+    sq, lq = _ps_quote(str(st)), _ps_quote(str(log))
+    confirm = {"on": "$true", "off": "$false",
+               "unsupported": "throw [System.PlatformNotSupportedException]::new('nepodporované')"}[secure_boot]
+    return log, [
+        "function Confirm-SecureBootUEFI { [CmdletBinding()] param() " + confirm + " }",
+        "function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) "
+        f"if (Test-Path -LiteralPath {sq}) {{ [pscustomobject]@{{ TaskPath = $TaskPath; TaskName = $TaskName; State = (Get-Content -LiteralPath {sq} -Raw).Trim() }} }} }}",
+        "function Enable-ScheduledTask { [CmdletBinding()] param($InputObject) "
+        f"Add-Content -LiteralPath {lq} -Value 'enable'; Set-Content -LiteralPath {sq} -Value 'Ready' }}",
+        "function Disable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) "
+        f"Add-Content -LiteralPath {lq} -Value ('disable ' + $TaskPath + $TaskName); Set-Content -LiteralPath {sq} -Value 'Disabled' }}",
+    ]
+
+
+def _task_calls(log):
+    return log.read_text(encoding="utf-8-sig").splitlines()
+
+
+@pytest.mark.parametrize("secure_boot", ["off", "unsupported"])
+def test_task_repair_refuses_without_secure_boot_and_writes_nothing(tmp_path, secure_boot):
+    data = tmp_path / "ProgramData"
+    action = _action(TASK_ID)
+    for script in (action.preview_command, action.command):
+        log, stubs = _task_stubs(tmp_path, secure_boot=secure_boot)
+        result = _run_ps(stubs, TASK_NAMES, script, extra_env={"ProgramData": str(data)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _task_calls(log) == []
+    assert "NOT APPLICABLE" in result.stdout
+    assert not data.exists()
+
+
+def test_task_repair_dry_run_preview_changes_nothing_on_a_disabled_task(tmp_path):
+    data = tmp_path / "ProgramData"
+    log, stubs = _task_stubs(tmp_path)
+    result = _run_ps(stubs, TASK_NAMES, _action(TASK_ID).preview_command, extra_env={"ProgramData": str(data)})
+    assert result.returncode == 0
+    assert "Would enable the task" in result.stdout
+    assert _task_calls(log) == [] and not data.exists()
+
+
+def test_task_repair_enables_a_disabled_task_and_undo_disables_it_again(tmp_path):
+    data = tmp_path / "ProgramData"
+    action = _action(TASK_ID)
+    log, stubs = _task_stubs(tmp_path)
+    result = _run_ps(stubs, TASK_NAMES, action.command, extra_env={"ProgramData": str(data)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _verdict(result.stdout).startswith("VERDICT: OK - the Secure-Boot-Update task is enabled again")
+    assert "BitLocker recovery key" in result.stdout
+    assert _task_calls(log) == ["enable"]
+    # Never writes AvailableUpdates and never starts the task by hand.
+    assert "AvailableUpdates" not in action.command and "Start-ScheduledTask" not in action.command
+
+    result = _run_ps(stubs, TASK_NAMES, action.undo_command, extra_env={"ProgramData": str(data)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _task_calls(log)[-1] == "disable \\Microsoft\\Windows\\PI\\Secure-Boot-Update"
+    assert "cannot be taken back" in result.stdout
+    assert not (data / "PortableFix" / "boot_secureboot_ca2023_task_repair_backup.json").exists()
+
+
+def test_task_repair_leaves_an_enabled_task_alone_and_undo_keeps_it(tmp_path):
+    data = tmp_path / "ProgramData"
+    action = _action(TASK_ID)
+    log, stubs = _task_stubs(tmp_path, state="Ready")
+    result = _run_ps(stubs, TASK_NAMES, action.command, extra_env={"ProgramData": str(data)})
+    assert result.returncode == 0 and "already enabled" in result.stdout
+    result = _run_ps(stubs, TASK_NAMES, action.undo_command, extra_env={"ProgramData": str(data)})
+    assert result.returncode == 0 and "left as is" in result.stdout
+    assert _task_calls(log) == []
+
+
+def test_task_repair_missing_task_fails_without_changes(tmp_path):
+    log, stubs = _task_stubs(tmp_path, state=None)
+    result = _run_ps(stubs, TASK_NAMES, _action(TASK_ID).command, extra_env={"ProgramData": str(tmp_path / "pd")})
+    assert result.returncode == 1 and "is missing" in result.stdout
+    assert _task_calls(log) == []
+
+
+def test_task_repair_and_device_encryption_stay_out_of_select_all():
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    assert by_id[TASK_ID].exclude_from_select_all and by_id[TASK_ID].bitlocker_sensitive
+    assert by_id["bitlocker_prevent_auto_encryption"].exclude_from_select_all
+
+
+def test_prevent_auto_encryption_ops_round_trip(tmp_path):
+    from ops_rig import Machine, command_with_state
+
+    from portablefix import ops
+
+    action = _action("bitlocker_prevent_auto_encryption")
+    key = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\BitLocker"
+    machine = Machine(tmp_path, registry={key: {"Other": ("DWord", 7)}})
+    state_path = ops.state_file_path(tmp_path, "run1", action.id)
+    result = machine.run(command_with_state(action.command, state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert machine.values(key) == {"Other": ("DWord", 7), "PreventDeviceEncryption": ("DWord", 1)}
+    assert "already encrypted stay encrypted" in result.stdout
+
+    result = machine.run(ops.undo_step(action.id, action.ops, state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert machine.values(key) == {"Other": ("DWord", 7)}
