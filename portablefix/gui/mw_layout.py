@@ -29,6 +29,7 @@ from . import hw_tests, style
 from .. import paths, preflight, target_user
 from ..models import ActionDef, ModuleCategory, ModuleDef, RiskLevel
 from ..version import APP_VERSION
+from .flow_layout import FlowLayout
 from .mw_common import (
     CONSOLE_MAX_LINES,
     _DashboardTile,
@@ -203,15 +204,10 @@ class LayoutMixin:
         title_label = QLabel(self._t("app_title"))
         title_label.setObjectName("appTitle")
         top_bar.addWidget(title_label)
-        admin_text = self._t("admin_pill") if self.is_admin else self._t("readonly_banner")
-        self.admin_label = QLabel(admin_text)
+        self.admin_label = QLabel(self._t("admin_pill" if self.is_admin else "readonly_pill"))
         self.admin_label.setObjectName("adminPill")
         self.admin_label.setProperty("admin", "true" if self.is_admin else "false")
         top_bar.addWidget(self.admin_label)
-        self.restart_admin_button = QPushButton(self._t("restart_as_admin"))
-        self.restart_admin_button.setVisible(not self.is_admin)
-        self.restart_admin_button.clicked.connect(self._on_restart_as_admin)
-        top_bar.addWidget(self.restart_admin_button)
         top_bar.addStretch(1)
         self.job_button = self._make_selection_button(self._t("job_button"), self._open_job_dialog)
         self.job_button.setObjectName("jobBtn")
@@ -229,6 +225,22 @@ class LayoutMixin:
         top_bar.addWidget(self.language_button)
         top_bar.addWidget(self._build_settings_button())
         root_layout.addLayout(top_bar)
+
+        # A row of its own: in the top bar the sentence and the button alone
+        # were wider than a small laptop has to spare.
+        self.readonly_banner = QWidget()
+        self.readonly_banner.setObjectName("readonlyBanner")
+        readonly_layout = QHBoxLayout(self.readonly_banner)
+        readonly_layout.setContentsMargins(10, 6, 10, 6)
+        self.readonly_banner_label = QLabel(self._t("readonly_banner"))
+        self.readonly_banner_label.setWordWrap(True)
+        readonly_layout.addWidget(self.readonly_banner_label, 1)
+        self.restart_admin_button = QPushButton(self._t("restart_as_admin"))
+        self.restart_admin_button.clicked.connect(self._on_restart_as_admin)
+        readonly_layout.addWidget(self.restart_admin_button)
+        self.readonly_banner.setVisible(not self.is_admin)
+        root_layout.addWidget(self.readonly_banner)
+
         self.live_mode_banner = QLabel(self._t("live_mode_banner"))
         self.live_mode_banner.setObjectName("liveModeBanner")
         self.live_mode_banner.setWordWrap(True)
@@ -397,7 +409,7 @@ class LayoutMixin:
         self.search_box.setPlaceholderText(self._t("search_placeholder"))
         self.search_box.setAccessibleName(self._t("search_placeholder"))
         self.search_box.setToolTip(f"{self._t('search_placeholder')} (Ctrl+F)")
-        self.search_box.setMaximumWidth(220)
+        self.search_box.setMaximumWidth(int(220 * style.text_scale()))
         self.search_box.textChanged.connect(self._on_search_changed)
         # Esc clears the search - handled on the box itself (eventFilter)
         # rather than as a window-wide shortcut, which would also swallow
@@ -408,10 +420,10 @@ class LayoutMixin:
 
         # Built-in and the technician's own presets share one row (the search
         # box lives on the select row above, so they no longer squeeze it).
-        # The inner sub-layout lets saving/deleting rebuild only the custom
-        # buttons, not the whole window.
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
+        # Saving/deleting rebuilds only what follows the built-in buttons
+        # (_rebuild_custom_preset_buttons), not the whole window.
+        preset_row = FlowLayout()
+        self._preset_layout = preset_row
         preset_label = QLabel(self._t("presets_label"))
         preset_label.setObjectName("selectionScope")
         preset_row.addWidget(preset_label)
@@ -419,14 +431,10 @@ class LayoutMixin:
         preset_row.addWidget(self._make_preset_button(self._t("preset_quick_clean"), "quick_clean"))
         preset_row.addWidget(self._make_preset_button(self._t("preset_full_diagnostic"), "full_diagnostic"))
         preset_row.addWidget(self._make_preset_button(self._t("preset_privacy_debloat"), "privacy_debloat"))
-        self._custom_preset_layout = QHBoxLayout()
-        self._custom_preset_layout.setSpacing(6)
-        self._custom_preset_layout.setContentsMargins(0, 0, 0, 0)
-        preset_row.addLayout(self._custom_preset_layout)
+        self._builtin_preset_items = preset_row.count()
         self.save_preset_button = self._make_selection_button(self._t("preset_save_button"), self._on_save_preset_clicked)
         self.save_preset_button.setEnabled(False)
         preset_row.addWidget(self.save_preset_button)
-        preset_row.addStretch(1)
         self._rebuild_custom_preset_buttons()
         center_layout.addLayout(preset_row)
 
@@ -529,9 +537,13 @@ class LayoutMixin:
                 for action in module.actions:
                     self._category_action_ids[category].append(action.id)
                     row_widget = QWidget()
-                    row = QHBoxLayout(row_widget)
-                    row.setContentsMargins(0, 0, 0, 0)
-                    row.setSpacing(8)
+                    outer_row = QHBoxLayout(row_widget)
+                    outer_row.setContentsMargins(0, 0, 0, 0)
+                    outer_row.setSpacing(8)
+                    # The label and its badges wrap on a narrow screen; the buttons
+                    # after them stay at the right edge.
+                    row = FlowLayout(8)
+                    outer_row.addLayout(row, 1)
                     checkbox = _RowCheckBox(action.label(self.settings.language))
                     checkbox.setToolTip(action.description(self.settings.language))
                     checkbox.setAccessibleDescription(action.description(self.settings.language))
@@ -577,7 +589,6 @@ class LayoutMixin:
                         self._action_check_chips[action.id] = check_chip
                         row.addWidget(check_chip)
                         self._set_check_chip(action.id, self._check_results.get(action.id))
-                    row.addStretch(1)
                     if action.preview_command:
                         # Only where a real preview exists - no guessed numbers
                         # for the rest (research-design-additions item 6).
@@ -593,11 +604,11 @@ class LayoutMixin:
                         )
                         preview_button.setEnabled(self._preview_runner is None)
                         self._preview_buttons[action.id] = preview_button
-                        row.addWidget(preview_button)
+                        outer_row.addWidget(preview_button)
                     detail_toggle, detail_panel = self._make_action_detail_toggle(action)
                     self._action_detail_toggles[action.id] = detail_toggle
                     self._action_detail_panels[action.id] = detail_panel
-                    row.addWidget(detail_toggle)
+                    outer_row.addWidget(detail_toggle)
                     row_container = self._wrap_row_with_detail_panel(row_widget, detail_panel)
                     rows_layout.addWidget(row_container)
                     self._action_rows[action.id] = row_container

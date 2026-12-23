@@ -341,6 +341,7 @@ QPushButton#selectionBtn, QToolButton#selectionBtn {
     border: 1px dashed $dashed;
     border-radius: 10px;
     padding: 3px 10px;
+    min-height: 16px;  /* 24px with padding and border (WCAG 2.5.8) */
     font-family: 'Segoe UI';
     font-size: 9pt;
     color: $subtle;
@@ -372,6 +373,7 @@ QPushButton#presetBtn {
     border: 1px dashed $dashed;
     border-radius: 10px;
     padding: 3px 10px;
+    min-height: 16px;  /* 24px with padding and border (WCAG 2.5.8) */
     font-family: 'Segoe UI';
     font-size: 9pt;
     color: $subtle;
@@ -426,6 +428,8 @@ QToolButton#actionDetailToggle {
     border: 1px dashed $line_strong;
     border-radius: 4px;
     padding: 1px 6px;
+    min-height: 20px;  /* 24 x 24px with padding and border */
+    min-width: 10px;
     font-family: 'Consolas', 'Cascadia Mono';
     font-size: 9pt;
     color: $subtle;
@@ -629,6 +633,11 @@ QWidget#writeBanner {
     border-radius: 10px;
     color: $text;
 }
+QWidget#readonlyBanner {
+    background-color: rgba($warn_rgb, 22);
+    border: 1px solid rgba($warn_rgb, 90);
+    border-radius: 10px;
+}
 QLabel#targetUserBanner {
     background-color: rgba($warn_rgb, 22);
     border: 1px solid rgba($warn_rgb, 90);
@@ -647,6 +656,26 @@ QLabel#wingetBanner[state="ok"] {
     border: none;
     color: $muted;
     font-family: 'Consolas', 'Cascadia Mono';
+}
+
+/* Without these the pane and tabs take the Windows palette: light text on
+   white when Windows is light and the app is dark. */
+QTabWidget::pane {
+    background-color: $surface;
+    border: 1px solid $line;
+}
+QTabBar::tab {
+    background-color: $control;
+    border: 1px solid $line;
+    padding: 6px 14px;
+    color: $text;
+}
+QTabBar::tab:selected {
+    background-color: $surface;
+    color: $accent;
+}
+QTabBar::tab:focus {
+    border: 1px solid $accent;
 }
 
 QComboBox {

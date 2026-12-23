@@ -5,24 +5,29 @@ Re-exported from main_window, which is where tests import them from."""
 import re
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from . import style
 from .. import intake
 
 
 # Keys of user-saved presets in _preset_buttons, kept apart from the
 # built-in PRESETS keys so a user can name a preset "quick_clean" safely.
 CUSTOM_PRESET_PREFIX = "custom:"
+# More saved presets than this fold behind a "More presets" button.
+VISIBLE_CUSTOM_PRESETS = 4
 CONSOLE_MAX_LINES = 20000
 HISTORY_MAX_ROWS = 5
 # Dashboard one-click complaints (ids in Modules/symptoms.yaml); a missing id is skipped.
@@ -94,9 +99,8 @@ class _RowKeys:
         if step is None:
             super().keyPressEvent(event)
             return
-        layout = self.parentWidget().layout()
-        widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
-        stops = [w for w in widgets if isinstance(w, QAbstractButton) and w.isEnabled()]
+        # The children in the order they were added; the row's layout is nested.
+        stops = [w for w in self.parentWidget().children() if isinstance(w, QAbstractButton) and w.isEnabled()]
         target = stops.index(self) + step
         if 0 <= target < len(stops):
             stops[target].setFocus(Qt.FocusReason.OtherFocusReason)
@@ -178,3 +182,14 @@ def _thread_running(runner) -> bool:
         return bool(runner.isRunning())
     except (RuntimeError, AttributeError):
         return False
+
+
+def fit_lines(box: QPlainTextEdit, lines: int) -> None:
+    """Fixes the height of an #actionDetailCommand box to `lines` lines at
+    the Windows text size. The font is built here because the box only gets
+    the stylesheet's (style.py, 9pt) once it sits in a window."""
+    font = QFont()
+    font.setFamilies(["Cascadia Mono", "Consolas"])
+    font.setPointSizeF(9 * style.text_scale())
+    # 24: the box's padding and border, and the document's own margin.
+    box.setFixedHeight(QFontMetrics(font).lineSpacing() * lines + 24)

@@ -32,7 +32,7 @@ from ..settings import (
     save_settings,
 )
 from ..version import APP_VERSION
-from .mw_common import CUSTOM_PRESET_PREFIX, _thread_running
+from .mw_common import CUSTOM_PRESET_PREFIX, VISIBLE_CUSTOM_PRESETS, _thread_running, fit_lines
 
 
 class SettingsMixin:
@@ -274,7 +274,8 @@ class SettingsMixin:
         client_edit.setMaxLength(120)
         note_edit = QPlainTextEdit(self._job_note)
         note_edit.setObjectName("actionDetailCommand")
-        note_edit.setFixedHeight(90)
+        fit_lines(note_edit, 4)
+        note_edit.setTabChangesFocus(True)
         form.addRow(self._t("job_technician_label"), technician_edit)
         form.addRow(self._t("job_client_label"), client_edit)
         form.addRow(self._t("job_note_label"), note_edit)
@@ -407,16 +408,17 @@ class SettingsMixin:
         self._persist_settings()
 
     def _rebuild_custom_preset_buttons(self) -> None:
-        while self._custom_preset_layout.count():
-            item = self._custom_preset_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
+        layout = self._preset_layout
+        while layout.count() > self._builtin_preset_items:
+            widget = layout.takeAt(self._builtin_preset_items).widget()
+            if widget is not None and widget is not self.save_preset_button:
                 key = next((k for k, b in self._preset_buttons.items() if b is widget), None)
                 if key is not None:
                     del self._preset_buttons[key]
                 self._preset_button_group.removeButton(widget)
                 widget.deleteLater()
-        for name, action_ids in self.settings.custom_presets.items():
+        overflow = []
+        for index, (name, action_ids) in enumerate(self.settings.custom_presets.items()):
             button = self._make_preset_button(name, CUSTOM_PRESET_PREFIX + name)
             button.setProperty("custom", True)
             button.setToolTip(self._tn("preset_custom_tooltip", len(action_ids), "action"))
@@ -424,7 +426,27 @@ class SettingsMixin:
             button.customContextMenuRequested.connect(
                 lambda pos, b=button, n=name: self._show_custom_preset_menu(b, n, pos)
             )
-            self._custom_preset_layout.addWidget(button)
+            layout.addWidget(button)
+            if index >= VISIBLE_CUSTOM_PRESETS:
+                button.setVisible(False)
+                overflow.append(button)
+        # The buttons stay buttons (checked state, right-click to delete);
+        # only the rows they would take from the action list are folded away.
+        self._more_presets_button = None
+        if overflow:
+            more = self._make_selection_button(
+                self._t("presets_more").format(count=len(overflow)), lambda: None
+            )
+            more.setCheckable(True)
+
+            def show_overflow(shown: bool) -> None:
+                for button in overflow:
+                    button.setVisible(shown)
+                more.setText(self._t("presets_less") if shown else self._t("presets_more").format(count=len(overflow)))
+            more.toggled.connect(show_overflow)
+            layout.addWidget(more)
+            self._more_presets_button = more
+        layout.addWidget(self.save_preset_button)
 
     def _persist_settings(self) -> None:
         # Saved right away (not only at exit) so a crash or a yanked USB
@@ -463,6 +485,8 @@ class SettingsMixin:
         self._rebuild_custom_preset_buttons()
         button = self._preset_buttons.get(CUSTOM_PRESET_PREFIX + name)
         if button is not None:
+            if list(presets).index(name) >= VISIBLE_CUSTOM_PRESETS:
+                self._more_presets_button.setChecked(True)
             button.setChecked(True)
         self.statusBar().showMessage(self._tn("preset_saved", len(action_ids), "action", name=name), 5000)
         return True

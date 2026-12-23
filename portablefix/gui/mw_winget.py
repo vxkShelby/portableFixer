@@ -19,7 +19,8 @@ from pathlib import Path
 
 from .. import uninstaller, winget_updates
 from ..models import RiskLevel
-from . import confirm_dialog
+from . import confirm_dialog, style
+from .flow_layout import FlowLayout
 from .mw_common import _ignore_deleted, _thread_running
 
 
@@ -80,11 +81,10 @@ class WingetPanelMixin:
         # update (or hasn't run yet) - it used to live inside select_row_widget,
         # which hid it exactly when there was nothing selectable, leaving no
         # way to ever re-check for updates again without restarting the app.
-        refresh_row = QHBoxLayout()
+        refresh_row = FlowLayout()
         refresh_btn = QPushButton(self._t("winget_refresh_button"))
         refresh_btn.setObjectName("selectionBtn")
         refresh_row.addWidget(refresh_btn)
-        refresh_row.addStretch(1)
         export_btn = QPushButton(self._t("winget_export_button"))
         export_btn.setObjectName("selectionBtn")
         refresh_row.addWidget(export_btn)
@@ -285,8 +285,8 @@ class WingetPanelMixin:
             row.addWidget(checkbox, 1)
             progress = QProgressBar()
             progress.setObjectName("batchProgress")
-            progress.setFixedWidth(70)
-            progress.setMaximumHeight(10)
+            # The seconds show in the bar during a run: its height is the font's.
+            progress.setFixedWidth(int(70 * style.text_scale()))
             progress.setTextVisible(False)
             progress.setRange(0, 0)
             progress.setVisible(False)
