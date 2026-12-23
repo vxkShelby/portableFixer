@@ -17,6 +17,10 @@
    "function Test-PfRealDir([string]$Base, [string]$Rel) { $p = $Base; $segs = @('') + @(\"$Rel\".Split('\\') | Where-Object { $_ }); foreach ($s in $segs) { if ($s) { $p = Join-Path $p $s }; $i = Get-Item -LiteralPath $p -Force -EA SilentlyContinue; if (-not $i) { return '' }; if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return ('LINK:' + $i.FullName) }; if (-not $i.PSIsContainer) { return '' } }; return $i.FullName }"
   ],
   [
+   "Test-PfLocalPath",
+   "function Test-PfLocalPath([string]$p) { if ($p -notmatch '^[A-Za-z]:\\\\') { return 'not on a local drive' }; try { if (@('Fixed', 'Removable') -notcontains [string](New-Object IO.DriveInfo($p.Substring(0, 1))).DriveType) { return 'not on a local drive' }; $full = [IO.Path]::GetFullPath($p) } catch { return 'not on a local drive' }; $q = $full.Substring(0, 2); foreach ($s in @($full.Substring(2) -split '\\\\' | Where-Object { $_ })) { $q += '\\' + $s; $i = Get-Item -LiteralPath $q -Force -EA SilentlyContinue; if (-not $i) { return '' }; if ($i.LinkType -eq 'Junction' -or $i.LinkType -eq 'SymbolicLink') { return ('behind a junction or link (' + $q + ')') } }; '' }"
+  ],
+  [
    "Get-PfProfiles",
    "function Get-PfProfiles([string]$Root, [bool]$Opera) { $rp = [IO.FileAttributes]::ReparsePoint; $out = @(); if ($Opera -and (Test-Path -LiteralPath (Join-Path $Root 'Preferences') -PathType Leaf)) { $out += '' }; foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory -Force -EA SilentlyContinue)) { if ($d.Attributes -band $rp) { continue }; if ($d.Name -eq 'Default' -or (Test-Path -LiteralPath (Join-Path $d.FullName 'Preferences') -PathType Leaf)) { $out += $d.Name } }; if ($Opera) { $side = Test-PfRealDir $Root '_side_profiles'; if ($side -and $side -notlike 'LINK:*') { foreach ($d in @(Get-ChildItem -LiteralPath $side -Directory -Force -EA SilentlyContinue)) { if ($d.Attributes -band $rp) { continue }; if (Test-Path -LiteralPath (Join-Path $d.FullName 'Preferences') -PathType Leaf) { $out += ('_side_profiles\\' + $d.Name) } } } }; return $out }"
   ],
