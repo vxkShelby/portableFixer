@@ -563,6 +563,11 @@ class LayoutMixin:
         scroll.setWidget(scroll_content)
         center_layout.addWidget(scroll, 1)
 
+        self.progress_label = QLabel()
+        self.progress_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setVisible(False)
+        center_layout.addWidget(self.progress_label)
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName("batchProgress")
         self.progress_bar.setAccessibleName(self._t("a11y_batch_progress"))
@@ -666,6 +671,8 @@ class LayoutMixin:
             self.progress_bar.setMaximum(self._queue_total)
             self.progress_bar.setValue(self._queue_total - len(self._queue))
             self.progress_bar.setVisible(True)
+            if self._current_action_id:
+                self._refresh_progress_label()
         if self._pending_update_info is not None:
             if self._update_in_progress:
                 self.update_banner_label.setText(self._t(_UPDATE_PHASE_KEYS.get(self._update_phase, "update_downloading")))
