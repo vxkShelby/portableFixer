@@ -181,8 +181,10 @@ _TEXTS = [
     r'{"output": "--password \"a b\" -x, password=\"c d\", \"api_key\": \"e f\""}',
     "password=&quot;a b&quot; x.cgi?a=1&amp;token=abc&amp;b=2 &#x27;secret&#x27;: &#x27;g h&#x27;",
     "http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r http://@h http://Git@h",
-    "password=a,b&c;x token: -abc,def --password=-xyz --pass=a;b --token -next pwd=a\\b\\\"",
-    "password=&quot;" + "a" * 2000 + " password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
+    "password=a,b&c!;x token: -abc,def --password=-xyz --pass=a;b --token -next pwd=a\\b\\\"",
+    "sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db --pass=a;b\n"
+    "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b",
+    "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
     "--" + "a-" * 3000 +" ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
 ]
 

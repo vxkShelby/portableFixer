@@ -228,10 +228,14 @@ _RECOVERY_PASSWORD = re.compile(r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])")
 _QUOTED = (r"\\\"[^\"\r\n]*\\\"|&quot;(?:(?!&quot;)[^\r\n])*&quot;|&#x27;(?:(?!&#x27;)[^\r\n])*&#x27;"
            r"|\"[^\"\r\n]*\"|'[^'\r\n]*'")
 _QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
-_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\";\\]|\\(?!\"))+"
+# A command-line value runs up to a blank or a double quote; in an assignment
+# (a connection string) ";" ends it too, but not the ";" of an HTML entity.
+_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\"))+"
+_UNQUOTED_ASSIGNED = r"(?!<key>)(?:&(?!quot;)[#\w]+;|(?!&quot;)[^\s\";\\]|\\(?!\"))+"
 # http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
-# authority (a password may hold "@"), also an empty user or no password.
-_URL_USERINFO = re.compile(r"(?<=://)[^/?#\s\"']*@")
+# authority (a password may hold "@"), also an empty user or no password;
+# after "user:" the password may also hold "?" and "#".
+_URL_USERINFO = re.compile(r"(?<=://)(?:[^/?#\s\"']*@|[^/\s:@\"'<>]*:[^/\s\"'<>]+@)")
 _PUBLIC_URL_USERS = {"git", "anonymous", "ftp"}
 # ?token=, &sig= (Azure SAS), ?code= (OAuth), ?key= / ?apikey= ...
 _URL_SECRET = re.compile(
@@ -260,7 +264,7 @@ _ASSIGNED_SECRET = re.compile(
     r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret"
     r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key"
     r"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)(?:\\?[\"']|&quot;|&#x27;)?[ \t]*[:=][ \t]*)"
-    rf"(?P<value>{_QUOTED}|{_UNQUOTED})",
+    rf"(?P<value>{_QUOTED}|{_UNQUOTED_ASSIGNED})",
     re.IGNORECASE,
 )
 # Authorization: Bearer eyJ... / Basic dXNlcjpwYXNz: anything after the

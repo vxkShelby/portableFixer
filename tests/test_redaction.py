@@ -725,8 +725,10 @@ _SECRET_CASES = [
      f"password=&quot;{KEY}&quot; x.cgi?a=1&amp;token={KEY}&amp;b=2"),
     ("http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r",
      f"http://:{KEY}@proxy:3128 http://{USER}:{KEY}@proxy/x http://{USER}@proxy ssh://git@host/r"),
-    ("password=a,b&c;x token: -abc,def --password=-xyz --pass=a;b",
-     f"password={KEY};x token: {KEY} --password={KEY} --pass={KEY};b"),
+    ("password=a,b&c!;x token: -abc,def --password=-xyz --pass=a;b",
+     f"password={KEY};x token: {KEY} --password={KEY} --pass={KEY}"),
+    ("sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db", f"sshpass -p {KEY} ssh x; password={KEY};Server=db"),
+    ("http://jan:p#ss?w@proxy/x http://:a?b#c@proxy", f"http://{USER}:{KEY}@proxy/x http://:{KEY}@proxy"),
     ('    SSID name              : "Novakovci 5G"', f'    SSID name              : "{SSID}"'),
     ("Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G",
      f"Profile {SSID} is added on interface Wi-Fi.\nconnected to {SSID}"),
@@ -772,6 +774,7 @@ def test_review3_rules_stay_linear_on_adversarial_input():
                  "x://a:" * 40000, "00-" * 60000, "-pw " * 40000, "/pass " * 40000, "password=" * 40000,
                  "hooks.slack.com/services/" * 20000, "password=&quot;" + "a" * 80000, "password=" + "\\" * 80000,
                  "://" + "a@" * 40000, 'token=\\"' + "a" * 80000, "x://a" * 40000, "sshpass -p '" * 20000,
-                 "&amp;token=" * 20000, "password=&quot;" * 20000):
+                 "&amp;token=" * 20000, "password=&quot;" * 20000, "password=&" + "a" * 80000,
+                 "password=" + "&a" * 40000, "://a:" + "?" * 80000, "://:" * 40000):
         redact_text(text)
     assert time.monotonic() - started < 20

@@ -307,9 +307,11 @@ const QUOTED: &str = concat!(
     r#"|"[^"\r\n]*"|'[^'\r\n]*'"#,
 );
 const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
-const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s";\\]|\\(?!"))+"#;
+const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!"))+"#;
+/// In an assignment ";" ends the value too, but not the ";" of an HTML entity.
+const UNQUOTED_ASSIGNED: &str = r#"(?!<key>)(?:&(?!quot;)[#\w]+;|(?!&quot;)[^\s";\\]|\\(?!"))+"#;
 const PUBLIC_URL_USERS: &[&str] = &["git", "anonymous", "ftp"];
-pattern!(URL_USERINFO, false, r#"(?<=://)[^/?#\s"']*@"#);
+pattern!(URL_USERINFO, false, r#"(?<=://)(?:[^/?#\s"']*@|[^/\s:@"'<>]*:[^/\s"'<>]+@)"#);
 pattern!(
     URL_SECRET,
     true,
@@ -343,7 +345,7 @@ pattern!(
     ASSIGNED_SECRET,
     true,
     format!(
-        "{}(?P<value>{QUOTED}|{UNQUOTED})",
+        "{}(?P<value>{QUOTED}|{UNQUOTED_ASSIGNED})",
         concat!(
             r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
             r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key",
@@ -1449,6 +1451,10 @@ mod tests {
             "sshpass -p '".repeat(20000),
             "&amp;token=".repeat(20000),
             "password=&quot;".repeat(20000),
+            format!("password=&{}", "a".repeat(80000)),
+            format!("password={}", "&a".repeat(40000)),
+            format!("://a:{}", "?".repeat(80000)),
+            "://:".repeat(40000),
         ] {
             rt(&text);
         }
