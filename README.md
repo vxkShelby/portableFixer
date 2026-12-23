@@ -639,6 +639,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   undo príkazy do `Backups/<run-id>/undo.ps1` — v opačnom (LIFO)
   poradí, takže skript sa dá spustiť ako celok. Zapisuje sa po každej
   úspešnej akcii, takže aj pri páde aplikácie súbor odráža reálny stav.
+  Tlačidlo *Vrátiť zmeny…* v histórii behov skript zobrazí aj s príkazom
+  na spustenie; PortableFix ho sám nespúšťa.
 - **Undo na presný pôvodný stav (deklaratívne `ops:`):** akcia v
   `actions.yaml` môže namiesto ručne písaného `command` uviesť zoznam
   operácií - `reg_set {path, name, type, value}`, `reg_delete {path,
