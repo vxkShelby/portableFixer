@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QDialog, QWizard
 
 from portablefix.gui import first_run
 from portablefix.gui.main_window import MainWindow
-from portablefix.models import ModuleCategory, RiskLevel
+from portablefix.models import ModuleCategory
 from portablefix.settings import Settings, load_settings
 
 ACTIONS = (
@@ -65,7 +65,10 @@ def test_home_mode_lists_only_safe_actions_and_no_uninstaller(qtbot, tmp_path, n
     window = _window(qtbot, tmp_path, home_mode=True)
     assert set(window._action_checkboxes) == {"look"}
     assert ModuleCategory.UNINSTALLER not in window._categories_order
-    assert window._risk_tabs_order == [RiskLevel.SAFE]
+    # The winget panel stays; the hand-over form's hardware tests do not.
+    assert ModuleCategory.WINGET in window._categories_order
+    assert ModuleCategory.HARDWARE not in window._categories_order
+    assert window.risk_filter.isHidden()  # one risk level: nothing to filter
     assert not window.job_button.isVisibleTo(window)
     assert window.home_mode_notice.accessibleName()
     # A recommendation that names a non-SAFE action ticks only what is listed.
