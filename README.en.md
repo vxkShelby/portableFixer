@@ -656,7 +656,8 @@ PowerShell.
   undo command to `Backups/<run-id>/undo.ps1` as they run - in reverse
   (LIFO) order, so the script can be run as a whole. It's written after
   every successful action, so even if the app crashes the file reflects
-  real state.
+  real state. *Undo…* in the run history shows the script and the command
+  to run it; PortableFix does not run it by itself.
 - **Undo to the exact previous state (declarative `ops:`):** instead of a
   hand-written `command`, an action in `actions.yaml` can list operations:
   `reg_set {path, name, type, value}`, `reg_delete {path, name}`,

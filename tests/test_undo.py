@@ -1,4 +1,4 @@
-from portablefix.undo import create_undo_script
+from portablefix.undo import create_undo_script, read_run_script, run_command
 
 
 def test_create_undo_script_with_no_steps_writes_header_only(tmp_path):
@@ -171,3 +171,58 @@ def test_undo_script_with_hive_hint_parses_as_powershell(tmp_path):
     result = subprocess.run([exe, "-NoProfile", "-File", str(path)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["undo-step", "Undo finished: all 1 step(s) ran without a failure."]
+
+
+def test_read_run_script_returns_only_the_script_written_for_that_run(tmp_path):
+    path = create_undo_script(tmp_path, "run_a", steps=["Undo-One"], irreversible=["Gone"])
+    assert "Undo-One" in read_run_script(tmp_path, "run_a")[0]
+    assert read_run_script(tmp_path, "missing") is None
+
+    create_undo_script(tmp_path, "run_empty", irreversible=["Gone"])
+    assert read_run_script(tmp_path, "run_empty") is None
+
+    # A report on the stick names the run id - it must not lead elsewhere.
+    for run_id in ("..", "../Backups/run_a", "..\\Backups\\run_a", "", "C:run_a", "run_a\n"):
+        assert read_run_script(tmp_path, run_id) is None
+
+    text = path.read_text(encoding="utf-8-sig")
+    other = tmp_path / "Backups" / "run_b" / "undo.ps1"
+    other.parent.mkdir()
+    other.write_text(text, encoding="utf-8-sig")
+    assert read_run_script(tmp_path, "run_b") is None  # another run's script
+    lines = text.splitlines()
+    path.write_text("\n".join([*lines[:2], "# computer: OTHER-PC", *lines[3:]]), encoding="utf-8-sig")
+    assert read_run_script(tmp_path, "run_a") is None  # another PC's script
+
+
+def test_run_command_runs_only_the_reviewed_bytes_and_keeps_the_failure_count(tmp_path):
+    # The state folder may be writable without administrator rights: a
+    # script swapped after the review must not run elevated.
+    import shutil
+    import subprocess
+
+    import pytest
+
+    exe = shutil.which("powershell.exe")
+    if not exe:
+        pytest.skip("Windows PowerShell not available")
+
+    def run(command):
+        # As pasted into a PowerShell window.
+        return subprocess.run(
+            [exe, "-NoProfile", "-Command", command + "; exit $LASTEXITCODE"], capture_output=True, text=True, timeout=60,
+        )
+
+    folder = tmp_path / "it's $here"
+    path = create_undo_script(folder, "run_ok", steps=["Write-Output 'STEP RAN'"])
+    command = run_command(path, read_run_script(folder, "run_ok")[1])
+    done = run(command)
+    assert done.returncode == 0 and "STEP RAN" in done.stdout and "without a failure" in done.stdout, done
+
+    path.write_text(path.read_text(encoding="utf-8-sig").replace("STEP RAN", "PLANTED"), encoding="utf-8-sig")
+    refused = run(command)
+    assert refused.returncode == 1 and "not run" in refused.stdout and "PLANTED" not in refused.stdout, refused
+
+    path = create_undo_script(folder, "run_bad", steps=["throw 'boom'", "Write-Output 'LATER RAN'"])
+    failed = run(run_command(path, read_run_script(folder, "run_bad")[1]))
+    assert failed.returncode == 1 and "LATER RAN" in failed.stdout and "1 failure(s)" in failed.stdout, failed

@@ -24,6 +24,14 @@ this repository.
 - Screen readers get a name for every field and list in the main window and
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
+- "Undo…" in the run history shows the undo script of that run and the command
+  to run it. PortableFix does not run it by itself.
+- Uninstalling, winget and closing during a batch ask in one dialog: the risk,
+  the complete list, a button that names the action, Cancel as the default.
+- Cancel says that it is waiting for the current step, and the running action is
+  named above the progress bar.
+- Error boxes name what failed and can open the log. Failed actions get a hint
+  for a pending restart, a file in use and no network.
 - Undo of the High Performance plan switch no longer changes the plan to
   Balanced when the action ran twice or had not switched anything.
 

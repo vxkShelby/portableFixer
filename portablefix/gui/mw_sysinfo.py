@@ -275,7 +275,9 @@ class SysinfoMixin:
         try:
             diagnostics.export_diagnostics_zip(self.state_dir, Path(dest), run_id=self.run_id)
         except OSError as exc:
-            self._show_error(self, self._t("export_diagnostics_failed"), str(exc))
+            self._show_error(
+                self, self._t("export_diagnostics_button"), self._t("export_diagnostics_failed"), str(exc)
+            )
             return
         # Nothing opens a GitHub issue from here: the user does that with
         # the Report a Bug button, on purpose (the tracker is public).
