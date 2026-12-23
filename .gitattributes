@@ -1,3 +1,5 @@
 .githooks/* text eol=lf
 # cmd.exe misparses LF-only batch files (labels, goto, long lines).
 *.cmd text eol=crlf
+# Byte-exact copies of what 1.x wrote (CRLF, BOM, damaged files).
+tests/fixtures/state_1x/** -text

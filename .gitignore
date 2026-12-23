@@ -8,6 +8,7 @@ Output/
 Data/SHA256SUMS
 Data/settings.json
 Backups/
+!tests/fixtures/state_1x/**/Backups/
 Logs/*
 !Logs/.gitkeep
 Reports/*

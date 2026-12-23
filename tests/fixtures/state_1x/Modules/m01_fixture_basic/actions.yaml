@@ -1,0 +1,37 @@
+# Catalog the state in ../../v*/ and ../../current/ was made with. Not shipped.
+# Only fields v1.5.0 also knows; every command just prints.
+module_id: m01_fixture_basic
+category: DIAGNOSTICS
+actions:
+  - id: fx_disk_report
+    label_sk: Stav disku (vzorka)
+    label_en: Disk state (sample)
+    description_sk: Vypíše vymyslený disk, nález a merania.
+    description_en: Prints an invented disk, a finding and measurements.
+    risk: SAFE
+    command: |-
+      Write-Output 'Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001';
+      Write-Output 'Profil: C:\Users\zakaznik\Documents, IP 192.0.2.10, <b>žltý kôň</b> & "úvodzovky"';
+      Write-Output 'PFJSON:{"findings": [{"id": "disk.wear", "severity": "attention", "area": "disk", "msg_sk": "Disk je opotrebovaný na 81 %.", "msg_en": "The disk is 81 % worn.", "fix": ["fx_service_note"]}, {"id": "security.defender", "severity": "ok", "area": "security", "msg_sk": "Ochrana je zapnutá.", "msg_en": "Protection is on.", "fix": []}]}';
+      Write-Output 'PFJSON:{"metrics": [{"kind": "disk", "device": "00112233aabbccdd", "name": "ACME SSD 512GB", "wear_pct": 81, "power_on_hours": 12345, "temperature_c": 38.5}]}'
+  - id: fx_failing
+    label_sk: Zlyhá (vzorka)
+    label_en: Fails (sample)
+    risk: SAFE
+    command: "Write-Output 'Prístup odmietnutý.'; exit 7"
+  - id: fx_service_note
+    label_sk: Zmena s návratom (vzorka)
+    label_en: Change with undo (sample)
+    risk: MODERATE
+    command: "Write-Output 'changed'"
+    undo_command: "Write-Output 'vrátené späť'"
+  - id: fx_irreversible
+    label_sk: Zmena bez návratu (vzorka)
+    label_en: Change without undo (sample)
+    risk: MODERATE
+    command: "Write-Output 'cleaned'"
+  - id: fx_needs_restart
+    label_sk: Zmena s reštartom (vzorka)
+    label_en: Change that needs a restart (sample)
+    risk: REQUIRES_REBOOT
+    command: "Write-Output 'done, restart to apply'"
