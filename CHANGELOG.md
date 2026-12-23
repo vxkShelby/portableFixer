@@ -23,6 +23,12 @@ this repository.
 - Screen readers get a name for every field and list in the main window and
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
+- "What is not working?" knows 11 more problems (new Windows version not
+  offered, PIN, OneDrive, Office activation, anti-cheat, Xbox app, missing
+  DLL, blocked saving, keyboard layout and more), uses the reports added in
+  1.25.0 and finds a problem by its pasted error code (`0x80073712`).
+- Command line for scripts: `--list-actions`, `--symptom "<text>"` and
+  `--json`.
 - Running a telemetry, printer removal, System Restore or Windows feature action
   again on a later day no longer overwrites the original values that undo needs.
 - Undo of Clear Windows Update policy leftovers refuses a backup file that

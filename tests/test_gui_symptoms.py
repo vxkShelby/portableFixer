@@ -126,4 +126,4 @@ def test_the_shipped_file_works_in_the_real_window(qtbot, tmp_path, monkeypatch)
     assert 1 <= len(tiles) <= 3
     assert tiles[0].findChildren(QLabel)[0].text() == "Outlook sa neotvára alebo padá"
     tiles[0].findChildren(QPushButton)[0].click()
-    assert _checked(window) == {"office_addins_report", "office_ost_pst_report", "office_version_channel_report"}
+    assert _checked(window) == {"outlook_new_vs_classic_report", "office_addins_report", "office_ost_pst_report", "office_version_channel_report"}

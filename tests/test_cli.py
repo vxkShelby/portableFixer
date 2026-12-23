@@ -3,6 +3,7 @@ restore point, the same audit/undo/report files as the window, exit codes.
 The catalog is a tiny fake one; its commands run in the real powershell.exe."""
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -115,6 +116,7 @@ def test_wants_cli_only_for_the_headless_switches():
     assert cli.wants_cli(["x.exe", "--preset", "quick_clean"])
     assert cli.wants_cli(["x.exe", "--preset=a.json"])
     assert cli.wants_cli(["x.exe", "--export-preset", "a", "b.json"])
+    assert cli.wants_cli(["x.exe", "--list-actions"]) and cli.wants_cli(["x.exe", "--symptom", "nejde internet"])
     assert not cli.wants_cli(["x.exe", "--post-update"])
     assert not cli.wants_cli(["x.exe"])
     # --help used to open the window.
@@ -407,3 +409,69 @@ def test_ctrl_c_cancels_the_running_action(app, tmp_path, monkeypatch):
     code, lines, _ = _run(app, tmp_path, "--preset", _preset(tmp_path, ["cli_change"]), "--live",
                           "--accept-risk", "MODERATE")
     assert code == cli.EXIT_ERROR and len(cancelled) == 1 and lines[-1] == "[PortableFix] Interrupted."
+
+
+# --- the script interface: --list-actions, --symptom, --json -------------------
+
+REPO_MODULES = Path(__file__).resolve().parent.parent / "Modules"
+
+
+@pytest.fixture
+def real_app(tmp_path):
+    shutil.copytree(REPO_MODULES, tmp_path / "real" / "Modules")
+    return tmp_path / "real"
+
+
+def test_list_actions_json_is_one_object_with_every_action_id(real_app, tmp_path):
+    from portablefix.module_engine import load_all_modules
+
+    code, lines, _ = _run(real_app, tmp_path, "--list-actions", "--json", "--language", "en")
+    assert code == cli.EXIT_OK and len(lines) == 1
+    assert lines[0].isascii()
+    data = json.loads(lines[0])
+    modules, _ = load_all_modules(REPO_MODULES)
+    assert data["exit_code"] == 0
+    assert [a["id"] for a in data["actions"]] == [a.id for m in modules for a in m.actions]
+    assert next(a for a in data["actions"] if a["id"] == "user_temp")["module"] == "m02_cleanup"
+
+
+def test_list_actions_text_names_id_risk_module_and_label(app, tmp_path):
+    code, lines, _ = _run(app, tmp_path, "--list-actions", "--language", "en")
+    assert code == cli.EXIT_OK
+    assert "cli_wipe [DESTRUCTIVE] m99_cli - Wipe" in lines
+
+
+def test_symptom_prints_the_plan_and_runs_nothing(real_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.PlanRun, "run", lambda *a, **k: pytest.fail("a query must not run an action"))
+    code, lines, _ = _run(real_app, tmp_path, "--symptom", "0x80073712", "--language", "en")
+    assert code == cli.EXIT_OK
+    assert lines[0] == "Windows Update fails (windows_update_fails)"
+    assert any(line.startswith("  diagnostic: wu_failure_code_triage [SAFE]") for line in lines)
+    assert any(line.startswith("  fix: wu_full_reset [") for line in lines)
+    code, lines, _ = _run(real_app, tmp_path, "--symptom", "0x80073712", "--json", "--language", "en")
+    [found] = json.loads(lines[0])["symptoms"]
+    assert code == cli.EXIT_OK
+    assert (found["symptom"], found["matched"], found["needs_approval"]) == ("windows_update_fails", ["0x80073712"], True)
+
+
+@pytest.mark.parametrize("text", ["qwertzuiop", ""])
+def test_an_unknown_symptom_is_exit_2(real_app, tmp_path, text):
+    code, lines, _ = _run(real_app, tmp_path, "--symptom", text, "--json")
+    data = json.loads(lines[0])
+    assert code == data["exit_code"] == cli.EXIT_WARNING and data["symptoms"] == []
+
+
+def test_json_preset_run_reports_results_findings_and_the_report(app, tmp_path):
+    code, lines, _ = _run(app, tmp_path, "--preset", _preset(tmp_path, ["cli_diag_problem", "cli_fail"]), "--live", "--json")
+    [line] = lines
+    data = json.loads(line)
+    assert code == data["exit_code"] == cli.EXIT_ERROR and data["dry_run"] is False
+    assert [(r["id"], r["exit_code"]) for r in data["results"]] == [("cli_diag_problem", 0), ("cli_fail", 7)]
+    assert [f["id"] for f in data["findings"]] == ["disk.health"]
+    assert Path(data["report"]).is_file() and data["run_id"] in data["report"]
+
+
+def test_json_is_printed_for_a_refused_command_line_too(app, tmp_path):
+    code, lines, _ = _run(app, tmp_path, "--preset", "nope", "--json")
+    data = json.loads(lines[0])
+    assert code == data["exit_code"] == cli.EXIT_ERROR and "unknown preset" in data["messages"][0]
