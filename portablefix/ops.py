@@ -34,6 +34,7 @@ Qt-free on purpose: the loader, the GUI and the tests all use it.
 """
 
 import base64
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ from pathlib import Path
 # 1: HKCU of the process; its undo still runs only as that same user.
 STATE_VERSION = 2
 _READABLE_STATE_VERSIONS = (1, 2)
+# PFJSON key: the SHA-256 of the state file, printed by the command that wrote it.
+STATE_HASH_KEY = "ops_state_sha256"
 
 # Target of the per-run state file; the executor defines this variable in
 # front of the generated command (see executor.build_execution_plan).
@@ -604,6 +607,14 @@ def apply_script(action_id: str, op_list, message: str = "") -> str:
         f"[IO.File]::WriteAllText({STATE_VARIABLE}, $pfJson, (New-Object Text.UTF8Encoding($false))) }} "
         f"catch {{ Write-Output ('Could not save the previous state to ' + {STATE_VARIABLE} + ' ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }}"
     )
+    # The state folder may be writable without administrator rights: the
+    # hash goes to the app through the output, so a file changed before it
+    # is read back is noticed. Printed before any value read from the PC.
+    body.append(
+        f"Write-Output ('PFJSON:' + (ConvertTo-Json -Compress -InputObject @{{ {STATE_HASH_KEY} = "
+        "([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash("
+        "(New-Object Text.UTF8Encoding($false)).GetBytes($pfJson))) -replace '-') }))"
+    )
     # The saved capture stays the pre-run state undo restores, but whether
     # an op has anything to do is decided on a fresh read: an earlier op of
     # this same action may have changed the same value, service or task.
@@ -939,14 +950,30 @@ def undo_script(action_id: str, op_list, state: dict, state_path: Path | str | N
     return "\n".join(lines)
 
 
-def undo_step(action_id: str, op_list, state_path: Path | None) -> str | None:
+def saved_state_sha256(payloads) -> str | None:
+    """The SHA-256 the command printed for the state file it wrote, or None
+    (a run of an earlier version's command). Only the first such line counts:
+    it is printed before the command prints anything read from the PC."""
+    for payload in payloads or []:
+        if isinstance(payload, dict) and STATE_HASH_KEY in payload:
+            value = payload[STATE_HASH_KEY]
+            return value.lower() if isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", value) else None
+    return None
+
+
+def undo_step(action_id: str, op_list, state_path: Path | None, sha256: str | None = None) -> str | None:
     """undo.ps1 step for one run of an ops action, or None when the run never
     got as far as saving its state (it refused before changing anything).
-    Raises OpsStateError when the file is there but unusable."""
+    Raises OpsStateError when the file is there but unusable, or is not the
+    file with `sha256` (see saved_state_sha256) that the command wrote."""
     if state_path is None or not Path(state_path).is_file():
         return None
     try:
-        state = json.loads(Path(state_path).read_text(encoding="utf-8-sig"))
+        # Read once: the bytes that are checked are the bytes that are used.
+        raw = Path(state_path).read_bytes()
+        if sha256 is not None and hashlib.sha256(raw).hexdigest() != sha256:
+            raise OpsStateError(f"state file {state_path} was changed after the run saved it")
+        state = json.loads(raw.decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise OpsStateError(f"state file {state_path} could not be read: {exc}") from None
     return undo_script(action_id, op_list, state, state_path)

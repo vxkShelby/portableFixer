@@ -124,7 +124,8 @@ PowerShell.
 - **For scripts:** `--list-actions` prints every action (id, risk, module,
   name); `--symptom "<text or error code>"` prints what the *What is not
   working?* box shows: the closest problems, their diagnostics and fixes. It
-  runs nothing and exits with 2 when nothing matches. `--json` with any
+  runs nothing and exits with 2 when nothing matches. Both also work while
+  the PortableFix window is open (not during an update). `--json` with any
   command prints one JSON object at the end instead of text (`exit_code`,
   `messages` and, by command, `actions`, `symptoms` or `run_id`, `dry_run`,
   `results`, `findings`, `report`). The PortableFix window must be closed,
@@ -670,10 +671,11 @@ PowerShell.
   to run it; PortableFix does not run it by itself. The command is offered
   only when the script's SHA-256 matches the one a run with administrator
   rights stored in `HKLM\SOFTWARE\PortableFix\UndoScripts` on the same PC. A
-  script from a run without administrator rights, from an earlier version or
-  from a run with an `ops:` action (its previous values are read from the
-  app's folder), or one that was changed, is shown as not verified, without
-  the command.
+  script from a run without administrator rights or from an earlier version,
+  or one that was changed, is shown as not verified, without the command. An
+  `ops:` action reads its previous values from a file in the app's folder: the
+  run reports that file's SHA-256, and a file that no longer matches gives no
+  undo step.
 - **Undo to the exact previous state (declarative `ops:`):** instead of a
   hand-written `command`, an action in `actions.yaml` can list operations:
   `reg_set {path, name, type, value}`, `reg_delete {path, name}`,

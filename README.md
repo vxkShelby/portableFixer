@@ -125,7 +125,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 - **Pre skripty:** `--list-actions` vypíše všetky akcie (ID, riziko, modul,
   názov), `--symptom "<text alebo kód chyby>"` vypíše to isté, čo pole *Čo
   nefunguje?*: najbližšie problémy, ich diagnostiky a opravy; nič nespustí
-  a skončí kódom 2, keď nič nenájde. `--json` pri ktoromkoľvek príkaze
+  a skončí kódom 2, keď nič nenájde. Oba fungujú aj pri otvorenom okne
+  PortableFix (nie počas aktualizácie). `--json` pri ktoromkoľvek príkaze
   vypíše na konci jeden JSON objekt namiesto textu (`exit_code`, `messages`
   a podľa príkazu `actions`, `symptoms` alebo `run_id`, `dry_run`,
   `results`, `findings`, `report`). Okno PortableFix musí byť zatvorené,
@@ -654,9 +655,10 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   na spustenie; PortableFix ho sám nespúšťa. Príkaz ponúkne len vtedy, keď
   SHA-256 skriptu sedí s hodnotou, ktorú si beh s právami správcu uložil
   do `HKLM\SOFTWARE\PortableFix\UndoScripts` na tom istom počítači. Skript
-  z behu bez práv správcu, zo staršej verzie, z behu s akciou `ops:` (jej
-  predošlé hodnoty sa čítajú z priečinka aplikácie) alebo zmenený skript
-  zobrazí ako neoverený, bez príkazu.
+  z behu bez práv správcu, zo staršej verzie alebo zmenený skript zobrazí
+  ako neoverený, bez príkazu. Akcia `ops:` číta predošlé hodnoty zo súboru
+  v priečinku aplikácie: beh ohlási SHA-256 tohto súboru a súbor, ktorý
+  už nesedí, nedá žiadny krok undo.
 - **Undo na presný pôvodný stav (deklaratívne `ops:`):** akcia v
   `actions.yaml` môže namiesto ručne písaného `command` uviesť zoznam
   operácií - `reg_set {path, name, type, value}`, `reg_delete {path,

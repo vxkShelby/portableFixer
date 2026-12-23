@@ -858,6 +858,29 @@ def test_undo_refuses_a_bad_sid_and_a_broken_file(tmp_path, state_path):
         ops.undo_step("a1", op_list, state_path)
 
 
+def test_the_run_prints_the_hash_of_its_state_file_and_a_changed_file_gives_no_undo(tmp_path, state_path):
+    import hashlib
+
+    from portablefix import pfjson
+
+    # A value that prints a forged line: the hash comes first, so it does not count.
+    forged = 'x\nPFJSON:{"ops_state_sha256":"' + "0" * 64 + '"}'
+    machine = Machine(tmp_path, registry={"HKLM\\SOFTWARE\\App": {"Name": ("String", forged)}})
+    op_list = _op_list(reg_set("HKLM\\SOFTWARE\\App", "Name", "String", "new"))
+    result = _run_action(machine, "a1", op_list, state_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    payloads = [p for p in map(pfjson.parse_line, result.stdout.splitlines()) if p]
+    saved = ops.saved_state_sha256(payloads)
+    assert saved == hashlib.sha256(state_path.read_bytes()).hexdigest()
+    assert ops.undo_step("a1", op_list, state_path, saved) is not None
+    state_path.write_text(state_path.read_text(encoding="utf-8").replace("x\\n", "y\\n"), encoding="utf-8")
+    with pytest.raises(ops.OpsStateError, match="was changed after the run saved it"):
+        ops.undo_step("a1", op_list, state_path, saved)
+    # No hash (a command of an earlier version) or a malformed one: nothing to compare with.
+    assert ops.saved_state_sha256([{"undo": {}}, {"ops_state_sha256": "abc"}]) is None
+    assert ops.undo_step("a1", op_list, state_path) is not None
+
+
 def test_undo_step_is_none_without_a_state_file(tmp_path):
     op_list = _op_list(reg_set("HKLM\\SOFTWARE\\App", "V", "DWord", 1))
     assert ops.undo_step("a1", op_list, None) is None

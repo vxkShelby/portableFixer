@@ -1527,7 +1527,8 @@ def test_p14_restore_rechecks_subfolders_right_before_each_copy(tmp_path):
     assert "behind a junction or link" in result.stdout and list(victim.iterdir()) == []
 
 
-@pytest.mark.parametrize("damage", ["changed", "missing", "extra", "manifest_edited", "info_missing_hash"])
+@pytest.mark.parametrize("damage", ["changed", "missing", "extra", "extra_Count", "extra_Keys", "manifest_edited",
+                                    "info_missing_hash"])
 def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path, damage):
     old = Box(tmp_path / "old")
     _populate(old)
@@ -1542,6 +1543,9 @@ def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path,
         (files / "Pictures" / "dovolenka.jpg").unlink()
     elif damage == "extra":
         _write(files / "Desktop" / "planted.exe", b"MZ")
+    elif damage.startswith("extra_"):
+        # A hashtable key with the name of a member must not hide the member.
+        _write(files / damage[6:], b"MZ")
     elif damage == "manifest_edited":
         manifest = backup / "manifest-sha256.csv"
         manifest.write_bytes(manifest.read_bytes() + b'"Desktop/x.txt","0","' + _sha(b"").encode() + b'"\r\n')
@@ -1557,6 +1561,29 @@ def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path,
     assert box.calls("robocopy") == []
     assert not (box.profile / "Desktop").exists()
     assert not (tmp_path / "new" / "ProgramData").exists()
+
+
+def test_p14_listed_files_named_like_hashtable_members_do_not_break_the_check(tmp_path):
+    # $ok.Keys with a key "Keys" was that file's hash, not the list of files.
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    [backup] = box.backups()
+    (backup / "manifest-info.json").unlink()
+    manifest = backup / "manifest-sha256.csv"
+    rows = b""
+    for name in ("Count", "Keys", "ContainsKey", "Remove"):
+        _write(backup / "Files" / name, b"x")
+        rows += f'"{name}","1","{_sha(b"x")}"\r\n'.encode()
+    manifest.write_bytes(manifest.read_bytes() + rows)
+    assert "Would copy" in box.run(_action(RESTORE_ID).preview_command, extra_stubs=[_pick(backup.name)]).stdout
+    result = _restore(box)
+    assert result.returncode == 0 and "file(s) verified (SHA-256)" in result.stdout, result.stdout + result.stderr
+    assert (box.profile / "Desktop").exists()
+    (backup / "Files" / "Keys").write_bytes(b"y")
+    result = _restore(box)
+    assert result.returncode == 1 and "Changed: Keys" in result.stdout, result.stdout + result.stderr
 
 
 def test_p14_restore_without_the_clients_profile_refuses(tmp_path):

@@ -365,7 +365,6 @@ def test_wave3_evidence_is_attached(table):
                      ("display_problems", "drv_gpu_tdr_report"), ("display_problems", "game_settings_report"),
                      ("outlook_wont_open", "outlook_new_vs_classic_report")]:
         assert aid in by_id[sid].diagnostics, f"{sid}: {aid}"
-    assert by_id["bitlocker_recovery"].fixes == ("boot_secureboot_ca2023_task_repair",)
 
 
 def test_no_symptom_selects_turning_memory_integrity_off(table, catalog):
@@ -375,3 +374,13 @@ def test_no_symptom_selects_turning_memory_integrity_off(table, catalog):
     games = next(s for s in table.symptoms if s.id == "games_low_fps")
     action = catalog["tune_memory_integrity_off_for_gaming"]
     assert action.label_sk in games.why_sk and action.label_en in games.why_en
+
+
+def test_no_symptom_selects_the_secure_boot_certificate_task(table, catalog):
+    # The restart after the certificate change can ask for the BitLocker key
+    # again and nothing takes firmware certificates back: by hand only.
+    for symptom in table.symptoms:
+        assert "boot_secureboot_ca2023_task_repair" not in symptom.fixes, symptom.id
+    bitlocker = next(s for s in table.symptoms if s.id == "bitlocker_recovery")
+    action = catalog["boot_secureboot_ca2023_task_repair"]
+    assert action.label_sk in bitlocker.why_sk and action.label_en in bitlocker.why_en

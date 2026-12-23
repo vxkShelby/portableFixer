@@ -803,6 +803,25 @@ def test_headless_run_puts_back_modules_stranded_by_an_interrupted_update(tmp_pa
     assert events[-1] == ["Modules"]
 
 
+def test_headless_run_leaves_the_refusal_to_cli_and_never_repairs_beside_a_window(tmp_path, monkeypatch):
+    # cli.run prints it (JSON with --json) and lets the read-only queries through.
+    from portablefix import cli
+
+    main_module = _fake_main_env(monkeypatch, tmp_path, [])
+    (tmp_path / "Modules.old").mkdir()
+    seen = []
+    monkeypatch.setattr(main_module.sys, "argv", ["PortableFix.exe", "--list-actions", "--json"])
+    monkeypatch.setattr(cli, "run", lambda argv, deps=None: seen.append((deps.refusal, deps.queries_allowed)) or 1)
+
+    monkeypatch.setattr(main_module, "_acquire_single_instance_lock", lambda *a, **k: False)
+    assert main_module.main() == 1
+    monkeypatch.setattr(main_module.update_swap, "update_mutex_present", lambda: True)
+    assert main_module.main() == 1
+    assert seen == [("PortableFix is already running.", True),
+                    ("An update is being installed - try again in a minute.", False)]
+    assert (tmp_path / "Modules.old").is_dir()
+
+
 def test_qt_button_texts_follow_the_ui_language():
     # G8: Qt 6 asks for "&Yes" in the QPlatformTheme context, which
     # qtbase_sk.qm only has under QDialogButtonBox.

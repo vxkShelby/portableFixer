@@ -234,7 +234,8 @@ class UndoOutcome:
     # One "not reversible" line for undo.ps1's header, or "".
     irreversible: str = ""
     # False: a step holds values read from a file in the state folder, which
-    # may be writable without administrator rights - undo.ps1 stays unverified.
+    # may be writable without administrator rights, and the run did not print
+    # that file's SHA-256 (ops.saved_state_sha256) - undo.ps1 stays unverified.
     verified: bool = True
 
 
@@ -270,11 +271,12 @@ def undo_outcome(
         # Research G10: generated from the state the command captured - also
         # after a failure, since the ops applied before it are in the capture.
         try:
-            step = ops.undo_step(action.id, action.ops, ops_state)
+            saved = ops.saved_state_sha256(payloads)
+            step = ops.undo_step(action.id, action.ops, ops_state, saved)
         except ops.OpsStateError as exc:
             return UndoOutcome(irreversible=_irreversible_text(action, language, exit_code, str(exc)))
         if step is not None:
-            return UndoOutcome(steps=[step], verified=False)
+            return UndoOutcome(steps=[step], verified=saved is not None)
         if exit_code != 0:
             # Refused before capturing anything - so nothing changed.
             return UndoOutcome()

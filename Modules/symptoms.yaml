@@ -727,8 +727,8 @@ symptoms:
   - id: bitlocker_recovery
     title_sk: Pýta kľúč BitLocker pri štarte
     title_en: Asks for the BitLocker recovery key at startup
-    why_sk: Stav šifrovania, TPM a Secure Boot - výzva po aktualizácii BIOS býva zmena TPM; kľúč patrí do záznamu pre klienta. Oprava len pri verdikte ACTION NEEDED (certifikáty Secure Boot 2023).
-    why_en: Encryption, TPM and Secure Boot state - a prompt after a BIOS update is usually a TPM change; the key belongs in the client's record. The fix is only for an ACTION NEEDED verdict (Secure Boot 2023 certificates).
+    why_sk: Stav šifrovania, TPM a Secure Boot - výzva po aktualizácii BIOS býva zmena TPM; kľúč patrí do záznamu pre klienta. Akcia „Secure Boot certifikáty 2023 - zapnutie servisnej úlohy“ sa nevyberá sama - označte ju ručne, len pri verdikte ACTION NEEDED a až keď má klient obnovovací kľúč po ruke.
+    why_en: Encryption, TPM and Secure Boot state - a prompt after a BIOS update is usually a TPM change; the key belongs in the client's record. The action "Secure Boot 2023 certificates - enable the servicing task" is not selected for you - tick it by hand, only for an ACTION NEEDED verdict and once the client has the recovery key at hand.
     phrases_sk:
       - pýta bitlocker kľúč
       - obnovovací kľúč bitlocker
@@ -737,7 +737,9 @@ symptoms:
       - bitlocker recovery key
       - asks for bitlocker key
     diagnostics: [boot_bitlocker_status, boot_tpm_status, boot_secureboot_ca2023_status]
-    fixes: [boot_secureboot_ca2023_task_repair]
+    # Not boot_secureboot_ca2023_task_repair: the restart after a certificate change can ask for
+    # the recovery key again and firmware certificates cannot be taken back - opt-in by hand only.
+    fixes: []
 
   - id: temp_profile
     title_sk: Prihlásil sa dočasný profil, zmizla plocha

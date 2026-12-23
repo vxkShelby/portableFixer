@@ -38,7 +38,13 @@ this repository.
   DLL, blocked saving, keyboard layout and more), uses the reports added in
   1.25.0 and finds a problem by its pasted error code (`0x80073712`).
 - Command line for scripts: `--list-actions`, `--symptom "<text>"` and
-  `--json`.
+  `--json`. The two queries also answer while the PortableFix window is open,
+  and with `--json` a refused start (window open, update running) is JSON too.
+- "Diagnostics + fixes" for a BitLocker key prompt no longer ticks the Secure
+  Boot 2023 certificate task repair; the text names it for ticking by hand.
+- Guided restore and backup check: a file named `Count`, `Keys`, `Remove` or
+  `ContainsKey` directly in the backup's `Files` folder no longer breaks the
+  comparison with the manifest.
 - Running a telemetry, printer removal, System Restore or Windows feature action
   again on a later day no longer overwrites the original values that undo needs.
 - Undo of Clear Windows Update policy leftovers refuses a backup file that
@@ -47,8 +53,10 @@ this repository.
   to run it. PortableFix does not run it by itself. The command is offered only
   for a script that is unchanged since a run made as administrator wrote it
   (its SHA-256 is kept in `HKLM\SOFTWARE\PortableFix`); other scripts are shown
-  as not verified: those of earlier versions, and of runs with a tweak that
-  restores the exact previous values, which are read from the app's folder.
+  as not verified, among them those of earlier versions. A run with a tweak
+  that restores the exact previous values is verified too: the run reports the
+  SHA-256 of the file with those values, and a file changed afterwards gives no
+  undo step.
 - The registry backup of a leftover cleanup is kept in
   `%ProgramData%\PortableFix`, locked to administrators, instead of the app's
   folder, and undo reports when it cannot be imported.

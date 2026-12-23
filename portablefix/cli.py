@@ -13,10 +13,13 @@
 --list-actions prints every action of the catalog: id, risk, module, name.
 --symptom prints what the "What is not working?" box would suggest for a
 complaint or an error code: the closest problems, their SAFE diagnostics and
-the fixes with their risk. Both run nothing.
+the fixes with their risk. Both run nothing, so they also work while the
+window is open (not during an update: the catalog is being replaced).
 
 --json, with any of the above but --help, prints one JSON object at the end
-instead of text: "exit_code", "messages" (the text lines) and, by command,
+instead of text - also when the run is refused because the window is open or
+an update is being installed: "exit_code", "messages" (the text lines) and,
+by command,
 "actions" (--list-actions), "symptoms" (--symptom) or "run_id", "dry_run",
 "results", "findings" and "report" (--preset).
 
@@ -207,6 +210,10 @@ class Deps:
     out: object = None
     # What --json prints besides the exit code and the text lines.
     result: dict = field(default_factory=dict)
+    # Set by main.py when the run must not start: the reason, and whether
+    # the two queries that run nothing may go ahead anyway (window open).
+    refusal: str = ""
+    queries_allowed: bool = False
 
 
 class _Run:
@@ -629,6 +636,12 @@ def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
             out(__doc__.strip())
             return EXIT_OK
         args = build_parser().parse_args(argv[1:])
+        query = args.list_actions or args.symptom is not None
+        # From the parsed line: --purge-client-data is handled before a query.
+        runs_nothing = query and not (args.export_preset or args.visits or args.purge_client_data)
+        if deps.refusal and not (deps.queries_allowed and runs_nothing):
+            out(f"[PortableFix] {deps.refusal}")
+            return EXIT_ERROR
         if deps.unsupported_os():
             out("[PortableFix] Windows 10 or later is required.")
             return EXIT_UNSUPPORTED_OS
@@ -651,7 +664,6 @@ def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
             return export_visits(args, state_dir, settings, out)
         if args.purge_client_data:
             return purge_client_data(args, state_dir, Path(Path(assets_dir).anchor or assets_dir), out)
-        query = args.list_actions or args.symptom is not None
         if not query and not args.preset:
             raise CliError("--preset is required")
         preset = None if query else load_preset(args.preset, settings)

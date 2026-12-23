@@ -104,8 +104,9 @@ def _preset(tmp_path, actions, items=None) -> str:
 def _run(app, tmp_path, *args, deps=None):
     lines = []
     deps = deps or _deps(lines)
+    lines = deps.out.__self__ if deps.out is not None else lines
     code = cli.run(["PortableFix.exe", *args, "--out", str(tmp_path / "out")], assets_dir=app, deps=deps)
-    return code, lines if deps.out == lines.append else None, deps
+    return code, lines, deps
 
 
 def _run_id(lines) -> str:
@@ -475,3 +476,29 @@ def test_json_is_printed_for_a_refused_command_line_too(app, tmp_path):
     code, lines, _ = _run(app, tmp_path, "--preset", "nope", "--json")
     data = json.loads(lines[0])
     assert code == data["exit_code"] == cli.EXIT_ERROR and "unknown preset" in data["messages"][0]
+
+
+def test_queries_answer_beside_an_open_window_and_everything_else_is_refused(app, tmp_path):
+    def beside_window(*args):
+        return _run(app, tmp_path, *args,
+                    deps=_deps([], refusal="PortableFix is already running.", queries_allowed=True))
+
+    code, lines, _ = beside_window("--list-actions", "--json")
+    assert code == cli.EXIT_OK and json.loads(lines[0])["actions"]
+    assert beside_window("--symptom", "nejde internet")[0] != cli.EXIT_ERROR
+    # A preset run, and a query combined with a switch that is handled first.
+    for args in (["--preset", "quick_clean"], ["--list-actions", "--purge-client-data", "--yes"],
+                 ["--list-actions", "--export-preset", "quick_clean", str(tmp_path / "q.json")]):
+        code, lines, _ = beside_window(*args, "--json")
+        data = json.loads(lines[0])
+        assert code == data["exit_code"] == cli.EXIT_ERROR, args
+        assert data["messages"] == ["[PortableFix] PortableFix is already running."], args
+    assert not (tmp_path / "q.json").exists()
+
+
+def test_an_update_refuses_the_queries_too_as_json_or_text(app, tmp_path):
+    busy = "An update is being installed - try again in a minute."
+    code, lines, _ = _run(app, tmp_path, "--list-actions", "--json", deps=_deps([], refusal=busy))
+    assert code == cli.EXIT_ERROR and json.loads(lines[0]) == {"exit_code": 1, "messages": [f"[PortableFix] {busy}"]}
+    code, lines, _ = _run(app, tmp_path, "--symptom", "x", deps=_deps([], refusal=busy))
+    assert code == cli.EXIT_ERROR and lines == [f"[PortableFix] {busy}"]

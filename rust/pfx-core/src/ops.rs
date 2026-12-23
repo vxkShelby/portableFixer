@@ -510,6 +510,13 @@ pub fn apply_script(action_id: &str, op_list: &[Op], message: &str) -> String {
          catch {{ Write-Output ('Could not save the previous state to ' + {sv} + ' ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }}",
         ps_str(action_id)
     ));
+    // The Python app compares this hash with the file it reads back; pfx only strips the line.
+    body.push(
+        "Write-Output ('PFJSON:' + (ConvertTo-Json -Compress -InputObject @{ ops_state_sha256 = \
+         ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(\
+         (New-Object Text.UTF8Encoding($false)).GetBytes($pfJson))) -replace '-') }))"
+            .to_owned(),
+    );
     body.push(format!(
         "for ($i = 0; $i -lt $pfOps.Count; $i++) {{ $o = $pfOps[$i]; $e = $null; $pl = $null; \
          try {{ $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) {{ pfApply $o $e }} }} \
