@@ -1,12 +1,19 @@
 # Only pfx-core/src/exec.rs starts processes (it allows these lints explicitly);
-# nothing may reach the network.
-# Enforced by `cargo clippy -- -D warnings` in CI (workspace lints in Cargo.toml).
+# nothing may reach the network. Enforced by `cargo clippy -- -D warnings` in
+# CI (workspace lints in Cargo.toml). Workspace code only: dependencies are
+# covered by deny.toml (banned crates and windows-sys features), and a CI step
+# fails when any other file allows these lints or `unsafe_code`.
 disallowed-methods = [
     { path = "std::process::Command::new", reason = "only pfx-core/src/exec.rs starts processes" },
     { path = "std::net::TcpStream::connect", reason = "no network access at runtime" },
+    { path = "std::net::TcpStream::connect_timeout", reason = "no network access at runtime" },
     { path = "std::net::UdpSocket::bind", reason = "no network access at runtime" },
+    { path = "std::net::TcpListener::bind", reason = "no network access at runtime" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "a DNS lookup is a network request" },
 ]
 disallowed-types = [
     { path = "std::process::Command", reason = "only pfx-core/src/exec.rs starts processes" },
+    { path = "std::net::TcpStream", reason = "no network access at runtime" },
     { path = "std::net::TcpListener", reason = "no network access at runtime" },
+    { path = "std::net::UdpSocket", reason = "no network access at runtime" },
 ]

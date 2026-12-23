@@ -8,7 +8,7 @@
 //! first (SID, item ids); the target user's SID goes in only when it is a
 //! well-formed SID.
 
-use crate::model::ActionDef;
+use crate::model::{ActionDef, RiskLevel};
 use crate::ops::{ps_str, STATE_VARIABLE};
 use crate::ps_helpers::helpers_for;
 use crate::resources::ps_text;
@@ -40,6 +40,11 @@ pub struct ExecutionPlan {
     pub args: Option<Vec<String>>,
     /// The same prelude with the cleanup_command, run after a kill.
     pub cleanup_args: Option<Vec<String>>,
+    /// The action's risk when this plan applies it ([`prepare_plan`], not a
+    /// DRY-RUN); None for read-only plans (check, items, preview) and raw
+    /// scripts. [`crate::exec::run`] refuses a plan above SAFE (review M3).
+    #[serde(skip)]
+    pub risk: Option<RiskLevel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,7 +154,13 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
             let ids = if items.ids.is_empty() { "-".to_owned() } else { items.ids.join(", ") };
             display += &format!("  # {ITEMS_VARIABLE} = {ids}");
         }
-        return Ok(ExecutionPlan { mode: "dry_run", display_command: display, args: None, cleanup_args: None });
+        return Ok(ExecutionPlan {
+            mode: "dry_run",
+            display_command: display,
+            args: None,
+            cleanup_args: None,
+            risk: None,
+        });
     }
     let mut prefix = String::new();
     if inputs.harden_backups && references_backup_dir(command) {
@@ -181,6 +192,7 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
         display_command: command.to_owned(),
         args: Some(command_args(format!("{prefix}{UTF8_OUTPUT}{command}"))?),
         cleanup_args,
+        risk: None,
     })
 }
 
@@ -331,7 +343,8 @@ pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Resu
         cleanup_command: action.cleanup_command.as_deref(),
         ..base
     };
-    build_execution_plan(&action.command, dry_run, &inputs)
+    let plan = build_execution_plan(&action.command, dry_run, &inputs)?;
+    Ok(ExecutionPlan { risk: (!dry_run).then_some(action.risk), ..plan })
 }
 
 /// A read-only plan: the "already applied?" check (G09) or the item listing (G05).
@@ -372,6 +385,25 @@ mod tests {
             assert_eq!(TargetUser { sid: bad.into(), ..user() }.prelude(), "");
         }
         assert!(is_valid_sid("S-1-5-18"));
+    }
+
+    #[test]
+    fn only_a_real_run_carries_the_actions_risk() {
+        let yaml = "module_id: m\ncategory: REPAIR\nactions:\n  - id: a\n    label_sk: A\n    label_en: A\n    \
+                    risk: MODERATE\n    command: 'Write-Output 1'\n    preview_command: 'Write-Output p'\n";
+        let action = crate::catalog::load_module("m.yaml", yaml).unwrap().actions.remove(0);
+        let ctx = RunContext {
+            app_dir: "C:\\A",
+            state_dir: "C:\\S",
+            run_id: "r",
+            target_user: None,
+            temp_protect: None,
+            item_ids: &[],
+            scanners_lib: None,
+        };
+        assert_eq!(prepare_plan(&action, false, &ctx).unwrap().risk, Some(RiskLevel::Moderate));
+        assert_eq!(prepare_plan(&action, true, &ctx).unwrap().risk, None, "the preview only reads");
+        assert_eq!(read_only_plan("Get-Date", None).unwrap().risk, None);
     }
 
     #[test]

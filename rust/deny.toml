@@ -1,12 +1,15 @@
 # cargo-deny (CI job "rust", Ubuntu leg). Why each dependency is here: README.md.
+# The Rust job is a candidate for a required check (README "Supply chain").
 
 [graph]
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
-# Every RUSTSEC advisory, unmaintained notice included, fails the job.
+# Every RUSTSEC advisory, unmaintained and unsound notices included, fails the job.
 unmaintained = "all"
+unsound = "all"
 yanked = "deny"
+ignore = []
 
 [licenses]
 # All permissive and MIT-compatible (the app is MIT).
@@ -19,16 +22,70 @@ wildcards = "deny"
 # pfx -> pfx-core is a path dependency inside this unpublished workspace.
 allow-wildcard-paths = true
 deny = [
-    # proposal section 3.2: no async runtime, no OpenSSL, no archived serde_yaml,
-    # no HTTP stack - pfx has no network access at all.
+    # proposal section 3.2: no async runtime, no OpenSSL, no archived serde_yaml.
     { name = "tokio" },
-    { name = "reqwest" },
-    { name = "hyper" },
+    { name = "async-std" },
+    { name = "smol" },
+    { name = "mio" },
+    { name = "openssl" },
     { name = "openssl-sys" },
     { name = "native-tls" },
     { name = "serde_yaml" },
+    # pfx has no network access at all (review M7): no HTTP, TLS or socket crate.
+    { name = "reqwest" },
+    { name = "hyper" },
+    { name = "h2" },
+    { name = "ureq" },
+    { name = "curl" },
+    { name = "curl-sys" },
+    { name = "isahc" },
+    { name = "attohttpc" },
+    { name = "minreq" },
+    { name = "surf" },
+    { name = "rustls" },
+    { name = "socket2" },
+    { name = "windows" },
+    # Processes start only in pfx-core/src/exec.rs, through std.
+    { name = "duct" },
+    { name = "subprocess" },
+    { name = "command-group" },
+]
+
+# Win32 bindings stay on the calls pfx makes: no sockets, HTTP, shell
+# execution or COM (review M7: clippy cannot see FFI).
+[[bans.features]]
+crate = "windows-sys"
+deny = [
+    "Win32_Networking",
+    "Win32_Networking_WinSock",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinInet",
+    "Win32_NetworkManagement",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_System_RemoteManagement",
+]
+
+[bans.build]
+# Build scripts run on CI and developer machines; only these may have one
+# (Cargo.lock as of this change). A new one fails the job until reviewed.
+allow-build-scripts = [
+    "cpufeatures",
+    "curve25519-dalek",
+    "encoding_rs",
+    "libc",
+    "num-traits",
+    "proc-macro2",
+    "quote",
+    "rustversion",
+    "serde",
+    "serde_core",
+    "serde_json",
+    "zmij",
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
