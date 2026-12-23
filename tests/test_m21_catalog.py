@@ -55,7 +55,7 @@ def test_pawnio_install_undo_runs_the_uninstaller_directly_and_checks_its_exit_c
     assert "cmd.exe" not in undo and "cmd /c" not in undo
     assert "Start-Process -FilePath $exe -ArgumentList $rest -Wait -PassThru" in undo
     assert "$p.ExitCode" in undo
-    assert "exit 1" in undo
+    assert "throw 'see the message above'" in undo
     assert "Test-Path -LiteralPath $exe" in undo
 
 

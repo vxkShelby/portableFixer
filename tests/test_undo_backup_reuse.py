@@ -51,14 +51,17 @@ def test_backup_is_reused_only_within_the_visit_and_consumed_by_undo(module, act
     assert CONSUME in undo and undo.rindex(CONSUME) > undo.index(restore)
 
 
-def test_no_catalog_undo_exits_0_early():
-    # undo.ps1 concatenates the recorded undo steps into one script, so an
-    # `exit 0` in one step ("nothing to restore") skipped every step after it.
-    # A step that has nothing to do returns from its own `& { }` block instead.
+def test_no_catalog_undo_command_exits():
+    # Review3 H1: undo.ps1 runs every step inside `& { try { ... } catch { FAILED ... } }`
+    # (undo.create_undo_script, items.undo_step). A throw is reported for that
+    # step and the older steps still run; `exit` - `exit 1` on a failure or
+    # `exit 0` for "nothing to restore" - ended all of undo.ps1 instead, so
+    # every step after it was skipped without a word. New undo commands must
+    # report a failure with `throw`, and return early with `return`.
     for actions_yaml in sorted(MODULES.glob("*/actions.yaml")):
         for action in load_module(actions_yaml).actions:
             undo = action.undo_command or ""
-            assert not re.search(r"\bexit\s+0\b", undo, re.IGNORECASE), action.id
+            assert not re.search(r"(^|[;{}])\s*exit\b", undo, re.IGNORECASE), action.id
 
 
 @pytest.mark.parametrize("module, action_id", [
@@ -85,15 +88,6 @@ def test_undo_without_a_backup_does_not_skip_the_later_undo_steps(module, action
     assert "No backup found - nothing to restore." in result.stdout, result.stdout + result.stderr
     assert "LATER STEP RAN" in result.stdout, result.stdout + result.stderr
     assert result.returncode == 0
-
-
-def test_no_per_item_undo_exits():
-    # items.undo_step wraps each item in `& { try { ... } catch { FAILED ... } }`:
-    # a throw is reported for that item, but `exit` would end all of undo.ps1.
-    for actions_yaml in sorted(MODULES.glob("*/actions.yaml")):
-        for action in load_module(actions_yaml).actions:
-            if action.items_command:
-                assert not re.search(r"(^|[;{}])\s*exit\b", action.undo_command or "", re.IGNORECASE), action.id
 
 
 def test_failed_item_undo_does_not_skip_the_later_undo_steps(tmp_path):

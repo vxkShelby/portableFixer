@@ -90,7 +90,7 @@ def test_m23_clear_exclusions_undo_fails_loudly():
     for key in ("Path", "Extension", "Process", "IpAddress"):
         assert f"Add-MpPreference -Exclusion{key} $b.{key} -EA Stop" in undo, key
     assert undo.index("try {") < undo.index("Add-MpPreference")
-    assert "exit 1" in undo[undo.index("catch {"):]
+    assert "throw 'see the message above'" in undo[undo.index("catch {"):]
 
 
 # --- G08: threat history, full scan, Defender Offline, PUA protection -------

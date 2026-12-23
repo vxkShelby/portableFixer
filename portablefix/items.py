@@ -222,6 +222,6 @@ def undo_step(action_id: str, undo_command: str, item_id: str, prior: dict, user
     return (
         f"# {_flat(action_id)}: item {item_id}\n"
         f"{user_prelude}& {{ $ErrorActionPreference = 'Stop'; $__pfItem = {ps_str(item_id)}; $__pfPrior = {prior_ps}; "
-        f"try {{ {undo_command} }} catch {{ Write-Output ('FAILED to restore ' + $__pfItem + ' ('"
+        f"try {{ {undo_command} }} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED to restore ' + $__pfItem + ' ('"
         " + [string]$_.FullyQualifiedErrorId + '): ' + $_.Exception.Message) } }"
     )

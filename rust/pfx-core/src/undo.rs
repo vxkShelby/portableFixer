@@ -218,7 +218,7 @@ fn undo_task(path: &str, entry: &Value) -> R<Vec<String>> {
 /// `ops._guarded`: one failing restore never stops the rest of undo.ps1.
 fn guarded(lines: &[String], what: &str) -> String {
     format!(
-        "try {{ {} }} catch {{ Write-Output ('FAILED to restore ' + {} + ' (' + [string]$_.FullyQualifiedErrorId + ', HRESULT 0x' + ('{{0:X8}}' -f $_.Exception.HResult) + '): ' + $_.Exception.Message) }}",
+        "try {{ {} }} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED to restore ' + {} + ' (' + [string]$_.FullyQualifiedErrorId + ', HRESULT 0x' + ('{{0:X8}}' -f $_.Exception.HResult) + '): ' + $_.Exception.Message) }}",
         lines.join("; "),
         ps_str(what)
     )
@@ -481,7 +481,7 @@ pub fn item_undo_step(
     let fields: Vec<String> = prior.iter().map(|(k, v)| format!("{k} = {}", ps_literal(v))).collect();
     Ok(format!(
         "# {}: item {item_id}\n{user_prelude}& {{ $ErrorActionPreference = 'Stop'; $__pfItem = {}; $__pfPrior = @{{ {} }}; \
-         try {{ {undo_command} }} catch {{ Write-Output ('FAILED to restore ' + $__pfItem + ' (' + [string]$_.FullyQualifiedErrorId + '): ' + $_.Exception.Message) }} }}",
+         try {{ {undo_command} }} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED to restore ' + $__pfItem + ' (' + [string]$_.FullyQualifiedErrorId + '): ' + $_.Exception.Message) }} }}",
         collapse_whitespace(action_id),
         ps_str(item_id),
         fields.join("; ")
@@ -619,7 +619,24 @@ pub fn undo_script_text(
             lines.push(ps_text().harden_ps.trim_end().to_owned());
             lines.push(String::new());
         }
-        lines.extend(steps.iter().cloned());
+        // Review3 H1: each step in its own scope and try/catch (undo.py).
+        lines.push("$__pfUndoFailed = 0".into());
+        let total = steps.len();
+        for (i, step) in steps.iter().enumerate() {
+            let number = i + 1;
+            lines.push(format!("# undo step {number} of {total}"));
+            lines.push("& { try {".into());
+            lines.push(step.clone());
+            lines.push(format!(
+                "}} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}"
+            ));
+        }
+        lines.push(
+            "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed + ' failure(s) - see the FAILED lines above.'); exit 1 }"
+                .into(),
+        );
+        lines.push(format!("Write-Output 'Undo finished: all {total} step(s) ran without a failure.'"));
+        lines.push("exit 0".into());
     }
     lines.join("\n") + "\n"
 }
@@ -750,7 +767,7 @@ mod tests {
         let step = item_undo_step("act", "Restore-It", "A", &records[0].1, "").unwrap();
         assert_eq!(
             step,
-            "# act: item A\n& { $ErrorActionPreference = 'Stop'; $__pfItem = 'A'; $__pfPrior = @{ src = 'user'; n = 5; big = ([decimal]'18446744073709551615'); on = $true; x = $null }; try { Restore-It } catch { Write-Output ('FAILED to restore ' + $__pfItem + ' (' + [string]$_.FullyQualifiedErrorId + '): ' + $_.Exception.Message) } }"
+            "# act: item A\n& { $ErrorActionPreference = 'Stop'; $__pfItem = 'A'; $__pfPrior = @{ src = 'user'; n = 5; big = ([decimal]'18446744073709551615'); on = $true; x = $null }; try { Restore-It } catch { $script:__pfUndoFailed++; Write-Output ('FAILED to restore ' + $__pfItem + ' (' + [string]$_.FullyQualifiedErrorId + '): ' + $_.Exception.Message) } }"
         );
     }
 
@@ -829,7 +846,10 @@ mod tests {
             "# NOT reversible - ran in this run but has no rollback available:\n#   - [MODERATE] X (x) - exit 1\n"
         ));
         assert!(text.contains("# Secure the backup folder before importing from it:\n"));
-        assert!(text.ends_with("step $env:ProgramData\\PortableFix\n"));
+        assert!(text.contains(
+            "# undo step 1 of 1\n& { try {\nstep $env:ProgramData\\PortableFix\n} catch { $script:__pfUndoFailed++; "
+        ));
+        assert!(text.ends_with("ran without a failure.'\nexit 0\n"));
         assert!(undo_script_text(Path::new("C:\\S"), "R1", "PC", "T", &[], &[], &[])
             .ends_with("# No reversible changes were made in this run.\n"));
     }
@@ -843,7 +863,7 @@ mod tests {
         assert!(raw.starts_with(b"\xef\xbb\xbf"));
         let text = String::from_utf8(raw[3..].to_vec()).unwrap();
         let eol = if cfg!(windows) { "\r\n" } else { "\n" };
-        assert!(text.ends_with(&format!("a{eol}b{eol}")), "{text:?}");
+        assert!(text.contains(&format!("try {{{eol}a{eol}b{eol}}} catch")), "{text:?}");
         assert_eq!(text.matches('\n').count(), text.matches(eol).count());
     }
 }

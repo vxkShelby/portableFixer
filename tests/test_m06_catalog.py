@@ -182,7 +182,7 @@ def test_m06_catalog_set_public_dns_verifies_it_actually_applied():
     assert "-EA Stop" in action.command
     assert "exit 1" in action.command
     assert "-EA Stop" in action.undo_command
-    assert "exit 1" in action.undo_command
+    assert "throw 'see the message above'" in action.undo_command
 
 
 def test_m06_catalog_print_spooler_reset_restart_failure_exits_non_zero():

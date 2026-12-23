@@ -162,7 +162,7 @@ def test_m09_catalog_pause_services_verifies_the_stop_actually_worked():
     assert "-eq 'Stopped'" in action.command
     assert "exit 1" in action.command
     assert "$svc.Refresh()" in action.undo_command
-    assert "exit 1" in action.undo_command
+    assert "throw 'see the message above'" in action.undo_command
 
 
 def test_m09_catalog_path_sanity_report_is_read_only():
