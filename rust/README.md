@@ -134,7 +134,7 @@ the Windows Python wrote. The differential test is skipped when
   metrics, check state, verdicts, 100 `ops:` undo cases from synthetic v1/v2
   state files incl. refused ones, `undo_outcome` for every action x exit code
   x target user x payloads (~1900), undo.ps1, audit lines),
-  `redaction_differential.rs` (127 cases);
+  `redaction_differential.rs` (154 cases);
 - `live.rs`: `rust_oracle.py live` runs read-only checks, previews and SAFE
   read actions (plus `ipconfig /flushdns`) and a few raw scripts (PFJSON,
   `exit -1`, UTF-16 from `cmd /u`, `\r` progress, stderr) with Python's
@@ -244,6 +244,9 @@ Phase 2a:
   is approximated (control, separator and a few format characters).
 - **Redaction**: see the top of `redaction.rs` (case folding of İ/ı,
   `isalpha`, regex engine limits - each masks more rather than less).
+  Redaction itself is best effort, in both ports: it matches labels and
+  value shapes, so a secret or name printed without either (an unlabelled
+  password, an unquoted connection-string password with a blank) stays.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
 

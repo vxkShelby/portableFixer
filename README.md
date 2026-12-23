@@ -183,7 +183,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením
   (`Version : 2.0.0.0`, stĺpec `DriverVersion` v tabuľke), hashe a GUID
   sa nemenia; loopback, masky a verejné DNS (8.8.8.8, 1.1.1.1) tiež nie.
-  Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
+  Redigovanie je len najlepšou snahou: riadi sa označeniami a tvarom
+  hodnôt, preto report pred odovzdaním skontrolujte. Neoznačené krátke štvorčíslie (`ovládač 10.1.18.2`) sa zamení za `<ip>`. Report to na začiatku
   viditeľne uvedie („Redigované pre klienta“) a JSON má `"redacted": true`.
   Táto kópia sa zapíše ako `Reports\pc_<beh>_client.html/.json`; technikov
   `Reports\<počítač>_<beh>.html/.json` ostáva úplný a bez redakcie (číta ho

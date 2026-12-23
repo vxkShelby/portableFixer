@@ -230,12 +230,13 @@ _QUOTED = (r"\\\"[^\"\r\n]*\\\"|&quot;(?:(?!&quot;)[^\r\n])*&quot;|&#x27;(?:(?!&
 _QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
 # A command-line value runs up to a blank or a double quote; in an assignment
 # (a connection string) ";" ends it too, but not the ";" of an HTML entity.
-_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\"))+"
-_UNQUOTED_ASSIGNED = r"(?!<key>)(?:&(?!quot;)[#\w]+;|(?!&quot;)[^\s\";\\]|\\(?!\"))+"
+# A ";" before another option, assignment or tool starts the next secret.
+_UNQUOTED = (r"(?!<key>)(?:(?!&quot;)[^\s\";\\]|;(?![-/]|[\w-]+[=:]|sshpass|mysql)|\\(?!\"))+")
+_UNQUOTED_ASSIGNED = r"(?!<key>)(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s\";\\]|\\(?!\"))+"
 # http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
 # authority (a password may hold "@"), also an empty user or no password;
 # after "user:" the password may also hold "?" and "#".
-_URL_USERINFO = re.compile(r"(?<=://)(?:[^/?#\s\"']*@|[^/\s:@\"'<>]*:[^/\s\"'<>]+@)")
+_URL_USERINFO = re.compile(r"(?<=://)(?:[^/\s:@\"'<>]*:[^/\s\"'<>]+@|[^/?#\s\"']*@)")
 _PUBLIC_URL_USERS = {"git", "anonymous", "ftp"}
 # ?token=, &sig= (Azure SAS), ?code= (OAuth), ?key= / ?apikey= ...
 _URL_SECRET = re.compile(

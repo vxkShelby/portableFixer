@@ -183,7 +183,10 @@ _TEXTS = [
     "http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r http://@h http://Git@h",
     "password=a,b&c!;x token: -abc,def --password=-xyz --pass=a;b --token -next pwd=a\\b\\\"",
     "sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db --pass=a;b\n"
-    "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b",
+    "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b http://jan:p@ss#w@proxy/x",
+    "--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b\n"
+    "password=a&b;c=1 password=a&lt;b;c=1 password=a&#39;b&#X27;c&quot;d PASSWORD=a&AMP;b\n"
+    "--pass=" + "a;" * 2000 + " --pass=" + ";" * 2000 + "x",
     "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
     "--" + "a-" * 3000 +" ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
 ]

@@ -307,11 +307,12 @@ const QUOTED: &str = concat!(
     r#"|"[^"\r\n]*"|'[^'\r\n]*'"#,
 );
 const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
-const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!"))+"#;
+/// A ";" before another option, assignment or tool starts the next secret.
+const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s";\\]|;(?![-/]|[\w-]+[=:]|sshpass|mysql)|\\(?!"))+"#;
 /// In an assignment ";" ends the value too, but not the ";" of an HTML entity.
-const UNQUOTED_ASSIGNED: &str = r#"(?!<key>)(?:&(?!quot;)[#\w]+;|(?!&quot;)[^\s";\\]|\\(?!"))+"#;
+const UNQUOTED_ASSIGNED: &str = r#"(?!<key>)(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))+"#;
 const PUBLIC_URL_USERS: &[&str] = &["git", "anonymous", "ftp"];
-pattern!(URL_USERINFO, false, r#"(?<=://)(?:[^/?#\s"']*@|[^/\s:@"'<>]*:[^/\s"'<>]+@)"#);
+pattern!(URL_USERINFO, false, r#"(?<=://)(?:[^/\s:@"'<>]*:[^/\s"'<>]+@|[^/?#\s"']*@)"#);
 pattern!(
     URL_SECRET,
     true,
@@ -1455,6 +1456,9 @@ mod tests {
             format!("password={}", "&a".repeat(40000)),
             format!("://a:{}", "?".repeat(80000)),
             "://:".repeat(40000),
+            format!("--pass={}", "a;".repeat(40000)),
+            format!("--pass=a;{}", "b".repeat(80000)),
+            format!("://a:{}", "@".repeat(80000)),
         ] {
             rt(&text);
         }
