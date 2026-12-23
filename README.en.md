@@ -36,12 +36,12 @@ PowerShell.
 | M01 | Diagnostics | System info (OS, HW, disks, processes...), crash triage (stop codes, WHEA, reliability history, crash dumps) |
 | M02 | Cleanup | Temp files, cache, recycle bin, Windows Update cache... |
 | M03 | Repair | Disk: SMART, disk health verdict, NTFS scan/SpotFix, TRIM, chkdsk on restart |
-| M04 | Repair | System integrity: DISM, SFC, AppX, WMI |
+| M04 | Repair | System integrity: DISM, SFC, AppX, WMI, Xbox app and Gaming Services report |
 | M05 | Repair | Windows Update: service/cache reset, DLL re-registration, detection, Windows 10 ESU status (Consumer ESU ends 2027-10-12) |
 | M06 | Repair | Network: DNS, hosts, DHCP, Winsock, TCP/IP, blocked SMB guest access to shares (event 31017) |
 | M07 | Diagnostics | Autostart: Run registry keys, Startup, tasks, services, WMI, IFEO backdoors, unquoted service paths, inventory without Microsoft entries (signature, SHA256) |
 | M08 | Security | Defender, firewall, UAC audit + quick scan, WPBT disable |
-| M09 | Repair | Tuning: power plan, visual effects, End Task, Sticky Keys, classic context menu, HAGS, Game DVR (registry tweaks whose undo restores the exact previous state), Storage Sense (report and monthly cleanup with exact undo) |
+| M09 | Repair | Tuning: power plan, visual effects, End Task, Sticky Keys, classic context menu, HAGS, Game DVR (registry tweaks whose undo restores the exact previous state), Storage Sense (report and monthly cleanup with exact undo), gaming: anti-cheat readiness (TPM, Secure Boot, VBS), gaming settings report (Game Mode, HAGS, VRR, refresh rate), memory integrity off (lowers security, not in "Select all") |
 | M10 | Diagnostics | Drivers: problem devices (+ restart), third-party drivers, network/GPU, graphics driver resets (TDR, event 4101), backup/restore |
 | M11 | — | Reporting (HTML report after every batch, not a catalog) |
 | M12 | Diagnostics | Online: layered connectivity test, DNS, proxy |
@@ -52,7 +52,7 @@ PowerShell.
 | M17 | Repair | Browsers: extensions, policy, homepage hijack, profile reset |
 | M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification |
 | M19 | Repair | Windows optional features: overview, .NET 3.5, PowerShell v2, Sandbox |
-| M20 | Repair | Software updates via winget: list, outdated software, update all |
+| M20 | Repair | Software updates via winget: list, outdated software, update all, Visual C++ and DirectX runtimes (report, Visual C++ v14 install) |
 | M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result, CPU speed limited by firmware (event 37) |
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
 | M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection, Controlled folder access and ASR rules (report of blocks with signer) |
