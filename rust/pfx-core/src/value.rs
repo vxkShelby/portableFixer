@@ -180,7 +180,8 @@ mod tests {
         assert!(one("a: .inf").is_err()); // PyYAML: inf
         assert!(one("a: 1\n---\nb: 2\n").is_err()); // safe_load refuses two documents too
         let merged = parse_yaml("b: &x {k: 1}\nc:\n  <<: *x\n").unwrap();
-        assert_eq!(merged.get("c").and_then(|c| c.get("k")), Some(&Value::Int(1))); // merge keys, as PyYAML
+        // Merge keys, as PyYAML.
+        assert_eq!(merged.get("c").and_then(|c| c.get("k")), Some(&Value::Int(1)));
     }
 
     #[test]

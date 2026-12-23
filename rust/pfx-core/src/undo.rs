@@ -430,8 +430,18 @@ pub fn check_undo_script(data: &[u8], run_id: &str) -> Result<String, String> {
     if lines.next() != Some("# PortableFix undo script") || lines.next() != Some(&format!("# run_id: {run_id}")) {
         return Err(format!("the header is not the one PortableFix writes for run {run_id}"));
     }
-    if let Some(c) = text.chars().find(|&c| c.is_control() && !matches!(c, '\t' | '\r' | '\n')) {
-        return Err(format!("holds the control character U+{:04X} - not written by PortableFix", u32::from(c)));
+    // A CR only as part of CRLF (what Python's text mode writes on Windows): a
+    // bare CR rewrites the terminal line. Bidi and invisible format
+    // characters reorder or hide what the user reads; the BOM is stripped above.
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let bare_cr = c == '\r' && chars.peek() != Some(&'\n');
+        let control = c.is_control() && !matches!(c, '\t' | '\r' | '\n');
+        let format =
+            matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+        if bare_cr || control || format {
+            return Err(format!("holds the character U+{:04X} - not written by PortableFix", u32::from(c)));
+        }
     }
     Ok(text.to_owned())
 }
@@ -750,6 +760,14 @@ mod tests {
         let mut esc = data.clone();
         esc.extend_from_slice(b"Write-Output '\x1b]0;fake title\x07'\n");
         assert!(check_undo_script(&esc, "r1").unwrap_err().contains("U+001B"));
+        for (bad, code) in [("x\rfake OK\n", "U+000D"), ("'\u{202E}gnp.exe'\n", "U+202E"), ("a\u{FEFF}b\n", "U+FEFF")] {
+            let mut d = data.clone();
+            d.extend_from_slice(bad.as_bytes());
+            assert!(check_undo_script(&d, "r1").unwrap_err().contains(code), "{bad:?}");
+        }
+        let mut crlf = data.clone();
+        crlf.extend_from_slice(b"Write-Output ok\r\n");
+        assert!(check_undo_script(&crlf, "r1").is_ok(), "CRLF is what Python writes on Windows");
         assert!(check_undo_script(b"\xef\xbb\xbf# PortableFix undo script\n# run_id: r1\n\xff", "r1").is_err());
         assert!(read_capped_regular_file(&path, 10).unwrap_err().contains("more than"));
         let _ = std::fs::remove_dir_all(&dir);

@@ -327,7 +327,9 @@ tests do not exercise at these sizes or inputs):
 - **Undo inputs**: an ops state file over 1 MiB, or a link/junction, is
   refused (Python reads any); `pfx undo` refuses an undo.ps1 over 4 MiB, a
   link, one without BOM, not UTF-8, with another run's header, or with a
-  control character other than tab/CR/LF. A per-item `prior` with two keys
+  control character other than tab and CRLF (a bare CR is refused), or a
+  bidi/invisible format character (U+200B-200F, U+2028-202E, U+2060-2069,
+  U+FEFF after the BOM). A per-item `prior` with two keys
   differing only in case is dropped (PowerShell refuses such a hashtable
   literal at parse time - tested - so Python's undo.ps1 would fail whole).
 - **Gates in the library**: `exec::run` refuses an elevated process and a
@@ -458,7 +460,8 @@ goes on, and the differential test lists the cases):
   type-checked and quoted (keys, services and tasks come from the catalog
   only); both files are size-capped and refused when they are a link;
   `pfx undo` shows only a file shaped like the one PortableFix writes
-  (BOM, UTF-8, this run's header, no control characters) and prints its
+  (BOM, UTF-8, this run's header, no control, bare-CR or bidi/format
+  characters) and prints its
   SHA-256 with the `Get-FileHash` check to do before running it as an
   administrator. What remains: whoever can write that folder between the
   run and the undo chooses the prior *values* an administrator restores,
