@@ -647,6 +647,26 @@ QLabel#wingetBanner[state="ok"] {
     font-family: 'Consolas', 'Cascadia Mono';
 }
 
+/* Without these the pane and tabs take the Windows palette: light text on
+   white when Windows is light and the app is dark. */
+QTabWidget::pane {
+    background-color: $surface;
+    border: 1px solid $line;
+}
+QTabBar::tab {
+    background-color: $control;
+    border: 1px solid $line;
+    padding: 6px 14px;
+    color: $text;
+}
+QTabBar::tab:selected {
+    background-color: $surface;
+    color: $accent;
+}
+QTabBar::tab:focus {
+    border: 1px solid $accent;
+}
+
 QComboBox {
     background-color: $inset;
     border: 1px solid $control_border;

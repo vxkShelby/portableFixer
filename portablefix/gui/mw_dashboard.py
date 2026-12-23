@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import style
-from .. import health, history, pfjson, symptoms
+from .. import health, history, pfjson, symptoms, undo
 from ..models import ModuleCategory, RiskLevel
 from ..settings import PRESETS
 from .flow_layout import FlowLayout
@@ -302,6 +302,7 @@ class DashboardMixin:
                 self._tn("history_row", run.action_count, "action", date=run.display_date(), failed=run.failed_count)
             )
             text.setObjectName("historyText")
+            text.setWordWrap(True)
             row_layout.addWidget(text, 1)
             if run.dry_run:
                 tag = QLabel(self._t("history_dry_run_tag"))
@@ -314,6 +315,12 @@ class DashboardMixin:
                 )
                 open_button.setAccessibleName(f"{self._t('history_open')} - {run.display_date()}")
                 row_layout.addWidget(open_button)
+            if undo.read_run_script(self.state_dir, run.run_id) is not None:
+                undo_button = self._make_selection_button(
+                    self._t("history_undo"), lambda rid=run.run_id: self._show_undo_dialog(rid)
+                )
+                undo_button.setAccessibleName(f"{self._t('history_undo')} - {run.display_date()}")
+                row_layout.addWidget(undo_button)
             handoff_button = self._make_selection_button(
                 self._t("handoff_button"),
                 lambda rid=run.run_id: self._save_handoff_package(

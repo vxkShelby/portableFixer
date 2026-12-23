@@ -20,10 +20,12 @@ try:
     from PySide6.QtCore import QEventLoop, QThread, QTimer
     from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox
 
+    from portablefix.gui import confirm_dialog
     from portablefix.gui.batch_review import BatchReviewDialog
     from portablefix.gui.items_dialog import ItemsDialog
 except ImportError:  # pragma: no cover - non-GUI environments
     QThread = QMessageBox = QInputDialog = QFileDialog = BatchReviewDialog = ItemsDialog = None
+    confirm_dialog = None
     QEventLoop = QTimer = QMenu = None
 
 # A nested event loop no test should need for longer than this; past it the
@@ -124,6 +126,14 @@ def _trust_the_test_signing_key(monkeypatch):
     monkeypatch.setattr(signing, "PUBLIC_KEYS", (TEST_PUBLIC_KEY,))
 
 
+def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", **_options):
+    """confirm_dialog.ask for tests of the panels around it: they answer the
+    static QMessageBox.warning (DESTRUCTIVE) / question they patch.
+    tests/test_gui_confirm_dialog.py drives the real dialog."""
+    box = QMessageBox.warning if risk == "DESTRUCTIVE" else QMessageBox.question
+    return box(parent, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+
 @pytest.fixture(autouse=True)
 def _no_blocking_modal_dialogs(monkeypatch):
     """Fail fast instead of hanging forever on an unexpected modal dialog.
@@ -150,6 +160,8 @@ def _no_blocking_modal_dialogs(monkeypatch):
     monkeypatch.setattr(BatchReviewDialog, "exec", _refuse("BatchReviewDialog.exec"))
     # So is the per-item checklist (G05).
     monkeypatch.setattr(ItemsDialog, "exec", _refuse("ItemsDialog.exec"))
+    monkeypatch.setattr(confirm_dialog, "ask", _ask_through_message_box)
+    monkeypatch.setattr(confirm_dialog.ConfirmDialog, "exec", _refuse("ConfirmDialog.exec"))
     # And a context menu: QMenu.exec blocks until someone picks an entry.
     monkeypatch.setattr(QMenu, "exec", _refuse("QMenu.exec"))
 

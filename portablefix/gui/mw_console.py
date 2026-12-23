@@ -54,6 +54,11 @@ class ConsoleMixin:
             self._on_console_fullscreen_toggled()
         self._set_console_collapsed(not self._console_collapsed)
 
+    def _console_toolbar_height(self) -> int:
+        # From a button, not the panel: the panel's hint is measured before the
+        # stylesheet reaches its buttons, which cut them off at a larger text size.
+        return self.console_collapse_button.sizeHint().height()
+
     def _set_console_collapsed(self, collapsed: bool) -> None:
         if collapsed == self._console_collapsed:
             return
@@ -63,7 +68,7 @@ class ConsoleMixin:
             self._console_expanded_sizes = self._main_splitter.sizes()
             # The toolbar row only - a splitter would otherwise keep the
             # console's old height as empty space.
-            self._console_panel.setMaximumHeight(self._console_panel.minimumSizeHint().height())
+            self._console_panel.setMaximumHeight(self._console_toolbar_height())
             self.console_collapse_button.setText(f"▸ {self._t('console_expand')}")
         else:
             self._console_panel.setMaximumHeight(16777215)
@@ -131,7 +136,7 @@ class ConsoleMixin:
         self.console_fullscreen_button.setEnabled(False)
         # G9: only the toolbar row is left here - fold the empty panel to it.
         self._console_popout_sizes = self._main_splitter.sizes()
-        self._console_panel.setMaximumHeight(self._console_panel.minimumSizeHint().height())
+        self._console_panel.setMaximumHeight(self._console_toolbar_height())
         window.show()
 
     def _reattach_console(self) -> None:

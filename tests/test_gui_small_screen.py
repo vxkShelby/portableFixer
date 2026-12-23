@@ -19,6 +19,8 @@ from portablefix.gui.main_window import MainWindow
 from portablefix.gui.mw_common import VISIBLE_CUSTOM_PRESETS
 from portablefix.settings import MAX_CUSTOM_PRESETS, MAX_PRESET_NAME_LENGTH, Settings
 
+from test_gui_a11y_names import _run
+
 REPO = Path(__file__).resolve().parent.parent
 LONG_PRESETS = {f"{i:02d} ".ljust(MAX_PRESET_NAME_LENGTH, "m"): ["temp_cleanup"] for i in range(MAX_CUSTOM_PRESETS)}
 
@@ -65,6 +67,9 @@ def test_flow_layout_wraps_and_skips_hidden_items(qtbot):
 
 @pytest.mark.parametrize("size", [(1366, 768), (1280, 720)])
 def test_every_page_fits_a_small_laptop(qtbot, tmp_path, size):
+    for name, text in _run("20260901T100000Z_a", "2026-09-01T10:00:00+00:00").items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     window = _real_window(qtbot, tmp_path, custom_presets=dict(LONG_PRESETS))
     window.show()
     window._more_presets_button.setChecked(True)
@@ -148,6 +153,14 @@ def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, 
     bars[0].setVisible(True)
     qtbot.wait(20)
     assert bars[0].height() >= bars[0].fontMetrics().height()
+
+
+def test_the_folded_console_keeps_its_toolbar_whole(make_window, text_scale):
+    text_scale(2.0)
+    window = make_window()
+    window.show()
+    assert window._console_collapsed
+    assert window._console_panel.height() >= window.console_collapse_button.sizeHint().height()
 
 
 def test_form_fields_follow_the_text_size(qtbot, make_window, text_scale):

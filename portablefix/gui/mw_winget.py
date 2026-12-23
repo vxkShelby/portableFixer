@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -20,7 +19,7 @@ from pathlib import Path
 
 from .. import uninstaller, winget_updates
 from ..models import RiskLevel
-from . import style
+from . import confirm_dialog, style
 from .flow_layout import FlowLayout
 from .mw_common import _ignore_deleted, _thread_running
 
@@ -611,25 +610,23 @@ class WingetPanelMixin:
             if self._panel_refused_without_admin(console):
                 return
             if install:
-                warning_text = self._t("winget_std_confirm_text").format(
-                    count=len(selected_packages), packages=self._panel_confirm_list([f"{p.id} ({p.source})" for p in selected_packages]),
-                )
+                lines = [f"{p.id} ({p.source})" for p in selected_packages]
             else:
-                warning_text = self._t("winget_update_confirm_text").format(
-                    count=len(selected_packages),
-                    packages=self._panel_confirm_list(
-                        [f"{p.name}  {p.installed_version} → {p.available_version}" for p in selected_packages]
-                    ),
-                )
+                lines = [f"{p.name}  {p.installed_version} → {p.available_version}" for p in selected_packages]
+            listed = self._panel_confirm_list(lines)
+            warning_text = self._t("winget_std_confirm_text" if install else "winget_update_confirm_text").format(
+                count=len(selected_packages), packages=listed,
+            )
             confirm_state["open"] = True
             try:
-                # Default No, like the uninstaller's: the installers run silently.
-                answer = QMessageBox.question(
-                    self, self._t("category_winget"), warning_text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                confirmed = confirm_dialog.ask(
+                    self, self._t("category_winget"), warning_text,
+                    self._t("confirm_install" if install else "confirm_update").format(count=len(selected_packages)),
+                    language=self.settings.language, risk=risk, listed=listed, lines=lines,
                 )
             finally:
                 confirm_state["open"] = False
-            if answer != QMessageBox.Yes:
+            if not confirmed:
                 # Logged like a declined catalog action (_dispatch_action).
                 for package in selected_packages:
                     self._log_system_event(
