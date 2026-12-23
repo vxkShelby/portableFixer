@@ -937,3 +937,32 @@ def test_cfa_report_never_touches_a_non_local_event_path(tmp_path, path):
     assert f"Blocked by Controlled folder access: {path} - 1 time(s)" in result.stdout
     assert "not a local path - signature not checked" in result.stdout
     assert _called(calls, "Test-Path") == [] and _called(calls, "Get-AuthenticodeSignature") == []
+
+
+def test_cfa_report_stops_at_a_link_in_the_path(tmp_path):
+    # A junction (or a symlink to \\host\share) inside a local path must not be
+    # followed: the walk stops at the first reparse point, before Test-Path.
+    # A junction needs no administrator, so the test uses a real one.
+    target = tmp_path / "real"
+    target.mkdir()
+    (target / "game.exe").write_bytes(b"MZ")
+    link = tmp_path / "link"
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+    path = str(link / "game.exe")
+    stubs = {
+        "Get-MpPreference": ("", _pref(1)),
+        "Get-WinEvent": ("$FilterHashtable", "@(" + _event(1123, path) + ", " + _event(1123, path) + ")"),
+        "Get-AuthenticodeSignature": ("$LiteralPath", _signature()),
+        "Test-Path": ("$LiteralPath, $PathType", "$true"),
+    }
+    try:
+        result, calls = _run_ps(tmp_path, stubs, _action(CFA_REPORT_ID).command)
+    finally:
+        os.rmdir(link)  # removes the junction only, never the target's files
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Blocked by Controlled folder access: {path} - 2 time(s)" in result.stdout
+    assert "path contains a link - signature not checked" in result.stdout
+    assert _called(calls, "Test-Path") == [] and _called(calls, "Get-AuthenticodeSignature") == []
