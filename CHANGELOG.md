@@ -12,7 +12,8 @@ this repository.
 
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
-  cleanups could delete them. Data already in the old folder stays there.
+  cleanups could delete them. Data already in the old folder stays there,
+  so settings start from the defaults in the new one.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
 - Two starts at the same moment no longer wait 60 seconds for each other
@@ -43,7 +44,16 @@ this repository.
 - Undo of Clear Windows Update policy leftovers refuses a backup file that
   holds any other registry key.
 - "Undo…" in the run history shows the undo script of that run and the command
-  to run it. PortableFix does not run it by itself.
+  to run it. PortableFix does not run it by itself. The command is offered only
+  for a script that is unchanged since a run made as administrator wrote it
+  (its SHA-256 is kept in `HKLM\SOFTWARE\PortableFix`); other scripts are shown
+  as not verified: those of earlier versions, and of runs with a tweak that
+  restores the exact previous values, which are read from the app's folder.
+- The registry backup of a leftover cleanup is kept in
+  `%ProgramData%\PortableFix`, locked to administrators, instead of the app's
+  folder, and undo reports when it cannot be imported.
+- Error boxes no longer write file paths and names into `crash.log`, only the
+  operation, the error type and its code.
 - Uninstalling, winget and closing during a batch ask in one dialog: the risk,
   the complete list, a button that names the action, Cancel as the default.
 - Cancel says that it is waiting for the current step, and the running action is
@@ -61,6 +71,8 @@ this repository.
 - New "Hardware tests" page. Its results go into the hand-over form.
 - F6 and Shift+F6 move between the parts of the window. Tab goes from action
   to action; the Right arrow reaches a row's preview and details.
+- Undo of the High Performance plan switch no longer changes the plan to
+  Balanced when the action ran twice or had not switched anything.
 
 ## 1.25.0 - 2026-12-23
 

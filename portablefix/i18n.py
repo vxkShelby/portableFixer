@@ -850,6 +850,7 @@ _STRINGS = {
         "undo_dialog_intro": "Tento skript vráti vratné zmeny z tohto behu, najnovšie ako prvé. Riadky v časti „NOT reversible“ hovoria, čo vrátiť nevie. PortableFix ho iba zobrazuje, sám ho nespustí. Najprv si ho prečítajte a spustite ho len na tomto počítači.",
         "undo_dialog_command": "Príkaz pre PowerShell spustený ako správca:",
         "undo_dialog_copy": "Kopírovať príkaz",
+        "undo_dialog_unverified": "Neoverený skript: PortableFix nevie potvrdiť, že ho vytvoril práve on a že sa odvtedy nezmenil. Beh mohol prebehnúť bez práv správcu alebo v staršej verzii, skript môže vracať hodnoty uložené v priečinku, do ktorého sa dá zapisovať aj bez práv správcu, alebo súbor niekto upravil. Príkaz na spustenie preto neponúka.",
         # --- WP-B: module groups, risk filter, winget and hardware pages ---
         "module_group_count": "vybrané {selected} / {total}",
         "module_group_select": "Vybrať skupinu",
@@ -1738,6 +1739,7 @@ _STRINGS = {
         "undo_dialog_intro": "This script reverts the reversible changes of this run, newest first. The lines under \"NOT reversible\" say what it cannot revert. PortableFix only shows it and does not run it. Read it first, and run it only on this PC.",
         "undo_dialog_command": "Command for PowerShell started as administrator:",
         "undo_dialog_copy": "Copy command",
+        "undo_dialog_unverified": "Script not verified: PortableFix cannot confirm that it wrote this file and that the file has not changed since. The run may have been made without administrator rights or by an earlier version, the script may restore values saved in a folder that can be written without administrator rights, or someone edited the file. No command to run it is offered.",
         # --- WP-B: module groups, risk filter, winget and hardware pages ---
         "module_group_count": "{selected} / {total} selected",
         "module_group_select": "Select group",

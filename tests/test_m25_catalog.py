@@ -405,8 +405,18 @@ def test_power_setting_fix_run_again_keeps_the_original_backup(tmp_path, action_
     again, calls, _ = _run_fix(tmp_path, action.command, setting=setting, ac=0, dc=0)
     assert again.returncode == 0, again.stdout + again.stderr
     assert calls == [] and "kept for undo" in again.stdout
-    backup = json.loads((pdata / "PortableFix" / f"{action_id}_backup.json").read_text(encoding="utf-8-sig"))
-    assert backup == {"Plan": PLAN, "AC": 1, "DC": 2}
+    bk = pdata / "PortableFix" / f"{action_id}_backup.json"
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == {"Plan": PLAN, "AC": 1, "DC": 2}
+    # The same on a later day (the backup was replaced by PortableFix's own 0/0 then) ...
+    stamp = bk.stat().st_mtime - 13 * 3600
+    os.utime(bk, (stamp, stamp))
+    again, calls, _ = _run_fix(tmp_path, action.command, setting=setting, ac=0, dc=0)
+    assert calls == [] and "kept for undo" in again.stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == {"Plan": PLAN, "AC": 1, "DC": 2}
+    # ... but values somebody set since then are the ones to go back to.
+    again, _, _ = _run_fix(tmp_path, action.command, setting=setting, ac=2, dc=2)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == {"Plan": PLAN, "AC": 2, "DC": 2}
 
 
 def test_wake_disarm_output_names_the_device_not_its_instance_id(tmp_path):

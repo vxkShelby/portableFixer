@@ -543,7 +543,7 @@ def test_handoff_runner_reports_missing_files_and_write_errors(tmp_path, fake_re
     runner = handoff.HandoffRunner(state, HOST, RUN, tmp_path / "b.zip")
     runner.result_ready.connect(lambda *a: results.append(a))
     runner.run()
-    assert results[1] == (None, "failed", "disk full")
+    assert results[1][:2] == (None, "failed") and str(results[1][2]) == "disk full"
     assert not (tmp_path / "b.zip").exists()
 
 

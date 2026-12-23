@@ -451,6 +451,9 @@ class MainWindow(
         # quiet mode runs it - loud mode has no button for it.
         self._startup_update_check_skipped = False
         self._undo_script_path: Path | None = None
+        # False once a step came from a file nothing vouches for (the resume
+        # file, the state file of an ops action).
+        self._undo_steps_verified = True
         # (len(_undo_steps), len(_irreversible_actions), len(_hive_backups))
         # last written to undo.ps1 - the lists only ever grow, so the lengths
         # identify it.
@@ -1410,18 +1413,19 @@ class MainWindow(
             shown.append(self._t("uninstaller_and_more").format(count=len(lines) - limit))
         return "\n".join(shown)
 
-    def _show_error(self, parent: QWidget | None, title: str, text: str, detail: str = "") -> None:
+    def _show_error(self, parent: QWidget | None, title: str, text: str, error: OSError) -> None:
         """What failed (title), what happened and what to do next; the raw
-        exception is only under 'Show Details' and in crash.log."""
+        exception is only under 'Show Details'. crash.log goes with the stick
+        to the next client, so it gets no message text (paths, names)."""
         box = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.Ok, parent or self)
         log_button = None
-        if detail:
-            box.setDetailedText(detail)
-            diagnostics.write_crash_log(self.state_dir, OSError(f"{title}: {detail}"))
-            if diagnostics.crash_log_path(self.state_dir).is_file():
-                log_button = box.addButton(self._t("open_log"), QMessageBox.ButtonRole.ActionRole)
-                box.setDefaultButton(QMessageBox.StandardButton.Ok)
-                box.setEscapeButton(QMessageBox.StandardButton.Ok)
+        box.setDetailedText(str(error))
+        code = f"errno={error.errno} winerror={getattr(error, 'winerror', None)}"
+        diagnostics.write_crash_log(self.state_dir, OSError(f"{title}: {type(error).__name__} {code}"))
+        if diagnostics.crash_log_path(self.state_dir).is_file():
+            log_button = box.addButton(self._t("open_log"), QMessageBox.ButtonRole.ActionRole)
+            box.setDefaultButton(QMessageBox.StandardButton.Ok)
+            box.setEscapeButton(QMessageBox.StandardButton.Ok)
         box.exec()
         if log_button is not None and box.clickedButton() is log_button:
             self._open_crash_log()
@@ -1671,6 +1675,8 @@ class MainWindow(
         self._set_job(job.get("technician") or self.settings.technician_name, job.get("client", ""), job.get("note", ""))
         # Same run_id: undo.ps1 is rewritten for it, so it must keep the
         # first half's steps (and the hive backups it points to).
+        if not undo.saved_steps_verified(self.state_dir, self.run_id, list(reversed(pending.undo_steps))):
+            self._undo_steps_verified = False
         self._undo_steps = list(pending.undo_steps) + self._undo_steps
         self._irreversible_actions = list(pending.irreversible) + self._irreversible_actions
         # Saved relative to the state dir, so a new USB drive letter after
@@ -2596,6 +2602,7 @@ class MainWindow(
                 )
                 if outcome.steps or outcome.irreversible:
                     self._undo_steps.extend(outcome.steps)
+                    self._undo_steps_verified = self._undo_steps_verified and outcome.verified
                     if outcome.irreversible:
                         self._irreversible_actions.append(outcome.irreversible)
                     self._write_undo_script()
@@ -2642,6 +2649,7 @@ class MainWindow(
             self._undo_script_path = undo.create_undo_script(
                 self.state_dir, self.run_id, steps=list(reversed(self._undo_steps)),
                 irreversible=self._irreversible_actions, hive_backups=self._hive_backups,
+                verified=self._undo_steps_verified,
             )
             self._undo_written_state = state
         except OSError:

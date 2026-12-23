@@ -1,4 +1,6 @@
-from portablefix.undo import create_undo_script, read_run_script, run_command
+from portablefix.undo import (
+    _record_sha256, _recorded_sha256, create_undo_script, read_run_script, run_command, saved_steps_verified,
+)
 
 
 def test_create_undo_script_with_no_steps_writes_header_only(tmp_path):
@@ -226,3 +228,45 @@ def test_run_command_runs_only_the_reviewed_bytes_and_keeps_the_failure_count(tm
     path = create_undo_script(folder, "run_bad", steps=["throw 'boom'", "Write-Output 'LATER RAN'"])
     failed = run(run_command(path, read_run_script(folder, "run_bad")[1]))
     assert failed.returncode == 1 and "LATER RAN" in failed.stdout and "1 failure(s)" in failed.stdout, failed
+
+
+def test_only_an_unchanged_recorded_script_is_verified(tmp_path):
+    path = create_undo_script(tmp_path, "run_v", steps=["Undo-One"])
+    assert read_run_script(tmp_path, "run_v")[1]
+    path.write_bytes(path.read_bytes().replace(b"Undo-One", b"Planted"))
+    text, sha256 = read_run_script(tmp_path, "run_v")
+    assert "Planted" in text and sha256 is None
+
+    create_undo_script(tmp_path, "run_u", steps=["Undo-One"], verified=False)
+    assert read_run_script(tmp_path, "run_u")[1] is None
+
+
+def test_saved_steps_count_only_when_the_verified_script_has_exactly_them(tmp_path):
+    steps = ["Undo-Two\r\nmore", "Undo-One\nmore"]
+    path = create_undo_script(tmp_path, "run_s", steps=steps)
+    assert saved_steps_verified(tmp_path, "run_s", steps)
+    assert saved_steps_verified(tmp_path, "run_other", [])
+    for changed in (["Planted", *steps], steps[:1], steps[::-1], ["Planted", steps[1]]):
+        assert not saved_steps_verified(tmp_path, "run_s", changed)
+    path.write_bytes(path.read_bytes() + b"# edited")
+    assert not saved_steps_verified(tmp_path, "run_s", steps)
+
+
+def test_script_hashes_are_kept_in_the_registry(monkeypatch):
+    # The real functions, with a throwaway HKCU key in place of HKLM.
+    import uuid
+
+    import pytest
+
+    winreg = pytest.importorskip("winreg")
+    from portablefix import undo
+
+    key = rf"Software\PortableFixTest-{uuid.uuid4().hex}"
+    monkeypatch.setattr(winreg, "HKEY_LOCAL_MACHINE", winreg.HKEY_CURRENT_USER)
+    monkeypatch.setattr(undo, "_HASH_KEY", key)
+    assert _recorded_sha256("run_r") is None
+    try:
+        _record_sha256("run_r", "ab" * 32)
+        assert _recorded_sha256("run_r") == "ab" * 32 and _recorded_sha256("run_x") is None
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)

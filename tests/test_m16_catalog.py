@@ -185,7 +185,8 @@ def test_m16_outlook_profile_reset_runs_for_the_same_user():
 ADDIN_STUBS = [
     f"function Pf-WindowsIdentity {{ [pscustomobject]@{{ User = [pscustomobject]@{{ Value = '{PROCESS_SID}' }} }} }}",
     "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) "
-    "if ($Path -like '*.json') { Microsoft.PowerShell.Management\\Test-Path -LiteralPath $Path } else { $true } }",
+    "$p = if ($LiteralPath) { $LiteralPath } else { $Path }; "
+    "if ($p -like '*.json') { Microsoft.PowerShell.Management\\Test-Path -LiteralPath $p } else { $true } }",
     "function Get-ChildItem { [CmdletBinding()] param([Parameter(Position=0)] $Path) "
     "foreach ($n in 'Microsoft.VbaAddin', 'Acme.Addin', 'Contoso.Sync') { [pscustomobject]@{ PSChildName = $n; PSPath = ($Path + '\\' + $n) } } }",
     "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) "
@@ -265,11 +266,34 @@ def test_m16_addin_backup_is_per_user_and_merged_within_the_visit(tmp_path):
     saved = {e["Key"]: e["LoadBehavior"] for e in json.loads(client_backup.read_text(encoding="utf-8-sig"))}
     assert saved == {"Acme.Addin": 3, "Contoso.Sync": 0}
     assert {e["LoadBehavior"] for e in json.loads(tech_backup.read_text(encoding="utf-8-sig"))} == {2}
-    # a backup of an earlier visit is replaced
+    # a backup of an earlier visit is kept while the add-ins are still off, as PortableFix left them ...
     stamp = client_backup.stat().st_mtime - 13 * 3600
     os.utime(client_backup, (stamp, stamp))
-    _run_addins(tmp_path, target=client, load_default=1)
+    result, _, _ = _run_addins(tmp_path, target=client, load_default=0)
+    assert "Earlier backup kept" in result.stdout
+    assert {e["Key"]: e["LoadBehavior"] for e in json.loads(client_backup.read_text(encoding="utf-8-sig"))} == saved
+    # ... and replaced once somebody turned them back on: that is the state to go back to
+    os.utime(client_backup, (stamp, stamp))
+    result, _, _ = _run_addins(tmp_path, target=client, load_default=1)
+    assert "Earlier backup kept" not in result.stdout
     assert {e["LoadBehavior"] for e in json.loads(client_backup.read_text(encoding="utf-8-sig"))} == {1}
+
+
+def test_m16_addin_run_after_an_update_takes_over_the_old_named_backup_only_when_the_add_ins_are_off(tmp_path):
+    # The file up to 1.25.0 names no user. A run saved the already disabled
+    # values under the new per-user name, and undo prefers that file.
+    legacy = tmp_path / "ProgramData" / "PortableFix" / "office_addins_backup.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps([{"Key": "Acme.Addin", "LoadBehavior": 3}]), encoding="utf-8")
+    # this user's add-in is on: not the user PortableFix disabled it for
+    _, _, backup = _run_addins(tmp_path, target=_target(target_user.DIFFERENT, CLIENT_SID), load_default=2)
+    assert legacy.exists()
+    # off, as PortableFix left it: the old file holds this user's original
+    result, _, backup = _run_addins(tmp_path, load_default=0)
+    assert result.returncode == 0 and "Earlier backup kept" in result.stdout, result.stdout + result.stderr
+    assert not legacy.exists()
+    saved = {e["Key"]: e["LoadBehavior"] for e in json.loads(backup.read_text(encoding="utf-8-sig"))}
+    assert saved == {"Acme.Addin": 3, "Contoso.Sync": 0}
 
 
 def test_m16_addin_undo_restores_a_backup_with_the_old_name_and_keeps_it_after_a_failure(tmp_path):
@@ -335,7 +359,7 @@ MW_STUBBED = ("Test-Path", "Get-ChildItem", "Get-ItemProperty", "Set-ItemPropert
 MW_ID = "office_com_addin_disable_machine_wide"
 
 
-def _run_machine_wide(tmp_path, field="command", backup=None, raw_backup=None, **env_vars):
+def _run_machine_wide(tmp_path, field="command", backup=None, raw_backup=None, age_hours=0, **env_vars):
     program_data = tmp_path / "ProgramData"
     (program_data / "PortableFix").mkdir(parents=True, exist_ok=True)
     backup_file = program_data / "PortableFix" / "office_addins_machine_backup.json"
@@ -344,6 +368,9 @@ def _run_machine_wide(tmp_path, field="command", backup=None, raw_backup=None, *
         backup_file.write_text(json.dumps(backup), encoding="utf-8")
     if raw_backup is not None:
         backup_file.write_text(raw_backup, encoding="utf-8")
+    if age_hours:
+        stamp = backup_file.stat().st_mtime - age_hours * 3600
+        os.utime(backup_file, (stamp, stamp))
     env_vars = {"PF_LOAD_DEFAULT": "3", **env_vars}
     env = [f"$env:ProgramData = '{program_data}'"] + [f"$env:{k} = '{v}'" for k, v in env_vars.items()]
     result, ran = _run_stubbed(getattr(_m16(MW_ID), field), env + MW_STUBS, MW_STUBBED)
@@ -389,6 +416,15 @@ def test_m16_machine_wide_backup_is_first_run_only_per_key(tmp_path):
     result, _, backup = _run_machine_wide(tmp_path, backup=partial, PF_LOAD_DEFAULT="0")
     assert result.returncode == 0, result.stdout + result.stderr
     assert _backup_map(backup) == {MW_THIRD_PARTY[0]: 3, MW_THIRD_PARTY[1]: 0, MW_THIRD_PARTY[2]: 0}
+
+
+@pytest.mark.parametrize("now, kept", [("0", 3), ("2", 2)], ids=["still-off", "turned-on-since"])
+def test_m16_machine_wide_backup_of_an_earlier_visit_is_replaced_only_for_add_ins_changed_since(tmp_path, now, kept):
+    # A backup older than the visit was replaced by the zeros PortableFix itself had written.
+    first = [{"Path": k, "LoadBehavior": 3} for k in MW_THIRD_PARTY]
+    result, _, backup = _run_machine_wide(tmp_path, backup=first, age_hours=13, PF_LOAD_DEFAULT=now)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _backup_map(backup) == {k: kept for k in MW_THIRD_PARTY}
 
 
 def test_m16_machine_wide_lists_failed_writes_and_fails(tmp_path):

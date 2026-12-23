@@ -220,6 +220,7 @@ class _Run:
         self.admin = bool(deps.is_admin())
         self.target = deps.target_user()
         self.undo_steps: list[str] = []
+        self.undo_verified = True
         self.irreversible: list[str] = []
         self.hive_backups: list[Path] = []
         self.checks: dict[str, str] = {}
@@ -257,7 +258,7 @@ class _Run:
         try:
             undo.create_undo_script(
                 self.state_dir, self.run_id, steps=list(reversed(self.undo_steps)), irreversible=self.irreversible,
-                hive_backups=self.hive_backups,
+                hive_backups=self.hive_backups, verified=self.undo_verified,
             )
         except OSError:
             self.say("[PortableFix] Could not write undo.ps1.")
@@ -438,6 +439,7 @@ class _Run:
             )
             if outcome.steps or outcome.irreversible:
                 self.undo_steps.extend(outcome.steps)
+                self.undo_verified = self.undo_verified and outcome.verified
                 if outcome.irreversible:
                     self.irreversible.append(outcome.irreversible)
                 self.write_undo()

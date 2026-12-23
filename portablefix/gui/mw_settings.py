@@ -136,7 +136,7 @@ class SettingsMixin:
         try:
             saved = visits.write_csv(rows, Path(dest), self.settings.language)
         except OSError as exc:
-            self._show_error(self, self._t("visits_title"), self._t("visits_failed"), str(exc))
+            self._show_error(self, self._t("visits_title"), self._t("visits_failed"), exc)
             return
         self._append_console(self._t("visits_saved").format(count=len(rows), path=saved))
 

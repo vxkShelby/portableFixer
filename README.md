@@ -251,7 +251,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 - **Odinštalovanie programov a winget aktualizácie:** tieto panely
   rešpektujú DRY-RUN (len vypíšu príkazy), pred akoukoľvek zmenou sa
   opýtajú a každý program, balík aj vymazaný zvyšok v registri (ten sa
-  pred vymazaním zálohuje do `Backups/<run-id>/*.reg`) sa zapíše do
+  pred vymazaním zálohuje do `%ProgramData%\PortableFix\<run-id>\*.reg`) sa zapíše do
   audit logu. Pred ostrým odinštalovaním, aktualizáciou aj čistením
   zvyškov sa vytvorí bod obnovenia (rovnako ako pri dávke, vrátane
   otázky pri jeho zlyhaní). Kým beží dávka akcií, panely ostré
@@ -408,7 +408,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   Presné predošlé hodnoty (typ, hodnotu aj to, či existovali) uloží do
   `%ProgramData%\PortableFix\storage_sense_backup_<SID>.json` a undo ich presne
   obnoví, hodnoty, ktoré predtým neexistovali, zmaže; bez zálohy undo
-  odmietne bežať. Opakované zapnutie do 12 hodín ponechá prvú zálohu toho istého
+  odmietne bežať. Opakované zapnutie do 12 hodín - alebo aj neskôr, kým sú
+  hodnoty stále tie, ktoré nastavil PortableFix - ponechá prvú zálohu toho istého
   používateľa, takže undo vráti pôvodný stav. **HKCU je hive
   používateľa, pod ktorým PortableFix beží** - obe akcie (aj ESU) vypíšu jeho meno a SID a upozornia, ak je
   prihlásený iný používateľ (technik zvýšil práva vlastným účtom).
@@ -650,7 +651,12 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   poradí, takže skript sa dá spustiť ako celok. Zapisuje sa po každej
   úspešnej akcii, takže aj pri páde aplikácie súbor odráža reálny stav.
   Tlačidlo *Vrátiť zmeny…* v histórii behov skript zobrazí aj s príkazom
-  na spustenie; PortableFix ho sám nespúšťa.
+  na spustenie; PortableFix ho sám nespúšťa. Príkaz ponúkne len vtedy, keď
+  SHA-256 skriptu sedí s hodnotou, ktorú si beh s právami správcu uložil
+  do `HKLM\SOFTWARE\PortableFix\UndoScripts` na tom istom počítači. Skript
+  z behu bez práv správcu, zo staršej verzie, z behu s akciou `ops:` (jej
+  predošlé hodnoty sa čítajú z priečinka aplikácie) alebo zmenený skript
+  zobrazí ako neoverený, bez príkazu.
 - **Undo na presný pôvodný stav (deklaratívne `ops:`):** akcia v
   `actions.yaml` môže namiesto ručne písaného `command` uviesť zoznam
   operácií - `reg_set {path, name, type, value}`, `reg_delete {path,

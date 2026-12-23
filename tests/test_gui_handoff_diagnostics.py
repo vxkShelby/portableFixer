@@ -196,7 +196,7 @@ def test_handoff_result_with_deleted_summary_dialog_uses_main_window(make_window
         QMessageBox, "exec", lambda box: warnings.append((box.parent(), box.text() + box.detailedText()))
     )
 
-    window._on_handoff_result(None, "failed", "USB gone", dialog)
+    window._on_handoff_result(None, "failed", OSError("USB gone"), dialog)
 
     # The dialog closed during the minutes the reports took: the message
     # goes to the main window instead of crashing on a deleted parent.
