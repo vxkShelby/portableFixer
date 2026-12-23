@@ -920,7 +920,9 @@ def _wp1_managed_stubs(log: Path, entra=False, domain=False) -> list:
         "'          EnterpriseJoined : NO'; '              DomainJoined : NO' }",
         "function Get-CimInstance { [CmdletBinding()] param($ClassName) [pscustomobject]@{ PartOfDomain = " + ("$true" if domain else "$false") + " } }",
         "function reg.exe { Add-Content -LiteralPath " + lg + " -Value ('reg ' + ($args -join ' ')); "
-        "if ($args[0] -eq 'export') { Set-Content -LiteralPath $args[2] -Value 'Windows Registry Editor Version 5.00' }; $global:LASTEXITCODE = 0 }",
+        "if ($args[0] -eq 'export') { Set-Content -LiteralPath $args[2] -Encoding Unicode -Value 'Windows Registry Editor Version 5.00', '', "
+        "'[HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate]', '\"WUServer\"=\"[http://wsus]\"', '', "
+        "'[HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU]', '\"NoAutoUpdate\"=dword:00000001', '' }; $global:LASTEXITCODE = 0 }",
     ]
 
 
@@ -1118,6 +1120,25 @@ def test_policy_clear_backs_up_removes_and_undo_imports_the_backup(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls[-1] == f"reg import {backups[0]}"
     assert not (backups[0].parent / "last_backup.json").exists()
+
+
+@pytest.mark.parametrize("header, extra", [
+    ("Windows Registry Editor Version 5.00", "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run]"),
+    ("Windows Registry Editor Version 5.00", "  [HKEY_CURRENT_USER\\Software\\Test]"),
+    ("Windows Registry Editor Version 5.00", f"[{WP1_POLICY.replace('HKLM:', 'HKEY_LOCAL_MACHINE')}Other]"),
+    ("Windows Registry Editor Version 5.00", f"[-{WP1_POLICY.replace('HKLM:', 'HKEY_LOCAL_MACHINE')}]"),
+    ("REGEDIT4", ""),
+])
+def test_policy_undo_refuses_a_backup_with_other_keys(tmp_path, header, extra):
+    _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
+    folder = tmp_path / "pd" / "PortableFix" / "wu_policy_backup"
+    backup = next(folder.glob("WindowsUpdate_*.reg"))
+    text = backup.read_text(encoding="utf-16").replace("Windows Registry Editor Version 5.00", header)
+    backup.write_text(text + extra + "\n", encoding="utf-16")
+    result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
+    assert result.returncode != 0 and "not imported, nothing changed" in result.stdout, result.stdout + result.stderr
+    assert not [c for c in calls if c.startswith("reg import")]
+    assert (folder / "last_backup.json").exists()
 
 
 def test_policy_clear_without_a_policy_key_changes_nothing(tmp_path):

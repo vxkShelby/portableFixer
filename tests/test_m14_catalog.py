@@ -925,7 +925,7 @@ def test_reset_print_system_rerun_keeps_the_printers_an_earlier_run_removed(tmp_
                      "add Stara Kyocera | WSD-1234"]
 
 
-def test_reset_print_system_ignores_a_backup_older_than_12_hours(tmp_path):
+def test_reset_print_system_keeps_older_entries_only_for_printers_still_missing(tmp_path):
     import os
     import time
 
@@ -934,13 +934,13 @@ def test_reset_print_system_ignores_a_backup_older_than_12_hours(tmp_path):
     (windir / "System32" / "spool" / "PRINTERS").mkdir(parents=True)
     (program_data / "PortableFix").mkdir(parents=True)
     bk = program_data / "PortableFix" / "print_reset_backup.json"
-    bk.write_text(json.dumps([{"Name": "Gone HP", "DriverName": "x", "PortName": "y"}]), encoding="utf-8")
+    bk.write_text(json.dumps([{"Name": n, "DriverName": "x", "PortName": "y"} for n in ("Gone HP", "Kancelaria HP")]), encoding="utf-8")
     old = time.time() - 13 * 3600
     os.utime(bk, (old, old))
     env = {"WINDIR": str(windir), "ProgramData": str(program_data)}
     result, _ = _run_ps(tmp_path, _reset_stubs(), RESET_NAMES, action.command, extra_env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == ["Kancelaria HP", "Stara Kyocera"]
+    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == ["Gone HP", "Kancelaria HP", "Stara Kyocera"]
 
 
 def test_remove_offline_printers_with_none_offline_writes_no_backup(tmp_path):
@@ -970,12 +970,13 @@ def test_remove_offline_printers_rerun_merges_the_visits_backup_and_undo_consume
     undo, calls = _run_ps(tmp_path, _offline_stubs(), OFFLINE_NAMES, action.undo_command, extra_env=env)
     assert undo.returncode == 0, undo.stdout + undo.stderr
     assert len(calls) == 3 and not bk.exists()
-    # a list older than 12 h is from an earlier visit: replaced, not merged
+    # an older list is merged too: its printers are still missing
     _run_ps(tmp_path, _offline_stubs(remove_fails=()), OFFLINE_NAMES, action.command, extra_env=env)
     stamp = bk.stat().st_mtime - 13 * 3600
     os.utime(bk, (stamp, stamp))
     _run_ps(tmp_path, _offline_stubs(printers=later, remove_fails=()), OFFLINE_NAMES, action.command, extra_env=env)
-    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == ["Kancelaria HP"]
+    assert [b["Name"] for b in json.loads(bk.read_text(encoding="utf-8-sig"))] == [
+        "Stara Kyocera", "Zaseknuta", "Kancelaria HP"]
 
 
 def test_remove_offline_printers_exits_non_zero_when_every_removal_failed(tmp_path):
