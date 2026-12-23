@@ -15,7 +15,7 @@ from portablefix import batch_resume, i18n, install_registry, update_swap, updat
 from portablefix.audit_log import append_entry, make_entry
 from portablefix.diagnostics import install_excepthook, install_native_logging, set_gui_notifier, write_crash_log
 from portablefix.elevation import is_admin
-from portablefix.gui import style
+from portablefix.gui import first_run, style
 from portablefix.gui.main_window import _ORPHANED_RUNNERS, CLOSING_MUTEX_NAME, MainWindow
 from portablefix.integrity import IntegrityCheckRunner, check_integrity, format_mismatches
 from portablefix.paths import (
@@ -418,6 +418,13 @@ def main() -> int:
         if resume is not None:
             run_id = resume.run_id
         _write_startup_diagnostics(raw_base_dir, base_dir, used_fallback, run_id, settings.dry_run)
+        # U4: before the window is built, so it starts in the chosen language
+        # and view. Not over a batch being continued after a restart.
+        if resume is None and first_run.run_once(settings):
+            try:
+                save_settings(base_dir, settings)
+            except OSError:
+                pass  # read-only stick: the wizard shows again next time, nothing lost
 
         window = MainWindow(
             assets_dir=raw_base_dir,

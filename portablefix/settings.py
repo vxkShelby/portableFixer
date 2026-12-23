@@ -83,6 +83,10 @@ class Settings:
     sysinfo_collapsed: bool = False
     # The dashboard's one-time "start here" hint was dismissed.
     first_run_seen: bool = False
+    # Home mode (wave 3 U1): a beginner view that lists SAFE actions only and
+    # hides the uninstaller and the job forms. Off by default, so an upgrade
+    # keeps today's full ("Tech") view; the CLI ignores it.
+    home_mode: bool = False
     theme: str = DEFAULT_THEME
 
     def branding_info(self) -> dict:
@@ -144,6 +148,7 @@ def load_settings(base_dir: Path) -> Settings:
         allow_modified_modules=allow_modified is True,
         sysinfo_collapsed=data.get("sysinfo_collapsed") is True,
         first_run_seen=data.get("first_run_seen") is True,
+        home_mode=data.get("home_mode") is True,
         theme=data.get("theme") if data.get("theme") in SUPPORTED_THEMES else DEFAULT_THEME,
         branding_company=branding.clean_text(data.get("branding_company"), branding.MAX_COMPANY_LENGTH),
         branding_company_id=branding.clean_text(data.get("branding_company_id"), branding.MAX_COMPANY_ID_LENGTH),
