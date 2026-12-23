@@ -201,6 +201,12 @@ _TEXTS = [
     "--pass=" + "a;" * 2000 + " --pass=" + ";" * 2000 + "x",
     "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
     "--" + "a-" * 3000 +" ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
+    # Values past the 512-character search bound are masked to their real end.
+    "--password " + "a" * 2000 + " x ?sig=" + "b" * 2000 + "&se=1#f Password=" + "c&amp;" * 600 + ";Server=db\n"
+    "hooks.slack.com/services/" + "d" * 2000 + " y sshpass -p " + "ä" * 2000 + " ssh password=" + "ž" * 512 + ";z\n"
+    + "password=" * 100 + "e" * 1000 + " --pass=" + "f" * 600 + ";--token=" + "g" * 600 + " token: \"" + "h" * 2000 + "\"i\n"
+    + "--token " + "j" * 511 + " --token " + "k" * 513 + "&quot;l --token=" + "m" * 600 + "\\\"n",
+    "--token " + "a" * 200000,
 ]
 
 _WITH_ARGS = [

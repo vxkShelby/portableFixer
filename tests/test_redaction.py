@@ -786,9 +786,26 @@ def test_review3_rules_stay_linear_on_adversarial_input():
                  "://" + "a@" * 40000, 'token=\\"' + "a" * 80000, "x://a" * 40000, "sshpass -p '" * 20000,
                  "&amp;token=" * 20000, "password=&quot;" * 20000, "password=&" + "a" * 80000,
                  "password=" + "&a" * 40000, "://a:" + "?" * 80000, "://:" * 40000, "--pass=" + "a;" * 40000,
-                 "--pass=a;" + "b" * 80000, "://a:" + "@" * 80000):
+                 "--pass=a;" + "b" * 80000, "://a:" + "@" * 80000, "password=" + "a" * 2000,
+                 "--token " + "a" * 200000, "?sig=" + "a" * 200000, "--password=" + "a" * 2000 * 100):
         redact_text(text)
     assert time.monotonic() - started < 20
+
+
+# A value longer than the 512-character search bound is masked to its end.
+@pytest.mark.parametrize(("text", "expected"), [
+    ("--password " + "a" * 2000 + " --verbose", f"--password {KEY} --verbose"),
+    ("sshpass -p " + "a" * 2000 + " ssh", f"sshpass -p {KEY} ssh"),
+    ("https://x.blob.core.windows.net/c?sv=1&sig=" + "a" * 2000 + "&se=2#top",
+     f"https://x.blob.core.windows.net/c?sv=1&sig={KEY}&se=2#top"),
+    ("Password=" + "a&amp;" * 600 + ";Server=db", f"Password={KEY};Server=db"),
+    ("https://hooks.slack.com/services/" + "a" * 2000 + " sent", f"https://hooks.slack.com/services/{KEY} sent"),
+    ('token: "' + "a" * 2000 + '" next', f'token: "{KEY}" next'),
+    ("--token " + "a" * 200000, f"--token {KEY}"),
+])
+def test_long_secret_values_leave_no_tail(text, expected):
+    assert redact_text(text) == expected
+    assert redact_text(expected) == expected
 
 
 # Wave 3 WP4: Office licence output and work OneDrive folder names.
