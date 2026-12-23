@@ -175,7 +175,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   MachineGuid, IMEI), časti licenčných kľúčov
   (`XXXXX-XXXXX-…`, `PartialProductKey`), názvy Wi-Fi sietí (SSID, aj
   riadok `NetProfile.Name`), AD domény a DNS prípony (`Domain : …`,
-  WORKGROUP ostáva), e-mailové adresy, strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
+  WORKGROUP ostáva), e-mailové adresy, DHCPv6 DUID, heslá a tokeny
+  v príkazových riadkoch a URL (`--password`, `/pass:`, `password=`,
+  `?token=`, `sig=`, `Bearer …`, `http://user:heslo@`), strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
   lokálnych účtov značkami ako `<ip>` či `<serial>`. Názov počítača a
   údaje zo Zákazky zostanú - pozor, názov počítača ako `JANKO-NTB` môže
   sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením

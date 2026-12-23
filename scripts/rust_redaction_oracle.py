@@ -152,6 +152,31 @@ _TEXTS = [
     # Non-ASCII words and Python \w details.
     "Používateľ Ľubomír: C:\\Users\\Ľubo\\x Ľubo² and Ľubo_x ľubo",
     "IP ١٩٢.١٦٨.١.١ and x²192.168.1.1",
+    # Secrets in command lines and URLs, SSID forms, DUID (review 3 M4, L1).
+    "curl --password Tajne123 ftp://x\nwget --ftp-pass X1 --user=a\ncmd --api-key=abc123 --verbose",
+    'tool --token "a b c" next\ncmdkey /add:srv /user:jan /pass:Tajne123\nplink -ssh -pw Tajne123 root@host',
+    "New-LocalUser -Name x -Password Tajne123\nsshpass -p Tajne123 ssh x\nmysqldump -u root -pTajne123 db",
+    "password=X; server=db\nServer=db;User Id=sa;Password=Tajne123;\nDB_PASSWORD=hunter2 AWS_SECRET_ACCESS_KEY=abcd",
+    '{"api_key": "abc 123", "x": 1} {\'secret\': \'x y\'} token: abc',
+    "https://x/api?apikey=abc123&q=1 https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbC%2Bd%3D&se=1",
+    "https://app/cb?code=4/0AY0e&state=x&access_token=ya29.x&X-Amz-Signature=abc",
+    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc\nAuthorization: Basic dXNlcjpUYWpuZTEyMw==\n"
+    "Proxy-Authorization: NTLM TlRMTVNTUAAB\ncurl -H 'bearer 0123456789abcdefXYZ'",
+    "POST https://hooks.slack.com/services/T000/B000/XXXXXXXX ok https://discord.com/api/webhooks/1/abc "
+    "https://x.webhook.office.com/webhookb2/a@b/IncomingWebhook/c/d",
+    "http://peter:Tajne123@proxy:3128\nProxyServer : http://peter:Tajne123@proxy.firma.sk:3128",
+    '    SSID name              : "Novakovci 5G"\n    Profil všetkých používateľov : Novakovci 5G\n'
+    "    Profil všech uživatelů : Novakovci 5G",
+    "Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G\n"
+    'Profile "Novakovci 5G" is deleted from interface "Wi-Fi".',
+    "   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-2C-3D-4E-5F-00-1A-2B-3C-4D-5E\n"
+    "DUID 00:03:00:01:00:1a:2b:3c:4d:5e:6f MAC 00-1A-2B-3C-4D-5E",
+    "PasswordLastSet : 1.1.2024\nPassword last set   1/1/2024\nPasswordRequired : True",
+    "Basic authentication enabled, Microsoft Basic Display Adapter, Bearer token required",
+    "Get-Item -PassThru -Passive; $pwd = Get-Location\n--pass-file C:\\x --no-password --verbose --password",
+    "mysql -u root -p -P 3306\nhttps://example.com/path/token/x?page=2&lang=sk",
+    "Number of SSIDs : 1\nProfile Novakovci is good\nStarted 12:34:56, Key: value, ssh://git@host/repo, http://host:8080/a@b",
+    "--" + "a-" * 3000 + " ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
 ]
 
 _WITH_ARGS = [

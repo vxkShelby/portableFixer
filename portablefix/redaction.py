@@ -35,6 +35,7 @@ EMAIL = "<email>"
 SID = "<sid>"
 KEY_ID = "<key-id>"
 PC = "<pc>"
+DUID = "<duid>"
 
 # Profile folders every Windows has - naming them says nothing about the client.
 _SHARED_PROFILES = {"public", "default", "default user", "all users", "defaultapppool"}
@@ -128,8 +129,11 @@ _PARTIAL_KEY = re.compile(
 # and "SSID": "..." in JSON. BSSID is a MAC and handled by _MAC. The network
 # profile name Get-NetIPConfiguration (NetProfile.Name) and netsh (Profile,
 # "All User Profile") print is the SSID on Wi-Fi and the AD domain on a LAN.
+# "SSID name" is netsh wlan show profile name=X; the Slovak / Czech "All User
+# Profile" lines are not verified on a localized Windows.
 _SSID = re.compile(
-    r"(?P<key>(?<![A-Za-z])(?:SSID|NetProfile\.Name|ProfileName|Profile)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<key>(?<![A-Za-z])(?:SSID(?: name)?|NetProfile\.Name|ProfileName|Profile"
+    r"|Profil všetkých používateľov|Profil všech uživatelů)\"?[ \t]*[:=][ \t]*\"?)"
     r"(?![A-Za-z]:[\\/])(?P<value>[^\s\"](?:[^\r\n\"]*[^\s\"])?)(?=[^\S\r\n]*(?:\"|\r|\n|$))",
 )
 
@@ -212,6 +216,73 @@ _SECRET_LABEL = re.compile(
 )
 # BitLocker recovery password: eight groups of six digits.
 _RECOVERY_PASSWORD = re.compile(r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])")
+
+# Passwords and tokens in the command lines m07/m08 print (scheduled-task
+# actions, run keys) and the URLs and proxy settings of m26 (review 3 M4).
+# A value is a quoted string or a run without blanks, quotes or "<>" - so a
+# placeholder is never taken for a value again (idempotent). All of them
+# scan only forward from a fixed-length lookbehind or a bounded run: no
+# nested unbounded repeats that could backtrack on a long line.
+# http://peter:Tajne123@proxy:3128 - the user and the password.
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s:@\"'<>]+:[^/\s@\"'<>]+@")
+# ?token=, &sig= (Azure SAS), ?code= (OAuth), ?key= / ?apikey= ...
+_URL_SECRET = re.compile(
+    r"(?P<key>[?&](?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key|client_secret"
+    r"|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)"
+    r"(?P<value>[^&\s\"'#<>]+)",
+    re.IGNORECASE,
+)
+_SECRET_VALUE = r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'<>-][^\s\"'<>]*)"
+# --password X, --ftp-pass=X, -Password X, -pw X (plink), /pass:X (cmdkey).
+_CLI_SECRET = re.compile(
+    r"(?P<key>(?:(?<![\w-])--?|(?<![^\s\"'(])/)(?:[A-Za-z0-9]+[-_])*"
+    r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key)"
+    r"(?:[ \t]*[=:][ \t]*|[ \t]+))" + _SECRET_VALUE,
+    re.IGNORECASE,
+)
+# "-p" is a port or a path elsewhere: only "sshpass -p X" and mysql's "-pX".
+_TOOL_PASSWORD = re.compile(
+    r"(?P<key>\b(?:sshpass(?:\.exe)?[ \t]+-p[ \t]*|mysql(?:dump|admin)?(?:\.exe)?[ \t][^\r\n]{0,200}?(?<![^ \t])-p))"
+    r"(?P<value>[^\s\"'<>-][^\s\"'<>]*)"
+)
+# password=X; (connection strings), DB_PASSWORD=X, "api_key": "X", token: X.
+# "PasswordLastSet : ..." has no separator right after the name and stays.
+_ASSIGNED_SECRET = re.compile(
+    r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret"
+    r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key"
+    r"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)[\"']?[ \t]*[:=][ \t]*)"
+    r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"';,&<>][^\s\"';,&<>]*)",
+    re.IGNORECASE,
+)
+# Authorization: Bearer eyJ... / Basic dXNlcjpwYXNz: anything after the
+# header's scheme. Elsewhere a Bearer / Basic token needs 16+ characters with
+# a digit - not the words of "Basic authentication".
+_AUTH_TOKEN = re.compile(
+    r"(?P<key>\b(?:Authorization\"?[ \t]*[:=][ \t]*\"?(?:Bearer|Basic|Digest|NTLM|Negotiate)[ \t]+(?=[A-Za-z0-9._~+/-])"
+    r"|(?:Bearer|Basic)[ \t]+(?=[A-Za-z0-9._~+/-]*\d)(?=[A-Za-z0-9._~+/-]{16}))"
+    r")(?P<value>[A-Za-z0-9._~+/-]+=*)",
+    re.IGNORECASE,
+)
+# The secret path of a Slack, Discord or Teams incoming webhook.
+_WEBHOOK = re.compile(
+    r"(?P<key>\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks"
+    r"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s\"'<>]+)",
+    re.IGNORECASE,
+)
+# DHCPv6 Client DUID (ipconfig /all): 14 bytes, the last six the MAC. Seven or
+# more two-digit groups - a MAC has six, a GUID never two-digit groups.
+_DUID = re.compile(r"(?<![\w:-])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){6,}(?![\w:-])")
+# netsh wlan add / delete profile: Profile "X" is added on interface Wi-Fi.
+_SSID_ADDED = re.compile(
+    r"(?P<key>\bProfile[ \t]+\"?)(?P<value>[^\r\n\"]{1,64}?)"
+    r"(?=\"?[ \t]+is (?:added|deleted|saved|updated) (?:on|from|to) interface\b)"
+)
+
+
+def _secret(match: re.Match) -> str:
+    value = match.group("value")
+    quote = value[0] if value[0] in "\"'" else ""
+    return match.group("key") + quote + KEY + quote
 
 # Values collected once (an SSID, a serial number, a profile name) are masked
 # wherever else they appear too - e.g. the Wi-Fi profile line naming the
@@ -369,7 +440,8 @@ def _normalize_keep(keep: Iterable[str]) -> tuple[str, ...]:
 def redact_text(text: str, keep: Iterable[str] = (), mask: Iterable[str] = (),
                 hosts: Iterable[str] = ()) -> str:
     r"""`text` with personal data replaced by placeholders (<user>, <ip>,
-    <mac>, <serial>, <key>, <ssid>, <domain>, <email>, <sid>, <pc>). `keep`:
+    <mac>, <serial>, <key>, <ssid>, <domain>, <email>, <sid>, <pc>, <duid>);
+    passwords and tokens in command lines and URLs become <key>. `keep`:
     values never masked (the technician and client). `mask`: user profile
     names masked wherever they appear (see local_profile_names). `hosts`:
     computer names masked as whole words - also in \\HOST\share and
@@ -423,6 +495,14 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
             return f"S-1-12-1-{SID}"
         return f"S-1-5-21-{SID}{match.group('rid') or ''}"
 
+    # Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
+    text = _sub(_URL_USERINFO, text, kept, lambda m: f"{USER}:{KEY}@")
+    text = _sub(_URL_SECRET, text, kept, _secret)
+    text = _sub(_WEBHOOK, text, kept, _secret)
+    text = _sub(_CLI_SECRET, text, kept, _secret)
+    text = _sub(_TOOL_PASSWORD, text, kept, _secret)
+    text = _sub(_ASSIGNED_SECRET, text, kept, _secret)
+    text = _sub(_AUTH_TOKEN, text, kept, _secret)
     text = _sub(_UNC_HOST, text, (), unc_host)
     text = _sub(_USER_PATH, text, (), user)
     text = _sub(_AZUREAD_USER, text, (), account)
@@ -431,6 +511,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_SID, text, kept, sid)
     text = _sub(_KEY_ID, text, kept, lambda m: m.group("key") + KEY_ID)
     text = _sub(_SSID, text, kept, lambda m: m.group("key") + SSID)
+    text = _sub(_SSID_ADDED, text, kept, lambda m: m.group("key") + SSID)
     text = _sub(_DOMAIN, text, kept, domain)
     text = _sub(_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
     text = _sub(_DEVICE_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
@@ -438,6 +519,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_PARTIAL_KEY, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_SECRET_LABEL, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_RECOVERY_PASSWORD, text, kept, lambda m: KEY)
+    text = _sub(_DUID, text, kept, lambda m: DUID)
     text = _sub(_MAC, text, kept, lambda m: MAC)
     text = _sub(_IPV6, text, kept, lambda m: m.group(0) if _keep_ipv6(m.group(0)) else IP)
     # Column offsets are taken from the text as it is now - the masks above
@@ -483,7 +565,7 @@ class _Collected:
         self.hosts: set[str] = set()
 
     def add_from(self, text: str) -> None:
-        for pattern, placeholder in ((_SSID, SSID), (_SERIAL, SERIAL), (_DEVICE_SERIAL, SERIAL)):
+        for pattern, placeholder in ((_SSID, SSID), (_SSID_ADDED, SSID), (_SERIAL, SERIAL), (_DEVICE_SERIAL, SERIAL)):
             for match in pattern.finditer(text):
                 value = match.group("value").strip()
                 if _worth_collecting(value):

@@ -6,7 +6,7 @@ import time
 import pytest
 
 from portablefix.redaction import (
-    DOMAIN, EMAIL, IP, KEY, KEY_ID, MAC, PC, SERIAL, SID, SSID, USER, account_names, local_profile_names, redact_data, redact_text,
+    DOMAIN, DUID, EMAIL, IP, KEY, KEY_ID, MAC, PC, SERIAL, SID, SSID, USER, account_names, local_profile_names, redact_data, redact_text,
 )
 
 
@@ -443,8 +443,6 @@ def test_a_missing_recovery_key_id_line_is_left_alone():
     # Documents CURRENT behaviour, not a promise: masking these classes is an open privacy-policy
     # decision. If one starts being masked, update this test together with the README.
     r"Share \FILESRV\data mapped",
-    "Fetch https://example.com/dl?token=abc123SECRET&x=1",
-    "http://user:pw@host/path",
 ])
 def test_known_not_masked_unc_server_names_and_urls(text):
     assert redact_text(text) == text
@@ -685,3 +683,82 @@ def test_a_labelled_domain_account_is_masked_elsewhere_too():
 ])
 def test_redaction_leftovers(text, expected):
     assert redact_text(text) == expected
+
+
+# --- review 3 M4 / L1: secrets in command lines and URLs, SSID forms, DUID ---
+
+_SECRET_CASES = [
+    ("curl --password Tajne123 ftp://x", f"curl --password {KEY} ftp://x"),
+    ("wget --ftp-pass X1 --user=a", f"wget --ftp-pass {KEY} --user=a"),
+    ("cmd --api-key=abc123 --verbose", f"cmd --api-key={KEY} --verbose"),
+    ('tool --token "a b c" next', f'tool --token "{KEY}" next'),
+    ("cmdkey /add:srv /user:jan /pass:Tajne123", f"cmdkey /add:srv /user:jan /pass:{KEY}"),
+    ("plink -ssh -pw Tajne123 root@host", f"plink -ssh -pw {KEY} root@host"),
+    ("New-LocalUser -Name x -Password Tajne123", f"New-LocalUser -Name x -Password {KEY}"),
+    ("sshpass -p Tajne123 ssh x", f"sshpass -p {KEY} ssh x"),
+    ("mysqldump -u root -pTajne123 db", f"mysqldump -u root -p{KEY} db"),
+    ("password=X; server=db", f"password={KEY}; server=db"),
+    ("Server=db;User Id=sa;Password=Tajne123;", f"Server=db;User Id=sa;Password={KEY};"),
+    ("DB_PASSWORD=hunter2 AWS_SECRET_ACCESS_KEY=abcd", f"DB_PASSWORD={KEY} AWS_SECRET_ACCESS_KEY={KEY}"),
+    ('{"api_key": "abc 123", "x": 1}', f'{{"api_key": "{KEY}", "x": 1}}'),
+    ("{'secret': 'x y'} token: abc", f"{{'secret': '{KEY}'}} token: {KEY}"),
+    ("https://x/api?apikey=abc123&q=1", f"https://x/api?apikey={KEY}&q=1"),
+    ("Fetch https://example.com/dl?token=abc123SECRET&x=1", f"Fetch https://example.com/dl?token={KEY}&x=1"),
+    ("https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbC%2Bd%3D&se=1",
+     f"https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig={KEY}&se=1"),
+    ("https://app/cb?code=4/0AY0e&state=x&access_token=ya29.x",
+     f"https://app/cb?code={KEY}&state=x&access_token={KEY}"),
+    ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc", f"Authorization: Bearer {KEY}"),
+    ("Authorization: Basic dXNlcjpUYWpuZTEyMw==", f"Authorization: Basic {KEY}"),
+    ("curl -H 'bearer 0123456789abcdefXYZ'", f"curl -H 'bearer {KEY}'"),
+    ("POST https://hooks.slack.com/services/T000/B000/XXXXXXXX ok", f"POST https://hooks.slack.com/services/{KEY} ok"),
+    ("http://peter:Tajne123@proxy:3128", f"http://{USER}:{KEY}@proxy:3128"),
+    # Masked by accident through the e-mail rule before.
+    ("ProxyServer : http://peter:Tajne123@proxy.firma.sk:3128",
+     f"ProxyServer : http://{USER}:{KEY}@proxy.firma.sk:3128"),
+    ('    SSID name              : "Novakovci 5G"', f'    SSID name              : "{SSID}"'),
+    ("Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G",
+     f"Profile {SSID} is added on interface Wi-Fi.\nconnected to {SSID}"),
+    ('Profile "Novakovci 5G" is deleted from interface "Wi-Fi".', f'Profile "{SSID}" is deleted from interface "Wi-Fi".'),
+    ("    Profil všetkých používateľov : Novakovci 5G", f"    Profil všetkých používateľov : {SSID}"),
+    ("   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-2C-3D-4E-5F-00-1A-2B-3C-4D-5E",
+     f"   DHCPv6 Client DUID. . . . . . . . : {DUID}"),
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), _SECRET_CASES)
+def test_review3_secrets_ssids_and_duid_are_masked(text, expected):
+    assert redact_text(text) == expected
+    assert redact_text(expected) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "PasswordLastSet : 1.1.2024\nPassword last set   1/1/2024\nPasswordRequired : True",
+    "Basic authentication enabled, Microsoft Basic Display Adapter, Bearer token required",
+    "Get-Item -PassThru -Passive; $pwd = Get-Location",
+    "--pass-file C:\\x --no-password --verbose --password",
+    "mysql -u root -p -P 3306",
+    r"C:\Program Files\App\token.dll v1.2.3.4 {6F9619FF-8B86-D011-B42D-00C04FC964FF}",
+    "https://example.com/path/token/x?page=2&lang=sk",
+    "Number of SSIDs : 1\nProfile Novakovci is good",
+    "SHA256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "Started 12:34:56, Key: value, ssh://git@host/repo, http://host:8080/a@b",
+])
+def test_review3_rules_do_not_over_redact(text):
+    assert redact_text(text) == text
+
+
+def test_review3_rules_are_idempotent_on_a_whole_report():
+    text = "\n".join(t for t, _ in _SECRET_CASES)
+    once = redact_text(text)
+    assert redact_text(once) == once
+
+
+def test_review3_rules_stay_linear_on_adversarial_input():
+    started = time.monotonic()
+    for text in ("--" + "a-" * 40000, "://" + "a" * 80000 + ":" + "b" * 80000, "Bearer " + "a" * 80000,
+                 "mysql" + " -p" * 40000, "Profile " * 40000, "a_" * 80000 + "=", "?token" * 40000,
+                 "x://a:" * 40000, "00-" * 60000, "-pw " * 40000, "/pass " * 40000, "password=" * 40000,
+                 "hooks.slack.com/services/" * 20000):
+        redact_text(text)
+    assert time.monotonic() - started < 20

@@ -52,6 +52,7 @@ pub const EMAIL: &str = "<email>";
 pub const SID: &str = "<sid>";
 pub const KEY_ID: &str = "<key-id>";
 pub const PC: &str = "<pc>";
+pub const DUID: &str = "<duid>";
 const FAILED: &str = "<redacted>";
 
 /// Python's `\w` inside a character class.
@@ -250,7 +251,8 @@ pattern!(
     SSID_RE,
     false,
     concat!(
-        r#"(?P<key>(?<![A-Za-z])(?:SSID|NetProfile\.Name|ProfileName|Profile)"?[ \t]*[:=][ \t]*"?)"#,
+        r#"(?P<key>(?<![A-Za-z])(?:SSID(?: name)?|NetProfile\.Name|ProfileName|Profile"#,
+        r#"|Profil všetkých používateľov|Profil všech uživatelů)"?[ \t]*[:=][ \t]*"?)"#,
         r#"(?![A-Za-z]:[\\/])(?P<value>[^\s"](?:[^\r\n"]*[^\s"])?)(?=[^\S\r\n]*(?:"|\r|\n|$))"#,
     )
 );
@@ -297,6 +299,73 @@ pattern!(
     )
 );
 pattern!(RECOVERY_PASSWORD, false, r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])");
+// Passwords and tokens in command lines and URLs (redaction.py, review 3 M4).
+pattern!(URL_USERINFO, false, r#"(?<=://)[^/\s:@"'<>]+:[^/\s@"'<>]+@"#);
+pattern!(
+    URL_SECRET,
+    true,
+    concat!(
+        r"(?P<key>[?&](?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key|client_secret",
+        r"|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)",
+        r#"(?P<value>[^&\s"'#<>]+)"#,
+    )
+);
+const SECRET_VALUE: &str = r#"(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'<>-][^\s"'<>]*)"#;
+pattern!(
+    CLI_SECRET,
+    true,
+    concat!(
+        r#"(?P<key>(?:(?<![\w-])--?|(?<![^\s"'(])/)(?:[A-Za-z0-9]+[-_])*"#,
+        r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key)",
+        r"(?:[ \t]*[=:][ \t]*|[ \t]+))",
+    )
+    .to_owned()
+        + SECRET_VALUE
+);
+pattern!(
+    TOOL_PASSWORD,
+    false,
+    concat!(
+        r"(?P<key>\b(?:sshpass(?:\.exe)?[ \t]+-p[ \t]*|mysql(?:dump|admin)?(?:\.exe)?[ \t][^\r\n]{0,200}?(?<![^ \t])-p))",
+        r#"(?P<value>[^\s"'<>-][^\s"'<>]*)"#,
+    )
+);
+pattern!(
+    ASSIGNED_SECRET,
+    true,
+    concat!(
+        r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
+        r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key",
+        r#"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)["']?[ \t]*[:=][ \t]*)"#,
+        r#"(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s"';,&<>][^\s"';,&<>]*)"#,
+    )
+);
+pattern!(
+    AUTH_TOKEN,
+    true,
+    concat!(
+        r#"(?P<key>\b(?:Authorization"?[ \t]*[:=][ \t]*"?(?:Bearer|Basic|Digest|NTLM|Negotiate)[ \t]+(?=[A-Za-z0-9._~+/-])"#,
+        r"|(?:Bearer|Basic)[ \t]+(?=[A-Za-z0-9._~+/-]*\d)(?=[A-Za-z0-9._~+/-]{16}))",
+        r")(?P<value>[A-Za-z0-9._~+/-]+=*)",
+    )
+);
+pattern!(
+    WEBHOOK,
+    true,
+    concat!(
+        r"(?P<key>\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks",
+        r#"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s"'<>]+)"#,
+    )
+);
+pattern!(DUID_RE, false, r"(?<![\w:-])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){6,}(?![\w:-])");
+pattern!(
+    SSID_ADDED,
+    false,
+    concat!(
+        r#"(?P<key>\bProfile[ \t]+"?)(?P<value>[^\r\n"]{1,64}?)"#,
+        r#"(?="?[ \t]+is (?:added|deleted|saved|updated) (?:on|from|to) interface\b)"#,
+    )
+);
 pattern!(VERSION_HEADER_AT, true, r"\A(?:vers|verzi|verfüg|available|k dispoz)");
 pattern!(DOTTED_AT, false, r"\A\d+(?:\.\d+){1,3}(?![\w.])");
 pattern!(WORD, false, r"\w+");
@@ -572,6 +641,14 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     }
     // First: a name like ABCD1-EFGH2 would otherwise be taken for a key.
     let text = masker.mask_hosts(text);
+    // Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
+    let text = sub(&URL_USERINFO, &text, kept, |_, _| format!("{USER}:{KEY}@"));
+    let text = sub(&URL_SECRET, &text, kept, secret);
+    let text = sub(&WEBHOOK, &text, kept, secret);
+    let text = sub(&CLI_SECRET, &text, kept, secret);
+    let text = sub(&TOOL_PASSWORD, &text, kept, secret);
+    let text = sub(&ASSIGNED_SECRET, &text, kept, secret);
+    let text = sub(&AUTH_TOKEN, &text, kept, secret);
     let text = sub(&UNC_HOST, &text, &[], |caps, _| {
         let host = group(caps, "host").unwrap_or("");
         if LOCAL_UNC_HOSTS.contains(&host.to_lowercase().as_str()) || found(&IPV4_FULL, host) {
@@ -597,6 +674,7 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     });
     let text = sub(&KEY_ID_RE, &text, kept, labelled(KEY_ID));
     let text = sub(&SSID_RE, &text, kept, labelled(SSID));
+    let text = sub(&SSID_ADDED, &text, kept, labelled(SSID));
     let text = sub(&DOMAIN_RE, &text, kept, |caps, _| {
         if strip(group(caps, "value").unwrap_or("")).to_lowercase() == WORKGROUP {
             return whole(caps).to_owned();
@@ -609,6 +687,7 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     let text = sub(&PARTIAL_KEY, &text, kept, labelled(KEY));
     let text = sub(&SECRET_LABEL, &text, kept, labelled(KEY));
     let text = sub(&RECOVERY_PASSWORD, &text, kept, |_, _| KEY.to_owned());
+    let text = sub(&DUID_RE, &text, kept, |_, _| DUID.to_owned());
     let text = sub(&MAC_RE, &text, kept, |_, _| MAC.to_owned());
     let text =
         sub(&IPV6, &text, kept, |caps, _| if keep_ipv6(whole(caps)) { whole(caps).to_owned() } else { IP.to_owned() });
@@ -640,6 +719,13 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
             },
         );
     masker.apply(&text, kept)
+}
+
+/// The key and a placeholder, in the quotes of a quoted value.
+fn secret(caps: &Caps, _: usize) -> String {
+    let value = group(caps, "value").unwrap_or("");
+    let quote = if value.starts_with(['"', '\'']) { &value[..1] } else { "" };
+    format!("{}{quote}{KEY}{quote}", group(caps, "key").unwrap_or(""))
 }
 
 fn labelled(placeholder: &'static str) -> impl Fn(&Caps, usize) -> String {
@@ -688,7 +774,9 @@ struct Collected {
 
 impl Collected {
     fn add_from(&mut self, text: &str) {
-        for (pattern, placeholder) in [(&*SSID_RE, SSID), (&*SERIAL_RE, SERIAL), (&*DEVICE_SERIAL, SERIAL)] {
+        for (pattern, placeholder) in
+            [(&*SSID_RE, SSID), (&*SSID_ADDED, SSID), (&*SERIAL_RE, SERIAL), (&*DEVICE_SERIAL, SERIAL)]
+        {
             for caps in pattern.captures_iter(text).flatten() {
                 let value = strip(group(&caps, "value").unwrap_or(""));
                 if worth_collecting(value) {
@@ -1313,6 +1401,23 @@ mod tests {
         entries.push(json!({"output": "joined net00007 and net00999"}));
         let Value::Seq(out) = rd(Json::Array(entries), &[], &[]) else { panic!() };
         assert_eq!(out_of(out.last().unwrap(), "output"), "joined <ssid> and <ssid>");
+        // The command-line and URL secret rules (review 3 M4).
+        for text in [
+            format!("--{}", "a-".repeat(40000)),
+            format!("://{}:{}", "a".repeat(80000), "b".repeat(80000)),
+            format!("Bearer {}", "a".repeat(80000)),
+            format!("mysql{}", " -p".repeat(40000)),
+            "Profile ".repeat(40000),
+            format!("{}=", "a_".repeat(80000)),
+            "?token".repeat(40000),
+            "x://a:".repeat(40000),
+            "00-".repeat(60000),
+            "-pw ".repeat(40000),
+            "/pass ".repeat(40000),
+            "password=".repeat(40000),
+        ] {
+            rt(&text);
+        }
         // Python allows 20 s; an unoptimized test build gets more room.
         assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
     }
