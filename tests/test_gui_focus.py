@@ -79,7 +79,8 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
 
     targets = {
         "action checkbox": window._action_checkboxes["hello"],
-        "dry-run checkbox": window.dry_run_checkbox,
+        "preview mode": window.mode_preview_button,
+        "live mode": window.mode_live_button,
         "detail toggle": toggle,
         "sidebar": window.category_list,
     }

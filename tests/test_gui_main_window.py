@@ -767,12 +767,12 @@ def test_language_toggle_flips_language_and_labels(qtbot, tmp_path):
     qtbot.addWidget(window)
 
     assert window.settings.language == "sk"
-    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"  # dry-run is the default
+    assert window.run_button.text() == "Náhľad vybraných (nič nezmení)"  # dry-run is the default
 
     _toggle_language(qtbot, window)
 
     assert window.settings.language == "en"
-    assert window.run_button.text() == "Run selected (DRY-RUN)"
+    assert window.run_button.text() == "Preview selected (no changes)"
     assert window.language_button.text() == "EN"
 
 
@@ -4367,7 +4367,7 @@ def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtb
     )
     _panel_checkbox(card, "Some App").setChecked(True)
     _panel_button(card, window._t("uninstaller_uninstall_button")).click()
-    window.dry_run_checkbox.setChecked(False)
+    window.mode_live_button.click()
     assert window.settings.dry_run is False
     shown = []
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: shown.append(text) or QMessageBox.Yes)
@@ -4410,7 +4410,7 @@ def test_orphan_cleanup_without_admin_is_refused_before_any_confirmation(qtbot, 
     )
     _panel_checkbox(card, "Some App").setChecked(True)
     _panel_button(card, window._t("uninstaller_uninstall_button")).click()
-    window.dry_run_checkbox.setChecked(False)
+    window.mode_live_button.click()
     monkeypatch.setattr(QMessageBox, "warning", _refuse_runner("QMessageBox.warning"))
     _panel_checkbox(card, "Tool Gone").setChecked(True)
 
@@ -5620,7 +5620,7 @@ def test_batch_review_is_one_screen_for_all_risky_actions_and_quotes_it_in_the_a
     assert [i.action_id for i in review.items if i.needs_reboot] == ["reboot_thing"]
     shown = {i.action_id: i.warning_text for i in review.items}
     assert shown["look_thing"] == ""
-    assert "Wipe thing" in shown["wipe_thing"] and "[DESTRUCTIVE]" in shown["wipe_thing"]
+    assert "Wipe thing" in shown["wipe_thing"] and "[Irreversible]" in shown["wipe_thing"]
 
     log_path = audit_log_path(tmp_path, "run_review_one")
     entries = {e["action_id"]: e for e in _audit_entries(log_path) if e["module_id"] != "_system"}
@@ -5663,7 +5663,7 @@ def test_batch_review_lists_restore_point_irreversible_and_reboot_on_screen(qtbo
     assert i18n.translate("review_restore_point_yes", "en") in texts[1:]
     assert "Cannot be undone through PortableFix: Wipe thing, Reboot thing" in texts
     assert "Needs a restart to finish: Reboot thing" in texts
-    assert any("Tweak one" in text and "[MODERATE]" in text for text in texts)
+    assert any("Tweak one" in text and "[Changes settings]" in text for text in texts)
 
 
 def test_batch_review_cancel_runs_nothing_and_logs_every_decline(qtbot, tmp_path, monkeypatch):
@@ -5750,13 +5750,23 @@ def test_batch_review_enter_confirms_only_on_the_focused_confirm_button(qtbot, t
 
 
 def test_dry_run_shows_no_review_no_confirmation_and_makes_no_restore_point(qtbot, tmp_path, monkeypatch):
-    from portablefix import restore_point
+    from PySide6.QtWidgets import QLabel
+
+    from portablefix import preflight, restore_point
     from portablefix.gui.batch_review import BatchReviewDialog
 
     window = _review_window(qtbot, tmp_path, monkeypatch, "run_review_dry", dry_run=True)
     monkeypatch.setattr(BatchReviewDialog, "exec", lambda self: pytest.fail("no review in DRY-RUN"))
     monkeypatch.setattr(restore_point, "create_restore_point", lambda d: pytest.fail("no restore point in DRY-RUN"))
-    monkeypatch.setattr(window, "_preflight_probes", lambda: pytest.fail("no pre-flight in DRY-RUN"))
+    # Pre-flight never gates a preview; its summary only tells what the live
+    # run will ask (F7), and never waits for the slow disk probe.
+    asked_while_active = []
+
+    def probes():
+        asked_while_active.append(bool(window._queue))
+        return preflight.Probes(is_admin=lambda: False, disk_health=lambda: pytest.fail("disk probe in DRY-RUN"))
+
+    monkeypatch.setattr(window, "_preflight_probes", probes)
     _check(window, "wipe_thing", "tweak_one", "reboot_thing")
 
     window.run_selected_actions()
@@ -5768,6 +5778,42 @@ def test_dry_run_shows_no_review_no_confirmation_and_makes_no_restore_point(qtbo
     assert sorted(_executed_action_ids(log_path)) == ["reboot_thing", "tweak_one", "wipe_thing"]
     assert _system_events(log_path, "batch_review") == []
     assert _system_events(log_path, "restore_point") == []
+    assert asked_while_active == [False]
+    asks = window._summary_dialog.findChild(QLabel, "summaryLiveRunAsks").text()
+    assert asks.startswith(window._t("live_run_asks_title"))
+    assert preflight.Issue("no_admin", preflight.BLOCKER).text("en") in asks
+    assert window._t("review_restore_point_yes") in asks
+    assert "Cannot be undone through PortableFix: " in asks and "Wipe thing" in asks
+
+
+def test_live_batch_summary_has_no_live_run_block(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_review_live_summary")
+    _answer_review(monkeypatch)
+    _check(window, "tweak_one")
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+    qtbot.waitUntil(lambda: window._summary_dialog is not None, timeout=10000)
+    assert window._summary_dialog.findChild(QLabel, "summaryLiveRunAsks") is None
+
+
+def test_every_non_safe_row_says_whether_it_can_be_undone(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_chips")
+    kinds = {}
+    for action_id, checkbox in window._action_checkboxes.items():
+        _, action = window._find_action(action_id)
+        found = [c for c in checkbox.parentWidget().findChildren(QLabel) if c.property("risk") in ("UNDO", "NOUNDO")]
+        kinds[action_id] = [c.property("risk") for c in found]
+        if action.risk.value == "SAFE":
+            assert found == [] and "undo" not in checkbox.accessibleName()
+        else:
+            assert kinds[action_id] == ["UNDO" if action.has_undo else "NOUNDO"]
+            assert ("no undo script" in checkbox.accessibleName()) is not action.has_undo
+            assert "undo script" in checkbox.accessibleName()
+    assert kinds["tweak_one"] == ["UNDO"] and kinds["tweak_two"] == ["NOUNDO"]
 
 
 def test_safe_only_batch_starts_without_review_or_preflight(qtbot, tmp_path, monkeypatch):
@@ -6928,7 +6974,7 @@ def test_orphan_cleanup_creates_a_restore_point_before_deleting(qtbot, tmp_path,
     _panel_checkbox(card, "Some App").setChecked(True)
     _panel_button(card, window._t("uninstaller_uninstall_button")).click()
     assert rp_calls == []  # the DRY-RUN preview made none
-    window.dry_run_checkbox.setChecked(False)
+    window.mode_live_button.click()
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
     _panel_checkbox(card, "Tool Backed Up").setChecked(True)
 
@@ -8354,22 +8400,42 @@ def test_console_collapse_is_off_while_popped_out(qtbot, tmp_path):
     assert window.console_collapse_button.isEnabled()
 
 
-def test_run_button_is_amber_while_dry_run_is_on(qtbot, tmp_path):
+def test_run_button_and_banner_warn_only_in_live_mode(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en", dry_run=True), is_admin=True, run_id="run_tint_btn")
     qtbot.addWidget(window)
     assert window.run_button.property("dryrun") == "true"
-    assert "DRY-RUN is on" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
-    assert window.run_button.text() == "Run selected (DRY-RUN)"
+    assert "Preview only mode is on" in window.run_button.toolTip() and "(F5)" in window.run_button.toolTip()
+    assert window.run_button.text() == "Preview selected (no changes)"
 
-    window.dry_run_checkbox.setChecked(False)
+    window.mode_live_button.click()
     assert window.run_button.property("dryrun") == "false"
-    assert window.run_button.toolTip() == "Run selected (F5)"
+    assert window.run_button.toolTip() == "Apply selected (F5)"
+    assert not window.live_mode_banner.isHidden() and "LIVE" in window.live_mode_banner.text()
+    assert window.mode_switch.accessibleName() == "Mode: Apply changes"
+    # A second click on the active half keeps the mode and its look.
+    window.mode_live_button.click()
+    assert window.settings.dry_run is False and window.mode_live_button.isChecked()
 
     # Survives the language toggle's rebuild.
-    window.dry_run_checkbox.setChecked(True)
+    window.mode_preview_button.click()
+    assert window.live_mode_banner.isHidden() and not window.mode_live_button.isChecked()
     _toggle_language(qtbot, window)
     assert window.run_button.property("dryrun") == "true"
+    assert window.mode_preview_button.isChecked() and window.live_mode_banner.isHidden()
+
+
+def test_arrow_keys_on_the_mode_switch_never_turn_on_live_mode(qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+
+    base_dir = _make_base_dir(tmp_path)
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_mode_keys")
+    qtbot.addWidget(window)
+    window.show()
+    window.mode_preview_button.setFocus()
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_Left):
+        qtbot.keyClick(window.focusWidget() or window.mode_preview_button, key)
+    assert window.settings.dry_run is True and window.mode_preview_button.isChecked()
 
 
 def test_batch_summary_copy_button_puts_the_results_on_the_clipboard(qtbot, tmp_path):
@@ -8546,7 +8612,7 @@ actions:
 """
 
 
-def test_dry_run_checkbox_is_locked_for_the_batch_and_the_mode_cannot_change_mid_batch(qtbot, tmp_path):
+def test_mode_switch_is_locked_for_the_batch_and_the_mode_cannot_change_mid_batch(qtbot, tmp_path):
     # Unticking DRY-RUN mid-batch used to run the rest of the batch for real
     # with no review, no pre-flight and no restore point.
     base_dir = _make_base_dir(tmp_path, _SLOW_THEN_MODERATE_YAML)
@@ -8560,14 +8626,15 @@ def test_dry_run_checkbox_is_locked_for_the_batch_and_the_mode_cannot_change_mid
 
     window.run_selected_actions()
 
-    assert window.dry_run_checkbox.isEnabled() is False
-    # Even a programmatic flip (the checkbox refuses clicks) changes nothing
-    # for the running batch.
-    window.dry_run_checkbox.setChecked(False)
+    assert window.mode_switch.isEnabled() is False
+    window.mode_live_button.click()  # disabled: refused
+    assert window.settings.dry_run is True
+    # Even a programmatic flip changes nothing for the running batch.
+    window._on_dry_run_toggled(False)
     assert window._batch_dry_run is True
     _wait_batch_idle(qtbot, window, timeout=20000)
 
-    assert window.dry_run_checkbox.isEnabled() is True
+    assert window.mode_switch.isEnabled() is True
     entries = [e for e in _audit_entries(audit_log_path(base_dir, "run_dry_run_lock")) if e["module_id"] != "_system"]
     assert [e["action_id"] for e in entries] == ["slow_safe", "risky"]
     assert all(e["dry_run"] is True for e in entries)
@@ -8788,11 +8855,11 @@ def test_run_button_names_the_mode_in_both_languages(qtbot, tmp_path):
         is_admin=True, run_id="run_mode_names",
     )
     qtbot.addWidget(window)
-    assert window.run_button.text() == "Spustiť vybrané (DRY-RUN)"
+    assert window.run_button.text() == "Náhľad vybraných (nič nezmení)"
     # One name for the mode (review G14), still explained in plain words.
-    assert window.dry_run_checkbox.text() == "DRY-RUN (nič nezmení)"
-    window.dry_run_checkbox.setChecked(False)
-    assert window.run_button.text() == "Spustiť vybrané"
+    assert window.mode_preview_button.text() == "Iba náhľad (DRY-RUN)"
+    window.mode_live_button.click()
+    assert window.run_button.text() == "Vykonať vybrané"
     assert window.run_button.toolTip().endswith("(F5)")
     assert "Ctrl+J" in window.job_button.toolTip() and "Ctrl+F" in window.search_box.toolTip()
 

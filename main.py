@@ -1,5 +1,6 @@
 import ctypes
 import os
+import socket
 import sys
 import time
 import uuid
@@ -382,6 +383,7 @@ def main() -> int:
         install_excepthook(base_dir)
         install_native_logging(base_dir)
         settings = load_settings(base_dir)
+        preview_reset = settings.start_on_host(socket.gethostname())
         qt_texts = _QtTextTranslator(settings)  # a local: must outlive app.exec()
         app.installTranslator(qt_texts)
         # style.stylesheet(), not style.STYLE: empty under Windows High
@@ -434,6 +436,10 @@ def main() -> int:
             is_admin=is_admin(),
             run_id=run_id,
         )
+        if preview_reset:
+            message = i18n.translate("preview_reset_new_pc", settings.language)
+            window._append_console(message)
+            window.statusBar().showMessage(message, 15000)  # the console starts folded
         # A slot that raises would otherwise vanish in this --noconsole build.
         set_gui_notifier(window.internal_error.emit)
         target = window.target_user
