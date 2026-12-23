@@ -536,7 +536,9 @@ def test_user_temp_keeps_the_victim_behind_a_planted_link(tmp_path, kind):
     planted = _plant(temp, victim, kind)
     fresh = temp / "fresh.tmp"
     fresh.write_text("recent - kept by the 3-day rule", encoding="utf-8")
-    result, _ = _run(tmp_path, _command("m02_cleanup", "user_temp"), {"TEMP": temp})
+    # The prelude's profile folder (ProfileList): %TEMP% must lie inside it.
+    script = f"$__pfUserProfile = {_ps_quote(str(tmp_path))}; " + _command("m02_cleanup", "user_temp")
+    result, _ = _run(tmp_path, script, {"TEMP": temp})
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Skipped locked/in-use items: 0" in result.stdout, result.stdout + result.stderr
     _assert_victim_intact(victim)
