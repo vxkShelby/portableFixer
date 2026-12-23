@@ -27,6 +27,8 @@ pub const ITEMS_VARIABLE: &str = "$__pfItems";
 const ITEMS_FILE_VARIABLE: &str = "$__pfItemsFile";
 const UTF8_OUTPUT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ";
 pub const SCANNERS_LIB_VARIABLE: &str = "__pfScannersLib";
+/// `action_service.SCANNERS_LIB_REL`.
+pub const SCANNERS_LIB_REL: &str = "Modules/m24_scanners/scanners.ps1";
 const MAX_ITEMS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -276,10 +278,13 @@ pub struct RunContext<'a> {
     pub target_user: Option<&'a TargetUser>,
     pub temp_protect: Option<&'a str>,
     pub item_ids: &'a [String],
+    /// The verified copy of scanners.ps1 ([`crate::integrity::verified_scanners_copy`]);
+    /// None = the app folder's file.
+    pub scanners_lib: Option<&'a str>,
 }
 
-/// `action_service.scanner_variables` (non-elevated path; the verified
-/// copy an elevated process makes is phase 2).
+/// `action_service.scanner_variables`: the app folder's scanners.ps1, or
+/// the verified copy when the caller made one (S6 G4).
 pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, String)> {
     let marker = format!("${SCANNERS_LIB_VARIABLE}");
     let preview = action.preview_command.as_deref().unwrap_or("");
@@ -287,7 +292,10 @@ pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, S
         return Vec::new();
     }
     vec![
-        (SCANNERS_LIB_VARIABLE.into(), win_join(ctx.app_dir, &["Modules/m24_scanners/scanners.ps1"])),
+        (
+            SCANNERS_LIB_VARIABLE.into(),
+            ctx.scanners_lib.map_or_else(|| win_join(ctx.app_dir, &[SCANNERS_LIB_REL]), str::to_owned),
+        ),
         ("__pfScannerCache".into(), win_join(ctx.state_dir, &["ScannerCache"])),
         ("__pfJobDir".into(), win_join(ctx.state_dir, &["Backups", ctx.run_id, "scanners", &action.id])),
     ]
