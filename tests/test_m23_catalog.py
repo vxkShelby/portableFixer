@@ -14,11 +14,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m23_antivirus" / "actions.yaml"
 
 
-def test_m23_catalog_loads_9_actions_in_antivirus_category():
+def test_m23_catalog_loads_10_actions_in_antivirus_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m23_antivirus"
     assert module.category == ModuleCategory.ANTIVIRUS
-    assert len(module.actions) == 9
+    assert len(module.actions) == 10
 
 
 def test_m23_catalog_covers_expected_ids():
@@ -34,6 +34,7 @@ def test_m23_catalog_covers_expected_ids():
         "sec_defender_fullscan",
         "hard_defender_pua_enable",
         "sec_defender_offline_scan",
+        "sec_defender_cfa_asr_report",
     }
 
 
@@ -43,7 +44,8 @@ def test_m23_catalog_only_setting_changes_have_undo_command():
     for undoable in ("hard_defender_clear_exclusions", "hard_defender_pua_enable"):
         assert by_id[undoable].undo_command is not None, undoable
     for not_undoable in ("sec_defender_status", "sec_defender_update", "sec_defender_quickscan", "sec_defender_exclusions_list",
-                         "sec_defender_threat_history", "sec_defender_fullscan", "sec_defender_offline_scan"):
+                         "sec_defender_threat_history", "sec_defender_fullscan", "sec_defender_offline_scan",
+                         "sec_defender_cfa_asr_report"):
         assert by_id[not_undoable].undo_command is None, not_undoable
 
 
@@ -52,7 +54,8 @@ def test_m23_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert set(by_risk[RiskLevel.SAFE]) == {"sec_defender_status", "sec_defender_exclusions_list", "sec_defender_threat_history"}
+    assert set(by_risk[RiskLevel.SAFE]) == {"sec_defender_status", "sec_defender_exclusions_list", "sec_defender_threat_history",
+                                              "sec_defender_cfa_asr_report"}
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "sec_defender_update", "sec_defender_quickscan", "hard_defender_clear_exclusions",
         "sec_defender_fullscan", "hard_defender_pua_enable",
@@ -792,3 +795,126 @@ def test_quickscan_refuses_when_defender_is_not_the_active_antivirus(tmp_path, s
     result, calls = _run_fullscan(tmp_path, status=status, command=_action(QUICKSCAN_ID).command)
     assert result.returncode == code, result.stdout + result.stderr
     assert _called(calls, "Start-MpScan") == []
+
+
+# --- Wave 3 WP3: Controlled folder access / ASR report and allow-list -------
+
+CFA_REPORT_ID = "sec_defender_cfa_asr_report"
+
+
+def _no_events_body():
+    # Get-WinEvent's "no match" is an error whose FullyQualifiedErrorId starts
+    # with NoMatchingEventsFound - the message is translated, the id is not.
+    return ("$PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new("
+            "[System.Exception]::new('Nenašli sa žiadne udalosti.'), 'NoMatchingEventsFound', 'ObjectNotFound', $null))")
+
+
+def _event(event_id, process, days_ago=1, rule=""):
+    data = f"<Data Name='Process Name'>{process}</Data><Data Name='Path'>C:\\Users\\jan\\Documents\\save.dat</Data>"
+    if rule:
+        data += f"<Data Name='ID'>{rule}</Data>"
+    xml = f"<Event><EventData>{data}</EventData></Event>"
+    return (f"([pscustomobject]@{{ Id = {event_id}; TimeCreated = (Get-Date).AddDays(-{days_ago}) }} | "
+            f"Add-Member -MemberType ScriptMethod -Name ToXml -Value {{ {_ps_quote(xml)} }} -PassThru)")
+
+
+def _pref(cfa=1, allowed=(), asr_ids=(), asr_actions=()):
+    def arr(values):
+        return "@(" + ", ".join(_ps_quote(str(v)) if isinstance(v, str) else str(v) for v in values) + ")"
+    return (f"[pscustomobject]@{{ EnableControlledFolderAccess = [byte]{cfa}; "
+            f"ControlledFolderAccessAllowedApplications = {arr(allowed)}; "
+            f"AttackSurfaceReductionRules_Ids = {arr(asr_ids)}; AttackSurfaceReductionRules_Actions = {arr(asr_actions)} }}")
+
+
+def _signature(status="Valid", signer="Contoso Games", thumb="AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12"):
+    cert = (f"([pscustomobject]@{{ Thumbprint = {_ps_quote(thumb)} }} | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value "
+            f"{{ param($t, $i) {_ps_quote(signer)} }} -PassThru)")
+    return f"[pscustomobject]@{{ Status = {_ps_quote(status)}; SignerCertificate = {cert} }}"
+
+
+def _run_cfa(tmp_path, command, events=(), pref=None, signature=None, items=(), allowed_state=None,
+             add_error=False, add_ignored=False):
+    """allowed_state: a file holding the allowed list (one path per line) so
+    Add-/Remove-MpPreference and the re-read see the same list."""
+    state = tmp_path / "cfa_allowed.txt"
+    if allowed_state is not None or not state.exists():
+        state.write_text("\n".join(allowed_state or ()), encoding="utf-8")
+    pref_body = pref or (
+        "[pscustomobject]@{ EnableControlledFolderAccess = [byte]1; "
+        "ControlledFolderAccessAllowedApplications = @(Get-Content -LiteralPath $env:PF_CFA_STATE | Where-Object { $_ }); "
+        "AttackSurfaceReductionRules_Ids = @(); AttackSurfaceReductionRules_Actions = @() }")
+    add_body = DENIED if add_error else ("" if add_ignored else
+                                         "Add-Content -LiteralPath $env:PF_CFA_STATE -Value $ControlledFolderAccessAllowedApplications")
+    remove_body = ("Set-Content -LiteralPath $env:PF_CFA_STATE -Value @(Get-Content -LiteralPath $env:PF_CFA_STATE | "
+                   "Where-Object { $_ -ne $ControlledFolderAccessAllowedApplications })")
+    stubs = {
+        "Get-MpPreference": ("", pref_body),
+        "Get-WinEvent": ("$FilterHashtable", "@(" + ", ".join(events) + ")" if events else _no_events_body()),
+        "Get-AuthenticodeSignature": ("$LiteralPath", signature or _signature()),
+        "Add-MpPreference": ("$ControlledFolderAccessAllowedApplications", add_body),
+        "Remove-MpPreference": ("$ControlledFolderAccessAllowedApplications", remove_body),
+        "Set-MpPreference": ("[Parameter(ValueFromRemainingArguments = $true)] $Rest", ""),
+        # A folder whose name holds "writable" grants BUILTIN\Users write access.
+        "Get-Acl": ("$LiteralPath", (
+            "$w = [string]$LiteralPath -like '*writable*'; $o = [pscustomobject]@{ W = $w }; "
+            "$o | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value { param($a, $b, $c) "
+            "if ($this.W) { [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-32-545' }; FileSystemRights = 0x2 } } "
+            "else { [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-32-545' }; FileSystemRights = 0x1 } } }; $o")),
+    }
+    prefix = "$__pfItems = [string[]]@(" + ", ".join(_ps_quote(i) for i in items) + "); "
+    # The test files live under the real user profile/Temp; move those
+    # roots away so only the stubbed ACL decides "user-writable".
+    env = {"PF_CFA_STATE": str(state), "PUBLIC": "Z:\\Users\\Public", "TEMP": "Z:\\Temp", "TMP": "Z:\\Temp"}
+    return _run_ps(tmp_path, stubs, prefix + command, extra_env=env)
+
+
+def _exe(tmp_path, name="game.exe", folder="apps") -> str:
+    path = tmp_path / folder / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"MZ")
+    return str(path)
+
+
+def test_cfa_report_groups_blocks_by_app_with_signer_and_verdict(tmp_path):
+    game = _exe(tmp_path)
+    events = [_event(1123, game, 1), _event(1123, game, 3), _event(1121, game, 2, rule="d4f940ab-401b-4efc-aadc-ad5f3c50688a")]
+    result, calls = _run_cfa(tmp_path, _action(CFA_REPORT_ID).command, events=events,
+                             pref=_pref(1, allowed=["C:\\Tools\\ok.exe"], asr_ids=["d4f940ab-401b-4efc-aadc-ad5f3c50688a"], asr_actions=[1]))
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "Controlled folder access: on (block)" in out
+    assert "    C:\\Tools\\ok.exe" in out
+    assert "    d4f940ab-401b-4efc-aadc-ad5f3c50688a: block" in out
+    assert f"Blocked by Controlled folder access: {game} - 2 time(s)" in out
+    assert "signed by Contoso Games" in out
+    assert "rule d4f940ab-401b-4efc-aadc-ad5f3c50688a" in out
+    assert _verdict(out).startswith("VERDICT: BLOCKS FOUND - 1 app(s)")
+    assert _called(calls, "Add-MpPreference") == [] and _called(calls, "Set-MpPreference") == []
+
+
+def test_cfa_report_empty_log_is_a_clean_nothing_found(tmp_path):
+    result, _ = _run_cfa(tmp_path, _action(CFA_REPORT_ID).command, pref=_pref(0))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No Controlled folder access or ASR event in the last 30 days." in result.stdout
+    assert _verdict(result.stdout).startswith("VERDICT: NOTHING FOUND")
+    assert "Controlled folder access: off" in result.stdout
+
+
+def test_cfa_report_unsigned_app_is_flagged(tmp_path):
+    tool = _exe(tmp_path, "tool.exe")
+    result, _ = _run_cfa(tmp_path, _action(CFA_REPORT_ID).command, events=[_event(1123, tool)],
+                         signature="[pscustomobject]@{ Status = 'NotSigned'; SignerCertificate = $null }")
+    assert "NOT validly signed (NotSigned)" in result.stdout
+
+
+def test_cfa_report_defender_off_is_not_available(tmp_path):
+    result, _ = _run_cfa(tmp_path, _action(CFA_REPORT_ID).command, pref=DENIED)
+    assert result.returncode == 2
+    assert _verdict(result.stdout).startswith("VERDICT: NOT AVAILABLE")
+
+
+def test_cfa_write_action_is_not_in_the_catalog():
+    # Deferred after security review: a path-based CFA exemption cannot be
+    # bound to the approved file content without a residual window.
+    assert "sec_defender_cfa_allow_blocked_app" not in {a.id for a in load_module(CATALOG_PATH).actions}
+    assert "Add-MpPreference -ControlledFolderAccessAllowedApplications" not in CATALOG_PATH.read_text(encoding="utf-8")
