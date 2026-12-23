@@ -305,7 +305,9 @@ jobs:
       - name: Skip budget
         shell: pwsh
         run: |
-          $maxSkipped = 18
+          # 15 in test_safe_delete (hard-coded C:\ paths), 3 in test_update_swap, 2 of a
+          # window-size test in the GUI loop that needs real fonts.
+          $maxSkipped = 20
           $cases = @(Get-ChildItem junit -Recurse -Filter *.xml | ForEach-Object { ([xml](Get-Content -Raw -LiteralPath $_.FullName)).SelectNodes("//testcase") })
           if (-not $cases.Count) { Write-Host "::error::no test results in the JUnit reports"; exit 1 }
           $skipped = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
