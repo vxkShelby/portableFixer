@@ -48,6 +48,18 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install && rustc --version && cargo --version
 
+      # Dependencies only (see "Keep only dependencies in the build cache"). The exact
+      # key and no restore-keys: an old target folder never grows into a new one.
+      - name: Build cache
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: rust-${{ matrix.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+
       - name: Format
         run: cargo fmt --check
 
@@ -60,17 +72,28 @@ jobs:
         run: |
           bad=0
           for pat in 'allow(unsafe_code' 'allow(clippy::disallowed'; do
-            hits=$(grep -rln --include='*.rs' "$pat" pfx-core pfx | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
+            hits=$(grep -rln --include='*.rs' "$pat" pfx-core pfx-app pfx | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
             if [ -n "$hits" ]; then echo "$pat outside win.rs/exec.rs: $hits"; bad=1; fi
           done
           grep -q 'allow(unsafe_code' pfx-core/src/exec.rs && { echo "unsafe allowed in exec.rs"; bad=1; }
           grep -q 'allow(clippy::disallowed' pfx-core/src/win.rs && { echo "spawning allowed in win.rs"; bad=1; }
-          grep -q '^#!\[forbid(unsafe_code)\]' pfx/src/main.rs || { echo "pfx/src/main.rs must forbid unsafe_code"; bad=1; }
-          if grep -rn -e 'allow_elevated_for_tests' -e 'elevated-tests' pfx; then echo "pfx uses the test-only opt-out"; bad=1; fi
-          if cargo tree --locked -p pfx -e features,normal,build | grep -q 'elevated-tests'; then
-            echo "pfx's build enables pfx-core/elevated-tests"; bad=1
+          for f in pfx/src/main.rs pfx-app/src/lib.rs; do
+            grep -q '^#!\[forbid(unsafe_code)\]' "$f" || { echo "$f must forbid unsafe_code"; bad=1; }
+          done
+          if grep -rn -e 'allow_elevated_for_tests' -e 'elevated-tests' pfx pfx-app/src; then echo "pfx or pfx-app uses the test-only opt-out"; bad=1; fi
+          if cargo tree --locked -p pfx -p pfx-app -e features,normal,build | grep -q 'elevated-tests'; then
+            echo "the build of pfx or pfx-app enables pfx-core/elevated-tests"; bad=1
           fi
           exit $bad
+
+      - name: pfx-core's dependency graph (no network or GUI crate - pfx-core/allowed-crates.txt)
+        if: runner.os == 'Linux'
+        run: |
+          cargo tree --locked -p pfx-core -e normal,build --target all --prefix none --format '{p}' > "$RUNNER_TEMP/tree.txt"
+          cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | LC_ALL=C sort -u > "$RUNNER_TEMP/crates.txt"
+          if ! diff <(grep -v '^#' pfx-core/allowed-crates.txt) "$RUNNER_TEMP/crates.txt"; then
+            echo "pfx-core's crates changed (> new, < gone): review them, then edit rust/pfx-core/allowed-crates.txt"; exit 1
+          fi
 
       - name: Licenses, advisories, banned crates (rust/deny.toml)
         if: runner.os == 'Linux'
@@ -231,3 +254,8 @@ jobs:
           Remove-LocalUser -Name pfxci -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force C:\pfxci-state -ErrorAction SilentlyContinue
           exit 0
+
+      # actions/cache saves after the last step of a green run without a cache hit.
+      - name: Keep only dependencies in the build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean --workspace && cargo clean --workspace --release
