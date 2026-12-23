@@ -677,8 +677,8 @@ symptoms:
   - id: games_low_fps
     title_sk: Hry sa sekajú, nízke FPS
     title_en: Games stutter, low FPS
-    why_sk: Grafika, obnovovacia frekvencia, plán napájania a záťaž na pozadí - nahrávanie Game Bar a úsporný plán sú najčastejšia brzda. Posledná oprava vypína integritu pamäte a znižuje bezpečnosť - len na skúšku.
-    why_en: Graphics, the refresh rate, the power plan and background load - Game Bar recording and a power-saving plan are the usual brakes. The last fix turns memory integrity off and lowers security - only as a test.
+    why_sk: Grafika, obnovovacia frekvencia, plán napájania a záťaž na pozadí - nahrávanie Game Bar a úsporný plán sú najčastejšia brzda. Akcia „Vypnutie integrity pamäte pre hry (znižuje zabezpečenie)“ sa nevyberá sama - označte ju ručne a len na skúšku.
+    why_en: Graphics, the refresh rate, the power plan and background load - Game Bar recording and a power-saving plan are the usual brakes. The action "Turn memory integrity off for gaming (lowers security)" is not selected for you - tick it by hand and only as a test.
     phrases_sk:
       - hry sa sekajú
       - nízke fps
@@ -688,7 +688,8 @@ symptoms:
       - low fps
       - game lagging
     diagnostics: [drv_gpu_info, game_settings_report, tune_power_plan_report, top_cpu_processes]
-    fixes: [tune_power_high_performance, tune_disable_game_dvr, directx_shader_cache, tune_gpu_hardware_scheduling, tune_memory_integrity_off_for_gaming]
+    # Not tune_memory_integrity_off_for_gaming: it lowers security, opt-in by hand only.
+    fixes: [tune_power_high_performance, tune_disable_game_dvr, directx_shader_cache, tune_gpu_hardware_scheduling]
 
   - id: high_memory
     title_sk: Plná pamäť RAM

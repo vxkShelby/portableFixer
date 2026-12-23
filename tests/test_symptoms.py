@@ -357,7 +357,7 @@ def test_every_shipped_phrase_finds_its_own_symptom_first(table):
     assert wrong == []
 
 
-def test_wave3_evidence_is_attached_and_the_security_lowering_fix_is_last(table):
+def test_wave3_evidence_is_attached(table):
     by_id = {s.id: s for s in table.symptoms}
     for sid, aid in [("windows_update_fails", "wu_failure_code_triage"), ("windows_update_fails", "boot_esp_free_space_report"),
                      ("network_share_unreachable", "net_smb_client_block_events_report"),
@@ -365,5 +365,13 @@ def test_wave3_evidence_is_attached_and_the_security_lowering_fix_is_last(table)
                      ("display_problems", "drv_gpu_tdr_report"), ("display_problems", "game_settings_report"),
                      ("outlook_wont_open", "outlook_new_vs_classic_report")]:
         assert aid in by_id[sid].diagnostics, f"{sid}: {aid}"
-    assert by_id["games_low_fps"].fixes[-1] == "tune_memory_integrity_off_for_gaming"
     assert by_id["bitlocker_recovery"].fixes == ("boot_secureboot_ca2023_task_repair",)
+
+
+def test_no_symptom_selects_turning_memory_integrity_off(table, catalog):
+    # It lowers security: opt-in by hand only, the low-FPS text just mentions it.
+    for symptom in table.symptoms:
+        assert "tune_memory_integrity_off_for_gaming" not in symptom.fixes, symptom.id
+    games = next(s for s in table.symptoms if s.id == "games_low_fps")
+    action = catalog["tune_memory_integrity_off_for_gaming"]
+    assert action.label_sk in games.why_sk and action.label_en in games.why_en
