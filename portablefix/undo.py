@@ -1,9 +1,65 @@
+import hashlib
+import re
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .audit_log import audit_log_path
 from .backup_acl import HARDEN_PS, references_backup_dir
+from .ops import ps_str
+
+
+_TITLE_LINE = "# PortableFix undo script"
+_NO_STEPS_LINE = "# No reversible changes were made in this run."
+# Far above any real script; read on the GUI thread for the run history.
+_MAX_SCRIPT_BYTES = 10 * 1024 * 1024
+
+
+def undo_script_path(base_dir: Path, run_id: str) -> Path:
+    return base_dir / "Backups" / run_id / "undo.ps1"
+
+
+def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str] | None:
+    """The text and SHA-256 of the undo.ps1 create_undo_script wrote for `run_id` on this
+    PC, or None when there is none or it has nothing to undo.
+
+    `run_id` may come from a report file on the stick, so it must be a plain
+    folder name, and the script's own header must name the same run."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        return None
+    path = undo_script_path(base_dir, run_id)
+    try:
+        if path.stat().st_size > _MAX_SCRIPT_BYTES:
+            return None
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = text.splitlines()
+    if lines[:2] != [_TITLE_LINE, f"# run_id: {run_id}"] or _NO_STEPS_LINE in lines:
+        return None
+    # Scripts of the first versions name no computer.
+    computer = "# computer: "
+    if len(lines) > 2 and lines[2].startswith(computer) and lines[2] != computer + socket.gethostname():
+        return None
+    return text, hashlib.sha256(raw).hexdigest()
+
+
+def run_command(path: Path, sha256: str) -> str:
+    """The PowerShell line that runs exactly the script that was reviewed.
+
+    The folder can be writable without administrator rights, so the file may
+    change between the review and the elevated run: it is read once, and the
+    same bytes are checked and run. Dot-sourced at the top level because the
+    script counts failed steps in $script: scope; a child powershell because
+    it ends with `exit`. No double quotes, they would not survive the shell."""
+    return (
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command { "
+        f"$b = [IO.File]::ReadAllBytes({ps_str(str(path))}); "
+        "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; "
+        f"if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; "
+        ". ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))) }"
+    )
 
 
 def create_undo_script(
@@ -23,7 +79,7 @@ def create_undo_script(
     # so "nothing to undo" is never mistaken for "nothing happened".
     report_path = base_dir / "Reports" / f"{hostname}_{run_id}.html"
     lines = [
-        "# PortableFix undo script",
+        _TITLE_LINE,
         f"# run_id: {run_id}",
         f"# computer: {hostname}",
         f"# generated: {datetime.now(timezone.utc).isoformat()}",
@@ -82,9 +138,9 @@ def create_undo_script(
             "exit 0",
         ])
     else:
-        lines.append("# No reversible changes were made in this run.")
+        lines.append(_NO_STEPS_LINE)
 
-    path = base_dir / "Backups" / run_id / "undo.ps1"
+    path = undo_script_path(base_dir, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     # utf-8-sig (BOM): Windows PowerShell 5.1 reads a BOM-less .ps1 in the
     # ANSI codepage, garbling the Slovak labels above and any non-ASCII in an

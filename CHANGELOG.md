@@ -29,6 +29,14 @@ this repository.
   1.25.0 and finds a problem by its pasted error code (`0x80073712`).
 - Command line for scripts: `--list-actions`, `--symptom "<text>"` and
   `--json`.
+- "Undo…" in the run history shows the undo script of that run and the command
+  to run it. PortableFix does not run it by itself.
+- Uninstalling, winget and closing during a batch ask in one dialog: the risk,
+  the complete list, a button that names the action, Cancel as the default.
+- Cancel says that it is waiting for the current step, and the running action is
+  named above the progress bar.
+- Error boxes name what failed and can open the log. Failed actions get a hint
+  for a pending restart, a file in use and no network.
 
 ## 1.25.0 - 2026-12-23
 
