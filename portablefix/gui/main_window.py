@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from . import job_forms, style
 from .batch_review import BatchReview, BatchReviewDialog, ReviewDecision, build_review
+from .flow_layout import FlowLayout
 from .items_dialog import ItemsDialog
 from .mw_common import (
     CONSOLE_MAX_LINES,
@@ -61,6 +62,7 @@ from .mw_common import (
     _elapsed_text,
     _ignore_deleted,
     _thread_running,
+    fit_lines,
 )
 from .mw_console import ConsoleMixin
 from .mw_layout import LayoutMixin
@@ -945,11 +947,12 @@ class MainWindow(
             return
         language = self.settings.language
         matches = symptoms.suggest(self._symptoms, text)
+        tiles = []
         if not matches:
             label = QLabel(self._t("symptom_no_matches").format(query=text.strip()))
             label.setObjectName("selectionScope")
             label.setWordWrap(True)
-            layout.addWidget(label)
+            tiles.append(label)
         for match in matches:
             symptom = match.symptom
             diagnostics = [a for a in symptom.diagnostics if a in self._action_checkboxes]
@@ -967,10 +970,10 @@ class MainWindow(
             why_label.setWordWrap(True)
             matched_label = QLabel(self._t("symptom_matched").format(words=", ".join(match.matched_words)))
             matched_label.setObjectName("selectionScope")
+            matched_label.setWordWrap(True)
             for widget in (title_label, why_label, matched_label):
                 tile_layout.addWidget(widget)
-            button_row = QHBoxLayout()
-            button_row.setSpacing(6)
+            button_row = FlowLayout()
             diag_button = self._make_selection_button(
                 self._t("symptom_select_diagnostics"),
                 lambda s=symptom, ids=diagnostics: self._select_symptom(s, ids),
@@ -986,11 +989,11 @@ class MainWindow(
                 )
                 fixes_button.setAccessibleName(f"{fixes_button.text()} - {symptom.title(language)}")
                 button_row.addWidget(fixes_button)
-            button_row.addStretch(1)
             tile_layout.addLayout(button_row)
             tile_layout.addStretch(1)
             tile.setAccessibleName(f"{symptom.title(language)}. {symptom.why(language)}")
-            layout.addWidget(tile, 1)
+            tiles.append(tile)
+        self._regrid(layout, tiles)
         self._symptom_results.setVisible(True)
 
     def _select_symptom(self, symptom, action_ids: list[str]) -> None:
@@ -1071,7 +1074,7 @@ class MainWindow(
         command_box.setReadOnly(True)
         label = action.label(self.settings.language)
         command_box.setAccessibleName(f"{self._t('a11y_action_command')}: {label}")
-        command_box.setFixedHeight(60)
+        fit_lines(command_box, 3)
         panel_layout.addWidget(command_box)
 
         if action.has_undo:
@@ -1084,7 +1087,7 @@ class MainWindow(
             undo_box.setObjectName("actionDetailCommand")
             undo_box.setReadOnly(True)
             undo_box.setAccessibleName(f"{undo_label.text()} {label}")
-            undo_box.setFixedHeight(48)
+            fit_lines(undo_box, 2)
             panel_layout.addWidget(undo_box)
 
     @staticmethod

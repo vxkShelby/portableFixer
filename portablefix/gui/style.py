@@ -341,6 +341,7 @@ QPushButton#selectionBtn, QToolButton#selectionBtn {
     border: 1px dashed $dashed;
     border-radius: 10px;
     padding: 3px 10px;
+    min-height: 16px;  /* 24px with padding and border (WCAG 2.5.8) */
     font-family: 'Segoe UI';
     font-size: 9pt;
     color: $subtle;
@@ -372,6 +373,7 @@ QPushButton#presetBtn {
     border: 1px dashed $dashed;
     border-radius: 10px;
     padding: 3px 10px;
+    min-height: 16px;  /* 24px with padding and border (WCAG 2.5.8) */
     font-family: 'Segoe UI';
     font-size: 9pt;
     color: $subtle;
@@ -415,6 +417,8 @@ QToolButton#actionDetailToggle {
     border: 1px dashed $line_strong;
     border-radius: 4px;
     padding: 1px 6px;
+    min-height: 20px;  /* 24 x 24px with padding and border */
+    min-width: 10px;
     font-family: 'Consolas', 'Cascadia Mono';
     font-size: 9pt;
     color: $subtle;
@@ -617,6 +621,11 @@ QWidget#writeBanner {
     border: 1px solid rgba($bad_rgb, 110);
     border-radius: 10px;
     color: $text;
+}
+QWidget#readonlyBanner {
+    background-color: rgba($warn_rgb, 22);
+    border: 1px solid rgba($warn_rgb, 90);
+    border-radius: 10px;
 }
 QLabel#targetUserBanner {
     background-color: rgba($warn_rgb, 22);

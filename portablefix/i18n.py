@@ -829,6 +829,10 @@ _STRINGS = {
         "undo_chip_yes": "undo skript",
         "undo_chip_yes_tip": "Po vykonaní zmeny vytvorí PortableFix undo skript, ktorým ju vrátite.",
         "undo_chip_no": "bez undo skriptu",
+        # --- WP-C: small screens ---
+        "readonly_pill": "len čítanie",
+        "presets_more": "Ďalšie predvoľby ({count})",
+        "presets_less": "Menej predvolieb",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1660,6 +1664,10 @@ _STRINGS = {
         "undo_chip_yes": "undo script",
         "undo_chip_yes_tip": "After the change PortableFix writes an undo script that reverts it.",
         "undo_chip_no": "no undo script",
+        # --- WP-C: small screens ---
+        "readonly_pill": "read-only",
+        "presets_more": "More presets ({count})",
+        "presets_less": "Fewer presets",
     },
 }
 

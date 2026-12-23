@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import hw_tests, style
+from .mw_common import fit_lines
 from .. import branding, i18n, intake
 
 # The format of OuttakeForm.handed_at - local time, as the technician sees it.
@@ -81,7 +82,8 @@ class FormsDialog(QDialog):
         grid = QFormLayout(page)
         self.problem_edit = QPlainTextEdit(form.problem)
         self.problem_edit.setObjectName("actionDetailCommand")
-        self.problem_edit.setFixedHeight(70)
+        fit_lines(self.problem_edit, 3)
+        self.problem_edit.setTabChangesFocus(True)
         grid.addRow(self._t("intake_problem_label"), self.problem_edit)
         flags_row = QWidget()
         # Two by two - four in a row made the dialog too wide.
@@ -97,7 +99,8 @@ class FormsDialog(QDialog):
         self.condition_edit = QPlainTextEdit(form.condition)
         self.condition_edit.setObjectName("actionDetailCommand")
         self.condition_edit.setPlaceholderText(self._t("intake_condition_placeholder"))
-        self.condition_edit.setFixedHeight(54)
+        fit_lines(self.condition_edit, 2)
+        self.condition_edit.setTabChangesFocus(True)
         # No form label of its own: a placeholder is not a name.
         self.condition_edit.setAccessibleName(self._t("intake_condition_placeholder").rstrip("…"))
         grid.addRow("", self.condition_edit)
@@ -284,7 +287,8 @@ class BrandingDialog(QDialog):
         form.addRow(self._t("branding_company_id_label"), self.company_id_edit)
         self.contact_edit = QPlainTextEdit(values.get("contact", ""))
         self.contact_edit.setObjectName("actionDetailCommand")
-        self.contact_edit.setFixedHeight(54)
+        fit_lines(self.contact_edit, 2)
+        self.contact_edit.setTabChangesFocus(True)
         form.addRow(self._t("branding_contact_label"), self.contact_edit)
         logo_row = QWidget()
         logo_layout = QHBoxLayout(logo_row)

@@ -15,9 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import style
 from .. import health, history, pfjson, symptoms
 from ..models import ModuleCategory, RiskLevel
 from ..settings import PRESETS
+from .flow_layout import FlowLayout
 from .mw_common import DASHBOARD_SYMPTOM_CHIPS, HISTORY_MAX_ROWS, _DashboardTile
 
 
@@ -102,17 +104,15 @@ class DashboardMixin:
         self.symptom_box.setAccessibleName(self._t("dashboard_symptom_title"))
         self.symptom_box.textChanged.connect(self._on_symptom_changed)
         hero_layout.addWidget(self.symptom_box)
-        chip_row = QHBoxLayout()
-        chip_row.setSpacing(6)
+        chip_row = FlowLayout()
         known = {symptom.id: symptom for symptom in self._symptoms.symptoms}
         for symptom_id in DASHBOARD_SYMPTOM_CHIPS:
             if symptom_id in known:
                 title = known[symptom_id].title(self.settings.language)
                 chip_row.addWidget(self._make_selection_button(title, lambda t=title: self.symptom_box.setText(t)))
-        chip_row.addStretch(1)
         hero_layout.addLayout(chip_row)
         self._symptom_results = QWidget()
-        self._symptom_results_layout = QHBoxLayout(self._symptom_results)
+        self._symptom_results_layout = QGridLayout(self._symptom_results)
         self._symptom_results_layout.setContentsMargins(0, 0, 0, 0)
         self._symptom_results_layout.setSpacing(10)
         self._symptom_results.setVisible(False)
@@ -213,11 +213,13 @@ class DashboardMixin:
         return card
 
     def _on_dashboard_resized(self, width: int) -> None:
-        columns = max(2, min(4, width // _TILE_COLUMN_WIDTH))
+        columns = max(2, min(4, width // int(_TILE_COLUMN_WIDTH * style.text_scale())))
         if columns != self._dashboard_columns:
             self._dashboard_columns = columns
             self._layout_health_tiles()
             self._layout_category_tiles()
+            results = self._symptom_results_layout
+            self._regrid(results, [results.itemAt(i).widget() for i in range(results.count())])
 
     def _layout_category_tiles(self) -> None:
         self._regrid(self._category_grid, self._category_tile_order)
@@ -227,7 +229,8 @@ class DashboardMixin:
         self._regrid(self._health_grid, [self._health_tiles[area][0] for area in order])
 
     def _regrid(self, grid: QGridLayout, tiles: list) -> None:
-        columns = self._dashboard_columns
+        # Fewer tiles than columns share the whole width.
+        columns = max(1, min(self._dashboard_columns, len(tiles)))
         for tile in tiles:
             grid.removeWidget(tile)
         for index, tile in enumerate(tiles):
