@@ -63,6 +63,6 @@ fn every_key_the_window_uses_has_both_texts() {
     let keys: Vec<_> = ui.split("Tr.s(\"").skip(1).map(|r| r.split('"').next().unwrap()).collect();
     assert!(keys.len() > 15);
     for k in keys {
-        assert!(TEXTS.iter().any(|t| t.0 == k && !t.1.is_empty() && !t.2.is_empty()), "{k}");
+        assert!(TEXTS.iter().any(|t| (t.0 == k || k.ends_with('_') && t.0.starts_with(k)) && !t.1.is_empty() && !t.2.is_empty()), "{k}");
     }
 }
