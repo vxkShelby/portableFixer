@@ -12,6 +12,9 @@ this repository.
 
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
+- Hardware tests: every test has a "Not tested" button, the keyboard test can
+  be left with the keyboard (hold Esc for one second), and pressed keys and
+  finished touchpad targets get a check mark and a count, not only a colour.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
