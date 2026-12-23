@@ -123,16 +123,40 @@ def test_directx_shader_cache_skips_a_junction_and_keeps_its_target(tmp_path, wh
     assert not (real / "shader.bin").exists()
 
 
-def test_user_temp_skips_a_junctioned_temp_root(tmp_path):
-    victim, before = _victim(tmp_path, ["old.tmp", "dir/old.tmp"])
-    temp = tmp_path / "Temp"
-    _junction(temp, victim)
+def _profile(path: Path) -> str:
+    return f"$__pfUserProfile = {_ps_quote(str(path))}; "
+
+
+@pytest.mark.parametrize("where", ["root", "parent"])
+def test_user_temp_skips_a_junction_anywhere_on_the_temp_path(tmp_path, where):
+    # Every component from the drive root down is checked, not just the last.
+    if where == "root":
+        victim, before = _victim(tmp_path, ["old.tmp", "dir/old.tmp"])
+        temp = tmp_path / "Temp"
+        _junction(temp, victim)
+    else:
+        victim, before = _victim(tmp_path, ["Temp/old.tmp", "Temp/dir/old.tmp"])
+        _junction(tmp_path / "AppData", victim)
+        temp = tmp_path / "AppData" / "Temp"
     action = _action("m02_cleanup", "user_temp")
-    preview, _ = _run_m02(tmp_path, [], [], action["preview_command"], {"TEMP": temp})
+    preview, _ = _run_m02(tmp_path, [], [], _profile(tmp_path) + action["preview_command"], {"TEMP": temp})
     assert "Would skip, junction/symbolic link not followed: " in preview.stdout, preview.stdout + preview.stderr
-    result, _ = _run_m02(tmp_path, [], [], action["command"], {"TEMP": temp})
+    result, _ = _run_m02(tmp_path, [], [], _profile(tmp_path) + action["command"], {"TEMP": temp})
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Skipped, junction/symbolic link not followed: " in result.stdout, result.stdout
+    _assert_intact(victim, before)
+
+
+@pytest.mark.parametrize("profile", ["elsewhere", None])
+def test_user_temp_refuses_a_temp_outside_the_signed_in_users_profile(tmp_path, profile):
+    victim, before = _victim(tmp_path, ["Temp/old.tmp"])
+    prefix = _profile(tmp_path / "elsewhere") if profile else ""
+    action = _action("m02_cleanup", "user_temp")
+    preview, _ = _run_m02(tmp_path, [], [], prefix + action["preview_command"], {"TEMP": victim / "Temp"})
+    assert preview.returncode == 0 and "Would refuse" in preview.stdout, preview.stdout + preview.stderr
+    result, _ = _run_m02(tmp_path, [], [], prefix + action["command"], {"TEMP": victim / "Temp"})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "nothing was deleted" in result.stdout, result.stdout
     _assert_intact(victim, before)
 
 
@@ -181,4 +205,27 @@ def test_browser_profile_reset_refuses_a_junctioned_user_data(tmp_path, module_i
     result, _ = _run_m02(tmp_path, ["function Get-Process { @() }"], ["Get-Process"], command, {"LOCALAPPDATA": local})
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Skipped, junction/symbolic link not followed: " in result.stdout, result.stdout
+    _assert_intact(victim, before)
+
+
+@pytest.mark.parametrize("action_id, rel", [
+    ("browser_reset_chrome_profile", ("Google", "Chrome", "User Data")),
+    ("browser_reset_edge_profile", ("Microsoft", "Edge", "User Data")),
+])
+def test_browser_profile_reset_checks_from_the_profile_root(tmp_path, action_id, rel):
+    # The signed-in user's profile (ProfileList) is the walk's start: a
+    # junctioned AppData above User Data is caught too.
+    victim, before = _victim(tmp_path, [str(Path("Local", *rel, "Default", "Preferences"))])
+    profile = tmp_path / "Users" / "klient"
+    _junction(profile / "AppData", victim)
+    sid = "S-1-5-21-7777-8888-9999-1002"
+    script = (
+        f"$__pfUserSid = '{sid}'; "
+        "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) "
+        f"if ($Path -like '*ProfileList\\{sid}') {{ [pscustomobject]@{{ ProfileImagePath = {_ps_quote(str(profile))} }} }} }}; "
+        + _action("m17_browser_deep", action_id)["command"]
+    )
+    result, _ = _run_m02(tmp_path, ["function Get-Process { @() }"], ["Get-Process"], script, {"LOCALAPPDATA": tmp_path / "tech"})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Skipped, junction/symbolic link not followed: " in result.stdout and "AppData" in result.stdout, result.stdout
     _assert_intact(victim, before)
