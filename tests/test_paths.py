@@ -40,9 +40,11 @@ def test_resolve_writable_base_dir_fallback(monkeypatch, tmp_path):
         raise OSError("read-only filesystem")
 
     monkeypatch.setattr(Path, "write_text", raise_oserror)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     result, used_fallback = resolve_writable_base_dir(tmp_path)
     assert used_fallback is True
-    assert result == Path(tempfile.gettempdir()) / "PortableFix"
+    # Not %TEMP%, although it is usable: temp cleanups would delete undo.ps1.
+    assert result == tmp_path / "local" / "PortableFix"
 
 
 def test_resolve_writable_base_dir_raises_actionable_error_when_temp_also_unwritable(monkeypatch, tmp_path):
@@ -296,24 +298,24 @@ def test_resolve_writable_base_dir_survives_gettempdir_itself_failing(monkeypatc
     assert result == tmp_path / "local" / "PortableFix"
 
 
-def test_resolve_writable_base_dir_moves_on_when_temp_fallback_is_unusable(monkeypatch, tmp_path):
-    # A TEMP pointing somewhere dead (here: at a file, so nothing can be
-    # created under it) must fall through to the next candidate instead of
+def test_resolve_writable_base_dir_moves_on_when_the_first_fallback_is_unusable(monkeypatch, tmp_path):
+    # A LOCALAPPDATA pointing somewhere dead (here: at a file, so nothing can
+    # be created under it) must fall through to the next candidate instead of
     # ending startup.
     import portablefix.paths as paths_module
 
     usb = tmp_path / "usb"
     usb.mkdir()
     _usb_unwritable(monkeypatch, usb)
-    dead_temp = tmp_path / "dead_temp"
-    dead_temp.write_text("not a directory")
-    monkeypatch.setattr(paths_module.tempfile, "gettempdir", lambda: str(dead_temp))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    dead_local = tmp_path / "dead_local"
+    dead_local.write_text("not a directory")
+    monkeypatch.setenv("LOCALAPPDATA", str(dead_local))
+    monkeypatch.setattr(paths_module.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
 
     result, used_fallback = resolve_writable_base_dir(usb)
 
     assert used_fallback is True
-    assert result == tmp_path / "local" / "PortableFix"
+    assert result == tmp_path / "temp" / "PortableFix"
 
 
 def test_onefile_build_does_not_bundle_modules_or_data():
