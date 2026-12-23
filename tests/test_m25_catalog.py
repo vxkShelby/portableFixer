@@ -17,6 +17,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m25_power_sleep" / "actions.yaml"
 IDS = ["wake_last_report", "wake_timers_report", "wake_armed_devices_report",
@@ -326,7 +327,7 @@ def _run_fix(tmp_path, script, *, setting=None, ac=1, dc=2, powercfg_exit=0):
     guard = ("foreach ($n in " + ", ".join(_q(n) for n in names) + ") { "
              "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
              f"{{ exit {STUB_GUARD_EXIT} }} }}")
-    full = "; ".join([f"$env:ProgramData = {_q(str(pdata))}", *stubs, guard, script])
+    full = "; ".join([f"$env:ProgramData = {_q(str(pdata))}", *stubs, guard, helpers_for(script) + script])
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -422,3 +423,22 @@ def test_wake_disarm_output_names_the_device_not_its_instance_id(tmp_path):
     text = [line for line in run.stdout.splitlines() if not line.startswith("PFJSON:")]
     assert "Waking turned off: HID-compliant mouse" in text
     assert not [line for line in text if WAKE_ROWS[0][0] in line or WAKE_ROWS[1][0] in line]
+
+
+def test_power_setting_fix_keeps_every_plan_changed_in_the_visit(tmp_path):
+    # Review 3 M3: run 2 on another plan replaced the values saved for the first.
+    action, other = _action("wake_timers_disable"), "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+    setting = "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"
+    bk = tmp_path / "ProgramData" / "PortableFix" / "wake_timers_disable_backup.json"
+    bk.parent.mkdir(parents=True)
+    bk.write_text(json.dumps({"Plan": other, "AC": 2, "DC": 1}), encoding="utf-8")
+    run, _, _ = _run_fix(tmp_path, action.command, setting=setting, ac=1, dc=0)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == [{"Plan": other, "AC": 2, "DC": 1}, {"Plan": PLAN, "AC": 1, "DC": 0}]
+    (tmp_path / "calls.log").unlink()
+    undone, calls, _ = _run_fix(tmp_path, action.undo_command, setting=setting)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert [c.split(" ", 2)[1] + " " + c.split(" ")[2] + " " + c.split(" ")[-1] for c in calls] == [
+        f"/setacvalueindex {other} 2", f"/setdcvalueindex {other} 1", f"/setacvalueindex {PLAN} 1",
+        f"/setdcvalueindex {PLAN} 0", f"/setactive {other} {other}"]
+    assert not bk.exists()

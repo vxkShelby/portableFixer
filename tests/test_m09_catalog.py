@@ -299,7 +299,7 @@ class _StorageSenseRig:
 
     @property
     def backup(self) -> Path:
-        return self.program_data / "PortableFix" / "storage_sense_backup.json"
+        return self.program_data / "PortableFix" / f"storage_sense_backup_{(self.who or TECH)[1]}.json"
 
     def run(self, command, fail_name="", ignore_name="", prelude=""):
         """prelude: the executor's $__pfUserHive/$__pfUserSid assignments
@@ -363,7 +363,7 @@ def test_m09_storage_sense_enable_locks_down_the_backup_folder_before_writing():
     command = _action("storage_sense_enable").command
     assert "icacls" not in command
     assert build_execution_plan(command, dry_run=False).argv[-1].startswith(HARDEN_PS)
-    assert "$bk = \"$root\\storage_sense_backup.json\"" in command
+    assert "$bk = \"$root\\storage_sense_backup_$($wu.Sid).json\"" in command
     assert command.index("Set-Content -LiteralPath $bk") < command.index("New-ItemProperty")
 
 
@@ -514,13 +514,19 @@ def test_storage_sense_undo_refuses_a_backup_of_another_user(tmp_path):
     rig = _StorageSenseRig(tmp_path, _reg())
     action = _action("storage_sense_enable")
     assert rig.run(action.command).returncode == 0
+    legacy = rig.backup.with_name("storage_sense_backup.json")  # the name up to 1.25.0
+    rig.backup.rename(legacy)
     rig.who = ("PC\\zakaznik", "S-1-5-21-1000-2000-3000-1002")
     result = rig.run(action.undo_command)
     assert result.returncode == 1
     assert "the backup belongs to PC\\technik (S-1-5-21-1000-2000-3000-1001)" in result.stdout
     assert "Nothing was changed" in result.stdout
     assert rig.state()[SS_KEY] == _as_state(WANT)
-    assert rig.backup.exists()
+    assert legacy.exists()
+    # its owner can still undo it
+    rig.who = TECH
+    assert rig.run(action.undo_command).returncode == 0
+    assert SS_KEY not in rig.state() and not legacy.exists()
 
 
 @pytest.mark.parametrize("tamper", ["foreign_name", "foreign_key", "bad_kind", "garbage"])
@@ -585,15 +591,17 @@ def test_storage_sense_second_enable_keeps_the_first_backup(tmp_path):
     assert rig.state()[SS_KEY] == {"01": ["DWord", 0]}
 
 
-def test_storage_sense_enable_replaces_a_backup_of_another_user(tmp_path):
+def test_storage_sense_enable_keeps_a_backup_per_user(tmp_path):
     rig = _StorageSenseRig(tmp_path, _reg())
     action = _action("storage_sense_enable")
     assert rig.run(action.command).returncode == 0
+    first = rig.backup
     rig.who = ("PC\\zakaznik", "S-1-5-21-1000-2000-3000-1002")
     result = rig.run(action.command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "earlier backup" not in result.stdout
     assert json.loads(rig.backup.read_text(encoding="utf-8-sig"))["Sid"] == "S-1-5-21-1000-2000-3000-1002"
+    assert json.loads(first.read_text(encoding="utf-8-sig"))["Sid"] == TECH[1]
 
 
 def test_storage_sense_identity_is_read_without_native_text_output():
@@ -649,15 +657,16 @@ def test_storage_sense_enable_targets_the_signed_in_user_from_the_prelude(tmp_pa
     assert f"{CLIENT_HIVE} = registry hive of the signed-in user PC\\zakaznik ({CLIENT[1]})" in result.stdout
     assert "WARNING" not in result.stdout
     assert rig.state()[SS_KEY_CLIENT] == _as_state(WANT) and SS_KEY not in rig.state()
-    backup = json.loads(rig.backup.read_text(encoding="utf-8-sig"))
+    client_backup = rig.backup.with_name(f"storage_sense_backup_{CLIENT[1]}.json")
+    backup = json.loads(client_backup.read_text(encoding="utf-8-sig"))
     assert backup["Sid"] == CLIENT[1] and backup["Key"] == SS_KEY_CLIENT
     # Undo without the prelude (the technician's own hive) refuses; with it, restores.
     result = rig.run(action.undo_command)
-    assert result.returncode == 1 and "the backup belongs to PC\\zakaznik" in result.stdout
+    assert result.returncode == 1 and "is missing" in result.stdout
     assert rig.state()[SS_KEY_CLIENT] == _as_state(WANT)
     result = rig.run(action.undo_command, prelude=CLIENT_PRELUDE)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert SS_KEY_CLIENT not in rig.state() and not rig.backup.exists()
+    assert SS_KEY_CLIENT not in rig.state() and not client_backup.exists()
 
 
 def test_storage_sense_report_reads_the_signed_in_users_hive(tmp_path):
@@ -1047,7 +1056,7 @@ def _wp2_run(tmp_path, script, reg):
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8",
         f"$env:ProgramData = {_ps_quote(str(tmp_path))}",
         f"$env:PF_REG = {_ps_quote(json.dumps(reg))}",
-        WP2_STUBS, script,
+        WP2_STUBS, helpers_for(script) + script,
     ])
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
@@ -1101,8 +1110,11 @@ def test_memory_integrity_off_and_undo_round_trip(tmp_path):
 
 def test_memory_integrity_already_off_is_a_no_op_and_its_undo_turns_nothing_on(tmp_path):
     action = _action("tune_memory_integrity_off_for_gaming")
-    # An earlier real run left a "Wrote = 1" marker behind.
+    # A real run of an earlier visit left a "Wrote = 1" marker behind.
     assert _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 1}}).returncode == 0
+    bk = tmp_path / "PortableFix" / "tune_memory_integrity_off_for_gaming_backup.json"
+    stamp = bk.stat().st_mtime - 13 * 3600
+    os.utime(bk, (stamp, stamp))
     result = _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 0}})
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SET " not in result.stdout and "nothing to turn off" in result.stdout
@@ -1120,3 +1132,24 @@ def test_game_settings_report_flags_a_high_refresh_display_running_at_60_hz(tmp_
     assert "CHECK" not in gpu_b
     assert "Game Mode: not set (Windows default: on)" in result.stdout
     assert "Nothing was changed." in result.stdout
+
+
+def test_memory_integrity_run_again_in_the_same_visit_still_undoes(tmp_path):
+    action = _action("tune_memory_integrity_off_for_gaming")
+    assert _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 1}}).returncode == 0
+    assert "kept for undo" in _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 0}}).stdout
+    result = _wp2_run(tmp_path, action.undo_command, {HVCI: {"Enabled": 0}})
+    assert f"SET {HVCI} Enabled=1" in result.stdout, result.stdout + result.stderr
+
+
+def test_hp_plan_of_an_earlier_visit_is_not_restored(tmp_path):
+    saved = tmp_path / "ProgramData" / "PortableFix" / "previous_power_plan_guid.txt"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(OEM, encoding="ascii")
+    command = _action("tune_power_high_performance").command
+    assert _power_run(tmp_path, command, HP, [OEM, HP])[0].returncode == 0
+    assert saved.read_text(encoding="ascii").strip() == OEM  # this visit's: kept
+    stamp = saved.stat().st_mtime - 13 * 3600
+    os.utime(saved, (stamp, stamp))
+    assert _power_run(tmp_path, command, HP, [OEM, HP])[0].returncode == 0
+    assert saved.read_text(encoding="ascii").strip() == HP

@@ -10,6 +10,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m15_boot_platform" / "actions.yaml"
 
@@ -99,9 +100,8 @@ def test_m15_catalog_every_action_has_both_language_labels_and_descriptions():
 def test_m15_catalog_clear_safe_mode_flag_does_not_overwrite_backup_on_second_run():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "boot_clear_safe_mode_flag")
-    # Review M6: kept only while it is from this visit and no flag is set
-    # (behaviour: test_boot_flag_rerun_keeps_the_visits_backup_and_replaces_a_stale_one).
-    assert "-and -not $safebootMatch) {" in action.command
+    # Behaviour: test_boot_flag_rerun_keeps_the_visits_backup_and_replaces_a_stale_one.
+    assert "if (Test-PfFresh $bk) {" in action.command
 
 
 def test_m15_catalog_clear_safe_mode_flag_locks_down_its_backup_folder():
@@ -164,7 +164,7 @@ def _run_ps(stubs: list, stubbed_names: list, command: str, extra_env=None):
     # Windows PowerShell failed with error 8009001d") with a fake SystemRoot.
     env_lines = [f"$env:{name} = {_ps_quote(value)}" for name, value in (extra_env or {}).items()]
     script = "; ".join(
-        ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + stubs + [guard, command]
+        ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + stubs + [guard, helpers_for(command) + command]
     )
     env = dict(os.environ)
     result = subprocess.run(
@@ -882,7 +882,8 @@ def test_bitlocker_suspend_once_undo_leaves_a_suspend_done_by_hand(tmp_path):
     # undo must not switch protection on in the middle of a firmware update.
     action = _action("boot_bitlocker_suspend_once")
     (tmp_path / "PortableFix").mkdir()
-    (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").write_text("{}", encoding="utf-8")  # stale
+    (tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json").write_text("{}", encoding="utf-8")
+    _age(tmp_path / "PortableFix" / "boot_bitlocker_suspend_once_backup.json", 13)  # an earlier visit
     log, stubs = _bitlocker_stubs(tmp_path, protection=0)
     assert _run_ps(stubs, CIM_NAMES, action.command).returncode == 0
     result = _run_ps(stubs, CIM_NAMES, action.undo_command)
@@ -1061,3 +1062,15 @@ def test_prevent_auto_encryption_ops_round_trip(tmp_path):
     result = machine.run(ops.undo_step(action.id, action.ops, state_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert machine.values(key) == {"Other": ("DWord", 7)}
+
+
+def test_bitlocker_suspend_once_run_again_while_suspended_can_still_be_undone(tmp_path):
+    action = _action("boot_bitlocker_suspend_once")
+    _, stubs = _bitlocker_stubs(tmp_path, protection=1)
+    assert _run_ps(stubs, CIM_NAMES, action.command).returncode == 0
+    _, stubs = _bitlocker_stubs(tmp_path, protection=0)
+    again = _run_ps(stubs, CIM_NAMES, action.command)
+    assert again.returncode == 0 and "kept for undo" in again.stdout, again.stdout + again.stderr
+    log, stubs = _bitlocker_stubs(tmp_path, protection=0)
+    _run_ps(stubs, CIM_NAMES, action.undo_command)
+    assert _cim_calls(log) == ["call EnableKeyProtectors"]

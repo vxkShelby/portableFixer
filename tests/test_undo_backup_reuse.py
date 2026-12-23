@@ -1,9 +1,9 @@
 """Review M6: fixed-name undo backups. A second run in the same visit
-(backup younger than 12 h) keeps the backup when the setting already has
-the value the action sets, so undo restores the state from before the first
-run; an older backup is replaced; a successful undo deletes the backup.
-Behaviour runs live in test_m14/m15/m19_catalog.py; this pins every action
-that follows the convention."""
+(backup younger than 12 h) keeps the first saved values, so undo restores the
+state from before the first run; an older backup is replaced; a successful
+undo deletes the backup. Behaviour runs live in the test_mXX_catalog.py files;
+this pins every action that writes such a backup."""
+import os
 import re
 import shutil
 import subprocess
@@ -12,43 +12,75 @@ from pathlib import Path
 import pytest
 
 from portablefix.module_engine import load_module
+from report_rig import ps_quote, registry_stub, run_ps
 
 MODULES = Path(__file__).resolve().parent.parent / "Modules"
-FRESH = "((Get-Item -LiteralPath $bk -EA SilentlyContinue).LastWriteTime -gt (Get-Date).AddHours(-12))"
-CONSUME = "Remove-Item -LiteralPath $bk -Force -EA SilentlyContinue"
+# Review 3 M3: Test-PfFresh (ps_helpers) - UTC, a timestamp in the future is not
+# fresh. The modules below still carry the older inline local-time check.
+OLD_FRESH = ".LastWriteTime -gt (Get-Date).AddHours(-12)"
+OLD_FRESH_MODULES = {"m13_debloat", "m14_printing", "m18_user_backup", "m19_win_features"}
+# `$bk = "...\\name.json"`, with or without the user's SID in the name; a name
+# built from a timestamp is a new file on every run and does not match.
+FIXED_NAME = re.compile(r"\$(\w+) = [^;]*?['\"\\](\w+?)(?:_\$sid|_\$\(\$wu\.Sid\))?\.(?:json|csv|txt)['\"]")
+PER_USER = {"sec_restore_taskmgr_regedit", "storage_sense_enable", "office_com_addin_disable_all_thirdparty"}
 
-# module, action, text that writes the backup, text in undo that restores
-ACTIONS = [
-    ("m08_security", "hard_firewall_enable_all", "Export-Csv -Path $bk", "Set-NetFirewallProfile -Name"),
-    ("m08_security", "hard_smartscreen_default", "Set-Content -Path $bk", "Set-ItemProperty -Path $k"),
-    ("m13_debloat", "debloat_disable_diagtrack", "Set-Content -Path $bk", "Set-Service -Name $n"),
-    ("m13_debloat", "debloat_disable_ceip_tasks", "Set-Content -Path $bk", "Enable-ScheduledTask"),
-    ("m14_printing", "print_remove_offline_printers", "Set-Content -Path $bk", "Add-Printer"),
-    ("m15_boot_platform", "boot_enable_f8_legacy_recovery", "Set-Content -Path $bk", "bootmenupolicy $b.BootMenuPolicy"),
-    ("m15_boot_platform", "boot_clear_safe_mode_flag", "Set-Content -Path $bk", "safeboot $b.SafeBoot"),
-    ("m15_boot_platform", "boot_winre_enable", "Set-Content -Path $bk", "reagentc.exe /disable"),
-    ("m18_user_backup", "system_protection_enable", "Set-Content -Path $bk", "Disable-ComputerRestore"),
-    ("m19_win_features", "feature_enable_dotnet35", "Set-Content -Path $bk", "Disable-WindowsOptionalFeature"),
-    ("m19_win_features", "feature_enable_sandbox", "Set-Content -Path $bk", "Disable-WindowsOptionalFeature"),
-    ("m19_win_features", "feature_disable_powershell_v2", "Set-Content -Path $bk", "Enable-WindowsOptionalFeature"),
-]
+
+def _fixed_name_backups():
+    """(module, action, variable) of every fixed-name file under ProgramData
+    that a command writes and its undo reads - taken from the catalog, so a
+    new one cannot be forgotten here."""
+    for actions_yaml in sorted(MODULES.glob("*/actions.yaml")):
+        for action in load_module(actions_yaml).actions:
+            for var, name in FIXED_NAME.findall(action.command or ""):
+                if name in (action.undo_command or ""):
+                    yield actions_yaml.parent.name, action.id, var
+
+
+ACTIONS = list(_fixed_name_backups())
 
 
 def _action(module, action_id):
     return next(a for a in load_module(MODULES / module / "actions.yaml").actions if a.id == action_id)
 
 
-@pytest.mark.parametrize("module, action_id, write, restore", ACTIONS)
-def test_backup_is_reused_only_within_the_visit_and_consumed_by_undo(module, action_id, write, restore):
+def test_the_catalog_scan_finds_the_fixed_name_backups():
+    assert len(ACTIONS) >= 35
+    assert PER_USER | {"hard_defender_clear_exclusions", "boot_winre_enable"} <= {a for _, a, _ in ACTIONS}
+
+
+@pytest.mark.parametrize("module, action_id, var", ACTIONS)
+def test_backup_is_reused_only_within_the_visit_and_consumed_by_undo(module, action_id, var):
     action = _action(module, action_id)
     command, undo = action.command, action.undo_command
-    # never "write once, keep forever" again
-    assert "if (-not (Test-Path $bk))" not in command
-    assert FRESH in command and command.index(FRESH) < command.index(write)
-    if action_id != "print_remove_offline_printers":  # merges instead (as print_reset_print_system)
-        assert "the backup saved earlier in this visit is kept for undo" in command
-    # deleted only after the restore ran (a failed restore exits 1 first)
-    assert CONSUME in undo and undo.rindex(CONSUME) > undo.index(restore)
+    fresh = OLD_FRESH if module in OLD_FRESH_MODULES else f"Test-PfFresh ${var}"
+    write = re.search(r"(?:Set-Content|Export-Csv) -(?:Literal)?Path \$" + var + r"\b", command)
+    assert write and fresh in command and command.index(fresh) < write.start()
+    assert "AddHours(-12)" not in command or module in OLD_FRESH_MODULES
+    if action_id != "print_reset_print_system":  # its undo keeps the backup on purpose
+        assert re.search(r"Remove-Item -LiteralPath \$\w+ -Force|\[IO\.File\]::Delete\(\$", undo)
+
+
+@pytest.mark.parametrize("action_id", sorted(PER_USER))
+def test_per_user_backups_carry_the_sid_and_undo_still_reads_the_old_name(action_id):
+    module = next(m for m, a, _ in ACTIONS if a == action_id)
+    action = _action(module, action_id)
+    assert re.search(r"_backup_\$(sid|\(\$wu\.Sid\))\.json", action.command)
+    assert re.search(r"_backup_\$(sid|\(\$wu\.Sid\))\.json", action.undo_command)
+    assert re.search(r"_backup\.json", action.undo_command)
+
+
+def test_fresh_means_the_last_12_hours_and_never_the_future(tmp_path):
+    hours = {"now": 0, "old": -13, "dst": -11.5, "ahead": 1, "year_ahead": 24 * 365}
+    for name, offset in hours.items():
+        path = tmp_path / name
+        path.write_text("{}", encoding="utf-8")
+        stamp = path.stat().st_mtime + offset * 3600
+        os.utime(path, (stamp, stamp))
+    script = "; ".join(f"Write-Output ('{n}=' + (Test-PfFresh {ps_quote(tmp_path / n)}))" for n in [*hours, "missing"])
+    result = run_ps(script, names=("Get-ItemProperty",), stubs=[registry_stub({})])
+    assert dict(line.split("=") for line in result.stdout.split()) == {
+        "now": "True", "old": "False", "dst": "True", "ahead": "False", "year_ahead": "False", "missing": "False",
+    }, result.stdout + result.stderr
 
 
 def test_no_catalog_undo_command_exits():

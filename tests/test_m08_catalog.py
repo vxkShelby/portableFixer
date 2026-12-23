@@ -8,6 +8,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from report_rig import ps_quote, registry_stub, run_ps
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m08_security" / "actions.yaml"
 
@@ -288,7 +289,7 @@ def test_m08_catalog_hardening_actions_save_prior_state_and_undo_reads_it_condit
         backup = f"{action_id}_backup.json"
         assert backup in action.command, action_id
         assert backup in action.undo_command, action_id
-        # Refreshed on every run (not only the first), and written with
+        # Kept only within the visit (Test-PfFresh), and written with
         # -EA Stop so a backup that can't be written aborts the run before
         # anything changes instead of leaving undo to act on a stale file.
         assert "if (-not (Test-Path $bk))" not in action.command, action_id
@@ -672,3 +673,76 @@ def test_hello_pin_reports_the_ngc_folder_without_touching_it(ngc, text):
     command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hello_pin_status_report").command
     for word in ("Remove-Item", "takeown", "icacls", "Set-Acl", ".Message"):
         assert word not in command
+
+
+# --- Review 3 M2/M3: undo backups of a repeated run, live against stubs ------
+
+POLICY = "\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
+REG_STUBS = (
+    "function Set-ItemProperty { [CmdletBinding()] param([string] $Path, [string] $Name, $Value, $Type) "
+    "if (-not $global:PfReg.ContainsKey($Path)) { $global:PfReg[$Path] = @{} }; $global:PfReg[$Path][$Name] = $Value }; "
+    "function Remove-ItemProperty { [CmdletBinding()] param([string] $Path, [string] $Name) if ($global:PfReg.ContainsKey($Path)) { $global:PfReg[$Path].Remove($Name) } }; "
+    "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] [string] $Path, [string] $LiteralPath) $p = $Path + $LiteralPath; "
+    "if ($p -like '*.json') { Microsoft.PowerShell.Management\\Test-Path -LiteralPath $p } else { ($p -match '^Registry::HKEY_USERS.S-[\\d-]+$') -or $global:PfReg.ContainsKey($p) } }"
+)
+
+
+def _reg_run(tmp_path, script, table, sid=None):
+    """Runs a script against an in-memory registry; returns (result, registry after)."""
+    prelude = f"$__pfUserHive = 'Registry::HKEY_USERS\\{sid}'; $__pfUserSid = '{sid}'; " if sid else ""
+    result = run_ps(
+        f"{prelude}{script}; Write-Output ('STATE ' + (ConvertTo-Json $global:PfReg -Compress -Depth 4))",
+        [f"$env:ProgramData = {ps_quote(tmp_path)}", registry_stub(table), REG_STUBS],
+        ("Get-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "Test-Path"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result, json.loads(next(line for line in result.stdout.splitlines() if line.startswith("STATE "))[6:])
+
+
+def _by_id(action_id):
+    return next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id)
+
+
+def test_uac_undo_after_two_runs_restores_the_state_before_the_first(tmp_path):
+    action, key = _by_id("hard_uac_restore_default"), "HKLM:" + POLICY
+    weak = {key: {"EnableLUA": 0, "ConsentPromptBehaviorAdmin": 0, "PromptOnSecureDesktop": 0}}
+    _, state = _reg_run(tmp_path, action.command, weak)
+    # partly reverted between the runs: still the first-seen values are kept
+    state[key]["PromptOnSecureDesktop"] = 0
+    result, state = _reg_run(tmp_path, action.command, state)
+    assert "kept for undo" in result.stdout and state[key]["EnableLUA"] == 1
+    _, state = _reg_run(tmp_path, action.undo_command, state)
+    assert state == weak
+    result, _ = _reg_run(tmp_path, action.undo_command, state)
+    assert "No backup found" in result.stdout
+
+
+@pytest.mark.parametrize("offset_hours", [-13, 24 * 365], ids=["older-visit", "clock-was-ahead"])
+def test_uac_backup_of_another_visit_is_replaced(tmp_path, offset_hours):
+    action, key = _by_id("hard_uac_restore_default"), "HKLM:" + POLICY
+    _reg_run(tmp_path, action.command, {key: {"EnableLUA": 0}})
+    bk = tmp_path / "PortableFix" / "uac_backup.json"
+    stamp = bk.stat().st_mtime + offset_hours * 3600
+    os.utime(bk, (stamp, stamp))
+    result, _ = _reg_run(tmp_path, action.command, {key: {"EnableLUA": 1}})
+    assert "kept for undo" not in result.stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig"))["EnableLUA"] == 1
+
+
+def test_taskmgr_backup_is_per_user_and_the_old_name_still_restores(tmp_path):
+    action = _by_id("sec_restore_taskmgr_regedit")
+    a, b = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+    keys = {sid: f"Registry::HKEY_USERS\\{sid}{POLICY}" for sid in (a, b)}
+    before = {keys[a]: {"DisableTaskMgr": 1}, keys[b]: {"DisableRegistryTools": 1}}
+    _, state = _reg_run(tmp_path, action.command, before, sid=a)
+    _, state = _reg_run(tmp_path, action.command, state, sid=b)
+    assert state == {keys[a]: {}, keys[b]: {}}
+    _, state = _reg_run(tmp_path, action.undo_command, state, sid=b)
+    assert state == {keys[a]: {}, keys[b]: {"DisableRegistryTools": 1}}
+    # the file a release up to 1.25.0 wrote for user A
+    folder = tmp_path / "PortableFix"
+    (folder / f"taskmgr_regedit_backup_{a}.json").rename(folder / "taskmgr_regedit_backup.json")
+    foreign, state = _reg_run(tmp_path, f"try {{ {action.undo_command} }} catch {{ 'THROWN' }}", state, sid=b)
+    assert "belongs to another user" in foreign.stdout and "THROWN" in foreign.stdout
+    _, state = _reg_run(tmp_path, action.undo_command, state, sid=a)
+    assert state == before and list(folder.iterdir()) == []
