@@ -256,7 +256,7 @@ PowerShell.
 - **Program uninstaller and winget updates:** these panels respect DRY-RUN
   (they only print the commands), ask before changing anything, and every
   program, package and deleted leftover registry entry (backed up to
-  `Backups/<run-id>/*.reg` first) is written to the audit log. A real
+  `%ProgramData%\PortableFix\<run-id>\*.reg` first) is written to the audit log. A real
   uninstall, update or leftover cleanup first creates a restore point
   (just like a batch, including the question when it fails). While a
   batch of actions runs, the panels start no real uninstall or update
@@ -666,7 +666,13 @@ PowerShell.
   (LIFO) order, so the script can be run as a whole. It's written after
   every successful action, so even if the app crashes the file reflects
   real state. *Undo…* in the run history shows the script and the command
-  to run it; PortableFix does not run it by itself.
+  to run it; PortableFix does not run it by itself. The command is offered
+  only when the script's SHA-256 matches the one a run with administrator
+  rights stored in `HKLM\SOFTWARE\PortableFix\UndoScripts` on the same PC. A
+  script from a run without administrator rights, from an earlier version or
+  from a run with an `ops:` action (its previous values are read from the
+  app's folder), or one that was changed, is shown as not verified, without
+  the command.
 - **Undo to the exact previous state (declarative `ops:`):** instead of a
   hand-written `command`, an action in `actions.yaml` can list operations:
   `reg_set {path, name, type, value}`, `reg_delete {path, name}`,

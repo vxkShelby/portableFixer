@@ -360,19 +360,22 @@ class ReportsMixin:
         script_view.setAccessibleName(dialog.windowTitle())
         script_view.setAccessibleDescription(intro.text())
         layout.addWidget(script_view, 1)
-        command_label = QLabel(self._t("undo_dialog_command"))
+        command_label = QLabel(self._t("undo_dialog_command" if sha256 else "undo_dialog_unverified"))
         command_label.setWordWrap(True)
         layout.addWidget(command_label)
-        command = QLineEdit(undo.run_command(path.absolute(), sha256))
-        command.setCursorPosition(0)
-        command.setReadOnly(True)
-        command.setAccessibleName(command_label.text())
-        layout.addWidget(command)
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        button_row.addWidget(self._make_selection_button(
-            self._t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
-        ))
+        if sha256:
+            command = QLineEdit(undo.run_command(path.absolute(), sha256))
+            command.setCursorPosition(0)
+            command.setReadOnly(True)
+            command.setAccessibleName(command_label.text())
+            layout.addWidget(command)
+            button_row.addWidget(self._make_selection_button(
+                self._t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
+            ))
+        else:
+            script_view.setAccessibleDescription(f"{intro.text()} {command_label.text()}")
         button_row.addWidget(self._make_selection_button(
             self._t("open_report_folder"), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
         ))
@@ -440,7 +443,7 @@ class ReportsMixin:
             return None
         except OSError as exc:
             self._append_console(self._t("handoff_failed"))
-            self._show_error(parent, self._t("handoff_button"), self._t("handoff_failed_dialog"), str(exc))
+            self._show_error(parent, self._t("handoff_button"), self._t("handoff_failed_dialog"), exc)
             return None
         self._show_handoff_saved(saved)
         return saved
@@ -469,7 +472,7 @@ class ReportsMixin:
         self.statusBar().showMessage(text)
         self._append_console(text)
 
-    def _on_handoff_result(self, saved, error: str, detail: str, parent: QWidget | None) -> None:
+    def _on_handoff_result(self, saved, error: str, detail, parent: QWidget | None) -> None:
         self._handoff_runner = None
         # Stopped because the window is closing: nothing left to tell.
         if self._closed or error == "cancelled":

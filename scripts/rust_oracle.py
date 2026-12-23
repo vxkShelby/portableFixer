@@ -306,7 +306,9 @@ def _undo_script_cases(tmp: Path) -> list:
     ]
     for i, (steps, irreversible, hives) in enumerate(samples):
         state_dir = tmp / f"undo{i}"
-        path = undo.create_undo_script(state_dir, f"R{i}", steps=steps, irreversible=irreversible, hive_backups=hives)
+        # verified=False: nothing is recorded in this PC's registry.
+        path = undo.create_undo_script(state_dir, f"R{i}", steps=steps, irreversible=irreversible, hive_backups=hives,
+                                       verified=False)
         raw = path.read_bytes()
         cases.append({"state_dir": str(state_dir), "run_id": f"R{i}", "steps": steps, "irreversible": irreversible,
                       "hive_backups": [str(h) for h in hives], "bom": raw.startswith(b"\xef\xbb\xbf"),

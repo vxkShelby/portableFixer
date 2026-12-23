@@ -778,8 +778,9 @@ class HandoffRunner(QThread):
 
     # (index, total, report file name)
     progress = Signal(int, int, str)
-    # (saved Path or None, error: "" | "no_files" | "failed" | "cancelled", detail)
-    result_ready = Signal(object, str, str)
+    # (saved Path or None, error: "" | "no_files" | "failed" | "cancelled",
+    # detail: the OSError of "failed", else text)
+    result_ready = Signal(object, str, object)
 
     def __init__(self, state_dir: Path, hostname: str, run_id: str, dest_path: Path,
                  dry_run: bool = False, redact: bool = False, parent=None):
@@ -800,6 +801,6 @@ class HandoffRunner(QThread):
         except ValueError as exc:
             self.result_ready.emit(None, "no_files", str(exc))
         except OSError as exc:
-            self.result_ready.emit(None, "failed", str(exc))
+            self.result_ready.emit(None, "failed", exc)
         else:
             self.result_ready.emit(saved, "", "")

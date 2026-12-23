@@ -95,6 +95,18 @@ def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, 
     assert [p.replace("/", "\\") for p in opened] == [str(path.parent)]
 
 
+def test_a_script_changed_since_the_run_is_shown_without_a_command(make_window, tmp_path):
+    window = _history_window(make_window, tmp_path)
+    path = tmp_path / "Backups" / "run_with" / "undo.ps1"
+    path.write_bytes(path.read_bytes().replace(b"Undo-One", b"Planted"))
+    window._show_undo_dialog("run_with")
+    dialog = window._undo_dialog
+    assert "Planted" in dialog.findChild(QPlainTextEdit).toPlainText()
+    assert window._t("undo_dialog_unverified") in [label.text() for label in dialog.findChildren(QLabel)]
+    assert dialog.findChild(QLineEdit) is None
+    assert window._t("undo_dialog_copy") not in [b.text() for b in dialog.findChildren(QPushButton)]
+
+
 def test_undo_of_a_script_that_is_gone_opens_nothing(make_window, tmp_path):
     window = _history_window(make_window, tmp_path)
     (tmp_path / "Backups" / "run_with" / "undo.ps1").unlink()
@@ -130,13 +142,16 @@ def test_error_box_names_the_operation_and_can_open_the_log(make_window, tmp_pat
 
     def click_open_log(box):
         seen.append(box.windowTitle())
+        assert "Novak" in box.detailedText()  # on this screen only
         next(b for b in box.buttons() if b.text() == window._t("open_log")).click()
 
     monkeypatch.setattr(QMessageBox, "exec", click_open_log)
-    window._show_error(None, "Visits log", "Could not save.", "disk full")
+    window._show_error(None, "Visits log", "Could not save.",
+                       PermissionError(13, "Access denied", r"D:\\Clients\\Novak\\visits.csv"))
 
     log = tmp_path / "Logs" / "crash.log"
-    assert seen == ["Visits log"] and "Visits log: disk full" in log.read_text(encoding="utf-8")
+    assert seen == ["Visits log"] and "Visits log: PermissionError errno=13" in log.read_text(encoding="utf-8")
+    assert "Novak" not in log.read_text(encoding="utf-8")
     assert [p.replace("/", "\\") for p in opened] == [str(log)]
 
 
