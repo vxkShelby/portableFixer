@@ -656,7 +656,11 @@ PowerShell.
   (LIFO) order, so the script can be run as a whole. It's written after
   every successful action, so even if the app crashes the file reflects
   real state. *Undo…* in the run history shows the script and the command
-  to run it; PortableFix does not run it by itself.
+  to run it; PortableFix does not run it by itself. The command is offered
+  only when the script's SHA-256 matches the one a run with administrator
+  rights stored in `HKLM\SOFTWARE\PortableFix\UndoScripts` on the same PC. A
+  script from a run without administrator rights or from an earlier version,
+  or one that was changed, is shown as not verified, without the command.
 - **Undo to the exact previous state (declarative `ops:`):** instead of a
   hand-written `command`, an action in `actions.yaml` can list operations:
   `reg_set {path, name, type, value}`, `reg_delete {path, name}`,

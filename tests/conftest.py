@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
-from portablefix import disk_health, preflight, signing
+from portablefix import disk_health, preflight, signing, undo
 from signing_keys import TEST_PUBLIC_KEY
 
 try:
@@ -124,6 +124,14 @@ def _trust_the_test_signing_key(monkeypatch):
     """The release key's private half is a CI secret; tests sign with
     tests/signing_keys.TEST_SEED and the app trusts that key instead."""
     monkeypatch.setattr(signing, "PUBLIC_KEYS", (TEST_PUBLIC_KEY,))
+
+
+@pytest.fixture(autouse=True)
+def _no_undo_hashes_in_the_registry(monkeypatch):
+    """undo.ps1 hashes go to HKLM on an elevated run (CI); tests keep them here."""
+    recorded = {}
+    monkeypatch.setattr(undo, "_record_sha256", recorded.__setitem__)
+    monkeypatch.setattr(undo, "_recorded_sha256", recorded.get)
 
 
 def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", **_options):

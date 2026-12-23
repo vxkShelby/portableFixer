@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import socket
 from datetime import datetime, timezone
@@ -13,15 +14,47 @@ _TITLE_LINE = "# PortableFix undo script"
 _NO_STEPS_LINE = "# No reversible changes were made in this run."
 # Far above any real script; read on the GUI thread for the run history.
 _MAX_SCRIPT_BYTES = 10 * 1024 * 1024
+# SHA-256 of each script by run id. HKLM, because the state folder may be
+# writable without administrator rights and this key is not; unlike the locked
+# %ProgramData%\PortableFix it can still be read without them.
+_HASH_KEY = r"SOFTWARE\PortableFix\UndoScripts"
+
+
+def _record_sha256(run_id: str, sha256: str) -> None:
+    """Not possible without administrator rights: that script stays unverified."""
+    try:
+        import winreg
+
+        with winreg.CreateKeyEx(
+            winreg.HKEY_LOCAL_MACHINE, _HASH_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            winreg.SetValueEx(key, run_id, 0, winreg.REG_SZ, sha256)
+    except (ImportError, OSError):
+        pass
+
+
+def _recorded_sha256(run_id: str) -> str | None:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, _HASH_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            return winreg.QueryValueEx(key, run_id)[0]
+    except (ImportError, OSError):
+        return None
 
 
 def undo_script_path(base_dir: Path, run_id: str) -> Path:
     return base_dir / "Backups" / run_id / "undo.ps1"
 
 
-def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str] | None:
-    """The text and SHA-256 of the undo.ps1 create_undo_script wrote for `run_id` on this
-    PC, or None when there is none or it has nothing to undo.
+def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str | None] | None:
+    """The text and SHA-256 of the undo.ps1 of `run_id` on this PC, or None
+    when there is none or it has nothing to undo. The SHA-256 is None when it
+    is not the one recorded as administrator when the script was written: the
+    file was changed or planted, or the run was made without administrator
+    rights or by an earlier version.
 
     `run_id` may come from a report file on the stick, so it must be a plain
     folder name, and the script's own header must name the same run."""
@@ -42,7 +75,21 @@ def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str] | None:
     computer = "# computer: "
     if len(lines) > 2 and lines[2].startswith(computer) and lines[2] != computer + socket.gethostname():
         return None
-    return text, hashlib.sha256(raw).hexdigest()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    return text, sha256 if sha256 == _recorded_sha256(run_id) else None
+
+
+def saved_steps_verified(base_dir: Path, run_id: str, steps: list[str]) -> bool:
+    """True when `steps` (newest first), read back from the resume file, are
+    those of the run's verified undo.ps1. That file lies in the same folder,
+    so its steps must not get into a recorded script unchecked."""
+    if not steps:
+        return True
+    script = read_run_script(base_dir, run_id)
+    return (
+        script is not None and script[1] is not None
+        and "\n".join(_step_lines(steps)) in script[0].replace("\r\n", "\n")
+    )
 
 
 def run_command(path: Path, sha256: str) -> str:
@@ -62,13 +109,47 @@ def run_command(path: Path, sha256: str) -> str:
     )
 
 
+def reg_import_step(backup: Path) -> str:
+    """The undo step that re-imports a .reg backup only while it is the file
+    that was just written; it stays open so it cannot be swapped in between.
+    Raises OSError when the backup cannot be read."""
+    path = ps_str(str(backup))
+    sha256 = hashlib.sha256(backup.read_bytes()).hexdigest()
+    return (
+        f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'Read'); try {{ "
+        "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)) -replace '-'; "
+        f"if ($h -ne '{sha256}') {{ throw 'the registry backup changed since it was made - not imported.' }}; "
+        f"reg import {path} }} finally {{ $f.Close() }}"
+    )
+
+
+def _step_lines(steps: list[str]) -> list[str]:
+    # Review3 H1: each step in its own scope and try/catch, so a failing
+    # step (catalog undos throw, never exit) cannot skip the older ones.
+    # items/ops steps catch per item and count into the same total.
+    lines = []
+    total = len(steps)
+    for number, step in enumerate(steps, 1):
+        lines.extend([
+            f"# undo step {number} of {total}",
+            "& { try {",
+            step,
+            "} catch { $script:__pfUndoFailed++; "
+            f"Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}",
+        ])
+    return lines
+
+
 def create_undo_script(
     base_dir: Path,
     run_id: str,
     steps: list[str] | None = None,
     irreversible: list[str] | None = None,
     hive_backups: list[Path] | None = None,
+    verified: bool = True,
 ) -> Path:
+    """`verified=False`: some step comes from a file that could have been
+    changed, so the script's hash is not recorded."""
     steps = steps or []
     irreversible = irreversible or []
     hive_backups = hive_backups or []
@@ -118,23 +199,12 @@ def create_undo_script(
             # administrator: refuse to run (exit 1) unless that folder is
             # locked to SYSTEM/Administrators and free of planted files.
             lines.extend(["# Secure the backup folder before importing from it:", HARDEN_PS.rstrip(), ""])
-        # Review3 H1: each step in its own scope and try/catch, so a failing
-        # step (catalog undos throw, never exit) cannot skip the older ones.
-        # items/ops steps catch per item and count into the same total.
         lines.append("$__pfUndoFailed = 0")
-        total = len(steps)
-        for number, step in enumerate(steps, 1):
-            lines.extend([
-                f"# undo step {number} of {total}",
-                "& { try {",
-                step,
-                "} catch { $script:__pfUndoFailed++; "
-                f"Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}",
-            ])
+        lines.extend(_step_lines(steps))
         lines.extend([
             "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
             " + ' failure(s) - see the FAILED lines above.'); exit 1 }",
-            f"Write-Output 'Undo finished: all {total} step(s) ran without a failure.'",
+            f"Write-Output 'Undo finished: all {len(steps)} step(s) ran without a failure.'",
             "exit 0",
         ])
     else:
@@ -146,5 +216,9 @@ def create_undo_script(
     # ANSI codepage, garbling the Slovak labels above and any non-ASCII in an
     # undo command. The file is always rewritten whole (LIFO puts the newest
     # step on top), so the BOM appears exactly once, at the start.
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    # Hashed from memory, never read back from the folder.
+    raw = ("\n".join(lines) + "\n").replace("\n", os.linesep).encode("utf-8-sig")
+    path.write_bytes(raw)
+    if verified:
+        _record_sha256(run_id, hashlib.sha256(raw).hexdigest())
     return path

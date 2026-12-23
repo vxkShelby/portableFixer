@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from . import style
-from .. import panel_safety, paths, uninstall_plan, uninstaller
+from .. import panel_safety, paths, undo, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
 from .mw_common import _ignore_deleted
@@ -330,7 +330,13 @@ class UninstallerPanelMixin:
                     # No backup, no delete: a wrongly flagged entry (e.g. a
                     # program on a drive that reappears later) must stay
                     # recoverable with "reg import".
-                    if not uninstaller.backup_registry_key(orphan.registry_hive, orphan.registry_path, backup_path):
+                    undo_step = ""
+                    if uninstaller.backup_registry_key(orphan.registry_hive, orphan.registry_path, backup_path):
+                        try:
+                            undo_step = undo.reg_import_step(backup_path)
+                        except OSError:
+                            pass
+                    if not undo_step:
                         console.appendPlainText(self._t("uninstaller_orphan_backup_failed").format(name=orphan.name))
                         self._log_panel_action(
                             "_uninstaller", action_id, command, 1,
@@ -343,9 +349,8 @@ class UninstallerPanelMixin:
                     if deleted:
                         removed += 1
                         # The .reg backup makes this reversible - undo.ps1
-                        # re-imports it (ps_str: a ’ in the path ended '...', K8).
-                        from ..ops import ps_str
-                        self._undo_steps.append(f"reg import {ps_str(str(backup_path))}")
+                        # re-imports it.
+                        self._undo_steps.append(undo_step)
                     else:
                         output += "\nDeleting the registry entry failed."
                         console.appendPlainText(f"[{self._t('status_failed')}] {orphan.name}")

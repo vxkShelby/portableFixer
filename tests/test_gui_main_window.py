@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from portablefix import elevation
+from portablefix import elevation, undo
 from portablefix.audit_log import audit_log_path
 from portablefix.gui.main_window import MainWindow
 from portablefix.settings import Settings
@@ -7651,6 +7651,8 @@ def test_resumed_batch_is_reviewed_again_and_keeps_run_id_and_undo(qtbot, tmp_pa
     assert not batch_resume.resume_path(tmp_path).exists()
     undo_text = window._undo_script_path.read_text(encoding="utf-8")
     assert "undo-first-half" in undo_text and "undo-tweak" in undo_text
+    # No verified undo.ps1 holds the saved step: it could be planted.
+    assert undo.read_run_script(tmp_path, "run_resumed")[1] is None
     assert window._job_client == "Novák" and window._snapshot_before == {"marker": 1}
 
 
@@ -7733,6 +7735,8 @@ def test_undo_steps_added_after_the_resume_save_survive_the_resume(qtbot, tmp_pa
 
     text = second._undo_script_path.read_text(encoding="utf-8")
     assert "undo-tweak2" in text and "'undo-tweak'" in text
+    # The saved steps are those of the verified script, so the new one is too.
+    assert undo.read_run_script(tmp_path, "run_undo_sync")[1]
 
 
 def test_resume_that_switches_dry_run_says_so_on_the_review(qtbot, tmp_path, monkeypatch):

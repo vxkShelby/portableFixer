@@ -24,7 +24,14 @@ this repository.
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
 - "Undo…" in the run history shows the undo script of that run and the command
-  to run it. PortableFix does not run it by itself.
+  to run it. PortableFix does not run it by itself. The command is offered only
+  for a script that is unchanged since a run made as administrator wrote it
+  (its SHA-256 is kept in `HKLM\SOFTWARE\PortableFix`); other scripts, also
+  those of earlier versions, are shown as not verified.
+- Undoing a leftover registry cleanup imports the backup only if the file has
+  not changed since it was made.
+- Error boxes no longer write file paths and names into `crash.log`, only the
+  operation, the error type and its code.
 - Uninstalling, winget and closing during a batch ask in one dialog: the risk,
   the complete list, a button that names the action, Cancel as the default.
 - Cancel says that it is waiting for the current step, and the running action is
