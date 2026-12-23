@@ -239,23 +239,29 @@ def close_handle(handle: int) -> None:
         _kernel32().CloseHandle(handle)
 
 
-def update_mutex_present() -> bool:
-    """True while a swap script holds UPDATE_MUTEX_NAME, i.e. an update is
-    replacing this install right now."""
+def mutex_present(name: str) -> bool:
+    """True while some process holds the named mutex. Opens it and never
+    creates it, so two probes at the same moment cannot see each other."""
     if sys.platform != "win32":
         return False
     try:
         k32 = _kernel32()
-        handle = k32.OpenMutexW(_SYNCHRONIZE, False, UPDATE_MUTEX_NAME)
+        handle = k32.OpenMutexW(_SYNCHRONIZE, False, name)
         error = ctypes.get_last_error()
     except (OSError, AttributeError):
         return False
     if handle:
         k32.CloseHandle(handle)
         return True
-    # A mutex created by an elevated updater can refuse a non-elevated
+    # A mutex created by an elevated process can refuse a non-elevated
     # caller - it exists all the same.
     return error == _ERROR_ACCESS_DENIED
+
+
+def update_mutex_present() -> bool:
+    """True while a swap script holds UPDATE_MUTEX_NAME, i.e. an update is
+    replacing this install right now."""
+    return mutex_present(UPDATE_MUTEX_NAME)
 
 
 def wait_for_process_exit(pid: int, timeout_sec: float) -> bool:
