@@ -6,11 +6,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m16_office_repair" / "actions.yaml"
 
 
-def test_m16_catalog_loads_8_actions_in_repair_category():
+def test_m16_catalog_loads_10_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m16_office_repair"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 8
+    assert len(module.actions) == 10
 
 
 def test_m16_catalog_risk_distribution():
@@ -22,6 +22,8 @@ def test_m16_catalog_risk_distribution():
         "office_version_channel_report",
         "office_addins_report",
         "office_ost_pst_report",
+        "office_license_activation_report",
+        "outlook_new_vs_classic_report",
     }
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "office_com_addin_disable_all_thirdparty",
@@ -46,6 +48,8 @@ def test_m16_catalog_only_addin_disable_has_undo():
         "office_quick_repair",
         "office_online_repair",
         "office_reset_outlook_profile",
+        "office_license_activation_report",
+        "outlook_new_vs_classic_report",
     ):
         assert by_id[not_undoable].undo_command is None, not_undoable
 
@@ -62,6 +66,8 @@ def test_m16_catalog_covers_expected_ids():
         "office_quick_repair",
         "office_online_repair",
         "office_reset_outlook_profile",
+        "office_license_activation_report",
+        "outlook_new_vs_classic_report",
     }
 
 
@@ -577,3 +583,98 @@ def test_m16_repairs_report_the_client_exit_code(action_id, code, expected):
     assert len(ran) == 1 and "scenario=Repair" in ran[0]
     if code:
         assert f"returned exit code {code}" in result.stdout
+
+
+# --- wave 3 WP4: licence report and new-vs-classic Outlook ----------------------------
+
+FULL_KEY = "VK7JG-NPHTM-C97JM-9MPGT-3V66T"
+
+
+def _run_licence(tmp_path, vnext_out, ospp_out, target=None):
+    office = tmp_path / "PF" / "Microsoft Office" / "Office16"
+    office.mkdir(parents=True)
+    (office / "vnextdiag.ps1").write_text("# stub", encoding="utf-8")
+    (office / "OSPP.VBS").write_text("' stub", encoding="utf-8")
+    env = f"$env:ProgramFiles = '{tmp_path / 'PF'}'; ${{env:ProgramFiles(x86)}} = $null"
+    stubs = [
+        env, OUTLOOK_STUBS[0],
+        "function powershell.exe { [Console]::Out.WriteLine('STUB powershell.exe ' + ($args -join ' ')); "
+        + "; ".join(f"'{line}'" for line in vnext_out) + " }",
+        "function cscript.exe { [Console]::Out.WriteLine('STUB cscript.exe ' + ($args -join ' ')); "
+        + "; ".join(f"'{line}'" for line in ospp_out) + " }",
+    ]
+    return _run_stubbed(_m16("office_license_activation_report").command, stubs, ("powershell.exe", "cscript.exe"),
+                        target=target)
+
+
+def test_m16_licence_report_never_prints_more_than_five_key_characters(tmp_path):
+    result, ran = _run_licence(
+        tmp_path,
+        vnext_out=['"LicenseState":  "Licensed",', f'"ProductKey":  "{FULL_KEY}",'],
+        ospp_out=["LICENSE STATUS:  ---LICENSED---", f"Installed key {FULL_KEY}",
+                  "Last 5 characters of installed product key: 3V66T"],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any("vnextdiag.ps1 -action list" in r for r in ran), ran
+    assert any("/dstatus" in r for r in ran), ran
+    shown = "\n".join(line for line in result.stdout.splitlines() if not line.startswith("STUB "))
+    assert "XXXXX-XXXXX-XXXXX-XXXXX-3V66T" in shown
+    assert "VK7JG" not in shown and "NPHTM" not in shown and "9MPGT" not in shown
+    keys = re.findall(r"(?:[A-Za-z0-9]{5}-){4}[A-Za-z0-9]{5}", shown)
+    assert keys and all(k.startswith("XXXXX-XXXXX-XXXXX-XXXXX-") for k in keys), keys
+    assert "WARN" not in shown
+
+
+def test_m16_licence_report_points_to_the_reset_article_when_unlicensed(tmp_path):
+    result, _ = _run_licence(tmp_path, vnext_out=[], ospp_out=["LICENSE STATUS:  ---UNLICENSED---"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARN: a licence is not in the licensed state" in result.stdout
+    assert "learn.microsoft.com/troubleshoot/microsoft-365-apps/activation/reset-activation-state" in result.stdout
+
+
+def test_m16_licence_report_without_office_says_so(tmp_path):
+    stubs = [f"$env:ProgramFiles = '{tmp_path}'; ${{env:ProgramFiles(x86)}} = $null",
+             "function cscript.exe { [Console]::Out.WriteLine('STUB cscript.exe') }"]
+    result, ran = _run_stubbed(_m16("office_license_activation_report").command, stubs, ("cscript.exe",))
+    assert not ran
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No Office16 licensing tool found" in result.stdout
+
+
+def test_m16_licence_report_warns_when_run_over_the_shoulder(tmp_path):
+    result, _ = _run_licence(tmp_path, vnext_out=[], ospp_out=[],
+                             target=_target(target_user.DIFFERENT, CLIENT_SID))
+    assert "NOTE: the signed-in user is not the account PortableFix runs as" in result.stdout
+
+
+OUTLOOK_STUBS = [
+    "function Pf-WindowsIdentity { [pscustomobject]@{ User = [pscustomobject]@{ Value = '" + PROCESS_SID + "' } } }",
+    "function Get-AppxPackage { [CmdletBinding()] param([string] $Name, [string] $User) "
+    "[Console]::Out.WriteLine('STUB Get-AppxPackage ' + $User + ' ' + $Name); "
+    "if ($env:PF_NEW) { [pscustomobject]@{ Name = $Name; Version = '1.2025.1.0' } } }",
+    "function Get-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) "
+    "$p = if ($LiteralPath) { [string]$LiteralPath } else { [string]$Path }; [Console]::Out.WriteLine('STUB Get-Item ' + $p); "
+    "$v = @{}; if ($p -like '*App Paths\\OUTLOOK.EXE' -and $p -notlike '*WOW6432Node*' -and $env:PF_CLASSIC) { $v[''] = 'C:\\Office\\OUTLOOK.EXE' }; "
+    "if ($p -like '*mailto\\UserChoice') { $v['ProgId'] = $env:PF_MAILTO }; if (-not $v.Count) { return }; "
+    "$o = [pscustomobject]@{ V = $v }; $o | Add-Member ScriptMethod GetValue { param($n, $d) if ($this.V.ContainsKey($n)) { $this.V[$n] } else { $d } }; $o }",
+]
+
+
+@pytest.mark.parametrize(("new", "classic", "mailto", "expected"), [
+    ("1", "1", "Outlook.URL.mailto.15", ["installed, version 1.2025.1.0", "C:\\Office\\OUTLOOK.EXE",
+                                         "Outlook.URL.mailto.15 = classic Outlook", "Both Outlooks are installed"]),
+    ("1", "", "AppX123", ["not installed", "AppX123 = a Store app", "Only the new Outlook is installed"]),
+    ("", "1", "", ["not installed for the signed-in user", "no default chosen", "Only classic Outlook is installed"]),
+])
+def test_m16_outlook_new_vs_classic_report(new, classic, mailto, expected):
+    env = f"$env:PF_NEW = '{new}'; $env:PF_CLASSIC = '{classic}'; $env:PF_MAILTO = '{mailto}'"
+    target = _target(target_user.DIFFERENT, CLIENT_SID)
+    result, ran = _run_stubbed(_m16("outlook_new_vs_classic_report").command, [env] + OUTLOOK_STUBS,
+                               ("Get-AppxPackage", "Get-Item"), target=target)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for text in expected:
+        assert text in result.stdout, (text, result.stdout)
+    # The signed-in user's app list and hive, not the technician's.
+    assert f"STUB Get-AppxPackage {CLIENT_SID} Microsoft.OutlookForWindows" in ran
+    assert any(r.startswith(f"STUB Get-Item {target.hive}\\Software\\Microsoft\\Windows\\Shell") for r in ran), ran
+    assert "UseNewOutlook" not in _m16("outlook_new_vs_classic_report").command

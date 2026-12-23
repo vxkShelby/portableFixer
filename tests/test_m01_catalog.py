@@ -6,11 +6,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m01_diagnostics" / "actions.yaml"
 
 
-def test_m01_catalog_loads_31_actions_in_diagnostics_category():
+def test_m01_catalog_loads_32_actions_in_diagnostics_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m01_diagnostics"
     assert module.category == ModuleCategory.DIAGNOSTICS
-    assert len(module.actions) == 31
+    assert len(module.actions) == 32
 
 
 def test_m01_catalog_all_actions_safe_readonly():
@@ -297,3 +297,61 @@ def test_m01_recent_hotfixes_reports_a_query_failure_without_failing():
     assert result.returncode == 0, result.stdout + result.stderr
     assert "STUB QueryHistory 0,5" in result.stdout
     assert "HRESULT 0x80240007" in result.stdout
+
+
+# --- lang_keyboard_layouts_report (wave 3 WP4, action 25) ------------------------------
+
+USERS_CALL = "[Microsoft.Win32.Registry]::Users.OpenSubKey("
+
+
+def _keyboards(user, logon, acp="1250", user_sub=None):
+    """user/logon: Preload values {"1": "0000041b"}; the sign-in screen's
+    HKEY_USERS\\.DEFAULT is read with .NET, swapped here for a stub."""
+    def table(values):
+        return "@{ " + "; ".join(f"'{k}' = '{v}'" for k, v in values.items()) + " }"
+    command = _action("lang_keyboard_layouts_report").command
+    assert USERS_CALL in command
+    command = command.replace(USERS_CALL, "(Pf-Users).OpenSubKey(")
+    stubs = [
+        "$global:PfKeys = @{ 'HKCU:\\Keyboard Layout\\Preload' = " + table(user)
+        + "; 'HKCU:\\Keyboard Layout\\Substitutes' = " + table(user_sub or {})
+        + "; '.DEFAULT\\Keyboard Layout\\Preload' = " + table(logon)
+        + "; 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage' = @{ 'ACP' = '" + acp + "' }"
+        + "; 'HKCU:\\Control Panel\\International' = @{ 'LocaleName' = 'sk-SK' } }",
+        "function Pf-Key($p) { $v = $global:PfKeys[$p]; if ($null -eq $v) { return }; $o = [pscustomobject]@{ V = $v }; "
+        "$o | Add-Member ScriptMethod GetValueNames { [string[]]@($this.V.Keys) }; "
+        "$o | Add-Member ScriptMethod GetValue { param($n, $d) if ($this.V.ContainsKey($n)) { $this.V[$n] } else { $d } }; "
+        "$o | Add-Member ScriptMethod Close { }; $o }",
+        "function Get-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) Pf-Key ([string]$LiteralPath) }",
+        "function Pf-Users { $o = [pscustomobject]@{}; $o | Add-Member ScriptMethod OpenSubKey { param($p) Pf-Key $p }; $o }",
+        "function Get-WinSystemLocale { [CmdletBinding()] param() [pscustomobject]@{ Name = 'sk-SK' } }",
+    ]
+    result = run_ps(command, stubs, names=("Get-Item", "Get-WinSystemLocale"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def test_m01_keyboard_report_maps_the_sk_cz_layout_ids():
+    out = _keyboards({"1": "0000041b", "2": "0001041b", "3": "00000405", "4": "00010405"}, {"1": "0000041b"})
+    for line in ("0000041B Slovak", "0001041B Slovak (QWERTY)", "00000405 Czech", "00010405 Czech (QWERTY)"):
+        assert "  " + line + "\n" in out.replace("\r\n", "\n"), (line, out)
+    assert "WARN" not in out and "INFO" not in out
+    assert "ANSI code page: 1250" in out
+
+
+def test_m01_keyboard_report_applies_substitutes():
+    out = _keyboards({"1": "d001041b"}, {"1": "0001041b"}, user_sub={"d001041b": "0001041b"})
+    assert "0001041B Slovak (QWERTY)" in out and "WARN" not in out
+
+
+def test_m01_keyboard_report_flags_sign_in_screen_us_layout_and_utf8():
+    out = _keyboards({"1": "0000041b", "2": "00000409"}, {"1": "00000409"}, acp="65001")
+    assert "WARN: the sign-in screen starts with US but the user types with Slovak" in out
+    assert "INFO: the US layout is installed next to another one" in out
+    assert "WARN: the system code page is 65001" in out
+
+
+def test_m01_keyboard_report_is_read_only():
+    command = _action("lang_keyboard_layouts_report").command
+    for verb in ("Set-", "New-Item", "Remove-", "Set-WinSystemLocale", "Set-WinUserLanguageList"):
+        assert verb not in command, verb
