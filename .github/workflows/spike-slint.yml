@@ -1,0 +1,58 @@
+name: Spike Slint UI
+
+# P0.2 bake-off, branch spike/slint-ui only. Temporary, never merged, publishes no release.
+on:
+  push:
+    branches: [spike/slint-ui]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-slint
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust/spike-ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - name: Tests (catalog, \r handling, texts)
+        run: cargo test --locked -- --nocapture
+      - name: Build, opt-level z and 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/exe" "$RUNNER_TEMP/out"
+          cargo build --locked --release
+          cp target/release/spike-ui.exe "$RUNNER_TEMP/exe/spike-ui.exe"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --locked --release
+          cp target/release/spike-ui.exe "$RUNNER_TEMP/exe/spike-ui-O3.exe"
+          cp ci/OWNER_CHECKS.txt "$RUNNER_TEMP/exe/"
+          (cd "$RUNNER_TEMP/exe" && sha256sum *.exe | tee SHA256.txt)
+      - name: Dependency tree and licences (Windows build only)
+        run: |
+          cargo tree --locked -e normal --target x86_64-pc-windows-msvc --prefix none --format '{p} | {l}' | sed 's/ (\*)$//' | sort -u > "$RUNNER_TEMP/out/crates.txt"
+          wc -l < "$RUNNER_TEMP/out/crates.txt"
+          sed 's/.*| //' "$RUNNER_TEMP/out/crates.txt" | sort | uniq -c | sort -rn | tee "$RUNNER_TEMP/out/licences.txt"
+          grep -aoiE '[a-z0-9_-]+\.dll' "$RUNNER_TEMP/exe/spike-ui.exe" | tr A-Z a-z | sort -u | tee "$RUNNER_TEMP/out/dll_names.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: spike-ui-exe
+          path: ${{ runner.temp }}/exe
+          retention-days: 30
+      - name: Measure
+        timeout-minutes: 45
+        shell: powershell
+        run: ./ci/measure.ps1 -Exe "$env:RUNNER_TEMP\exe\spike-ui.exe" -ExeO3 "$env:RUNNER_TEMP\exe\spike-ui-O3.exe" -Out "$env:RUNNER_TEMP\out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: spike-ui-measurements
+          path: ${{ runner.temp }}/out
+          retention-days: 30

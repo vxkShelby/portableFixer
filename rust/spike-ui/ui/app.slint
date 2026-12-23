@@ -1,0 +1,397 @@
+import { ListView, ScrollView, AboutSlint, Palette } from "std-widgets.slint";
+export { Palette }
+
+export struct Colors {
+    bg: color, surface: color, inset: color, text: color, muted: color, line: color,
+    accent: color, on-accent: color, ok: color, warn: color, bad: color,
+}
+export global Theme {
+    in property <Colors> c;
+    in property <length> fs: 14px;
+}
+// One global for all texts: the key-to-text table stays in Rust, a language change re-evaluates every binding.
+export global Tr {
+    in property <int> lang;
+    pure callback get(int, string) -> string;
+    public pure function s(key: string) -> string { return get(lang, key); }
+}
+
+export struct ActionRow {
+    header: bool, title: string, desc: string, risk: int, checked: bool, open: bool, count: string,
+}
+export struct UpdateRow { name: string, current: string, new: string, source: string, checked: bool }
+
+component FocusRing inherits Rectangle {
+    width: 100%; height: 100%;
+    border-width: 2px; border-color: Theme.c.accent; border-radius: 4px;
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <bool> on;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    height: Theme.fs * 2.2;
+    min-width: t.preferred-width + 20px;
+    horizontal-stretch: 0;
+    background: on ? Theme.c.accent : Theme.c.surface;
+    border-width: 1px; border-color: Theme.c.muted; border-radius: 4px;
+    forward-focus: fs;
+    fs := FocusScope {
+        x: 0; width: 0;
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    TouchArea { clicked => { fs.focus(); root.clicked(); } }
+    t := Text {
+        text: root.text; font-size: Theme.fs;
+        color: root.on ? Theme.c.on-accent : Theme.c.text;
+        accessible-role: none;
+    }
+    if fs.has-focus : Rectangle {
+        x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
+        border-width: 2px; border-color: Theme.c.text; border-radius: 6px;
+    }
+}
+
+// Btn whose on/off state a screen reader must hear (a role cannot change at run time).
+component Choice inherits Btn {
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+}
+
+component TabBtn inherits Btn {
+    in property <int> index;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    accessible-item-index: index;
+}
+
+component Search inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> ti.text;
+    callback edited(string);
+    forward-focus: ti;
+    height: Theme.fs * 2.2;
+    background: Theme.c.inset;
+    border-width: ti.has-focus ? 2px : 1px; border-color: ti.has-focus ? Theme.c.accent : Theme.c.muted; border-radius: 4px;
+    ti := TextInput {
+        x: 8px; width: parent.width - 16px;
+        font-size: Theme.fs; color: Theme.c.text; vertical-alignment: center;
+        selection-background-color: Theme.c.accent; selection-foreground-color: Theme.c.on-accent;
+        accessible-label: root.hint;
+        edited => { root.edited(self.text); }
+    }
+    if ti.text == "" : Text { x: 8px; text: root.hint; font-size: Theme.fs; color: Theme.c.muted; accessible-role: none; }
+}
+
+// One tab stop; arrows move, the screen reader follows `current` through accessible-delegate-focus.
+component KeyList inherits FocusScope {
+    in-out property <int> current: 0;
+    in-out property <int> anchor: 0;
+    in property <int> count;
+    in property <string> label;
+    callback activate(int);
+    callback fold(int, bool);
+    callback copy();
+    accessible-role: list;
+    accessible-label: label;
+    accessible-item-count: count;
+    accessible-delegate-focus: current;
+    vertical-stretch: 1;
+    public function go(i: int, extend: bool) {
+        current = max(0, min(count - 1, i));
+        if (!extend) { anchor = current; }
+    }
+    key-pressed(e) => {
+        if (e.text == Key.UpArrow) { go(current - 1, e.modifiers.shift); return accept; }
+        if (e.text == Key.DownArrow) { go(current + 1, e.modifiers.shift); return accept; }
+        if (e.text == Key.PageUp) { go(current - 12, e.modifiers.shift); return accept; }
+        if (e.text == Key.PageDown) { go(current + 12, e.modifiers.shift); return accept; }
+        if (e.text == Key.Home) { go(0, e.modifiers.shift); return accept; }
+        if (e.text == Key.End) { go(count - 1, e.modifiers.shift); return accept; }
+        if (e.text == Key.LeftArrow) { fold(current, false); return accept; }
+        if (e.text == Key.RightArrow) { fold(current, true); return accept; }
+        if (e.text == Key.Space || e.text == Key.Return) { activate(current); return accept; }
+        if (e.modifiers.control && e.text == "a") { anchor = 0; current = count - 1; return accept; }
+        if (e.modifiers.control && e.text == "c") { copy(); return accept; }
+        reject
+    }
+}
+
+component Box inherits Rectangle {
+    in property <bool> checked;
+    width: Theme.fs * 1.3; height: self.width;
+    border-width: 1px; border-color: Theme.c.text; border-radius: 3px;
+    background: checked ? Theme.c.accent : Theme.c.inset;
+    if checked : Text { text: "✓"; color: Theme.c.on-accent; font-size: Theme.fs; accessible-role: none; }
+}
+
+component Label inherits Text {
+    color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; accessible-role: none;
+}
+
+component RiskChip inherits Rectangle {
+    in property <int> risk;
+    property <color> tint: risk == 0 ? Theme.c.ok : risk == 1 ? Theme.c.warn : risk == 2 ? Theme.c.bad : Theme.c.accent;
+    width: Theme.fs * 11; height: Theme.fs * 1.7;
+    border-width: 1px; border-color: tint; border-radius: self.height / 2;
+    Text {
+        text: (risk == 0 ? "● " : risk == 1 ? "▲ " : risk == 2 ? "■ " : "↻ ") + Tr.s("risk_" + risk);
+        color: root.tint; font-size: Theme.fs * 0.9; accessible-role: none;
+    }
+}
+
+export component App inherits Window {
+    title: "PortableFix – spike P0.2";
+    preferred-width: 1000px; preferred-height: 680px;
+    min-width: 640px; min-height: 420px;
+    background: Theme.c.bg;
+    default-font-size: Theme.fs;
+
+    in-out property <int> tab;
+    in property <int> theme-mode;
+    // actions
+    in property <[ActionRow]> actions;
+    in property <int> risk-filter: -1;
+    in property <string> status;
+    in-out property <int> action-row <=> act.current;
+    callback search(string);
+    callback set-risk(int);
+    callback toggle-action(int);
+    callback fold-action(int, bool);
+    // updates
+    in property <[UpdateRow]> updates;
+    callback search-updates(string);
+    callback sort-updates(int);
+    callback toggle-update(int);
+    // console
+    in-out property <bool> as-list;
+    in property <string> console-text;
+    in property <[string]> lines;
+    in property <string> note;
+    callback fill();
+    callback progress();
+    callback copy-lines(int, int);
+    callback view-changed();
+    changed as-list => { view-changed(); }
+    // shell
+    callback next-theme();
+    callback next-lang();
+
+    public function follow() {
+        if (as-list) { lst.go(lines.length - 1, false); } else { sv.content-y = min(0px, sv.visible-height - sv.content-height); }
+    }
+    public function put-clipboard(s: string) { clip.text = s; clip.select-all(); clip.copy(); }
+    function copy-now() {
+        if (as-list) { copy-lines(min(lst.anchor, lst.current), max(lst.anchor, lst.current)); } else { con.copy(); }
+    }
+
+    clip := TextInput { visible: false; width: 0px; height: 0px; single-line: false; accessible-role: none; }
+
+    VerticalLayout {
+        Rectangle { height: 6px; background: Theme.c.accent; } // measure.ps1 waits for this colour
+        HorizontalLayout {
+            padding: 10px; spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 0;
+                accessible-role: tab-list;
+                accessible-item-count: 4;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TabBtn { index: 0; text: Tr.s("tab_actions"); on: root.tab == 0; clicked => { root.tab = 0; } }
+                    TabBtn { index: 1; text: Tr.s("tab_updates"); on: root.tab == 1; clicked => { root.tab = 1; } }
+                    TabBtn { index: 2; text: Tr.s("tab_console"); on: root.tab == 2; clicked => { root.tab = 2; } }
+                    TabBtn { index: 3; text: Tr.s("tab_about"); on: root.tab == 3; clicked => { root.tab = 3; } }
+                }
+            }
+            Rectangle { }
+            Btn { text: Tr.s("theme_" + root.theme-mode); label: Tr.s("theme_label") + ": " + self.text; clicked => { root.next-theme(); } }
+            Btn { text: Tr.s("lang_switch"); clicked => { root.next-lang(); } }
+        }
+
+        // All pages stay instantiated; an invisible one takes no focus, no space in the reader's tree and no paint.
+        Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                visible: root.tab == 0;
+                padding: 10px; padding-top: 0px; spacing: 8px;
+                Search { hint: Tr.s("search_actions"); edited(t) => { root.search(t); } }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Choice { text: Tr.s("risk_all"); on: root.risk-filter == -1; clicked => { root.set-risk(-1); } }
+                    for i in 4 : Choice { text: Tr.s("risk_" + i); on: root.risk-filter == i; clicked => { root.set-risk(i); } }
+                }
+                Text { text: root.status; font-size: Theme.fs; color: Theme.c.muted; accessible-role: text; accessible-live-region: polite; }
+                act := KeyList {
+                    label: Tr.s("a11y_actions"); count: root.actions.length;
+                    activate(i) => { root.toggle-action(i); }
+                    fold(i, open) => { root.fold-action(i, open); }
+                    changed current => { act-lv.ensure-row-visible(act.current, ScrollBehavior.instant); }
+                    act-lv := ListView {
+                        accessible-role: none;
+                        for r[i] in root.actions : Rectangle {
+                            height: Theme.fs * 3.2;
+                            background: r.header ? Theme.c.surface : Theme.c.inset;
+                            TouchArea { clicked => { act.focus(); act.go(i, false); root.toggle-action(i); } }
+                            if r.header : HorizontalLayout {
+                                accessible-role: button;
+                                accessible-label: r.title + ", " + r.count;
+                                accessible-expandable: true;
+                                accessible-expanded: r.open;
+                                accessible-item-index: i;
+                                accessible-action-default => { root.toggle-action(i); }
+                                accessible-action-expand => { root.toggle-action(i); }
+                                padding-left: 10px; padding-right: 20px; spacing: 10px;
+                                Label { text: r.open ? "▾" : "▸"; horizontal-stretch: 0; }
+                                Label { text: r.title; font-weight: 600; horizontal-stretch: 1; }
+                                Label { text: r.count; color: Theme.c.muted; horizontal-stretch: 0; }
+                            }
+                            if !r.header : HorizontalLayout {
+                                accessible-role: checkbox;
+                                accessible-label: r.title + ", " + Tr.s("risk_" + r.risk);
+                                accessible-description: r.desc;
+                                accessible-checkable: true;
+                                accessible-checked: r.checked;
+                                accessible-item-index: i;
+                                accessible-action-default => { root.toggle-action(i); }
+                                padding-left: 24px; padding-right: 20px; spacing: 10px;
+                                VerticalLayout { alignment: center; horizontal-stretch: 0; Box { checked: r.checked; } }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1;
+                                    Label { text: r.title; }
+                                    Label { text: r.desc; color: Theme.c.muted; font-size: Theme.fs * 0.85; }
+                                }
+                                VerticalLayout { alignment: center; horizontal-stretch: 0; RiskChip { risk: r.risk; } }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.line; }
+                            if act.has-focus && act.current == i : FocusRing { }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                visible: root.tab == 1;
+                padding: 10px; padding-top: 0px; spacing: 8px;
+                Search { hint: Tr.s("winget_search_placeholder"); edited(t) => { root.search-updates(t); } }
+                HorizontalLayout {
+                    spacing: 8px; padding-left: 34px; padding-right: 20px;
+                    for key[i] in ["col_name", "col_current", "col_new", "col_source"] : Btn {
+                        horizontal-stretch: 1; width: i == 0 ? 40% * parent.width : 15% * parent.width;
+                        text: Tr.s(key); label: Tr.s("sort_by") + ": " + Tr.s(key);
+                        clicked => { root.sort-updates(i); }
+                    }
+                }
+                upd := KeyList {
+                    label: Tr.s("a11y_winget_list"); count: root.updates.length;
+                    activate(i) => { root.toggle-update(i); }
+                    changed current => { upd-lv.ensure-row-visible(upd.current, ScrollBehavior.instant); }
+                    upd-lv := ListView {
+                        accessible-role: none;
+                        for r[i] in root.updates : Rectangle {
+                            height: Theme.fs * 2.4;
+                            background: Theme.c.inset;
+                            accessible-role: checkbox;
+                            accessible-label: r.name + ", " + Tr.s("col_current") + " " + r.current + ", " + Tr.s("col_new") + " " + r.new + ", " + r.source;
+                            accessible-checkable: true;
+                            accessible-checked: r.checked;
+                            accessible-item-index: i;
+                            accessible-action-default => { root.toggle-update(i); }
+                            TouchArea { clicked => { upd.focus(); upd.go(i, false); root.toggle-update(i); } }
+                            HorizontalLayout {
+                                spacing: 8px; padding-left: 8px; padding-right: 20px;
+                                VerticalLayout { alignment: center; Box { checked: r.checked; } }
+                                Label { text: r.name; width: 40% * (parent.width - 54px); }
+                                Label { text: r.current; width: 15% * (parent.width - 54px); }
+                                Label { text: r.new; width: 15% * (parent.width - 54px); color: Theme.c.ok; }
+                                Label { text: r.source; horizontal-stretch: 1; color: Theme.c.muted; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.line; }
+                            if upd.has-focus && upd.current == i : FocusRing { }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                visible: root.tab == 2;
+                padding: 10px; padding-top: 0px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Choice { text: Tr.s("console_text"); on: !root.as-list; clicked => { root.as-list = false; } }
+                    Choice { text: Tr.s("console_list"); on: root.as-list; clicked => { root.as-list = true; } }
+                    Btn { text: Tr.s("console_fill"); clicked => { root.fill(); } }
+                    Btn { text: Tr.s("console_progress"); clicked => { root.progress(); } }
+                    Btn { text: Tr.s("console_copy"); clicked => { root.copy-now(); } }
+                }
+                Text { text: root.note; font-size: Theme.fs; color: Theme.c.muted; accessible-role: text; accessible-live-region: polite; }
+                Rectangle {
+                    vertical-stretch: 1; background: Theme.c.inset; border-width: con.has-focus ? 2px : 1px;
+                    border-color: con.has-focus ? Theme.c.accent : Theme.c.line;
+                    sv := ScrollView {
+                        visible: !root.as-list;
+                        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                        content-width: max(self.visible-width, con.preferred-width);
+                        content-height: max(self.visible-height, con.preferred-height);
+                        con := TextInput {
+                            text: root.console-text;
+                            read-only: true; single-line: false; wrap: no-wrap;
+                            font-family: "Consolas"; font-size: Theme.fs * 0.95; color: Theme.c.text;
+                            selection-background-color: Theme.c.accent; selection-foreground-color: Theme.c.on-accent;
+                            accessible-label: Tr.s("a11y_console");
+                            page-height: sv.visible-height;
+                            cursor-position-changed(p) => {
+                                if (p.y + sv.content-y < 0px) { sv.content-y = -p.y; }
+                                else if (p.y + sv.content-y > sv.visible-height - 24px) { sv.content-y = sv.visible-height - 24px - p.y; }
+                            }
+                        }
+                    }
+                    lst := KeyList {
+                        visible: root.as-list;
+                        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                        label: Tr.s("a11y_console"); count: root.lines.length;
+                        copy => { root.copy-now(); }
+                        changed current => { lst-lv.ensure-row-visible(lst.current, ScrollBehavior.instant); }
+                        lst-lv := ListView {
+                            accessible-role: none;
+                            for l[i] in root.lines : Rectangle {
+                                property <bool> sel: i >= min(lst.anchor, lst.current) && i <= max(lst.anchor, lst.current);
+                                height: Theme.fs * 1.35;
+                                background: sel && lst.has-focus ? Theme.c.accent : transparent;
+                                accessible-role: list-item;
+                                accessible-label: l;
+                                accessible-item-index: i;
+                                accessible-item-selectable: true;
+                                accessible-item-selected: sel;
+                                TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) { lst.focus(); lst.go(i, e.modifiers.shift); }
+                                    }
+                                }
+                                Text {
+                                    x: 2px; text: l; font-family: "Consolas"; font-size: Theme.fs * 0.95; accessible-role: none;
+                                    color: sel && lst.has-focus ? Theme.c.on-accent : Theme.c.text;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                visible: root.tab == 3;
+                padding: 20px; spacing: 12px; alignment: start;
+                Text { text: Tr.s("about_text"); font-size: Theme.fs; color: Theme.c.text; wrap: word-wrap; }
+                AboutSlint { }
+            }
+        }
+    }
+}

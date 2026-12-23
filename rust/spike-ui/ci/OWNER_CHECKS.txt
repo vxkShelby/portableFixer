@@ -1,0 +1,21 @@
+PortableFix test window P0.2 (Slint). Not a release. It runs no action and changes nothing on the PC.
+spike-ui.exe is the file to test. spike-ui-O3.exe is the same window built for speed instead of size.
+The window contains the Slint UI toolkit 1.19.1, (c) SixtyFPS GmbH (tab "O programe" / "About").
+Its source is on branch spike/slint-ui, folder rust/spike-ui. For your own tests only: do not pass it on.
+
+Write "ok" or what went wrong for each line.
+
+A. Narrator (Ctrl+Win+Enter), window in Slovak. Then the same with NVDA.
+  1. Tab through the first screen. Is every stop read with a name and its type?
+  2. In the action list: arrows, Space, Left and Right on a group. Is each row read with its name, risk
+     and "checked / not checked", and each group with "expanded / collapsed"?
+  3. Type in the search field. Is the number of found actions announced without moving the focus?
+  4. Tab "Aktualizacie programov": arrows, Space. Is the row read with name and both versions?
+  5. Tab "Vystup": print 20,000 lines, go to the output, arrows, Shift+arrows, Ctrl+C, paste in Notepad.
+     Do it once with "Zoznam riadkov" and once with "Jeden text".
+B. Keyboard only: put the mouse away and repeat A2 to A5. Can you always see where the focus is?
+C. High Contrast (left Alt + left Shift + PrtScn) with the window open. Is everything readable?
+D. No display driver: Device Manager > Display adapters > Disable device, start the window, scroll, enable
+   it again. Use a PC where you can work without that driver.
+E. Remote Desktop: start the window in a remote session. Scroll the list, print the 20,000 lines.
+F. Old PC and Windows LTSC 2019: does it start, and in how many seconds?
