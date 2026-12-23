@@ -59,6 +59,9 @@ def verified_body(data: bytes) -> bytes | None:
         signature = base64.b64decode(sig_b64, validate=True)
     except (ValueError, binascii.Error):
         return None
+    # Canonical only (b64decode ignores set padding bits): one signature, one spelling, as in the Rust port.
+    if base64.b64encode(signature) != sig_b64:
+        return None
     for key in PUBLIC_KEYS:
         try:
             VerifyKey(key).verify(body, signature)
