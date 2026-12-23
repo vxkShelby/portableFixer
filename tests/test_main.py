@@ -406,14 +406,17 @@ def test_a_start_while_the_old_window_is_closing_waits_for_it(tmp_path, monkeypa
     assert "exec" in events and not [e for e in events if isinstance(e, tuple) and e[0] == "message_box"]
 
 
-def test_other_instance_closing_reads_the_closing_mutex_without_keeping_it(monkeypatch):
+def test_other_instance_closing_never_creates_the_closing_mutex(monkeypatch):
+    # Creating it to look made two simultaneous starts see each other's probe
+    # and wait 60 s with no window.
     import main as main_module
 
-    fake = _patch_mutexes(monkeypatch, main_module, [(21, 183), (0, 5), (22, 0)])
+    _patch_mutexes(monkeypatch, main_module, [])  # any create_mutex call fails
+    probed = []
+    monkeypatch.setattr(main_module.update_swap, "mutex_present", lambda name: probed.append(name) or True)
+
     assert main_module._other_instance_closing() is True
-    assert main_module._other_instance_closing() is True  # an elevated instance's
-    assert main_module._other_instance_closing() is False
-    assert fake.closed == [21, 22]
+    assert probed == [main_module.CLOSING_MUTEX_NAME]
 
 
 def test_main_post_update_relaunch_retries_the_lock_and_exits_silently(tmp_path, monkeypatch):

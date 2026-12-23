@@ -52,7 +52,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M15 | Oprava | Zavádzanie/platforma: BCD, TPM, Secure Boot, verdikt pre Secure Boot certifikáty 2023 (termín 19. 10. 2026), pripravenosť WinRE a Quick Machine Recovery, BitLocker, Bezpečný režim, F8 recovery, voľné miesto na systémovom (EFI) oddiele, zapnutie servisnej úlohy Secure Boot, zabránenie automatickému šifrovaniu disku |
 | M16 | Oprava | Office: verzia/kanál, licencia a aktivácia (z kódu Product Key najviac posledných 5 znakov), nový vs. klasický Outlook, doplnky Outlooku, OST/PST, rýchla/úplná oprava |
 | M17 | Oprava | Prehliadače: rozšírenia, policy, únos domovskej stránky, reset profilu |
-| M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením, súbory, ktoré OneDrive nesynchronizuje (rezervované názvy, dlhé cesty) |
+| M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením, obnova zálohy z iného počítača (so sprievodcom), záloha Wi-Fi profilov a OEM kľúča Windows a výpis stavu BitLockera a OneDrive pred preinštalovaním, zapnutie Ochrany systému, súbory, ktoré OneDrive nesynchronizuje (rezervované názvy, dlhé cesty) |
 | M19 | Oprava | Voliteľné funkcie Windows: prehľad, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Oprava | Aktualizácia softvéru cez winget: zoznam, zastaraný softvér, update all, Visual C++ a DirectX knižnice (prehľad, inštalácia Visual C++ v14) |
 | M21 | Oprava | Hardvérové senzory: PawnIO stav/inštalácia (CPU teplota/hodinky cez LibreHardwareMonitor), opotrebenie batérie (verdikt), test pamäte RAM pri reštarte a jeho výsledok, obmedzovanie výkonu CPU firmvérom (udalosť 37) |
@@ -836,8 +836,8 @@ dodáva aj s appkou.
 
 ## Logy a uchovávanie údajov
 
-PortableFix ukladá na USB (alebo do `%TEMP%\PortableFix`, ak USB nie je
-zapisovateľné) údaje o každom behu, označené jeho run-id:
+PortableFix ukladá na USB (alebo do `%LOCALAPPDATA%\PortableFix`, ak USB
+nie je zapisovateľné) údaje o každom behu, označené jeho run-id:
 
 - `Logs/<run-id>.jsonl` - audit log, `Logs/<run-id>_msi/` - logy
   odinštalovania MSI;
@@ -892,7 +892,8 @@ PortableFix/
 ```
 
 Ak USB nie je zapisovateľné, runtime priečinky sa presunú do
-`%TEMP%\PortableFix` (aplikácia to oznámi bannerom).
+`%LOCALAPPDATA%\PortableFix` (ak nejde ani ten, do `%TEMP%\PortableFix`);
+aplikácia pri štarte ukáže, kam.
 
 ## Build
 
@@ -918,16 +919,15 @@ pevne zoradená postupnosť krokov, ktorá sa zastaví pri prvom zlyhanom:
    (`-SignCommand`);
 3. `Data/SHA256SUMS` a jeho ed25519 podpis (`scripts/sign_release.py`),
    potom `scripts/verify_release.py --tree` (manifest presne zodpovedá
-   `App/` a `Modules/`);
+   `App/`, `Modules/` a `Vendor/`);
 4. `Output/PortableFix-Portable.zip` (+ `.sha256`, tiež podpísaný - pokrýva
    celý zip vrátane `PortableFix.cmd` a `Data/`), potom
    `verify_release.py --zip`, ktorý zip rozbalí tým istým kódom, aký
    používa aktualizátor u klientov (vrátane overenia podpisu), a
-   skontroluje, že `Data/` obsahuje len povolené súbory. Zip nie je
-   bajt po bajte reprodukovateľný (`Compress-Archive` ukladá aktuálne
-   časy súborov), takže opätovné zostavenie toho istého tagu dá iný zip:
-   porovnávaj podpísaný `.sha256` a `Data/SHA256SUMS`, nie znovu zostavený
-   zip;
+   skontroluje, že `Data/` obsahuje len povolené súbory. Čas každej
+   položky v zipe je pevný, takže z rovnakých súborov vznikne rovnaký zip;
+   znovu zostavené exe sa však môže líšiť, preto porovnávaj podpísaný
+   `.sha256` a `Data/SHA256SUMS`, nie znovu zostavený zip;
 5. `Output/PortableFix-Setup.exe` cez Inno Setup (`ISCC.exe`, s `-Tag`
    povinný; vývojový build bez neho inštalátor preskočí), voliteľne
    podpísaný.
@@ -975,7 +975,7 @@ V tomto poradí - každý krok predpokladá, že predchádzajúci prešiel:
 
 1. Zvýš `APP_VERSION` v `portablefix/version.py` **a** `MyAppVersion`
    v `installer/PortableFix.iss` - kým sa líšia, `build.ps1` odmietne
-   build spustiť.
+   build spustiť. Do `CHANGELOG.md` pridaj časť pre novú verziu.
 2. Pushni commit releasu na `main` a spusti workflow **Release build**
    (Actions > Release build > Run workflow, vstup `tag` = `v<verzia>`,
    alebo `gh workflow run release.yml -f tag=v<verzia>`). Ten na čistom
@@ -1000,7 +1000,8 @@ V tomto poradí - každý krok predpokladá, že predchádzajúci prešiel:
    skutočným spustením PowerShellu a odovzdaním aktualizácie) aj
    `frozen-update-e2e` (appka zbalená PyInstallerom sa sama aktualizuje a
    znova spustí). Bez oboch nikdy netvrď, že je aktualizácia opravená.
-5. Doplň poznámky k vydaniu a draft zverejni (`Publish release`). Assety
+5. Doplň poznámky k vydaniu (časť verzie z `CHANGELOG.md`) a draft
+   zverejni (`Publish release`). Assety
    nemeň a nenahrádzaj - workflow ich nahral presne s menami, ktoré
    auto-update aj inštalátor hľadajú (podľa fixného mena, nie verzie), a
    `.sha256` nesie podpis, ktorý by ručná úprava zničila:

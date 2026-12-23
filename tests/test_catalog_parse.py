@@ -20,9 +20,9 @@ from test_m05_catalog import PARSE_CHECKER
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIELDS = ("command", "preview_command", "undo_command", "check_command", "items_command", "cleanup_command")
 MODULES, LOAD_ERRORS = load_catalog(REPO_ROOT)
-# CreateProcess caps a whole command line at 32767 characters; the script
-# goes in as one -Command argument next to the prelude variables.
-MAX_SCRIPT_CHARS = 30000
+# CreateProcess caps a whole command line at 32767 characters, the
+# terminating NUL included.
+MAX_COMMAND_LINE_CHARS = 32766
 
 
 def _scripts(modules):
@@ -94,10 +94,24 @@ def test_helpers_for_adds_only_what_a_script_calls_and_what_those_call():
     assert helpers_for("Get-PfValue 'x'") == ""
 
 
-def test_every_catalog_script_with_its_helpers_fits_one_command_line():
-    too_long = [
-        f"{a.id}.{field}: {len(helpers_for(s) + s)}"
-        for _, a, field, s in _scripts(MODULES)
-        if len(helpers_for(s) + s) > MAX_SCRIPT_CHARS
-    ]
+def test_every_catalog_script_fits_one_command_line_with_everything_a_run_adds():
+    # Imported here: executor needs Qt, the rest of this file does not.
+    from portablefix.executor import build_execution_plan
+    from portablefix.target_user import DIFFERENT, TargetUser
+
+    long_path = Path("C:\\" + "p" * 256)
+    sid = "S-1-5-21-4294967295-4294967295-4294967295-4294967295"
+    user = TargetUser(status=DIFFERENT, target_sid=sid, admin_protection=True, profile=str(long_path))
+    variables = {name: str(long_path) for name in ("__pfScannersLib", "__pfScannerCache", "__pfJobDir")}
+    too_long = []
+    for _, a, field, script in _scripts(MODULES):
+        plan = build_execution_plan(
+            script, dry_run=False, temp_protect=long_path, ops_state=long_path, target_user=user,
+            items_file=long_path, variables=variables, cleanup_command=a.cleanup_command if field == "command" else None,
+        )
+        for argv in filter(None, (plan.argv, plan.cleanup_argv)):
+            # What subprocess passes to CreateProcess, quotes escaped.
+            length = len(subprocess.list2cmdline(argv))
+            if length > MAX_COMMAND_LINE_CHARS:
+                too_long.append(f"{a.id}.{field}: {length}")
     assert too_long == []

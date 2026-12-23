@@ -54,13 +54,13 @@ PowerShell.
 | M15 | Repair | Boot/platform: BCD, TPM, Secure Boot, Secure Boot 2023 certificate verdict (2026-10-19 deadline), WinRE and Quick Machine Recovery readiness, BitLocker, Safe Mode, F8 recovery, system (EFI) partition free space, re-enable the Secure Boot servicing task, prevent automatic device encryption |
 | M16 | Repair | Office: version/channel, licence and activation (at most the last 5 product key characters), new vs. classic Outlook, Outlook add-ins, OST/PST, quick/full repair |
 | M17 | Repair | Browsers: extensions, policy, homepage hijack, profile reset |
-| M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification, files OneDrive cannot sync (reserved names, long paths) |
+| M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification, guided restore of a backup made on another PC, backup of Wi-Fi profiles and the Windows OEM key and a report of the BitLocker and OneDrive state before a reinstall, turning System Protection on, files OneDrive cannot sync (reserved names, long paths) |
 | M19 | Repair | Windows optional features: overview, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Repair | Software updates via winget: list, outdated software, update all, Visual C++ and DirectX runtimes (report, Visual C++ v14 install) |
 | M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result, CPU speed limited by firmware (event 37) |
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
 | M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection, Controlled folder access and ASR rules (report of blocks with signer) |
-| M24 | Antivirus | Second opinion: AdwCleaner, Microsoft Safety Scanner and Kaspersky KVRT - scan without cleaning, started only with a verified signature; removing the findings is a separate DESTRUCTIVE action |
+| M24 | Antivirus | Second opinion: AdwCleaner, Microsoft Safety Scanner and Kaspersky KVRT - a scan without cleaning, started only with a verified signature; removing what was found is a separate DESTRUCTIVE action |
 | M25 | Diagnostics | Sleep and wake (read-only): what woke the PC last (`powercfg /lastwake`), wake timers, devices allowed to wake the PC, what keeps it awake (`/requests`), Modern Standby state and the Sleep Study report. powercfg's text is shown as Windows prints it; success is judged by the exit code |
 | M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically), OneDrive client reset (`onedrive.exe /reset`, full resync; from an elevated PortableFix it only prints the command) |
 
@@ -856,7 +856,8 @@ ships with the app.
 ## Logs and data retention
 
 PortableFix keeps data about every run on the stick (or in
-`%TEMP%\PortableFix` when the stick is not writable), keyed by its run id:
+`%LOCALAPPDATA%\PortableFix` when the stick is not writable),
+keyed by its run id:
 
 - `Logs/<run-id>.jsonl` - the audit log, `Logs/<run-id>_msi/` - MSI
   uninstall logs;
@@ -911,7 +912,8 @@ PortableFix/
 ```
 
 If the USB stick isn't writable, runtime folders move to
-`%TEMP%\PortableFix` (the app announces this with a banner).
+`%LOCALAPPDATA%\PortableFix` (or, when that fails too, to
+`%TEMP%\PortableFix`); the app shows the folder at startup.
 
 ## Build
 
@@ -937,16 +939,16 @@ ordered pipeline that stops at the first failing step:
    its size budget or holds a left-out file; optionally signed
    (`-SignCommand`);
 3. `Data/SHA256SUMS` and its ed25519 signature (`scripts/sign_release.py`),
-   then `scripts/verify_release.py --tree` (the manifest matches `App/` and
-   `Modules/` exactly);
+   then `scripts/verify_release.py --tree` (the manifest matches `App/`,
+   `Modules/` and `Vendor/` exactly);
 4. `Output/PortableFix-Portable.zip` (+ `.sha256`, signed too - it covers
    the whole zip including `PortableFix.cmd` and `Data/`), then
    `verify_release.py --zip`, which unpacks it with the same code the
    clients' updater uses (signature check included) and checks that
-   `Data/` holds only the allowlist. The zip is not byte-reproducible
-   (`Compress-Archive` stores the current file times), so rebuilding the
-   same tag gives a different zip: compare the signed `.sha256` and
-   `Data/SHA256SUMS`, not a rebuilt zip;
+   `Data/` holds only the allowlist. Every entry in the zip has a fixed
+   time, so the same files give the same zip; a rebuilt exe may still
+   differ, so compare the signed `.sha256` and `Data/SHA256SUMS`, not a
+   rebuilt zip;
 5. `Output/PortableFix-Setup.exe` via Inno Setup (`ISCC.exe`, required with
    `-Tag`; without it a development build skips the installer), optionally
    signed.
@@ -985,14 +987,23 @@ In this order - each step assumes the previous one passed:
 
 1. Bump `APP_VERSION` in `portablefix/version.py` **and**
    `MyAppVersion` in `installer/PortableFix.iss` - `build.ps1` refuses to
-   build while they differ.
-2. `.\scripts\build.ps1 -Tag v<version>` (with `-SignCommand` if you have
-   a certificate; never sign afterwards - the checksums and the zip would
-   no longer match the exe). If any step fails, publish nothing. Inno
-   Setup ([jrsoftware.org](https://jrsoftware.org/isinfo.php)) must be
-   installed.
-3. Try the real update on the new zip with the developer switch (below),
-   started from a copy of the **previous** version - its code is what
+   build while they differ. Add a section for the version to `CHANGELOG.md`.
+2. Push the release commit to `main` and run the **Release build** workflow
+   (Actions > Release build > Run workflow, input `tag` = `v<version>`, or
+   `gh workflow run release.yml -f tag=v<version>`). On a clean Windows
+   runner it runs `.\scripts\build.ps1 -Tag v<version>` with the
+   `PORTABLEFIX_RELEASE_SIGNING_KEY` secret (and installs Inno Setup) and
+   creates a **draft** release with the four assets. If any step fails,
+   publish nothing. A local `build.ps1 -Tag` without the key in the
+   environment refuses to start - no client would install an unsigned
+   release. The workflow does no Authenticode signing (`-SignCommand`) until
+   there is a certificate (see "Manual steps before distribution"); never
+   sign afterwards - the checksums and the zip would no longer match the
+   exe.
+3. Download the zip and `.sha256` from the draft
+   (`gh release download v<version> -D Output --clobber`) and try the real
+   update on that zip with the developer switch (below), started
+   from a copy of the **previous** version - its code is what
    swaps the files for users (for 1.12.0, whose predecessors cannot update
    themselves, from a copy of the new build): Windows 10 and 11, a
    USB stick started through `PortableFix.cmd`, a per-user install, a
@@ -1003,11 +1014,13 @@ In this order - each step assumes the previous one passed:
    real PowerShell spawn and hand-off tests) and `frozen-update-e2e` (a
    PyInstaller-built app updates itself and restarts). Never call an update
    fix done without both.
-5. Create a GitHub Release tagged `v<version>` (e.g. `v1.1.0`), upload
-   **four** files as assets, with exactly these names (auto-update and
-   the installer both look them up by a fixed name, not by version):
+5. Fill in the release notes (the version's section of `CHANGELOG.md`) and
+   publish the draft (`Publish release`). Do not change or replace the
+   assets - the workflow uploaded them under exactly the names auto-update
+   and the installer look up (a fixed name, not the version), and the
+   `.sha256` carries a signature that a manual edit would destroy:
    - `PortableFix-Portable.zip` — this is what the auto-update mechanism downloads
-   - `PortableFix-Portable.zip.sha256`
+   - `PortableFix-Portable.zip.sha256` (signed with the release key)
    - `PortableFix-Setup.exe` — the installer for regular users
    - `PortableFix-Setup.exe.sha256` — informational checksum for humans, unsigned; no client reads it
 6. After publishing, update one real install of the previous version from

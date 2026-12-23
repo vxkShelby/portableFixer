@@ -162,6 +162,8 @@ class FormsDialog(QDialog):
         now_button.setObjectName("selectionBtn")
         now_button.clicked.connect(lambda _checked=False: self.handed_at_edit.setDateTime(QDateTime.currentDateTime()))
         when_layout.addWidget(now_button)
+        # The form label's buddy is the row, not the field.
+        self.handed_at_edit.setAccessibleName(self._t("outtake_handed_at_label").rstrip(":"))
         grid.addRow(self._t("outtake_handed_at_label"), when_row)
         return page
 
