@@ -18,6 +18,11 @@ this repository.
 - Two starts at the same moment no longer wait 60 seconds for each other
   without a window.
 - The licence texts of all bundled components ship in `Vendor/Licenses/`.
+- The "start here" card opens by itself after the first-run wizard and stays
+  open until it is closed, also when the language or the view changes.
+- Screen readers get a name for every field and list in the main window and
+  the job, hand-over, purge, summary and hardware test dialogs.
+- The active half of the mode switch no longer has its text cut off.
 
 ## 1.25.0 - 2026-12-23
 

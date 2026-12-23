@@ -89,6 +89,15 @@ def test_help_in_the_gear_menu_brings_the_dismissed_card_back_on_the_dashboard(q
     assert not window.first_run_banner.isVisibleTo(window)
 
 
+def test_an_open_card_survives_a_window_rebuild(qtbot, tmp_path):
+    # After the first-run wizard the card is open although first_run_seen is
+    # set; switching the view or the language must not close it.
+    window = _plain_window(qtbot, tmp_path, first_run_seen=True)
+    window.first_run_banner.setVisible(True)
+    _toggle_language(qtbot, window)
+    assert window.first_run_banner.isVisibleTo(window)
+
+
 def test_first_run_flag_round_trips_and_a_junk_value_means_not_seen(tmp_path):
     save_settings(tmp_path, Settings(first_run_seen=True))
     assert load_settings(tmp_path).first_run_seen is True

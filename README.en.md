@@ -26,6 +26,9 @@ PowerShell.
 2. Run `PortableFix.cmd` (or `python main.py` in dev).
 3. Without admin rights the app runs in diagnostics-only mode; the
    **Restart as Administrator** button unlocks full access.
+   On the first start a wizard asks for the language and the view (Home
+   or Technician mode), then a card with getting-started tips opens on the
+   Dashboard. Bring the card back with ⚙ > **Help - getting started**.
 4. Check the actions you want, verify them in **Preview only (DRY-RUN)**
    mode (on by default), then switch to **Apply changes** at the top and
    run for real.
@@ -63,6 +66,16 @@ PowerShell.
 
 ## Technician features
 
+- **Home mode** (⚙ > *Home mode (safe actions only)*): shows only SAFE
+  actions, without the program uninstaller and the job forms. Turn it off
+  to get the full technician view back.
+- **What is not working?** The box on the Dashboard: type what the client
+  said ("Outlook does not open", "no internet", "slow startup", Slovak or
+  English) and the 3 closest problems appear with a *why* line. **Select
+  diagnostics** ticks the SAFE diagnostics, **Diagnostics + fixes** the
+  related fixes too; nothing changes until the technician presses **Apply
+  selected** and approves everything above SAFE in the review. The map is
+  `Modules/symptoms.yaml`.
 - **Presets:** built-in (Quick clean, Full diagnostic, Privacy debloat) and
   **custom** ones - select actions, click **+ Save selection**, name it.
   Custom presets are written to `Data/settings.json` immediately (not only

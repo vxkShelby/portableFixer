@@ -98,6 +98,8 @@ class FormsDialog(QDialog):
         self.condition_edit.setObjectName("actionDetailCommand")
         self.condition_edit.setPlaceholderText(self._t("intake_condition_placeholder"))
         self.condition_edit.setFixedHeight(54)
+        # No form label of its own: a placeholder is not a name.
+        self.condition_edit.setAccessibleName(self._t("intake_condition_placeholder").rstrip("…"))
         grid.addRow("", self.condition_edit)
         self.accessories_edit = QLineEdit(form.accessories)
         self.accessories_edit.setObjectName("searchBox")
@@ -160,6 +162,8 @@ class FormsDialog(QDialog):
         now_button.setObjectName("selectionBtn")
         now_button.clicked.connect(lambda _checked=False: self.handed_at_edit.setDateTime(QDateTime.currentDateTime()))
         when_layout.addWidget(now_button)
+        # The form label's buddy is the row, not the field.
+        self.handed_at_edit.setAccessibleName(self._t("outtake_handed_at_label").rstrip(":"))
         grid.addRow(self._t("outtake_handed_at_label"), when_row)
         return page
 

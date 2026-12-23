@@ -420,7 +420,8 @@ def main() -> int:
         _write_startup_diagnostics(raw_base_dir, base_dir, used_fallback, run_id, settings.dry_run)
         # U4: before the window is built, so it starts in the chosen language
         # and view. Not over a batch being continued after a restart.
-        if resume is None and first_run.run_once(settings):
+        wizard_shown = resume is None and first_run.run_once(settings)
+        if wizard_shown:
             try:
                 save_settings(base_dir, settings)
             except OSError:
@@ -433,6 +434,9 @@ def main() -> int:
             is_admin=is_admin(),
             run_id=run_id,
         )
+        if wizard_shown:
+            # The wizard has just set first_run_seen, which hides the card.
+            window.first_run_banner.setVisible(True)
         if preview_reset:
             message = i18n.translate("preview_reset_new_pc", settings.language)
             window._append_console(message)

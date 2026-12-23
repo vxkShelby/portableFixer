@@ -536,6 +536,7 @@ class SettingsMixin:
         saved_console = self.console.toPlainText()
         saved_search = self.search_box.text()
         saved_symptom = self.symptom_box.text()
+        help_card_open = not self.first_run_banner.isHidden()
         if self._console_window is not None:
             self._console_window.close()  # hands the console back before the old UI goes
         old_central = self.centralWidget()
@@ -556,6 +557,7 @@ class SettingsMixin:
             self._refill_console(saved_console)
         self.search_box.setText(saved_search)
         self.symptom_box.setText(saved_symptom)
+        self.first_run_banner.setVisible(help_card_open)
         self._refresh_dashboard()
         if old_central is not None:
             old_central.deleteLater()

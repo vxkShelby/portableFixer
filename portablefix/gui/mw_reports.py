@@ -231,6 +231,7 @@ class ReportsMixin:
         rows_layout.addStretch(1)
 
         rows_scroll = QScrollArea()
+        rows_scroll.setAccessibleName(dialog.windowTitle())
         rows_scroll.setWidgetResizable(True)
         rows_scroll.setMaximumHeight(320)
         rows_scroll.setWidget(rows_container)
@@ -258,6 +259,7 @@ class ReportsMixin:
             rec_layout.addStretch(1)
 
             rec_scroll = QScrollArea()
+            rec_scroll.setAccessibleName(rec_header.text())
             rec_scroll.setWidgetResizable(True)
             rec_scroll.setMaximumHeight(160)
             rec_scroll.setWidget(rec_container)
@@ -492,8 +494,10 @@ class ReportsMixin:
             warning.setWordWrap(True)
             layout.addWidget(warning)
         filters = QHBoxLayout()
-        filters.addWidget(QLabel(self._t("purge_older_label")))
+        older_label = QLabel(self._t("purge_older_label"))
+        filters.addWidget(older_label)
         days = QSpinBox()
+        days.setAccessibleName(older_label.text())
         days.setRange(0, 3650)
         days.setValue(30)
         # G16: rescan once the number is typed, not on every keystroke.
@@ -505,6 +509,7 @@ class ReportsMixin:
         layout.addLayout(filters)
         listing = QPlainTextEdit()
         listing.setReadOnly(True)
+        listing.setAccessibleName(title)
         layout.addWidget(listing)
         summary = QLabel()
         layout.addWidget(summary)

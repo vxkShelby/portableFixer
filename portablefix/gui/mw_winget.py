@@ -743,7 +743,7 @@ class WingetPanelMixin:
                 if progress is not None:
                     progress.setVisible(True)
                     progress.setTextVisible(True)
-                    progress.setFormat("0s")
+                    progress.setFormat(self._t("winget_elapsed_seconds").format(seconds=0))
                 elapsed_state["package_id"] = package_id
                 elapsed_state["seconds"] = 0
                 elapsed_timer.start(1000)

@@ -370,6 +370,7 @@ class LayoutMixin:
         center_layout.addLayout(preset_row)
 
         scroll = QScrollArea()
+        scroll.setAccessibleName(self._t("a11y_action_list"))
         scroll.setWidgetResizable(True)
         scroll_content = QWidget()
         scroll_layout = QVBoxLayout(scroll_content)

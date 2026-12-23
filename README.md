@@ -25,6 +25,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 2. Spusti `PortableFix.cmd` (alebo `python main.py` pri vývoji).
 3. Bez admin práv beží aplikácia v režime len-diagnostika; tlačidlom
    **Reštartovať ako administrátor** získaš plný prístup.
+   Pri prvom spustení sprievodca ponúkne jazyk a zobrazenie (domáci režim
+   alebo režim technika) a potom sa na Prehľade otvorí karta s úvodnými
+   tipmi. Kartu vrátiš cez ⚙ > **Pomocník – úvodné tipy**.
 4. Zaškrtni akcie, over ich v režime **Iba náhľad (DRY-RUN)** (predvolene
    zapnutý), potom hore prepni na **Vykonať zmeny** a spusti naostro.
 
@@ -61,7 +64,10 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 
 ## Funkcie pre technika
 
-- **Sťažnosť klienta:** pole pod predvoľbami - napíš, čo klient povedal
+- **Domáci režim** (⚙ > *Domáci režim (len bezpečné akcie)*): zobrazí len
+  SAFE akcie, bez odinštalovania programov a bez zákazky. Vypnutím sa vráti
+  úplné zobrazenie pre technika.
+- **Čo nefunguje?** Pole na Prehľade - napíš, čo klient povedal
   („Outlook sa neotvára“, „nejde internet“, „pomaly sa spúšťa“, SK aj EN,
   s diakritikou aj bez) a zobrazia sa 3 najbližšie problémy s riadkom
   *prečo*. **Vybrať diagnostiku** označí SAFE diagnostiky, **Diagnostika +

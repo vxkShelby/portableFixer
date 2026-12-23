@@ -127,6 +127,14 @@ def test_main_saves_the_first_run_wizard_choices_before_building_the_window(tmp_
 
     assert load_settings(main_module.get_base_dir()).home_mode is True
     assert main_module.MainWindow.call_args.kwargs["settings"].home_mode is True
+    # The start card opens by itself right after the wizard.
+    main_module.MainWindow.return_value.first_run_banner.setVisible.assert_called_once_with(True)
+
+
+def test_main_leaves_the_start_card_alone_without_the_wizard(tmp_path, monkeypatch):
+    main_module = _fake_main_env(monkeypatch, tmp_path, [])
+    main_module.main()
+    main_module.MainWindow.return_value.first_run_banner.setVisible.assert_not_called()
 
 
 def test_main_starts_in_preview_on_another_pc_and_says_so(tmp_path, monkeypatch):

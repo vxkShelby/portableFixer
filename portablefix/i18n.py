@@ -5,7 +5,7 @@ _STRINGS = {
         "restart_as_admin": "Reštartovať ako administrátor",
         "run_selected": "Vykonať vybrané",
         "run_selected_preview": "Náhľad vybraných (nič nezmení)",
-        "admin_chip": "admin",
+        "admin_chip": "správca",
         "admin_chip_tip": "Vyžaduje administrátora – použite „Reštartovať ako administrátor“.",
         "cancel_batch": "Zrušiť beh",
         "category_diagnostics": "Diagnostika",
@@ -814,6 +814,8 @@ _STRINGS = {
         "winget_elapsed_seconds": "{seconds} s",
         "startup_failed": "Spustenie zlyhalo",
         "a11y_winget_list": "Zoznam dostupných aktualizácií",
+        "a11y_action_list": "Zoznam akcií",
+        "a11y_action_command": "Príkaz",
         # --- WP-A: mode switch, undo marker, what the live run asks ---
         "mode_preview": "Iba náhľad (DRY-RUN)",
         "mode_preview_tip": "PortableFix iba ukáže, čo by urobil. V počítači nič nezmení.",
@@ -1643,6 +1645,8 @@ _STRINGS = {
         "winget_elapsed_seconds": "{seconds}s",
         "startup_failed": "Startup failed",
         "a11y_winget_list": "Available updates",
+        "a11y_action_list": "Action list",
+        "a11y_action_command": "Command",
         # --- WP-A: mode switch, undo marker, what the live run asks ---
         "mode_preview": "Preview only (DRY-RUN)",
         "mode_preview_tip": "PortableFix only shows what it would do. Nothing on this PC changes.",
