@@ -89,13 +89,20 @@ def _contrast(a, b):
     return (hi + 0.05) / (lo + 0.05)
 
 
-# Surfaces text sits on (hover fills and disabled controls are exempt).
-SURFACES = ("bg", "bg_end", "surface", "control", "inset", "row_bg")
+def _over(color, alpha, base):
+    """`color` at `alpha` (of 255) painted over `base`, as rgba() does."""
+    mix = [round(int(color[i:i + 2], 16) * alpha / 255 + int(base[i:i + 2], 16) * (1 - alpha / 255)) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(mix)
+
+
+# Every fill text sits on; control_hover is the hover, disabled and "no undo" fill.
+SURFACES = ("bg", "surface", "control", "control_hover", "inset")
 TEXT_TOKENS = (
-    "text", "text_soft", "muted", "subtle", "accent", "accent2", "accent_text", "magenta",
-    "ok", "warn", "bad", "purple", "custom_text", "custom_hover", "custom_checked", "console_text",
+    "text", "text_soft", "muted", "accent", "accent_text", "ok", "warn", "bad", "purple", "console_text",
 )
-FILL_TOKENS = ("ok", "warn", "bad", "purple", "run_a", "run_b", "run_a_hover", "run_b_hover")
+FILL_TOKENS = ("accent", "accent_hover", "ok", "warn", "purple")
+# Text in its own colour on a tint of it: tags, the checked chip, the selected nav item.
+TINTED = ("accent_text", "warn", "purple", "ok", "bad")
 
 
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))
@@ -109,14 +116,12 @@ def test_palette_text_and_accent_colours_reach_wcag_aa_on_every_surface(theme):
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))
 def test_control_borders_and_disabled_text_reach_3_to_1(theme):
     # WCAG 1.4.11: an unchecked checkbox / input / button outline needs 3:1
-    # against what it sits on ("control" is the button's own fill, so not
-    # an outside neighbour). Disabled text is exempt by WCAG but is kept at
-    # 3:1 so it stays legible on a dim panel. High Contrast mode has no
-    # palette - it applies no stylesheet at all (see stylesheet()).
+    # against what it sits on. Disabled text is exempt by WCAG but is kept at
+    # 3:1 so it stays legible on its control_hover fill. High Contrast mode
+    # has no palette - it applies no stylesheet at all (see stylesheet()).
     palette = style.PALETTES[theme]
-    for surface in ("bg", "bg_end", "surface", "inset", "row_bg"):
-        assert _contrast(palette["control_border"], palette[surface]) >= 3.0, (theme, surface)
     for surface in SURFACES:
+        assert _contrast(palette["control_border"], palette[surface]) >= 3.0, (theme, surface)
         assert _contrast(palette["disabled"], palette[surface]) >= 3.0, (theme, surface)
     # ...and disabled still reads as disabled next to normal button text.
     assert _contrast(palette["disabled"], palette["text_soft"]) >= 2.0, theme
@@ -124,14 +129,20 @@ def test_control_borders_and_disabled_text_reach_3_to_1(theme):
 
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))
 def test_focus_ring_reaches_3_to_1_against_what_it_replaces(theme):
-    # WCAG 2.4.13: the accent focus ring (checkboxes, tool buttons, sidebar)
-    # against the surfaces it sits on and the border it recolours.
+    # WCAG 2.4.13: the accent focus ring (checkboxes, buttons, sidebar)
+    # against the surfaces it sits on and the border it recolours. On the two
+    # filled buttons the ring is the fill's text colour instead.
     # tests/test_gui_focus.py checks the rendered pixels.
     palette = style.PALETTES[theme]
-    for neighbour in ("bg", "bg_end", "surface", "inset", "row_bg", "line", "line_strong", "dashed"):
+    for neighbour in (*SURFACES, "line", "line_strong"):
         assert _contrast(palette["accent"], palette[neighbour]) >= 3.0, (theme, neighbour)
+    assert _contrast(palette["on_fill"], palette["accent"]) >= 3.0, theme
+    assert _contrast(palette["on_danger"], palette["danger_fill"]) >= 3.0, theme
     sheet = style.build_stylesheet(theme)
-    for selector in ("QCheckBox:focus", "QToolButton#actionDetailToggle:focus", "QListWidget#categoryList:focus"):
+    for selector in (
+        "QCheckBox:focus", "QToolButton#actionDetailToggle:focus", "QListWidget#categoryList:focus",
+        "QPushButton:focus", "QPushButton#runButton:focus", "QToolButton#iconBtn:focus",
+    ):
         assert selector + " {" in sheet
 
 
@@ -142,6 +153,51 @@ def test_palette_text_on_filled_badges_buttons_and_avatars_reaches_wcag_aa(theme
         assert _contrast(palette["on_fill"], palette[token]) >= 4.5, (theme, token)
     for background in palette["avatar_bgs"]:
         assert _contrast(palette["avatar_fg"], background) >= 4.5, (theme, background)
+
+
+@pytest.mark.parametrize("theme", sorted(style.PALETTES))
+def test_the_red_fill_carries_white_text_and_stands_out_from_the_window(theme):
+    # danger_fill: live strip, live Run button, live half of the mode switch,
+    # the "Irreversible" tag. As a shape it needs 3:1 against the window and
+    # the cards; on "control" (the mode switch track) its label carries it.
+    palette = style.PALETTES[theme]
+    assert _contrast(palette["on_danger"], palette["danger_fill"]) >= 4.5, theme
+    # The live Run button's hover is the fill at alpha 220 over the run bar.
+    for base in ("bg", "surface"):
+        assert _contrast(palette["on_danger"], _over(palette["danger_fill"], 220, palette[base])) >= 4.5, (theme, base)
+        assert _contrast(palette["danger_fill"], palette[base]) >= 3.0, (theme, base)
+
+
+@pytest.mark.parametrize("theme", sorted(style.PALETTES))
+def test_text_on_its_own_tint_reaches_wcag_aa(theme):
+    # Tints are rgba(<colour>, tint) over the window or a card, never over
+    # control_hover.
+    palette = style.PALETTES[theme]
+    for token in TINTED:
+        fill = "accent" if token == "accent_text" else token
+        for base in ("bg", "surface"):
+            tinted = _over(palette[fill], palette["tint"], palette[base])
+            assert _contrast(palette[token], tinted) >= 4.5, (theme, token, base)
+    # Banners: body text on a warn / bad / accent tint.
+    for fill in ("warn", "bad", "accent"):
+        for base in ("bg", "surface"):
+            assert _contrast(palette["text"], _over(palette[fill], palette["tint"], palette[base])) >= 4.5
+    # The progress bar's text lies on the track and on the translucent chunk.
+    chunk = _over(palette["accent"], 90, palette["control_hover"])
+    assert "rgba($accent_rgb, 90)" in style.STYLE_TEMPLATE
+    assert _contrast(palette["text"], chunk) >= 4.5, theme
+
+
+def test_alpha_tokens_pass_through_and_removed_tokens_are_gone():
+    for theme, palette in style.PALETTES.items():
+        tokens = style._tokens(theme)
+        assert tokens["tint"] == palette["tint"] and "tint_rgb" not in tokens
+        assert tokens["danger_fill_rgb"].count(",") == 2
+        # No gradients, no dashed borders, no monospace on buttons or badges.
+        sheet = style.build_stylesheet(theme)
+        assert "qlineargradient" not in sheet and "dashed" not in sheet
+        for removed in ("bg_end", "magenta", "run_a", "subtle", "dashed", "row_bg", "accent2", "custom_text"):
+            assert removed not in palette
 
 
 @pytest.mark.parametrize("theme", sorted(style.PALETTES))

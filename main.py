@@ -81,11 +81,11 @@ def _write_startup_diagnostics(raw_base_dir, base_dir, used_fallback: bool, run_
         pass
 
 
-FONT_FILES = ("Sora-SemiBold.ttf", "Sora-Bold.ttf")
+FONT_FILES = ("Sora-SemiBold.ttf",)  # wordmark, page titles, dialog headings
 
 
 def _trusted_font_paths(base_dir: Path) -> list[Path]:
-    """The bundled Sora fonts to load. Research G32: a font is parsed inside
+    """The bundled Sora font to load. Research G32: a font is parsed inside
     this (often elevated) process like the Vendor DLLs, so the shipped app
     loads them only while Vendor/ matches the signed manifest - otherwise
     none, and the Segoe UI fallback is used. Run from source: all present."""

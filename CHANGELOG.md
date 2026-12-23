@@ -10,6 +10,8 @@ this repository.
 
 ## Unreleased
 
+- The interface has a new look: calmer colours, one accent, and red only for
+  what really changes the PC.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,

@@ -3689,7 +3689,7 @@ def test_style_muted_text_meets_wcag_aa_contrast():
     for selector in ("QLabel#selectionScope", 'QLabel#countPill[state="idle"]', "QLabel#actionDetailLabel"):
         block = style.STYLE.split(selector + " {", 1)[1].split("}", 1)[0]
         color = re.search(r"\bcolor:\s*(#[0-9a-fA-F]{6})", block).group(1)
-        for surface in ("#10141c", "#141a24", "#0b0e14"):
+        for surface in (style.PALETTES["dark"][name] for name in ("surface", "control", "bg")):
             assert contrast(color, surface) >= 4.5, (selector, color, surface)
     assert "QToolButton:focus" in style.STYLE
     assert 'QFrame#actionCard[tile="true"]:focus' in style.STYLE
@@ -9052,7 +9052,7 @@ def test_stylesheet_uses_three_radii_and_a_9pt_font_floor():
     from portablefix.gui import style
 
     sheet = style.STYLE
-    assert set(re.findall(r"border-radius: (\d+)px", sheet)) <= {"4", "10", "16"}
+    assert set(re.findall(r"border-radius: (\d+)px", sheet)) <= {"3", "4", "6", "8"}
     assert all(float(pt) >= 9 for pt in re.findall(r"font-size: ([\d.]+)pt", sheet))
 
 
