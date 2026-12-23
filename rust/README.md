@@ -58,6 +58,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
+| `pfx-app` | - | empty: what the window and the command line will share (no `unsafe`, no network, processes only through `pfx-core`) |
 | `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
@@ -225,8 +226,11 @@ every CI cargo call uses `--locked`.
 `clippy.toml` forbids `std::process::Command` and the `std::net` socket
 types and connect/bind/DNS calls in workspace code; a CI step fails when
 `allow(unsafe_code)` appears outside `win.rs`, `allow(clippy::disallowed_*)`
-outside `exec.rs`, when `pfx/src/main.rs` loses `#![forbid(unsafe_code)]`,
-or when `pfx` reaches the test-only `elevated-tests` feature. Not covered:
+outside `exec.rs`, when `pfx/src/main.rs` or `pfx-app/src/lib.rs` loses
+`#![forbid(unsafe_code)]`, or when `pfx` or `pfx-app` reaches the test-only
+`elevated-tests` feature. Another CI step compares every crate in
+`pfx-core`'s graph with `pfx-core/allowed-crates.txt`, so a new one (network,
+GUI or other) fails until it is reviewed and listed. Not covered:
 code inside dependencies (clippy cannot see it; cargo-deny's crate and
 feature bans are the line there) and whether `disallowed_methods` fires in
 code expanded from an external macro (not testable without such a crate).
