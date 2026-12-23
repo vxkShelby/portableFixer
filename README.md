@@ -32,7 +32,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 
 | Modul | Kategória | Obsah |
 |---|---|---|
-| M01 | Diagnostika | Systémové informácie (OS, HW, disky, procesy...), triáž pádov (stop kódy, WHEA, história spoľahlivosti, výpisy pádov) |
+| M01 | Diagnostika | Systémové informácie (OS, HW, disky, procesy...), triáž pádov (stop kódy, WHEA, história spoľahlivosti, výpisy pádov), rozloženia klávesnice a jazyk systému (prihlasovacia obrazovka, beta UTF-8) |
 | M02 | Čistenie | Temp súbory, cache, kôš, Windows Update cache... |
 | M03 | Oprava | Disk: SMART, verdikt zdravia diskov, NTFS scan/SpotFix, TRIM, chkdsk pri reštarte |
 | M04 | Oprava | Integrita systému: DISM, SFC, AppX, WMI |
@@ -47,9 +47,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M13 | Čistenie | Debloat: telemetria, naplánované úlohy, Fast Startup, reklamy v Exploreri, Recall/Click to Do, história aktivít, poloha, Spotlight, spätná väzba |
 | M14 | Oprava | Tlač: tlačiarne, ovládače a ich triedy (WPP), záloha PrintBRM, kompatibilita SMB/NAS, offline/ghost tlačiarne, reset spooleru |
 | M15 | Oprava | Zavádzanie/platforma: BCD, TPM, Secure Boot, verdikt pre Secure Boot certifikáty 2023 (termín 19. 10. 2026), pripravenosť WinRE a Quick Machine Recovery, BitLocker, Bezpečný režim, F8 recovery |
-| M16 | Oprava | Office: verzia/kanál, doplnky Outlooku, OST/PST, rýchla/úplná oprava |
+| M16 | Oprava | Office: verzia/kanál, licencia a aktivácia (z kódu Product Key najviac posledných 5 znakov), nový vs. klasický Outlook, doplnky Outlooku, OST/PST, rýchla/úplná oprava |
 | M17 | Oprava | Prehliadače: rozšírenia, policy, únos domovskej stránky, reset profilu |
-| M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením |
+| M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením, súbory, ktoré OneDrive nesynchronizuje (rezervované názvy, dlhé cesty) |
 | M19 | Oprava | Voliteľné funkcie Windows: prehľad, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Oprava | Aktualizácia softvéru cez winget: zoznam, zastaraný softvér, update all |
 | M21 | Oprava | Hardvérové senzory: PawnIO stav/inštalácia (CPU teplota/hodinky cez LibreHardwareMonitor), opotrebenie batérie (verdikt), test pamäte RAM pri reštarte a jeho výsledok |
@@ -57,7 +57,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M23 | Antivírus | Microsoft Defender: stav, história hrozieb s verdiktom, aktualizácia definícií, rýchly/úplný/offline sken, výnimky, ochrana pred PUA |
 | M24 | Antivírus | Druhý názor: AdwCleaner, Microsoft Safety Scanner a Kaspersky KVRT - sken bez čistenia, spustený len s overeným podpisom; odstránenie nálezov je samostatná DESTRUCTIVE akcia |
 | M25 | Diagnostika | Spánok a zobudenie (len čítanie): čo PC naposledy zobudilo (`powercfg /lastwake`), časovače zobudenia, zariadenia, ktoré smú zobudiť PC, čo bráni uspatiu (`/requests`), stav Modern Standby a správa Sleep Study. Text powercfg sa vypíše tak, ako ho dá Windows; úspech určuje návratový kód |
-| M26 | Oprava | Opravné nástroje: dá sa Windows opraviť preinštalovaním na mieste (edícia, zostava, voľné miesto, služby Windows Update, neopravené poškodenie v záznamoch CBS/DISM, postup - nič sa nesťahuje), úplný reset siete (`netcfg -d`, najprv uloží konfiguráciu, treba reštart), obnovenie cache ikon, návod na opravu zavádzania (príkazy `bcdboot`, nikdy sa nespustia automaticky) |
+| M26 | Oprava | Opravné nástroje: dá sa Windows opraviť preinštalovaním na mieste (edícia, zostava, voľné miesto, služby Windows Update, neopravené poškodenie v záznamoch CBS/DISM, postup - nič sa nesťahuje), úplný reset siete (`netcfg -d`, najprv uloží konfiguráciu, treba reštart), obnovenie cache ikon, návod na opravu zavádzania (príkazy `bcdboot`, nikdy sa nespustia automaticky), reset klienta OneDrive (`onedrive.exe /reset`, úplná resynchronizácia; z PortableFix spusteného ako správca len vypíše príkaz) |
 
 ## Funkcie pre technika
 

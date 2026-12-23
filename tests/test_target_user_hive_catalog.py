@@ -131,6 +131,10 @@ CASES = [
     ("m12_online", "online_proxy_check", ("command",), None),
     ("m12_online", "online_proxy_reset", ("command", "undo_command"), PROXY_BACKUP),
     ("m16_office_repair", "office_com_addin_disable_all_thirdparty", ("command", "undo_command"), ADDINS_BACKUP),
+    # Wave 3 WP4: read-only reports of the signed-in user's hive.
+    ("m16_office_repair", "outlook_new_vs_classic_report", ("command",), None),
+    ("m18_user_backup", "onedrive_sync_blockers_report", ("command",), None),
+    ("m01_diagnostics", "lang_keyboard_layouts_report", ("command",), None),
     # The clear action's undo is reg import of .reg files - no registry cmdlet.
     ("m17_browser_deep", "browser_policy_report", ("command",), None),
     ("m17_browser_deep", "browser_clear_policy_keys", ("command",), None),

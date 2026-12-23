@@ -33,7 +33,7 @@ PowerShell.
 
 | Module | Category | Contents |
 |---|---|---|
-| M01 | Diagnostics | System info (OS, HW, disks, processes...), crash triage (stop codes, WHEA, reliability history, crash dumps) |
+| M01 | Diagnostics | System info (OS, HW, disks, processes...), crash triage (stop codes, WHEA, reliability history, crash dumps), keyboard layouts and system locale (sign-in screen, beta UTF-8) |
 | M02 | Cleanup | Temp files, cache, recycle bin, Windows Update cache... |
 | M03 | Repair | Disk: SMART, disk health verdict, NTFS scan/SpotFix, TRIM, chkdsk on restart |
 | M04 | Repair | System integrity: DISM, SFC, AppX, WMI |
@@ -48,16 +48,16 @@ PowerShell.
 | M13 | Cleanup | Debloat: telemetry, scheduled tasks, Fast Startup, Explorer ads, Recall/Click to Do, activity history, location, Spotlight, feedback |
 | M14 | Repair | Printing: printers, drivers and their classes (WPP), PrintBRM backup, SMB/NAS compatibility, offline/ghost printers, spooler reset |
 | M15 | Repair | Boot/platform: BCD, TPM, Secure Boot, Secure Boot 2023 certificate verdict (2026-10-19 deadline), WinRE and Quick Machine Recovery readiness, BitLocker, Safe Mode, F8 recovery |
-| M16 | Repair | Office: version/channel, Outlook add-ins, OST/PST, quick/full repair |
+| M16 | Repair | Office: version/channel, licence and activation (at most the last 5 product key characters), new vs. classic Outlook, Outlook add-ins, OST/PST, quick/full repair |
 | M17 | Repair | Browsers: extensions, policy, homepage hijack, profile reset |
-| M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification |
+| M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification, files OneDrive cannot sync (reserved names, long paths) |
 | M19 | Repair | Windows optional features: overview, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Repair | Software updates via winget: list, outdated software, update all |
 | M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result |
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
 | M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection |
 | M25 | Diagnostics | Sleep and wake (read-only): what woke the PC last (`powercfg /lastwake`), wake timers, devices allowed to wake the PC, what keeps it awake (`/requests`), Modern Standby state and the Sleep Study report. powercfg's text is shown as Windows prints it; success is judged by the exit code |
-| M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically) |
+| M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically), OneDrive client reset (`onedrive.exe /reset`, full resync; from an elevated PortableFix it only prints the command) |
 
 ## Technician features
 

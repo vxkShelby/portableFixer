@@ -19,7 +19,7 @@ from portablefix.module_engine import load_module
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m26_repair_tools" / "actions.yaml"
 IDS = ["inplace_repair_readiness", "net_full_reset", "net_wifi_restore_after_reset", "icon_cache_rebuild",
-       "boot_repair_guidance", "quick_assist_launch"]
+       "boot_repair_guidance", "quick_assist_launch", "onedrive_reset_client"]
 STUB_GUARD_EXIT = 97
 OTHER_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 ESP_GUID = "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}"
@@ -48,6 +48,7 @@ def test_m26_catalog_risks_and_flags():
         "icon_cache_rebuild": RiskLevel.MODERATE,
         "boot_repair_guidance": RiskLevel.SAFE,
         "quick_assist_launch": RiskLevel.SAFE,
+        "onedrive_reset_client": RiskLevel.MODERATE,
     }
     for action in module.actions:
         assert action.label_sk and action.label_en and action.description_sk and action.description_en, action.id
@@ -653,3 +654,67 @@ def test_wifi_restore_never_follows_a_junction(tmp_path):
            creationflags=getattr(sp, "CREATE_NO_WINDOW", 0))
     result, _, _ = _wifi_restore(tmp_path, exports=())
     assert (victim / "keep.xml").exists(), result.stdout + result.stderr
+
+
+# --- OneDrive client reset (wave 3 WP4, action 9) -------------------------------------
+
+ELEVATED = "(New-Object Security.Principal.WindowsPrincipal($me)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"
+
+
+def _onedrive(tmp_path, *, elevated=False, comes_back=True, prelude=None, field="command"):
+    profile = tmp_path / "profile"
+    exe = profile / "AppData" / "Local" / "Microsoft" / "OneDrive" / "onedrive.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    script = getattr(_action("onedrive_reset_client"), field)
+    assert ELEVATED in script
+    script = script.replace(ELEVATED, "$true" if elevated else "$false")
+    back = "[pscustomobject]@{ Name = 'OneDrive' }" if comes_back else ""
+    stubs = [
+        _logging_stub("Start-Process", params="[string] $FilePath, $ArgumentList, [switch] $PassThru",
+                      body="Add-Content -Path $__pfLog -Value ('args=' + ($ArgumentList -join ' ')); "
+                           "$o = [pscustomobject]@{}; $o | Add-Member ScriptMethod WaitForExit { param($ms) $true }; $o"),
+        _logging_stub("Get-Process", params="$Name", body=back),
+        _logging_stub("Start-Sleep", params="$Seconds"),
+    ]
+    if prelude is None:
+        prelude = f"$__pfUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $__pfUserProfile = {_q(str(profile))}; "
+    result, calls = _run(tmp_path, script, stubs, ["Start-Process", "Get-Process", "Start-Sleep"], prelude=prelude)
+    return result, calls, exe
+
+
+def test_onedrive_reset_refuses_when_the_process_user_is_not_the_signed_in_user(tmp_path):
+    result, calls, _ = _onedrive(tmp_path, prelude=f"$__pfUserSid = '{OTHER_SID}'; ")
+    assert result.returncode == 1
+    assert "is not the account PortableFix runs as" in result.stdout and "Nothing was changed" in result.stdout
+    assert not any(c.startswith("Start-Process") for c in calls)
+
+
+def test_onedrive_reset_from_an_elevated_portablefix_only_prints_the_command(tmp_path):
+    result, calls, exe = _onedrive(tmp_path, elevated=True)
+    assert result.returncode == 1
+    assert f'"{exe}" /reset' in result.stdout and "Windows+R" in result.stdout
+    assert not any(c.startswith("Start-Process") for c in calls)
+
+
+def test_onedrive_reset_runs_and_waits_for_onedrive(tmp_path):
+    result, calls, _ = _onedrive(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.count("Start-Process") == 1 and "args=/reset" in calls
+    assert "OneDrive is running again." in result.stdout and "metered" in result.stdout
+
+
+def test_onedrive_reset_starts_onedrive_when_it_does_not_come_back(tmp_path):
+    result, calls, _ = _onedrive(tmp_path, comes_back=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.count("Start-Process") == 2 and calls.count("Start-Sleep") == 24
+    assert "started it now" in result.stdout
+
+
+def test_onedrive_reset_flags_and_preview(tmp_path):
+    action = _action("onedrive_reset_client")
+    assert action.exclude_from_select_all and action.needs_internet and action.changes_system is False
+    assert "metered" in action.description_en and "meran" in action.description_sk
+    result, calls, exe = _onedrive(tmp_path, field="preview_command")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'Would run: "{exe}" /reset' in result.stdout and not calls
