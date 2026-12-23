@@ -1332,6 +1332,201 @@ def test_p14_undo_removes_only_restored_files_that_are_unchanged(tmp_path):
     assert "nothing was removed" in again.stdout
 
 
+def test_p14_a_killed_restore_still_has_its_undo_list(tmp_path):
+    from portablefix import items as items_mod
+
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    own = _write(box.profile / "Documents" / "own.txt", b"the new PC's own file")
+    kill = ("${function:pfCopy} = ${function:robocopy}; $global:pfRuns = 0; "
+            "function robocopy { if ($global:pfRuns++) { Stop-Process -Id $PID -Force }; pfCopy @args }")
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", RESTORE_ROBOCOPY, kill, _pick(box.backups()[0].name)]
+    result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+    note = box.profile / "Desktop" / "poznámky.txt"
+    assert result.returncode != 0 and "Restored " not in result.stdout and note.exists(), result.stdout + result.stderr
+    record = _undo_record(result.stdout)
+    undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, record["id"], record["prior"]))
+    assert "Removed 1 restored file(s)" in undo.stdout and "kept 0; 5 listed file(s) were not there" in undo.stdout, undo.stdout + undo.stderr
+    assert not note.exists() and own.read_bytes() == b"the new PC's own file"
+
+
+def test_p14_undo_leaves_a_file_the_restore_failed_to_copy_and_the_client_copied_by_hand(tmp_path):
+    from portablefix import items as items_mod
+
+    old = Box(tmp_path / "old")
+    expected = _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    broken = ("${function:pfCopy} = ${function:robocopy}; "
+              "function robocopy { if ($args[1] -like '*Pictures') { $global:LASTEXITCODE = 16 } else { pfCopy @args } }")
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", RESTORE_ROBOCOPY, broken, _pick(box.backups()[0].name)]
+    result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+    assert result.returncode == 1 and "Pictures (robocopy exit 16)" in result.stdout, result.stdout + result.stderr
+    by_hand = _write(box.profile / "Pictures" / "dovolenka.jpg", expected["Pictures/dovolenka.jpg"])
+    record = _undo_record(result.stdout)
+    assert [p.name for p in Path(record["prior"]["List"]).parent.iterdir()] == [Path(record["prior"]["List"]).name]
+    undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, record["id"], record["prior"]))
+    assert "Removed 5 restored file(s)" in undo.stdout and by_hand.exists(), undo.stdout + undo.stderr
+
+
+def test_p14_restore_copies_nothing_when_the_undo_list_cannot_be_written(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    _write(tmp_path / "new" / "ProgramData", b"a file, so no folder can be made below it")
+    result = _restore(box)
+    assert result.returncode == 1 and "REFUSED: the undo list could not be written" in result.stdout, result.stdout + result.stderr
+    assert box.calls("robocopy") == [] and "PFJSON:" not in result.stdout
+    assert not (box.profile / "Desktop").exists()
+
+
+# Windows PowerShell with LongPathsEnabled off: a path of 260 or more characters
+# exists only with the \\?\ prefix. Simulated, as CI and developer PCs turn it on.
+_MAX_PATH_STUBS = [
+    "function pfTooLong($p) { $p = [string]$p; -not $p.StartsWith('\\\\?\\') -and $p.Length -ge 260 }",
+    "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, $PathType = 'Any') "
+    "$p = if ($LiteralPath) { $LiteralPath } else { $Path }; "
+    "if (pfTooLong $p) { $false } else { Microsoft.PowerShell.Management\\Test-Path -LiteralPath $p -PathType $PathType } }",
+    "${function:pfItem} = ${function:Get-Item}; "
+    "function Get-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, [switch] $Force) "
+    "$p = if ($LiteralPath) { $LiteralPath } else { $Path }; if (-not (pfTooLong $p)) { pfItem -LiteralPath $p -Force:$Force } }",
+    "function Get-ChildItem { Microsoft.PowerShell.Management\\Get-ChildItem @args | Where-Object { -not (pfTooLong $_.FullName) } }",
+    "${function:pfHash} = ${function:Get-FileHash}; "
+    "function Get-FileHash { [CmdletBinding()] param([string] $LiteralPath, [string] $Algorithm) "
+    "if (pfTooLong $LiteralPath) { throw 'path too long' }; pfHash -LiteralPath $LiteralPath -Algorithm $Algorithm }",
+    # The real one: it handles long paths, and only copies between the test's own folders (E: is a PSDrive).
+    "function robocopy { $a = @($args | ForEach-Object { ([string]$_).Replace('E:\\', (Get-PSDrive E).Root.TrimEnd('\\') + '\\') }); robocopy.exe @a }",
+]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs Windows paths")
+def test_p14_files_on_long_paths_are_backed_up_verified_restored_and_undone(tmp_path):
+    from portablefix import items as items_mod
+
+    old, box = Box(tmp_path / "old"), Box(tmp_path / "new")
+    rel = Path("Documents", *["d" * 60 + str(i) for i in range(4)])
+    names = ("mine.txt", "same.txt")
+    for name in names:
+        target = _long(old.profile / rel / name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        Path(target).write_bytes(name.encode())
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", *_MAX_PATH_STUBS]
+    try:
+        made = old.run(_action(BACKUP_ID).command, extra_stubs=stubs)
+        assert made.returncode == 0, made.stdout + made.stderr
+        [backup] = old.backups()
+        assert set(_manifest(backup)) == {(rel / n).as_posix() for n in names}
+        verify = old.run(_action(VERIFY_ID).command, extra_stubs=stubs)
+        assert "VERDICT: OK - all 2 file(s)" in verify.stdout, verify.stdout + verify.stderr
+        shutil.copytree(_long(old.drive), _long(box.drive), dirs_exist_ok=True)
+        # Already on the new PC, same content: kept, and never in the undo list.
+        kept, restored = (Path(_long(box.profile / rel / n)) for n in reversed(names))
+        os.makedirs(kept.parent)
+        kept.write_bytes(b"same.txt")
+        stubs.append(_pick(backup.name))
+        preview = box.run(_action(RESTORE_ID).preview_command, extra_stubs=stubs)
+        assert "Would copy 1 file(s)" in preview.stdout and not restored.exists(), preview.stdout + preview.stderr
+        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+        assert result.returncode == 0 and "Restored 1 file(s)" in result.stdout, result.stdout + result.stderr
+        assert restored.read_bytes() == b"mine.txt"
+        record = _undo_record(result.stdout)
+        undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, record["id"], record["prior"]), extra_stubs=stubs)
+        assert "Removed 1 restored file(s)" in undo.stdout, undo.stdout + undo.stderr
+        assert not restored.exists() and kept.exists()
+        # A long-path file the manifest does not list is caught, not copied unchecked.
+        extra = Path(_long(box.drive / "PortableFix_Backups" / backup.name / "Files" / rel / "planted.txt"))
+        extra.write_bytes(b"x")
+        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+        assert result.returncode == 1 and "Not in the manifest: 1 file(s)" in result.stdout, result.stdout + result.stderr
+        assert not restored.exists()
+        extra.unlink()
+        # A junction that deep is seen too, so nothing is written through it.
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        shutil.rmtree(kept.parent)
+        _junction_at(str(kept.parent), victim)
+        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+        assert "SKIPPED, a subfolder behind a junction or link" in result.stdout, result.stdout + result.stderr
+        assert list(victim.iterdir()) == []
+    finally:
+        for side in (old, box):
+            shutil.rmtree(_long(side.tmp), ignore_errors=True)
+
+
+def _junction_at(link: str, target: Path) -> None:
+    subprocess.run([_powershell_or_skip(), "-NoProfile", "-Command",
+                    f"New-Item -ItemType Junction -Path {_ps_quote(link)} -Target {_ps_quote(target)}"],
+                   check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs Windows paths")
+@pytest.mark.parametrize("end", [".", " "])
+def test_p14_restore_refuses_a_name_that_windows_would_change(tmp_path, end):
+    # "faktúry." is checked as "faktúry" by Win32 but is another folder behind \\?\.
+    old = Box(tmp_path / "old")
+    _populate(old)
+    backup = _backup(old)
+    for rel in (f"faktúry{end}\\a.txt", f"b.txt{end}"):
+        target = _long(backup / "Files" / "Documents") + "\\" + rel
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        Path(target).write_bytes(b"x")
+        with (backup / "manifest-sha256.csv").open("a", encoding="utf-8", newline="") as fh:
+            fh.write(f'"Documents\\{rel}","1","{_sha(b"x")}"\r\n')
+    (backup / "manifest-info.json").unlink()
+    old.log.write_text("", encoding="utf-8")
+    try:
+        for field, text in (("command", "REFUSED: "), ("preview_command", "Would refuse: ")):
+            result = _restore(old, field=field)
+            assert text in result.stdout and result.stdout.count("Invalid path: ") == 2, result.stdout + result.stderr
+        assert old.calls("robocopy ") == []
+    finally:
+        shutil.rmtree(_long(old.drive), ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("end", [".", " "])
+def test_p14_undo_never_follows_a_listed_name_that_windows_would_change(tmp_path, end):
+    from portablefix import items as items_mod
+
+    box = Box(tmp_path)
+    victim = _write(tmp_path / "victim" / "f.txt", b"x")
+    _write(box.profile / "link" / "f.txt", b"y")
+    link = _long(box.profile / "link") + end
+    _junction_at(link, victim.parent)
+    listed = [f"{box.profile}\\link{end}\\f.txt", f"{box.profile}\\link\\f.txt{end}"]
+    csv_file = _write(tmp_path / "ProgramData" / "PortableFix" / "RestoreFromOtherPC" / "l.csv",
+                      ("Path,SHA256\r\n" + "".join(f'"{p}",{_sha(b"x")}\r\n' for p in listed)).encode())
+    try:
+        assert Path(link + "\\f.txt").read_bytes() == b"x"
+        undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, "A", {"List": str(csv_file)}))
+        assert undo.stdout.count("Kept (") == 2 and "Removed 0 restored file(s)" in undo.stdout, undo.stdout + undo.stderr
+        assert victim.exists() and (box.profile / "link" / "f.txt").exists()
+    finally:
+        os.rmdir(link)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+def test_p14_restore_rechecks_subfolders_right_before_each_copy(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (box.profile / "Documents").mkdir()
+    # Desktop is copied first; a subfolder of Documents becomes a junction meanwhile.
+    swap = ("${function:pfCopy} = ${function:robocopy}; function robocopy { pfCopy @args; "
+            f"if ($args[1] -like '*Desktop') {{ New-Item -ItemType Junction -Path {_ps_quote(box.profile / 'Documents' / 'faktúry')} "
+            f"-Target {_ps_quote(victim)} | Out-Null }} }}")
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", RESTORE_ROBOCOPY, swap, _pick(box.backups()[0].name)]
+    result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+    assert result.returncode == 1 and "Copy failed: Documents: " in result.stdout, result.stdout + result.stderr
+    assert "behind a junction or link" in result.stdout and list(victim.iterdir()) == []
+
+
 @pytest.mark.parametrize("damage", ["changed", "missing", "extra", "manifest_edited", "info_missing_hash"])
 def test_p14_restore_refuses_a_backup_that_does_not_match_its_manifest(tmp_path, damage):
     old = Box(tmp_path / "old")
