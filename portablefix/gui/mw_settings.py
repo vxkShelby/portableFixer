@@ -69,6 +69,10 @@ class SettingsMixin:
         if scheme_changed is not None and not getattr(self, "_scheme_hooked", False):
             self._scheme_hooked = True
             scheme_changed.connect(self._on_color_scheme_changed)
+        home = menu.addAction(self._t("home_mode_toggle"))
+        home.setCheckable(True)
+        home.setToolTip(self._t("home_mode_toggle_tip"))
+        home.triggered.connect(lambda checked: self._set_home_mode(checked))
         quiet = menu.addAction(self._t("quiet_mode_toggle"))
         quiet.setCheckable(True)
         quiet.toggled.connect(lambda checked: self.quiet_mode_checkbox.setChecked(checked))
@@ -96,6 +100,7 @@ class SettingsMixin:
         def sync() -> None:
             # setChecked on an unchanged value emits nothing, so this
             # cannot re-trigger the handlers it mirrors.
+            home.setChecked(self.settings.home_mode)
             quiet.setChecked(self.quiet_mode_checkbox.isChecked())
             winget_auto.setChecked(self.winget_auto_check_checkbox.isChecked())
             redact.setChecked(self.settings.redact_for_client)
@@ -474,18 +479,42 @@ class SettingsMixin:
             self._winget_update_runner, self._uninstall_runner,
         ))
 
-    def _on_toggle_language(self) -> None:
+    def _rebuild_refused(self) -> bool:
         if self._batch_active:
             # G17: the ⚙ menu entry, like the disabled language button and
             # Ctrl+L - a rebuild mid-batch loses the finished rows' status.
-            return
+            return True
         if self._language_toggle_busy():
             self.statusBar().showMessage(self._t("language_busy"))
+            return True
+        return False
+
+    def _on_toggle_language(self) -> None:
+        if self._rebuild_refused():
             return
+        self.settings.language = "en" if self.settings.language == "sk" else "sk"
+        self._rebuild_keeping_state()
+
+    def _set_home_mode(self, on: bool) -> None:
+        """U1: Home mode lists SAFE actions only. The rebuild keeps what is
+        still listed ticked; a ticked non-SAFE action has no box in Home mode
+        and drops out of the selection, so nothing hidden can run."""
+        if on == self.settings.home_mode or self._rebuild_refused():
+            return
+        self.settings.home_mode = on
+        self._persist_settings()
+        self._rebuild_keeping_state()
+        self.statusBar().showMessage(self._t("home_mode_on" if on else "home_mode_off"), 8000)
+
+    def _rebuild_keeping_state(self) -> None:
         # ponytail: keyboard-only/screen-reader users lose their place if a
         # full UI rebuild silently resets category and focus - remember and
         # restore both so a language switch doesn't strand them at the top.
-        saved_category_row = self.category_list.currentRow()
+        # By what the row shows, not its index: a Home/Tech switch changes
+        # which rows exist.
+        row = self.category_list.currentRow()
+        nav = [*self._categories_order, *self._risk_tabs_order]
+        saved_nav = nav[row] if 0 <= row < len(nav) else None
         saved_focused_action_id = next(
             (aid for aid, cb in self._action_checkboxes.items() if cb.hasFocus()), None
         )
@@ -496,9 +525,15 @@ class SettingsMixin:
         saved_symptom = self.symptom_box.text()
         if self._console_window is not None:
             self._console_window.close()  # hands the console back before the old UI goes
-        self.settings.language = "en" if self.settings.language == "sk" else "sk"
         old_central = self.centralWidget()
         self._action_checkboxes = {}
+        # A Home/Tech switch changes which rows exist: no entry may outlive
+        # its widget.
+        for rows in (
+            self._action_rows, self._action_status_labels, self._action_check_chips,
+            self._action_detail_toggles, self._action_detail_panels, self._preview_buttons,
+        ):
+            rows.clear()
         self._build_ui()
         for action_id in saved_checked:
             checkbox = self._action_checkboxes.get(action_id)
@@ -511,8 +546,9 @@ class SettingsMixin:
         self._refresh_dashboard()
         if old_central is not None:
             old_central.deleteLater()
-        if 0 <= saved_category_row < self.category_list.count():
-            self.category_list.setCurrentRow(saved_category_row)
+        nav = [*self._categories_order, *self._risk_tabs_order]
+        if saved_nav in nav:
+            self.category_list.setCurrentRow(nav.index(saved_nav))
         if saved_focused_action_id is not None:
             checkbox = self._action_checkboxes.get(saved_focused_action_id)
             if checkbox is not None:
