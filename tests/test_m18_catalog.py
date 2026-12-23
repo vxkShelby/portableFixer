@@ -1447,15 +1447,84 @@ def test_p14_files_on_long_paths_are_backed_up_verified_restored_and_undone(tmp_
         victim = tmp_path / "victim"
         victim.mkdir()
         shutil.rmtree(kept.parent)
-        subprocess.run([_powershell_or_skip(), "-NoProfile", "-Command",
-                        f"New-Item -ItemType Junction -Path {_ps_quote(kept.parent)} -Target {_ps_quote(victim)}"],
-                       check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _junction_at(str(kept.parent), victim)
         result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
         assert "SKIPPED, a subfolder behind a junction or link" in result.stdout, result.stdout + result.stderr
         assert list(victim.iterdir()) == []
     finally:
         for side in (old, box):
             shutil.rmtree(_long(side.tmp), ignore_errors=True)
+
+
+def _junction_at(link: str, target: Path) -> None:
+    subprocess.run([_powershell_or_skip(), "-NoProfile", "-Command",
+                    f"New-Item -ItemType Junction -Path {_ps_quote(link)} -Target {_ps_quote(target)}"],
+                   check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs Windows paths")
+@pytest.mark.parametrize("end", [".", " "])
+def test_p14_restore_refuses_a_name_that_windows_would_change(tmp_path, end):
+    # "faktúry." is checked as "faktúry" by Win32 but is another folder behind \\?\.
+    old = Box(tmp_path / "old")
+    _populate(old)
+    backup = _backup(old)
+    for rel in (f"faktúry{end}\\a.txt", f"b.txt{end}"):
+        target = _long(backup / "Files" / "Documents") + "\\" + rel
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        Path(target).write_bytes(b"x")
+        with (backup / "manifest-sha256.csv").open("a", encoding="utf-8", newline="") as fh:
+            fh.write(f'"Documents\\{rel}","1","{_sha(b"x")}"\r\n')
+    (backup / "manifest-info.json").unlink()
+    old.log.write_text("", encoding="utf-8")
+    try:
+        for field, text in (("command", "REFUSED: "), ("preview_command", "Would refuse: ")):
+            result = _restore(old, field=field)
+            assert text in result.stdout and result.stdout.count("Invalid path: ") == 2, result.stdout + result.stderr
+        assert old.calls("robocopy ") == []
+    finally:
+        shutil.rmtree(_long(old.drive), ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("end", [".", " "])
+def test_p14_undo_never_follows_a_listed_name_that_windows_would_change(tmp_path, end):
+    from portablefix import items as items_mod
+
+    box = Box(tmp_path)
+    victim = _write(tmp_path / "victim" / "f.txt", b"x")
+    _write(box.profile / "link" / "f.txt", b"y")
+    link = _long(box.profile / "link") + end
+    _junction_at(link, victim.parent)
+    listed = [f"{box.profile}\\link{end}\\f.txt", f"{box.profile}\\link\\f.txt{end}"]
+    csv_file = _write(tmp_path / "ProgramData" / "PortableFix" / "RestoreFromOtherPC" / "l.csv",
+                      ("Path,SHA256\r\n" + "".join(f'"{p}",{_sha(b"x")}\r\n' for p in listed)).encode())
+    try:
+        assert Path(link + "\\f.txt").read_bytes() == b"x"
+        undo = box.run(items_mod.undo_step(RESTORE_ID, _action(RESTORE_ID).undo_command, "A", {"List": str(csv_file)}))
+        assert undo.stdout.count("Kept (") == 2 and "Removed 0 restored file(s)" in undo.stdout, undo.stdout + undo.stderr
+        assert victim.exists() and (box.profile / "link" / "f.txt").exists()
+    finally:
+        os.rmdir(link)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+def test_p14_restore_rechecks_subfolders_right_before_each_copy(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (box.profile / "Documents").mkdir()
+    # Desktop is copied first; a subfolder of Documents becomes a junction meanwhile.
+    swap = ("${function:pfCopy} = ${function:robocopy}; function robocopy { pfCopy @args; "
+            f"if ($args[1] -like '*Desktop') {{ New-Item -ItemType Junction -Path {_ps_quote(box.profile / 'Documents' / 'faktúry')} "
+            f"-Target {_ps_quote(victim)} | Out-Null }} }}")
+    stubs = [f"$global:pfLog = {_ps_quote(box.log)}", RESTORE_ROBOCOPY, swap, _pick(box.backups()[0].name)]
+    result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+    assert result.returncode == 1 and "Copy failed: Documents: " in result.stdout, result.stdout + result.stderr
+    assert "behind a junction or link" in result.stdout and list(victim.iterdir()) == []
 
 
 @pytest.mark.parametrize("damage", ["changed", "missing", "extra", "manifest_edited", "info_missing_hash"])
