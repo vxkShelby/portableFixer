@@ -853,8 +853,28 @@ def test_wu_pause_run_again_while_paused_keeps_the_original_backup(tmp_path):
     original = {n: None for n in PAUSE_NAMES}
     result, backup = _pause_with(tmp_path, {"PauseUpdatesExpiryTime": soon}, backup=original)
     assert "kept for undo" in result.stdout
+    wrote = backup.pop("Wrote")
     assert backup == original
-    assert _ux(result.stdout)["PauseUpdatesExpiryTime"] != soon  # extended to 7 days
+    assert _ux(result.stdout)["PauseUpdatesExpiryTime"] == wrote != soon  # extended to 7 days
+
+
+def test_wu_pause_run_on_a_later_day_keeps_the_original_while_the_pause_is_still_ours(tmp_path):
+    # A backup older than the visit was replaced by PortableFix's own pause values.
+    bk = tmp_path / "PortableFix" / "wu_pause_updates_7d_backup.json"
+    first, backup = _pause_with(tmp_path, {"PauseUpdatesExpiryTime": "2020-01-01T00:00:00Z"})
+    ours = _ux(first.stdout)
+    assert backup["Wrote"] == ours["PauseUpdatesExpiryTime"]
+    stamp = bk.stat().st_mtime - 13 * 3600
+    os.utime(bk, (stamp, stamp))
+    result, backup = _pause_with(tmp_path, ours)
+    assert "kept for undo" in result.stdout
+    assert backup["PauseUpdatesExpiryTime"] == "2020-01-01T00:00:00Z" and backup["PauseUpdatesStartTime"] is None
+    # ... but not when somebody set another pause meanwhile: that one is the state to go back to
+    os.utime(bk, (stamp, stamp))
+    theirs = dict(ours, PauseUpdatesExpiryTime="2099-01-01T00:00:00Z")
+    result, backup = _pause_with(tmp_path, theirs)
+    assert "kept for undo" not in result.stdout
+    assert backup["PauseUpdatesExpiryTime"] == "2099-01-01T00:00:00Z" and backup["Wrote"] == ""
 
 
 # --- WP1: failure code triage, safeguard holds, policy leftovers -----------
@@ -1156,7 +1176,10 @@ def test_policy_clear_run_again_keeps_the_first_backup_for_undo(tmp_path):
     (folder / "last_backup.json").write_text(json.dumps({"Backup": renamed.name}), encoding="utf-8")
     result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
     assert result.returncode == 0 and "kept for undo" in result.stdout, result.stdout + result.stderr
-    # nothing left to remove: the record of this visit stays
+    # nothing left to remove: the record stays, also on a later day (it was deleted then)
+    record = folder / "last_backup.json"
+    stamp = record.stat().st_mtime - 13 * 3600
+    os.utime(record, (stamp, stamp))
     result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {})
     result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
     assert calls[-1] == f"reg import {renamed}", result.stdout + result.stderr

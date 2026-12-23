@@ -419,7 +419,8 @@ PowerShell.
   agent at all. The exact previous values (type, value and whether they
   existed) go to `%ProgramData%\PortableFix\storage_sense_backup_<SID>.json`
   and undo restores them exactly, deleting values that did not exist
-  before; without the backup, undo refuses to run. Running it again within 12 hours keeps
+  before; without the backup, undo refuses to run. Running it again within 12 hours - or later, while the
+  values are still the ones PortableFix set - keeps
   the same user's first backup, so undo still returns the original state. **HKCU is the hive of
   the user PortableFix runs as** - both actions (and the ESU check) print
   that user's name and SID and warn when a different user is signed in
