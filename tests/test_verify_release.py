@@ -160,9 +160,9 @@ def test_the_release_workflow_ships_the_setup_checksum_as_a_fourth_asset():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "verify_release.py --setup" in text
     jobs = _release_jobs()
-    # The four assets leave the build job as one artifact ...
-    uploaded = _step(jobs["build"], "Keep the release assets")["with"]["path"].split()
-    assert uploaded == [f"Output/{name}" for name in ASSETS]
+    # The zip leaves the signing job, the installer its own job ...
+    uploaded = [_step(jobs["sign"], "Keep the zip"), _step(jobs["installer"], "Keep the installer")]
+    assert [path for step in uploaded for path in step["with"]["path"].split()] == [f"Output/{name}" for name in ASSETS]
     # ... and the draft gets exactly those four.
     draft = _step(jobs["publish"], "Draft the release")["run"]
     assert "gh release create" in draft
@@ -202,11 +202,18 @@ def test_a_zip_with_two_top_level_folders_fails(tmp_path, capsys):
     assert "more than one top-level folder" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("sidecar_text", [None, "0" * 64 + "  PortableFix-Portable.zip\n", ""])
-def test_a_missing_or_wrong_sha256_file_fails(tmp_path, capsys, sidecar_text):
+@pytest.mark.parametrize("sidecar_text, expected", [
+    (None, "PortableFix-Portable.zip.sha256 is missing"),
+    ("0" * 64 + "  PortableFix-Portable.zip\n", "PortableFix-Portable.zip.sha256 does not match"),
+    ("", "PortableFix-Portable.zip.sha256 "),
+])
+def test_a_missing_or_wrong_sha256_file_fails(tmp_path, capsys, sidecar_text, expected):
     zip_path = _release(tmp_path, sidecar=False)
     if sidecar_text is not None:
         Path(str(zip_path) + ".sha256").write_bytes(sign_for_tests(sidecar_text.encode()))
+
+    assert verify_release.main(["--zip", str(zip_path)]) == 1
+    assert expected in capsys.readouterr().err
 
 
 def test_an_unsigned_sha256_file_fails(tmp_path, capsys):
@@ -216,9 +223,6 @@ def test_an_unsigned_sha256_file_fails(tmp_path, capsys):
 
     assert verify_release.main(["--zip", str(zip_path)]) == 1
     assert "PortableFix-Portable.zip.sha256 is not signed" in capsys.readouterr().err
-
-    assert verify_release.main(["--zip", str(zip_path)]) == 1
-    assert "PortableFix-Portable.zip.sha256" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -340,14 +344,14 @@ def test_the_build_pins_the_pyinstaller_it_checks():
     lines = (ROOT / "requirements-build.txt").read_text(encoding="utf-8").splitlines()
     assert "-r requirements.txt" in lines
     assert "pyinstaller==6.22.3" in lines
-    # Its hooks run in the release job next to the signing key.
+    # Its hooks run in the release's build job.
     assert any(re.fullmatch(r"pyinstaller-hooks-contrib==\d{4}\.\d+", line) for line in lines)
 
 
 @pytest.mark.parametrize("workflow", ["release.yml", "tests.yml"])
 def test_workflows_pin_third_party_code_the_signing_job_runs(workflow):
-    # A tag like @v4 can be moved to any commit; the release job holds the
-    # key every client trusts, so what runs there is pinned by SHA.
+    # A tag like @v4 can be moved to any commit; the release workflow holds
+    # the key every client trusts, so what runs there is pinned by SHA.
     text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
     uses = re.findall(r"^\s*(?:-\s*)?uses:\s*(\S+)", text, re.MULTILINE)
     assert uses
@@ -367,8 +371,8 @@ def test_the_signing_key_secret_reaches_only_the_two_sign_steps():
     jobs = _release_jobs()
     # ... each in the env of a step that runs sign_release.py and nothing of
     # the build (review S4: never next to PyInstaller or Inno Setup).
-    assert "secrets." not in str(jobs["build"].get("env", {}))
-    signing = [_step(jobs["build"], "Sign SHA256SUMS"), _step(jobs["build"], "Sign the zip's .sha256")]
+    assert all("env" not in job for job in jobs.values())
+    signing = [_step(jobs["sign"], "Sign SHA256SUMS"), _step(jobs["sign"], "Sign the zip's .sha256")]
     for step in signing:
         assert "secrets.PORTABLEFIX_RELEASE_SIGNING_KEY" in str(step["env"])
         assert "sign_release.py" in step["run"]
@@ -377,6 +381,33 @@ def test_the_signing_key_secret_reaches_only_the_two_sign_steps():
         for step in job["steps"]:
             if not any(step is s for s in signing):
                 assert "secrets." not in str(step), (name, step.get("name"))
+
+
+def test_the_signing_job_runs_no_third_party_code_but_pynacl():
+    # Review M6: PyInstaller, its hooks and Chocolatey run as administrator,
+    # so the key is used on a machine none of them ever touched.
+    job = _release_jobs()["sign"]
+    text = str(job)
+    assert [step["run"] for step in job["steps"] if "pip" in step.get("run", "")] == [
+        "pip install --require-hashes --only-binary :all: -r requirements-sign.lock"]
+    assert "choco" not in text and "-Phase build" not in text and "-Phase installer" not in text
+    assert {step["uses"].split("@")[0] for step in job["steps"] if "uses" in step} == {
+        "actions/checkout", "actions/setup-python", "actions/download-artifact", "actions/upload-artifact"}
+    # It takes over the exe alone and hashes its own checkout.
+    names = [step.get("name") for step in job["steps"]]
+    assert _step(_release_jobs()["build"], "Hand over the exe")["with"]["path"] == "App/PortableFix.exe"
+    assert names.index("Get the exe") < names.index("Write SHA256SUMS") < names.index("Sign SHA256SUMS")
+
+
+def test_the_scripts_the_signing_job_runs_need_only_pynacl():
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1])\n"
+        "import scripts.generate_sha256sums, scripts.verify_release, scripts.sign_release\n"
+        "print(sorted({m.split('.')[0] for m in sys.modules} & {'PySide6', 'shiboken6', 'yaml', 'clr', 'win32api', 'PyInstaller'}))"
+    )
+    result = subprocess.run([sys.executable, "-c", code, str(ROOT)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
 
 
 def test_the_release_jobs_hold_only_the_permissions_they_use():
@@ -388,11 +419,12 @@ def test_the_release_jobs_hold_only_the_permissions_they_use():
     assert jobs["publish"]["permissions"] == {"contents": "write"}
     assert jobs["attest"]["permissions"] == {"id-token": "write", "attestations": "write"}
     # Only the attesting job may mint tokens or write attestations.
+    assert jobs["sign"]["permissions"] == jobs["installer"]["permissions"] == {"contents": "read"}
     for name in ("build", "publish"):
         assert not {"id-token", "attestations"} & set(jobs[name]["permissions"])
     # The job that runs build code never creates the release, and the job that
     # creates it never runs a build.
-    assert "gh release create" not in str(jobs["build"])
+    assert "gh release create" not in str([jobs["build"], jobs["sign"], jobs["installer"]])
     assert "build.ps1" not in str(jobs["publish"]) + str(jobs["attest"])
     assert not any("checkout" in step.get("uses", "") for step in jobs["publish"]["steps"] + jobs["attest"]["steps"])
 
@@ -400,15 +432,25 @@ def test_the_release_jobs_hold_only_the_permissions_they_use():
 def test_the_release_jobs_hand_the_assets_over_in_order():
     jobs = _release_jobs()
     assert "needs" not in jobs["build"]
-    assert jobs["attest"]["needs"] == "build"
+    assert jobs["sign"]["needs"] == "build"
+    assert jobs["installer"]["needs"] == "sign"
+    assert jobs["attest"]["needs"] == "installer"
     # A failed attestation stops the draft.
-    assert set(jobs["publish"]["needs"]) == {"build", "attest"}
-    produced = _step(jobs["build"], "Keep the release assets")["with"]["name"]
-    for job in ("attest", "publish"):
-        step = _step(jobs[job], "Get the release assets")
+    assert set(jobs["publish"]["needs"]) == {"installer", "attest"}
+    zip_step, setup_step = _step(jobs["sign"], "Keep the zip"), _step(jobs["installer"], "Keep the installer")
+    for job, name, produced in [
+        ("installer", "Get the zip", zip_step),
+        ("attest", "Get the zip", zip_step), ("attest", "Get the installer", setup_step),
+        ("publish", "Get the zip", zip_step), ("publish", "Get the installer", setup_step),
+    ]:
+        step = _step(jobs[job], name)
         assert step["uses"].startswith("actions/download-artifact@")
-        assert step["with"]["name"] == produced
-        assert step["with"]["path"] == "Output"
+        assert step["with"] == {"name": produced["with"]["name"], "path": "Output"}
+    for source, sent, target, got in [
+        ("build", "Hand over the exe", "sign", "Get the exe"),
+        ("sign", "Hand over the signed tree", "installer", "Get the signed tree"),
+    ]:
+        assert _step(jobs[source], sent)["with"]["name"] == _step(jobs[target], got)["with"]["name"]
 
 
 def test_the_release_attests_the_zip_and_the_installer():
@@ -421,18 +463,24 @@ def test_the_release_attests_the_zip_and_the_installer():
 
 
 def test_the_build_keeps_every_release_guard():
-    build = _release_jobs()["build"]
+    jobs = _release_jobs()
+    build = jobs["build"]
     assert build["if"] == "github.ref == 'refs/heads/main'"
     names = [step.get("name") for step in build["steps"]]
     assert names.index("Tests passed for this commit") < names.index("Build the app (no key)")
     assert names.index("The tag is new") < names.index("Build the app (no key)")
-    assert names.index("Install the pinned Inno Setup") < names.index("Build the app (no key)")
-    order = ["Build the app (no key)", "Sign SHA256SUMS", "Build the zip (no key)", "Sign the zip's .sha256",
-             "Verify the zip and build the installer (no key)", "Checksum the installer", "Keep the release assets"]
-    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
-    for phase in ("build", "zip", "installer"):
-        assert f"-Phase {phase}" in str(build["steps"])
-    assert "--draft" in _step(_release_jobs()["publish"], "Draft the release")["run"]
+    # Review L5: "1.24.0" would pass as new next to v1.24.0.
+    assert r"-cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z'" in _step(build, "The tag is new")["run"]
+    for job, order in {
+        "sign": ["Sign SHA256SUMS", "Build the zip (no key)", "Sign the zip's .sha256", "Keep the zip"],
+        "installer": ["Install the pinned Inno Setup", "The tree matches the signed SHA256SUMS",
+                      "Verify the zip and build the installer (no key)", "Checksum the installer", "Keep the installer"],
+    }.items():
+        names = [step.get("name") for step in jobs[job]["steps"]]
+        assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    for job, phase in {"build": "build", "sign": "zip", "installer": "installer"}.items():
+        assert f"-Phase {phase}" in str(jobs[job]["steps"])
+    assert "--draft" in _step(jobs["publish"], "Draft the release")["run"]
 
 
 def test_a_build_phase_refuses_to_run_with_the_signing_key_set():

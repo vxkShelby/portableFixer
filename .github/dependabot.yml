@@ -3,7 +3,7 @@
 # requirements-build.lock / requirements-dev.lock; Dependabot bumps only the
 # requirements*.txt pins, so its pip PR stays red until the locks follow.
 # Then run Actions > Lock refresh > Run workflow with the PR's branch: it
-# regenerates both locks, commits them and starts Tests on that commit.
+# regenerates all locks, commits them and starts Tests on that commit.
 # Actions are pinned by commit SHA; Dependabot keeps the SHA and the tag comment.
 version: 2
 updates:

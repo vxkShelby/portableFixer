@@ -34,8 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from portablefix import signing
-from portablefix.integrity import TARGET_DIRS
-from portablefix.sha256sums import compute_sha256, parse_manifest_version, parse_sha256sums
+from portablefix.sha256sums import TARGET_DIRS, compute_sha256, parse_manifest_version, parse_sha256sums
 from portablefix.update_swap import (
     DATA_ALLOWLIST,
     MANIFEST_EXE,

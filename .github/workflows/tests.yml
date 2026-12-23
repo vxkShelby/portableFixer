@@ -12,9 +12,11 @@ permissions:
 
 # A newer push to the same PR makes the older run moot - cancel it instead
 # of letting it hold a runner. Never on main: each commit's own green run is
-# what the release workflow checks for.
+# what the release workflow checks for. Hence a group per commit there: GitHub
+# keeps one waiting run per group, so in a shared group a third push cancelled
+# the queued run even with cancel-in-progress off (review M5).
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Unbuffered: pytest-timeout ends a hung run with os._exit, which skips the
@@ -28,7 +30,17 @@ env:
   QT_FORCE_STDERR_LOGGING: "1"
 
 jobs:
+  # Split over runners, one process at a time on each: the tests share
+  # machine-wide names (the single-instance mutex, HKCU keys), so they must
+  # not run side by side on one machine. "unit-KofN" takes every Nth non-GUI
+  # test file, "gui-KofN" every Nth GUI/executor test. Changing N means listing
+  # all N parts, here and in test-py314 (tests/test_build_requirements.py checks).
   test:
+    name: test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit-1of3, unit-2of3, unit-3of3, gui-1of2, gui-2of2]
     runs-on: windows-2025
     # The GUI step used to hang until GitHub's 6h job limit (every run on
     # main in Sept 2026 ended "cancelled"), with no hint which test hung.
@@ -48,6 +60,7 @@ jobs:
 
       # Rules and their ignores live in pyproject.toml ([tool.ruff]).
       - name: Lint (ruff)
+        if: matrix.part == 'unit-1of3'
         run: ruff check .
 
       # A native abort (Qt's qFatal, a stack overrun) leaves no traceback.
@@ -64,31 +77,32 @@ jobs:
           New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 3 -Force | Out-Null
 
       - name: Record installed packages
+        if: matrix.part == 'unit-1of3'
         run: pip freeze > "$env:RUNNER_TEMP\pip-freeze.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: matrix.part == 'unit-1of3'
         with:
           name: pip-freeze
           path: ${{ runner.temp }}/pip-freeze.txt
 
       - &unit-suite
         name: Run non-GUI test suite
-        run: python -m pytest tests/ --deselect tests/test_gui_main_window.py --deselect tests/test_gui_target_user.py --deselect tests/test_executor.py --deselect tests/test_update_spawn_windows.py --deselect tests/test_frozen_update_e2e.py -q --timeout=300 "--junitxml=$env:RUNNER_TEMP\junit-unit.xml"
-
-      # A skip is a test that did not run. Today's skips each have a reason
-      # (-ra lists them); a new one must be a decision, not an accident, so the
-      # count is capped. Raise the number in the same PR that adds a skip.
-      - name: Skip budget
+        if: startsWith(matrix.part, 'unit-')
         shell: pwsh
         run: |
-          $maxSkipped = 18
-          $suite = ([xml](Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP\junit-unit.xml")).testsuites.testsuite
-          $skipped = [int]$suite.skipped
-          Write-Host "skipped: $skipped (budget $maxSkipped)"
-          if ($skipped -gt $maxSkipped) {
-            Write-Host "::error::$skipped tests were skipped, the budget is $maxSkipped - see the -ra summary of the unit step above, or raise `$maxSkipped for a documented skip"
-            exit 1
-          }
+          if ("${{ matrix.part }}" -notmatch '^unit-(\d+)of(\d+)$') { exit 1 }
+          $part, $parts = [int]$Matches[1], [int]$Matches[2]
+          # Run elsewhere: the GUI/executor loop, the spawn step, frozen-update-e2e.
+          $elsewhere = "test_gui_main_window.py", "test_gui_target_user.py", "test_executor.py", "test_update_spawn_windows.py", "test_frozen_update_e2e.py"
+          # Dealt out by size, so the big files spread over the parts.
+          $all = @(Get-ChildItem tests -Recurse -File -Filter test_*.py | Where-Object Name -notin $elsewhere |
+            Sort-Object @{ Expression = "Length"; Descending = $true }, Name | Resolve-Path -Relative)
+          $files = @(for ($n = $part - 1; $n -lt $all.Count; $n += $parts) { $all[$n] })
+          # No files would make pytest run everything.
+          if (-not $files.Count) { Write-Host "::error::no test files for ${{ matrix.part }}"; exit 1 }
+          Write-Host "$($files.Count) of $($all.Count) test files"
+          python -m pytest $files -q --timeout=300 --durations=25 "--junitxml=$env:RUNNER_TEMP\junit-unit.xml"
 
       # Runs the real powershell.exe under the updater's old and new spawn
       # flags; -s prints each launch's exit code, output size and timing, the
@@ -98,7 +112,7 @@ jobs:
       - &spawn-tests
         name: Real PowerShell spawn and update hand-off
         # One flaky step must not hide the others' results.
-        if: success() || failure()
+        if: (success() || failure()) && matrix.part == 'unit-1of3'
         run: python -m pytest tests/test_update_spawn_windows.py -s -q --timeout=240 "--basetemp=$env:RUNNER_TEMP\pt" "--junitxml=$env:RUNNER_TEMP\junit-spawn.xml"
 
       # test_gui_main_window.py, test_gui_target_user.py and test_executor.py
@@ -113,7 +127,7 @@ jobs:
       # (a plain test failure fails on its first try).
       - &gui-tests
         name: Run GUI/executor tests individually (crash-workaround)
-        if: success() || failure()
+        if: startsWith(matrix.part, 'gui-')
         timeout-minutes: 60
         shell: pwsh
         run: |
@@ -138,6 +152,9 @@ jobs:
             Write-Host "::error::only $($ids.Count) GUI/executor tests collected, expected at least $minIds"
             exit 1
           }
+          if ("${{ matrix.part }}" -notmatch '^gui-(\d+)of(\d+)$') { exit 1 }
+          $part, $parts = [int]$Matches[1], [int]$Matches[2]
+          $ids = @(for ($n = $part - 1; $n -lt $ids.Count; $n += $parts) { $ids[$n] })
 
           # --timeout: a hung test is killed after 90s and pytest-timeout
           # dumps every thread's stack, so the log shows where it hung
@@ -150,7 +167,7 @@ jobs:
             $firstOutput = ""
             $firstCode = 0
             for ($attempt = 1; $attempt -le 2; $attempt++) {
-              $lastOutput = python -m pytest $id -q --timeout=90 --timeout-method=thread -o faulthandler_timeout=80 2>&1 | Out-String
+              $lastOutput = python -m pytest $id -q --timeout=90 --timeout-method=thread -o faulthandler_timeout=80 "--junitxml=$env:RUNNER_TEMP\junit-gui-$i.xml" 2>&1 | Out-String
               $code = $LASTEXITCODE
               # Exit code, not just the text: "1 passed, 1 error" (test body
               # passed, teardown raised - e.g. conftest's unexpected-dialog
@@ -186,6 +203,14 @@ jobs:
             exit 1
           }
           Write-Host "All $($ids.Count) GUI/executor tests passed."
+
+      - name: Keep the JUnit reports for the skip budget
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: junit-${{ matrix.part }}
+          path: ${{ runner.temp }}/junit-*.xml
+          if-no-files-found: error
+          retention-days: 7
 
       # Review P-4: a dump only helps someone who downloads hundreds of MB
       # and opens a debugger, so each dump's crashing stack goes in the log.
@@ -226,7 +251,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: retried-crash-dumps
+          name: retried-crash-dumps-${{ matrix.part }}
           path: ${{ runner.temp }}/retried-crash-dumps
           if-no-files-found: ignore
           retention-days: 7
@@ -259,9 +284,39 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: test-failure-evidence
+          name: test-failure-evidence-${{ matrix.part }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: ignore
+
+  # A skip is a test that did not run. Today's skips each have a reason (listed
+  # below and by -ra in the test jobs); a new one must be a decision, not an
+  # accident, so the count over all parts, GUI loop included, is capped. Raise
+  # the number in the same PR that adds a skip.
+  skip-budget:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: junit-*
+          path: junit
+
+      - name: Skip budget
+        shell: pwsh
+        run: |
+          # 15 in test_safe_delete (hard-coded C:\ paths), 3 in test_update_swap, 2 of a
+          # window-size test in the GUI loop that needs real fonts.
+          $maxSkipped = 20
+          $cases = @(Get-ChildItem junit -Recurse -Filter *.xml | ForEach-Object { ([xml](Get-Content -Raw -LiteralPath $_.FullName)).SelectNodes("//testcase") })
+          if (-not $cases.Count) { Write-Host "::error::no test results in the JUnit reports"; exit 1 }
+          $skipped = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $skipped | ForEach-Object { Write-Host "skipped: $($_.classname)::$($_.name) - $($_.SelectSingleNode('skipped').message)" }
+          Write-Host "$($cases.Count) tests, $($skipped.Count) skipped (budget $maxSkipped)"
+          if ($skipped.Count -gt $maxSkipped) {
+            Write-Host "::error::$($skipped.Count) tests were skipped, the budget is $maxSkipped - see the list above, or raise `$maxSkipped for a documented skip"
+            exit 1
+          }
 
   # Review P-13 steps 1-2: the same tests on Python 3.14, the planned next
   # runtime. Non-blocking (continue-on-error) until the release that flips
@@ -269,8 +324,14 @@ jobs:
   # pins and hashes for 3.14 (every package ships a cp314 or abi3 wheel), so
   # no separate lock is needed; recheck with the lock header's command and
   # --python-version 3.14 when the lock changes. The steps are the test job's
-  # own (YAML anchors), so the test selection cannot drift.
+  # own (YAML anchors), so the test selection cannot drift. Pull requests run
+  # the non-GUI parts only; main runs everything.
   test-py314:
+    name: test-py314 (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["unit-1of3", "unit-2of3", "unit-3of3"]' || '["unit-1of3", "unit-2of3", "unit-3of3", "gui-1of2", "gui-2of2"]') }}
     runs-on: windows-2025
     timeout-minutes: 120
     continue-on-error: true
@@ -289,6 +350,12 @@ jobs:
       - *unit-suite
       - *spawn-tests
       - *gui-tests
+
+      # continue-on-error leaves the run green, so say it on the run's page.
+      - name: Report the Python 3.14 failure
+        if: failure()
+        shell: bash
+        run: echo "::warning title=Python 3.14 tests failed::${{ matrix.part }} is red on Python 3.14 (not blocking yet) - see this job's log"
 
   # A PyInstaller-built probe (tests/frozen/probe_app.py) updates itself from
   # v1 to v2 and v2 relaunches - the one test that covers the frozen app's
@@ -402,6 +469,9 @@ jobs:
           if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; Write-Host "::error::Setup exited with $($setup.ExitCode)"; exit 1 }
           $exe = Join-Path $dir "App\PortableFix.exe"
           if (-not (Test-Path -LiteralPath $exe)) { Write-Host "::error::$exe was not installed"; exit 1 }
+          # What Setup.exe put on disk is what Data\SHA256SUMS lists (review L7).
+          python scripts/verify_release.py --tree $dir
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the installed files do not match Data\SHA256SUMS"; exit 1 }
           $p = Start-Process -FilePath $exe -ArgumentList "--help" -WorkingDirectory $dir -PassThru
           $null = $p.Handle
           if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host "::error::the installed exe --help did not finish within 90 s"; exit 1 }

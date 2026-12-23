@@ -3,7 +3,7 @@ name: Lock refresh
 # Review P-2: Dependabot bumps requirements*.txt but not the hashed locks,
 # so its pip PRs fail until someone regenerates them. Run this by hand
 # (Actions > Lock refresh > Run workflow) with the PR's branch: it
-# regenerates requirements-build.lock and requirements-dev.lock with the
+# regenerates requirements-build.lock, -dev.lock and -sign.lock with the
 # command in their headers, commits them to that branch and starts Tests
 # on the new commit (a push made with GITHUB_TOKEN triggers no workflow).
 # Manual only, so no pull_request_target and no secret near PR code; uv
@@ -56,6 +56,8 @@ jobs:
           opts="--generate-hashes --no-annotate --only-binary :all: --python-version 3.12 --python-platform x86_64-pc-windows-msvc"
           uv pip compile requirements-build.txt $opts -o requirements-build.lock
           uv pip compile requirements-build.txt requirements-dev.txt $opts -o requirements-dev.lock
+          # Its pins come from the build lock, so it follows that one.
+          uv pip compile requirements-sign.txt $opts -o requirements-sign.lock
           git diff --stat
 
       - name: Commit, push and start Tests
@@ -64,12 +66,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git diff --quiet -- requirements-build.lock requirements-dev.lock; then
+          if git diff --quiet -- requirements-build.lock requirements-dev.lock requirements-sign.lock; then
             echo "locks already up to date"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "chore(deps): regenerate the hashed locks" -- requirements-build.lock requirements-dev.lock
+            git commit -m "chore(deps): regenerate the hashed locks" -- requirements-build.lock requirements-dev.lock requirements-sign.lock
             git push origin "HEAD:refs/heads/$BRANCH"
           fi
           gh workflow run tests.yml --ref "$BRANCH"

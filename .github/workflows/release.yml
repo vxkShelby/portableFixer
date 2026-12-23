@@ -8,14 +8,18 @@ name: Release build
 # reaches users until the maintainer has tested the draft's zip and
 # published it (README.md, "Release proces").
 #
-# Three jobs, so that each holds only what it needs:
-#   build   - the only job with the signing key (the two sign steps) and the only one
-#             that runs third-party code (pip, Inno Setup); uploads the four
-#             assets as a workflow artifact.
-#   attest  - build provenance for the zip and Setup.exe (id-token and
-#             attestations: write, nothing else). Runs no build code.
-#   publish - downloads the artifact and drafts the release (contents: write).
-#             Has no secret and runs nothing but gh and sha256sum.
+# Five jobs, so that each holds only what it needs:
+#   build     - PyInstaller, its hooks and every build package; hands over
+#               App\PortableFix.exe and nothing else. No key.
+#   sign      - the only job with the signing key (the two sign steps), on a
+#               fresh machine that installs PyNaCl alone (review M6). It hashes
+#               its own checkout plus the exe, signs, and builds the zip.
+#   installer - Inno Setup, from the signed tree. No key; the zip it reads is
+#               checked, not passed on.
+#   attest    - build provenance for the zip and Setup.exe (id-token and
+#               attestations: write, nothing else). Runs no build code.
+#   publish   - downloads the assets and drafts the release (contents: write).
+#               Has no secret and runs nothing but gh and sha256sum.
 on:
   workflow_dispatch:
     inputs:
@@ -43,16 +47,16 @@ jobs:
       contents: write
       # "Tests passed for this commit" reads the Tests workflow's runs.
       actions: read
-    # Everything below runs on the machine that later holds the signing key
-    # - the single trust root of every client - so third-party code is
-    # pinned to what was reviewed: actions by commit SHA (a tag can be moved),
-    # Inno Setup by version, the build requirements by version and hash
-    # (requirements-build.lock), the runner image and Python by exact label.
+    # What this job builds is what every client runs, so third-party code, here
+    # and in the jobs below, is pinned to what was reviewed: actions by commit
+    # SHA (a tag can be moved), Inno Setup by version, the Python packages by
+    # version and hash (requirements-*.lock), the runner image and Python by
+    # exact label.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The job holds the signing key and a contents: write token; no
-          # step needs git to push, so the token stays out of .git/config.
+          # The job holds a contents: write token; no step needs git to
+          # push, so the token stays out of .git/config.
           persist-credentials: false
 
       - name: Tests passed for this commit
@@ -73,15 +77,6 @@ jobs:
       - name: Install build dependencies
         run: pip install --require-hashes -r requirements-build.lock
 
-      # Always the pinned version, even over a copy the runner image already
-      # has; build.ps1 -Tag refuses any Inno Setup whose files do not match
-      # its pinned fingerprint ($pinnedIsccFingerprint).
-      - name: Install the pinned Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup --version=6.7.1 -y --no-progress --force --allow-downgrade
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: The tag is new
         shell: pwsh
         env:
@@ -92,6 +87,9 @@ jobs:
         # ignores --target for an existing tag, so a stale tag would point
         # at another commit than the one built here.
         run: |
+          # The form of every tag so far: "1.24.0" would pass as new although
+          # v1.24.0 exists (review L5).
+          if ($env:TAG -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { Write-Host "::error::the tag must look like v1.24.0"; exit 1 }
           git ls-remote --exit-code --tags origin "refs/tags/$env:TAG" *> $null
           $code = $LASTEXITCODE
           if ($code -eq 0) { Write-Host "::error::tag $env:TAG already exists"; exit 1 }
@@ -102,19 +100,55 @@ jobs:
           if ($tags -contains $env:TAG) { Write-Host "::error::release $env:TAG already exists"; exit 1 }
           exit 0
 
-      # build.ps1 runs in phases so the key is in the environment of the two
-      # sign_release.py steps only - never of PyInstaller, its hooks or
-      # Inno Setup (a phase refuses to run while the key is set). The sign
-      # steps first check that the signing code is the checked-out one
-      # (git status) and keep bytecode out of the repo's __pycache__, so a
-      # file the build left behind cannot run with the key. sign_release.py
-      # never prints the key.
       - name: Build the app (no key)
         shell: powershell
         env:
           TAG: ${{ inputs.tag }}
         run: .\scripts\build.ps1 -Tag $env:TAG -Phase build
 
+      - name: Hand over the exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: app-exe
+          path: App/PortableFix.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+
+      - name: Install PyNaCl, nothing else
+        run: "pip install --require-hashes --only-binary :all: -r requirements-sign.lock"
+
+      - name: Get the exe
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: app-exe
+          path: App
+
+      # From this job's own checkout, so the only thing the signature takes
+      # over from the build job is the exe.
+      - name: Write SHA256SUMS
+        run: python scripts/generate_sha256sums.py
+
+      # build.ps1 runs in phases so the key is in the environment of the two
+      # sign_release.py steps only (a phase refuses to run while the key is
+      # set). The sign steps first check that the signing code is the
+      # checked-out one (git status) and keep bytecode out of the repo's
+      # __pycache__, so a file left behind cannot run with the key.
+      # sign_release.py never prints the key.
       - name: Sign SHA256SUMS
         shell: pwsh
         env:
@@ -141,6 +175,70 @@ jobs:
           python -I -X "pycache_prefix=$env:RUNNER_TEMP\sign-pycache" scripts/sign_release.py Output/PortableFix-Portable.zip.sha256
           exit $LASTEXITCODE
 
+      - name: Hand over the signed tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signed-tree
+          path: |
+            App/PortableFix.exe
+            Data/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+      # Straight to the attest and publish jobs. The files share a directory,
+      # so the artifact holds them under their bare names.
+      - name: Keep the zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-zip
+          path: |
+            Output/PortableFix-Portable.zip
+            Output/PortableFix-Portable.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  installer:
+    needs: sign
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+
+      - name: Install PyNaCl for verify_release.py
+        run: "pip install --require-hashes --only-binary :all: -r requirements-sign.lock"
+
+      # Always the pinned version, even over a copy the runner image already
+      # has; build.ps1 -Tag refuses any Inno Setup whose files do not match
+      # its pinned fingerprint ($pinnedIsccFingerprint).
+      - name: Install the pinned Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.7.1 -y --no-progress --force --allow-downgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Get the signed tree
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: signed-tree
+          path: .
+
+      - name: Get the zip
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-zip
+          path: Output
+
+      - name: The tree matches the signed SHA256SUMS
+        run: python scripts/verify_release.py --tree .
+
       - name: Verify the zip and build the installer (no key)
         shell: powershell
         env:
@@ -159,32 +257,34 @@ jobs:
           python scripts/verify_release.py --setup $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Only the four release assets leave this job. They share a directory,
-      # so the artifact holds them under their bare names.
-      - name: Keep the release assets
+      - name: Keep the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: release-assets
+          name: release-setup
           path: |
-            Output/PortableFix-Portable.zip
-            Output/PortableFix-Portable.zip.sha256
             Output/PortableFix-Setup.exe
             Output/PortableFix-Setup.exe.sha256
           if-no-files-found: error
           retention-days: 7
 
   attest:
-    needs: build
+    needs: installer
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       id-token: write
       attestations: write
     steps:
-      - name: Get the release assets
+      - name: Get the zip
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-assets
+          name: release-zip
+          path: Output
+
+      - name: Get the installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-setup
           path: Output
 
       # Signed provenance (Sigstore) of the two files people run, tied to this
@@ -199,16 +299,22 @@ jobs:
 
   publish:
     # A failed attestation stops the draft.
-    needs: [build, attest]
+    needs: [installer, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Get the release assets
+      - name: Get the zip
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-assets
+          name: release-zip
+          path: Output
+
+      - name: Get the installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-setup
           path: Output
 
       - name: Draft the release
@@ -221,8 +327,8 @@ jobs:
           set -euo pipefail
           cd Output
           # What was built is what is released: the checksums written in the
-          # build job must still match the files that crossed the artifact (the
-          # zip's is written by PowerShell, hence the CR strip).
+          # sign and installer jobs must still match the files that crossed the
+          # artifacts (the zip's is written by PowerShell, hence the CR strip).
           head -n 1 PortableFix-Portable.zip.sha256 | tr -d '\r' | sha256sum -c -
           head -n 1 PortableFix-Setup.exe.sha256 | tr -d '\r' | sha256sum -c -
           [ "$(ls | wc -l)" -eq 4 ]
