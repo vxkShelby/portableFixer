@@ -1669,7 +1669,7 @@ def _render_html(data: dict) -> str:
         extra_meta += f"<br>\n{work_time}"
     storage_banner = ""
     if data.get("storage_fallback"):
-        # The report lives on the client's disk, in %TEMP% - say so where
+        # The report lives on the client's disk - say so where
         # the technician will actually see it, not only in a startup popup.
         storage_banner = f'<div class="banner" role="note">{t("report_storage_fallback")}</div>'
     if data.get("redacted"):

@@ -249,10 +249,7 @@ def _acquire_single_instance_lock(retry_sec: float = 0.0) -> bool:
 def _other_instance_closing() -> bool:
     """True while another instance's window is closed but the process still
     waits for its background work (G2-9; CLOSING_MUTEX_NAME)."""
-    handle, error = update_swap.create_mutex(CLOSING_MUTEX_NAME)
-    update_swap.close_handle(handle)
-    # 5: an elevated instance's mutex refuses a non-elevated caller - it exists.
-    return error in (_ERROR_ALREADY_EXISTS, 5)
+    return update_swap.mutex_present(CLOSING_MUTEX_NAME)
 
 
 def _message_box(text: str) -> None:

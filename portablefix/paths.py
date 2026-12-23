@@ -130,15 +130,17 @@ def compute_windir_temp_protected_child(app_dir: Path) -> Path | None:
 
 def _fallback_state_dirs() -> list[Path]:
     roots: list[Path] = []
+    # %LOCALAPPDATA% first: Storage Sense and temp cleanups delete what is in
+    # %TEMP%, and this folder holds the undo scripts and backups.
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        roots.append(Path(local_appdata))
     try:
         roots.append(Path(tempfile.gettempdir()))
     except OSError:
         # gettempdir() raises FileNotFoundError when none of its candidate
         # directories is usable - it must not end the search for a fallback.
         pass
-    local_appdata = os.environ.get("LOCALAPPDATA")
-    if local_appdata:
-        roots.append(Path(local_appdata))
     try:
         roots.append(Path.home())
     except (OSError, RuntimeError):
@@ -167,17 +169,16 @@ def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
         return base_dir, False
     except OSError:
         pass
-    # %TEMP% first (what the fallback banner promises), then per-user
-    # locations: a redirected/dead TEMP on a broken machine used to be a
-    # hard "Startup failed" even though the user profile was fine.
+    # Several candidates: one dead or redirected folder on a broken machine
+    # must not be a hard "Startup failed".
     candidates = _fallback_state_dirs()
     for fallback in candidates:
         if _is_usable_dir(fallback):
             return fallback, True
-    tried = ", ".join(str(c) for c in candidates) or "%TEMP%"
+    tried = ", ".join(str(c) for c in candidates) or "%LOCALAPPDATA%, %TEMP%"
     raise RuntimeError(
         f"Neither {base_dir} nor any fallback folder ({tried}) is writable. "
-        "Check the TEMP environment variable."
+        "Check the LOCALAPPDATA and TEMP environment variables."
     )
 
 
