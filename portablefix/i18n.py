@@ -887,6 +887,14 @@ _STRINGS = {
         "module_title_m24_scanners": "Skenery na druhý názor",
         "module_title_m25_power_sleep": "Spánok a zobudenie",
         "module_title_m26_repair_tools": "Opravné nástroje",
+        # --- Redesign package C (dialogs): append new keys here ---
+        "facts_restore_point": "Bod obnovenia",
+        "facts_undo": "Vrátenie späť",
+        "facts_restart": "Reštart",
+        "facts_none": "nie je",
+        "confirm_ack_irreversible": "Rozumiem, že sa to nedá vrátiť späť",
+        "confirm_reason_tick": "Ak chcete pokračovať, označte pole vyššie.",
+        # --- end of package C ---
     },
     "en": {
         "app_title": "PortableFix",
@@ -1776,6 +1784,14 @@ _STRINGS = {
         "module_title_m24_scanners": "Second-opinion scanners",
         "module_title_m25_power_sleep": "Sleep and wake",
         "module_title_m26_repair_tools": "Repair tools",
+        # --- Redesign package C (dialogs): append new keys here ---
+        "facts_restore_point": "Restore point",
+        "facts_undo": "Undo",
+        "facts_restart": "Restart",
+        "facts_none": "none",
+        "confirm_ack_irreversible": "I understand this cannot be undone",
+        "confirm_reason_tick": "Tick the box above to continue.",
+        # --- end of package C ---
     },
 }
 
