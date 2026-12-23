@@ -300,44 +300,55 @@ pattern!(
 );
 pattern!(RECOVERY_PASSWORD, false, r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])");
 // Passwords and tokens in command lines and URLs (redaction.py, review 3 M4).
-pattern!(URL_USERINFO, false, r#"(?<=://)[^/\s:@"'<>]+:[^/\s@"'<>]+@"#);
+/// A quoted value, also JSON- or HTML-escaped; an unquoted one up to a blank,
+/// ";" or a double quote, never the placeholder itself.
+const QUOTED: &str = concat!(
+    r#"\\"[^"\r\n]*\\"|&quot;(?:(?!&quot;)[^\r\n])*&quot;|&#x27;(?:(?!&#x27;)[^\r\n])*&#x27;"#,
+    r#"|"[^"\r\n]*"|'[^'\r\n]*'"#,
+);
+const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
+const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s";\\]|\\(?!"))+"#;
+const PUBLIC_URL_USERS: &[&str] = &["git", "anonymous", "ftp"];
+pattern!(URL_USERINFO, false, r#"(?<=://)[^/?#\s"']*@"#);
 pattern!(
     URL_SECRET,
     true,
     concat!(
-        r"(?P<key>[?&](?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key|client_secret",
-        r"|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)",
-        r#"(?P<value>[^&\s"'#<>]+)"#,
+        r"(?P<key>[?&](?:amp;)?(?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key",
+        r"|client_secret|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature",
+        r#"|x-goog-credential)=)(?P<value>[^&\s"'#<>\\]+)"#,
     )
 );
-const SECRET_VALUE: &str = r#"(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'<>-][^\s"'<>]*)"#;
 pattern!(
     CLI_SECRET,
     true,
-    concat!(
-        r#"(?P<key>(?:(?<![\w-])--?|(?<![^\s"'(])/)(?:[A-Za-z0-9]+[-_])*"#,
-        r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key)",
-        r"(?:[ \t]*[=:][ \t]*|[ \t]+))",
+    format!(
+        "{}(?P<value>{QUOTED}|(?<=[=:]){UNQUOTED}|(?!-){UNQUOTED})",
+        concat!(
+            r#"(?P<key>(?:(?<![\w-])--?|(?<![^\s"'(])/)(?:[A-Za-z0-9]+[-_])*"#,
+            r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key)",
+            r"(?:[ \t]*[=:][ \t]*|[ \t]+))",
+        )
     )
-    .to_owned()
-        + SECRET_VALUE
 );
 pattern!(
     TOOL_PASSWORD,
     false,
-    concat!(
-        r"(?P<key>\b(?:sshpass(?:\.exe)?[ \t]+-p[ \t]*|mysql(?:dump|admin)?(?:\.exe)?[ \t][^\r\n]{0,200}?(?<![^ \t])-p))",
-        r#"(?P<value>[^\s"'<>-][^\s"'<>]*)"#,
+    format!(
+        "{}(?P<value>{QUOTED}|(?!-){UNQUOTED})",
+        r"(?P<key>\b(?:sshpass(?:\.exe)?[ \t]+-p[ \t]*|mysql(?:dump|admin)?(?:\.exe)?[ \t][^\r\n]{0,200}?(?<![^ \t])-p))"
     )
 );
 pattern!(
     ASSIGNED_SECRET,
     true,
-    concat!(
-        r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
-        r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key",
-        r#"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)["']?[ \t]*[:=][ \t]*)"#,
-        r#"(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s"';,&<>][^\s"';,&<>]*)"#,
+    format!(
+        "{}(?P<value>{QUOTED}|{UNQUOTED})",
+        concat!(
+            r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
+            r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key",
+            r#"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)(?:\\?["']|&quot;|&#x27;)?[ \t]*[:=][ \t]*)"#,
+        )
     )
 );
 pattern!(
@@ -642,7 +653,7 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     // First: a name like ABCD1-EFGH2 would otherwise be taken for a key.
     let text = masker.mask_hosts(text);
     // Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
-    let text = sub(&URL_USERINFO, &text, kept, |_, _| format!("{USER}:{KEY}@"));
+    let text = sub(&URL_USERINFO, &text, kept, userinfo);
     let text = sub(&URL_SECRET, &text, kept, secret);
     let text = sub(&WEBHOOK, &text, kept, secret);
     let text = sub(&CLI_SECRET, &text, kept, secret);
@@ -724,8 +735,23 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
 /// The key and a placeholder, in the quotes of a quoted value.
 fn secret(caps: &Caps, _: usize) -> String {
     let value = group(caps, "value").unwrap_or("");
-    let quote = if value.starts_with(['"', '\'']) { &value[..1] } else { "" };
+    let quote = QUOTES
+        .into_iter()
+        .find(|q| value.len() >= 2 * q.len() && value.starts_with(q) && value.ends_with(q))
+        .unwrap_or("");
     format!("{}{quote}{KEY}{quote}", group(caps, "key").unwrap_or(""))
+}
+
+/// URL userinfo: the user and the password, an empty user stays empty and a
+/// public user name ("git") without a password stays.
+fn userinfo(caps: &Caps, _: usize) -> String {
+    let info = whole(caps);
+    let info = &info[..info.len() - 1];
+    match info.split_once(':') {
+        None if info.is_empty() || PUBLIC_URL_USERS.contains(&info.to_lowercase().as_str()) => format!("{info}@"),
+        None => format!("{USER}@"),
+        Some((user, _)) => format!("{}:{KEY}@", if user.is_empty() { "" } else { USER }),
+    }
 }
 
 fn labelled(placeholder: &'static str) -> impl Fn(&Caps, usize) -> String {
@@ -1415,6 +1441,14 @@ mod tests {
             "-pw ".repeat(40000),
             "/pass ".repeat(40000),
             "password=".repeat(40000),
+            format!("password=&quot;{}", "a".repeat(80000)),
+            format!("password={}", "\\".repeat(80000)),
+            format!("://{}", "a@".repeat(40000)),
+            format!("token=\\\"{}", "a".repeat(80000)),
+            "x://a".repeat(40000),
+            "sshpass -p '".repeat(20000),
+            "&amp;token=".repeat(20000),
+            "password=&quot;".repeat(20000),
         ] {
             rt(&text);
         }
@@ -1495,11 +1529,7 @@ mod tests {
 
     #[test]
     fn known_not_masked_unc_server_names_and_urls() {
-        same(&[
-            r"Share \FILESRV\data mapped",
-            "Fetch https://example.com/dl?token=abc123SECRET&x=1",
-            "http://user:pw@host/path",
-        ]);
+        same(&[r"Share \FILESRV\data mapped"]);
     }
 
     #[test]

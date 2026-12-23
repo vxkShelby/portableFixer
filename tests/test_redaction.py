@@ -716,6 +716,17 @@ _SECRET_CASES = [
     # Masked by accident through the e-mail rule before.
     ("ProxyServer : http://peter:Tajne123@proxy.firma.sk:3128",
      f"ProxyServer : http://{USER}:{KEY}@proxy.firma.sk:3128"),
+    # Security review: quoted tool passwords, escaped quotes, userinfo forms,
+    # secrets holding ";" "," "&" or a leading "-".
+    ("sshpass -p 'Taj ne' ssh x; mysql -u r -p\"a b\" db", f"sshpass -p '{KEY}' ssh x; mysql -u r -p\"{KEY}\" db"),
+    (r'{"output": "--password \"a b\" -x, password=\"c d\", \"api_key\": \"e f\""}',
+     rf'{{"output": "--password \"{KEY}\" -x, password=\"{KEY}\", \"api_key\": \"{KEY}\""}}'),
+    ("password=&quot;a b&quot; x.cgi?a=1&amp;token=abc&amp;b=2",
+     f"password=&quot;{KEY}&quot; x.cgi?a=1&amp;token={KEY}&amp;b=2"),
+    ("http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r",
+     f"http://:{KEY}@proxy:3128 http://{USER}:{KEY}@proxy/x http://{USER}@proxy ssh://git@host/r"),
+    ("password=a,b&c;x token: -abc,def --password=-xyz --pass=a;b",
+     f"password={KEY};x token: {KEY} --password={KEY} --pass={KEY};b"),
     ('    SSID name              : "Novakovci 5G"', f'    SSID name              : "{SSID}"'),
     ("Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G",
      f"Profile {SSID} is added on interface Wi-Fi.\nconnected to {SSID}"),
@@ -759,6 +770,8 @@ def test_review3_rules_stay_linear_on_adversarial_input():
     for text in ("--" + "a-" * 40000, "://" + "a" * 80000 + ":" + "b" * 80000, "Bearer " + "a" * 80000,
                  "mysql" + " -p" * 40000, "Profile " * 40000, "a_" * 80000 + "=", "?token" * 40000,
                  "x://a:" * 40000, "00-" * 60000, "-pw " * 40000, "/pass " * 40000, "password=" * 40000,
-                 "hooks.slack.com/services/" * 20000):
+                 "hooks.slack.com/services/" * 20000, "password=&quot;" + "a" * 80000, "password=" + "\\" * 80000,
+                 "://" + "a@" * 40000, 'token=\\"' + "a" * 80000, "x://a" * 40000, "sshpass -p '" * 20000,
+                 "&amp;token=" * 20000, "password=&quot;" * 20000):
         redact_text(text)
     assert time.monotonic() - started < 20

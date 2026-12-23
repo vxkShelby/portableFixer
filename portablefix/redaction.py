@@ -219,39 +219,48 @@ _RECOVERY_PASSWORD = re.compile(r"(?<![\w-])\d{6}(?:-\d{6}){7}(?![\w-])")
 
 # Passwords and tokens in the command lines m07/m08 print (scheduled-task
 # actions, run keys) and the URLs and proxy settings of m26 (review 3 M4).
-# A value is a quoted string or a run without blanks, quotes or "<>" - so a
-# placeholder is never taken for a value again (idempotent). All of them
-# scan only forward from a fixed-length lookbehind or a bounded run: no
+# A value is a quoted string - also JSON-escaped (\"...\") or HTML-escaped
+# (&quot;...&quot;), as the handoff fallbacks redact escaped text - or a run
+# up to a blank, ";" or a double quote that is not the placeholder itself,
+# so a masked value is never taken for a value again (idempotent). All of
+# them scan only forward from a fixed-length lookbehind or a bounded run: no
 # nested unbounded repeats that could backtrack on a long line.
-# http://peter:Tajne123@proxy:3128 - the user and the password.
-_URL_USERINFO = re.compile(r"(?<=://)[^/\s:@\"'<>]+:[^/\s@\"'<>]+@")
+_QUOTED = (r"\\\"[^\"\r\n]*\\\"|&quot;(?:(?!&quot;)[^\r\n])*&quot;|&#x27;(?:(?!&#x27;)[^\r\n])*&#x27;"
+           r"|\"[^\"\r\n]*\"|'[^'\r\n]*'")
+_QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
+_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\";\\]|\\(?!\"))+"
+# http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
+# authority (a password may hold "@"), also an empty user or no password.
+_URL_USERINFO = re.compile(r"(?<=://)[^/?#\s\"']*@")
+_PUBLIC_URL_USERS = {"git", "anonymous", "ftp"}
 # ?token=, &sig= (Azure SAS), ?code= (OAuth), ?key= / ?apikey= ...
 _URL_SECRET = re.compile(
-    r"(?P<key>[?&](?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key|client_secret"
-    r"|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)"
-    r"(?P<value>[^&\s\"'#<>]+)",
+    r"(?P<key>[?&](?:amp;)?(?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key"
+    r"|client_secret|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature"
+    r"|x-goog-credential)=)(?P<value>[^&\s\"'#<>\\]+)",
     re.IGNORECASE,
 )
-_SECRET_VALUE = r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'<>-][^\s\"'<>]*)"
 # --password X, --ftp-pass=X, -Password X, -pw X (plink), /pass:X (cmdkey).
+# After a blank, a value starting with "-" is the next option.
 _CLI_SECRET = re.compile(
     r"(?P<key>(?:(?<![\w-])--?|(?<![^\s\"'(])/)(?:[A-Za-z0-9]+[-_])*"
     r"(?:password|passwd|passphrase|pass|pwd|pw|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key)"
-    r"(?:[ \t]*[=:][ \t]*|[ \t]+))" + _SECRET_VALUE,
+    r"(?:[ \t]*[=:][ \t]*|[ \t]+))"
+    rf"(?P<value>{_QUOTED}|(?<=[=:]){_UNQUOTED}|(?!-){_UNQUOTED})",
     re.IGNORECASE,
 )
 # "-p" is a port or a path elsewhere: only "sshpass -p X" and mysql's "-pX".
 _TOOL_PASSWORD = re.compile(
     r"(?P<key>\b(?:sshpass(?:\.exe)?[ \t]+-p[ \t]*|mysql(?:dump|admin)?(?:\.exe)?[ \t][^\r\n]{0,200}?(?<![^ \t])-p))"
-    r"(?P<value>[^\s\"'<>-][^\s\"'<>]*)"
+    rf"(?P<value>{_QUOTED}|(?!-){_UNQUOTED})"
 )
 # password=X; (connection strings), DB_PASSWORD=X, "api_key": "X", token: X.
 # "PasswordLastSet : ..." has no separator right after the name and stays.
 _ASSIGNED_SECRET = re.compile(
     r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret"
     r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key"
-    r"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)[\"']?[ \t]*[:=][ \t]*)"
-    r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"';,&<>][^\s\"';,&<>]*)",
+    r"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)(?:\\?[\"']|&quot;|&#x27;)?[ \t]*[:=][ \t]*)"
+    rf"(?P<value>{_QUOTED}|{_UNQUOTED})",
     re.IGNORECASE,
 )
 # Authorization: Bearer eyJ... / Basic dXNlcjpwYXNz: anything after the
@@ -281,8 +290,15 @@ _SSID_ADDED = re.compile(
 
 def _secret(match: re.Match) -> str:
     value = match.group("value")
-    quote = value[0] if value[0] in "\"'" else ""
+    quote = next((q for q in _QUOTES if len(value) >= 2 * len(q) and value.startswith(q) and value.endswith(q)), "")
     return match.group("key") + quote + KEY + quote
+
+
+def _userinfo(match: re.Match) -> str:
+    user, colon, _ = match.group(0)[:-1].partition(":")
+    if not colon:
+        return match.group(0) if not user or user.lower() in _PUBLIC_URL_USERS else f"{USER}@"
+    return f"{USER if user else ''}:{KEY}@"
 
 # Values collected once (an SSID, a serial number, a profile name) are masked
 # wherever else they appear too - e.g. the Wi-Fi profile line naming the
@@ -496,7 +512,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
         return f"S-1-5-21-{SID}{match.group('rid') or ''}"
 
     # Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
-    text = _sub(_URL_USERINFO, text, kept, lambda m: f"{USER}:{KEY}@")
+    text = _sub(_URL_USERINFO, text, kept, _userinfo)
     text = _sub(_URL_SECRET, text, kept, _secret)
     text = _sub(_WEBHOOK, text, kept, _secret)
     text = _sub(_CLI_SECRET, text, kept, _secret)

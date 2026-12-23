@@ -176,7 +176,14 @@ _TEXTS = [
     "Get-Item -PassThru -Passive; $pwd = Get-Location\n--pass-file C:\\x --no-password --verbose --password",
     "mysql -u root -p -P 3306\nhttps://example.com/path/token/x?page=2&lang=sk",
     "Number of SSIDs : 1\nProfile Novakovci is good\nStarted 12:34:56, Key: value, ssh://git@host/repo, http://host:8080/a@b",
-    "--" + "a-" * 3000 + " ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
+    # Security review: quoted tool passwords, escaped quotes, userinfo forms, ";,&-" in values.
+    "sshpass -p 'Taj ne' ssh x; mysql -u r -p\"a b\" db",
+    r'{"output": "--password \"a b\" -x, password=\"c d\", \"api_key\": \"e f\""}',
+    "password=&quot;a b&quot; x.cgi?a=1&amp;token=abc&amp;b=2 &#x27;secret&#x27;: &#x27;g h&#x27;",
+    "http://:Tajne123@proxy:3128 http://jan:p@ss@proxy/x http://jan@proxy ssh://git@host/r http://@h http://Git@h",
+    "password=a,b&c;x token: -abc,def --password=-xyz --pass=a;b --token -next pwd=a\\b\\\"",
+    "password=&quot;" + "a" * 2000 + " password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,
+    "--" + "a-" * 3000 +" ://" + "a" * 3000 + ":" + "b" * 3000 + " mysql" + " -p" * 3000 + " " + "Profile " * 3000,
 ]
 
 _WITH_ARGS = [
