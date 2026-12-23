@@ -141,6 +141,8 @@ class DashboardMixin:
             reason_label.setWordWrap(True)
             fix_button = QPushButton(self._t("health_fix_button"))
             fix_button.setObjectName("selectionBtn")
+            # WP-E: seven "Select the fix" buttons must say which area they fix.
+            fix_button.setAccessibleName(f"{self._t('health_fix_button')} - {self._t(f'health_area_{area}')}")
             fix_button.setVisible(False)
             fix_button.clicked.connect(lambda _checked=False, a=area: self._apply_recommended_selection(
                 self._health_fixes(a), None))
@@ -307,6 +309,7 @@ class DashboardMixin:
                     self._t("history_open"),
                     lambda path=run.html_path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))),
                 )
+                open_button.setAccessibleName(f"{self._t('history_open')} - {run.display_date()}")
                 row_layout.addWidget(open_button)
             handoff_button = self._make_selection_button(
                 self._t("handoff_button"),
@@ -315,6 +318,7 @@ class DashboardMixin:
                 ),
             )
             handoff_button.setProperty("handoffRunId", run.run_id)
+            handoff_button.setAccessibleName(f"{self._t('handoff_button')} - {run.display_date()}")
             row_layout.addWidget(handoff_button)
             layout.addWidget(row)
 
@@ -353,6 +357,8 @@ class DashboardMixin:
             tile.setAccessibleName(
                 f"{self._t(f'health_area_{area}')}: {self._t(f'health_state_{state}')}. {reason_label.text()}"
             )
+            # The tile frame never takes focus; its only focusable child carries the verdict.
+            fix_button.setAccessibleDescription(tile.accessibleName())
 
     def _refresh_dashboard(self) -> None:
         self._refresh_history()

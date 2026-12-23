@@ -63,9 +63,19 @@ class LayoutMixin:
         banner.setObjectName("firstRunBanner")
         row = QHBoxLayout(banner)
         row.setContentsMargins(12, 8, 8, 8)
+        texts = QVBoxLayout()
+        texts.setSpacing(4)
         label = QLabel(self._t("first_run_hint"))
         label.setWordWrap(True)
-        row.addWidget(label, 1)
+        texts.addWidget(label)
+        # WP-E: the three things a newcomer must know before the first live run.
+        points = [self._t(f"first_run_point_{key}") for key in ("mode", "risk", "undo")]
+        for point in points:
+            point_label = QLabel(f"• {point}")
+            point_label.setObjectName("selectionScope")
+            point_label.setWordWrap(True)
+            texts.addWidget(point_label)
+        row.addLayout(texts, 1)
         close = QToolButton()
         close.setObjectName("selectionBtn")
         close.setText("✕")
@@ -74,7 +84,9 @@ class LayoutMixin:
         close.clicked.connect(self._dismiss_first_run_hint)
         row.addWidget(close)
         banner.setAccessibleName(label.text())
+        banner.setAccessibleDescription(" ".join(points))
         banner.setVisible(not self.settings.first_run_seen)
+        self._first_run_close = close
         return banner
 
     def _dismiss_first_run_hint(self) -> None:
@@ -82,6 +94,13 @@ class LayoutMixin:
         if not self.settings.first_run_seen:
             self.settings.first_run_seen = True
             self._persist_settings()
+
+    def _show_first_run_hint(self) -> None:
+        """Gear menu > Help: brings the dismissed first-run card back on the
+        Dashboard (first_run_seen stays set, so it is gone again next start)."""
+        self.category_list.setCurrentRow(0)
+        self.first_run_banner.setVisible(True)
+        self._first_run_close.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _build_ui(self) -> None:
         self.setWindowTitle(f"{self._t('app_title')} v{APP_VERSION}")
@@ -104,7 +123,7 @@ class LayoutMixin:
         title_label = QLabel(self._t("app_title"))
         title_label.setObjectName("appTitle")
         top_bar.addWidget(title_label)
-        admin_text = "admin" if self.is_admin else self._t("readonly_banner")
+        admin_text = self._t("admin_pill") if self.is_admin else self._t("readonly_banner")
         self.admin_label = QLabel(admin_text)
         self.admin_label.setObjectName("adminPill")
         self.admin_label.setProperty("admin", "true" if self.is_admin else "false")

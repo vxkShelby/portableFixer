@@ -73,6 +73,7 @@ def _generated_keys():
         "update_reason_": consts(updater, "REASON_"),
         "winget_fail_": set(winget_updates._UPDATE_FAILURE_REASONS.values()),
         "risk_label_": [r.value for r in RiskLevel],
+        "first_run_point_": ("mode", "risk", "undo"),
         "noun_": [f"{n}_{f}" for n in ("action", "fix", "package", "core") for f in ("one", "few", "many")],
     }
     for prefix, values in families.items():

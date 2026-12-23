@@ -786,6 +786,17 @@ _STRINGS = {
         "uninstaller_user_entry_runs_as_technician": "Odinštalátor pobeží pod účtom technika, nie pod účtom {user}: odkazy a záznam v registri tohto používateľa môžu zostať. Zostávajúci záznam sa potom môže zobraziť vo vyčistení zvyškov.",
         # --- G2-6: Ctrl+A refused outside the action list ---
         "select_all_shortcut_refused": "Ctrl+A označí všetky akcie len zo zoznamu akcií alebo z bočného panela – kliknite najprv do zoznamu.",
+        # --- WP-E: accessibility names, first-run card, F16 literals ---
+        "admin_pill": "správca",
+        "first_run_point_mode": "Prepínač DRY-RUN v hornej lište: keď je zapnutý, PortableFix iba vypíše, čo by urobil; keď je vypnutý, akcie menia tento počítač.",
+        "first_run_point_risk": "Značky rizika: ● Bezpečné, ▲ Mení nastavenia, ■ Nevratné, ↻ Vyžaduje reštart. Pred každou nebezpečnou akciou sa zobrazí kontrola na schválenie.",
+        "first_run_point_undo": "Pred rizikovými zmenami sa vytvorí bod obnovenia. Ak sa akcia dá vrátiť, skript na vrátenie nájdete v súhrne behu a v priečinku Reports.",
+        "settings_menu_help": "Pomocník – úvodné tipy",
+        "review_items_a11y": "Akcie na schválenie: {count}",
+        "winget_interval_minutes": "{minutes} min",
+        "winget_elapsed_seconds": "{seconds} s",
+        "startup_failed": "Spustenie zlyhalo",
+        "a11y_winget_list": "Zoznam dostupných aktualizácií",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1574,6 +1585,17 @@ _STRINGS = {
         "uninstaller_user_entry_runs_as_technician": "The uninstaller runs as the technician's account, not as {user}: that user's shortcuts and registry entry may stay behind. A remaining entry may then show up in the leftover cleanup.",
         # --- G2-6: Ctrl+A refused outside the action list ---
         "select_all_shortcut_refused": "Ctrl+A selects all actions only from the action list or the sidebar - click into the list first.",
+        # --- WP-E: accessibility names, first-run card, F16 literals ---
+        "admin_pill": "admin",
+        "first_run_point_mode": "The DRY-RUN switch in the top bar: while it is on, PortableFix only lists what it would do; when it is off, actions change this PC.",
+        "first_run_point_risk": "Risk badges: ● Safe, ▲ Changes settings, ■ Irreversible, ↻ Needs restart. Every risky action is shown for approval before it runs.",
+        "first_run_point_undo": "A restore point is created before risky changes. If an action can be undone, the undo script is in the run summary and in the Reports folder.",
+        "settings_menu_help": "Help - getting started",
+        "review_items_a11y": "Actions to approve: {count}",
+        "winget_interval_minutes": "{minutes} min",
+        "winget_elapsed_seconds": "{seconds}s",
+        "startup_failed": "Startup failed",
+        "a11y_winget_list": "Available updates",
     },
 }
 
