@@ -1,6 +1,7 @@
 """WP-D: the shared confirmation, the undo entry point, cancel feedback and
 error boxes (design review F3, F6, F8, F11)."""
 
+import hashlib
 import json
 import socket
 
@@ -85,7 +86,8 @@ def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, 
     script = dialog.findChild(QPlainTextEdit)
     assert script.isReadOnly() and "Undo-One" in script.toPlainText() and "Gone for good" in script.toPlainText()
     path = tmp_path / "Backups" / "run_with" / "undo.ps1"
-    assert str(path) in dialog.findChild(QLineEdit).text()
+    command = dialog.findChild(QLineEdit).text()
+    assert str(path) in command and hashlib.sha256(path.read_bytes()).hexdigest() in command
     entries = [json.loads(line) for line in audit_log_path(tmp_path, "run_now").read_text(encoding="utf-8").splitlines()]
     assert [(e["action_id"], "run_with" in e["output"]) for e in entries] == [("undo_script_opened", True)]
     # Only the folder is ever handed to Windows, never the script itself.

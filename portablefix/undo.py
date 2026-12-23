@@ -1,3 +1,4 @@
+import hashlib
 import re
 import socket
 from datetime import datetime, timezone
@@ -5,6 +6,7 @@ from pathlib import Path
 
 from .audit_log import audit_log_path
 from .backup_acl import HARDEN_PS, references_backup_dir
+from .ops import ps_str
 
 
 _TITLE_LINE = "# PortableFix undo script"
@@ -17,8 +19,8 @@ def undo_script_path(base_dir: Path, run_id: str) -> Path:
     return base_dir / "Backups" / run_id / "undo.ps1"
 
 
-def read_run_script(base_dir: Path, run_id: str) -> str | None:
-    """The text of the undo.ps1 create_undo_script wrote for `run_id` on this
+def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str] | None:
+    """The text and SHA-256 of the undo.ps1 create_undo_script wrote for `run_id` on this
     PC, or None when there is none or it has nothing to undo.
 
     `run_id` may come from a report file on the stick, so it must be a plain
@@ -29,7 +31,8 @@ def read_run_script(base_dir: Path, run_id: str) -> str | None:
     try:
         if path.stat().st_size > _MAX_SCRIPT_BYTES:
             return None
-        text = path.read_text(encoding="utf-8-sig")
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
     lines = text.splitlines()
@@ -39,7 +42,24 @@ def read_run_script(base_dir: Path, run_id: str) -> str | None:
     computer = "# computer: "
     if len(lines) > 2 and lines[2].startswith(computer) and lines[2] != computer + socket.gethostname():
         return None
-    return text
+    return text, hashlib.sha256(raw).hexdigest()
+
+
+def run_command(path: Path, sha256: str) -> str:
+    """The PowerShell line that runs exactly the script that was reviewed.
+
+    The folder can be writable without administrator rights, so the file may
+    change between the review and the elevated run: it is read once, and the
+    same bytes are checked and run. Dot-sourced at the top level because the
+    script counts failed steps in $script: scope; a child powershell because
+    it ends with `exit`. No double quotes, they would not survive the shell."""
+    return (
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command { "
+        f"$b = [IO.File]::ReadAllBytes({ps_str(str(path))}); "
+        "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; "
+        f"if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; "
+        ". ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))) }"
+    )
 
 
 def create_undo_script(

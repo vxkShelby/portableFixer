@@ -29,7 +29,6 @@ from pathlib import Path
 from . import style
 from .. import handoff, intake, preflight, report, retention, snapshot, undo
 from .batch_review import build_review, live_run_lines
-from ..ops import ps_str
 from .mw_common import _elapsed_text, _thread_running
 
 
@@ -337,10 +336,11 @@ class ReportsMixin:
         """Shows the undo.ps1 of one run and how to run it. Only shows it:
         the script lies on the stick, so PortableFix does not run it with its
         own administrator rights - the technician reads it first."""
-        text = undo.read_run_script(self.state_dir, run_id)
-        if text is None:
+        script = undo.read_run_script(self.state_dir, run_id)
+        if script is None:
             self.statusBar().showMessage(self._t("undo_script_missing"), 15000)
             return
+        text, sha256 = script
         path = undo.undo_script_path(self.state_dir, run_id)
         self._log_system_event("undo_script_opened", 0, f"Undo script of run {run_id} shown, not run.")
         if self._undo_dialog is not None:
@@ -363,7 +363,8 @@ class ReportsMixin:
         command_label = QLabel(self._t("undo_dialog_command"))
         command_label.setWordWrap(True)
         layout.addWidget(command_label)
-        command = QLineEdit(f"powershell -NoProfile -ExecutionPolicy Bypass -File {ps_str(str(path))}")
+        command = QLineEdit(undo.run_command(path.absolute(), sha256))
+        command.setCursorPosition(0)
         command.setReadOnly(True)
         command.setAccessibleName(command_label.text())
         layout.addWidget(command)
