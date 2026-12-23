@@ -322,8 +322,17 @@ const QUOTED: &str = concat!(
 );
 const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
 /// Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
-/// At most 512 characters: the overlapping search of `mask_secrets` stays linear.
+/// Searched for at most 512 characters: the overlapping search of
+/// `mask_secrets` stays linear; a value that reached the bound is masked on
+/// by the rule's tail pattern.
 const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!")){1,512}"#;
+const UNQUOTED_TAIL: &str = r#"(?:(?!&quot;)[^\s"\\]|\\(?!"))*"#;
+const ASSIGNED_TAIL: &str = r#"(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))*"#;
+pattern!(URL_SECRET_TAIL, true, r#"[^&\s"'#<>\\]*"#);
+pattern!(WEBHOOK_TAIL, true, r#"[^\s"'<>]*"#);
+pattern!(TOOL_PASSWORD_TAIL, false, UNQUOTED_TAIL);
+pattern!(CLI_SECRET_TAIL, true, UNQUOTED_TAIL);
+pattern!(ASSIGNED_SECRET_TAIL, true, ASSIGNED_TAIL);
 /// In an assignment ";" ends the value too (a leading one is part of it
 /// unless another assignment follows), but not the ";" of an HTML entity.
 const UNQUOTED_ASSIGNED: &str = concat!(
@@ -752,6 +761,8 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
 /// A byte span of the text and its placeholder.
 type Span = (usize, usize, &'static str);
 type SpansOf = fn(&Caps) -> Vec<Span>;
+/// The bound, in characters, of an unquoted value searched for.
+const VALUE_LIMIT: usize = 512;
 
 /// The value of a secret match without its quotes.
 fn secret_spans(caps: &Caps) -> Vec<Span> {
@@ -784,22 +795,25 @@ fn userinfo_spans(caps: &Caps) -> Vec<Span> {
 /// Every secret rule runs on the original text and the union of their value
 /// spans is masked - one long value cannot hide the key of another secret. A
 /// rule whose value can hold its own key searches on from the value's start;
-/// values are at most 512 characters, so that stays linear.
+/// values are searched for at most 512 characters, so that stays linear. An
+/// unquoted value that reached the bound is masked on to its real end by the
+/// rule's tail, once per run (a later match whose value starts inside an
+/// extended value is not extended again).
 fn mask_secrets(text: &str, kept: &[String]) -> String {
     let spans = if kept.is_empty() { Vec::new() } else { kept_spans(text, kept) };
     let (secret, userinfo): (SpansOf, SpansOf) = (secret_spans, userinfo_spans);
-    let rules: [(&Regex, SpansOf, bool); 7] = [
-        (&*URL_USERINFO, userinfo, false),
-        (&*URL_SECRET, secret, true),
-        (&*WEBHOOK, secret, true),
-        (&*TOOL_PASSWORD, secret, true),
-        (&*CLI_SECRET, secret, true),
-        (&*ASSIGNED_SECRET, secret, true),
-        (&*AUTH_TOKEN, secret, false),
+    let rules: [(&Regex, SpansOf, bool, Option<&Regex>); 7] = [
+        (&*URL_USERINFO, userinfo, false, None),
+        (&*URL_SECRET, secret, true, Some(&*URL_SECRET_TAIL)),
+        (&*WEBHOOK, secret, true, Some(&*WEBHOOK_TAIL)),
+        (&*TOOL_PASSWORD, secret, true, Some(&*TOOL_PASSWORD_TAIL)),
+        (&*CLI_SECRET, secret, true, Some(&*CLI_SECRET_TAIL)),
+        (&*ASSIGNED_SECRET, secret, true, Some(&*ASSIGNED_SECRET_TAIL)),
+        (&*AUTH_TOKEN, secret, false, None),
     ];
     let mut found: Vec<Span> = Vec::new();
-    for (pattern, spans_of, nested) in rules {
-        let (mut position, mut byte_at, mut char_at) = (0, 0, 0);
+    for (pattern, spans_of, nested, tail) in rules {
+        let (mut position, mut byte_at, mut char_at, mut extended) = (0, 0, 0, 0);
         while position <= text.len() {
             let caps = match pattern.captures_from_pos(text, position) {
                 Ok(Some(caps)) => caps,
@@ -811,7 +825,23 @@ fn mask_secrets(text: &str, kept: &[String]) -> String {
             char_at += chars(&text[byte_at..m.start()]);
             byte_at = m.start();
             if spans.is_empty() || !inside(char_at, char_at + chars(m.as_str()), &spans) {
-                found.extend(spans_of(&caps));
+                let mut values = spans_of(&caps);
+                if let (Some(tail), Some(value)) = (tail, caps.name("value")) {
+                    let (start, end) = (value.start(), value.end());
+                    if end - start >= VALUE_LIMIT
+                        && start >= extended
+                        && values == [(start, end, KEY)]
+                        && chars(value.as_str()) >= VALUE_LIMIT
+                    {
+                        extended = match tail.find_from_pos(text, end) {
+                            Ok(Some(t)) if t.start() == end => t.end(),
+                            Ok(_) => end,
+                            Err(_) => return FAILED.to_owned(),
+                        };
+                        values = vec![(start, extended, KEY)];
+                    }
+                }
+                found.extend(values);
             }
             let next = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
             let resume = if nested { caps.name("value").map_or(m.end(), |v| v.start()) } else { m.end() };

@@ -298,9 +298,8 @@ Phase 2a:
   password, an unquoted connection-string password with a blank) stays.
   Known limitations of the secret rules (all rules run on the original text
   and the union of their spans is masked): a command-line value runs to the
-  next blank (over-masks a following option); an unquoted value or URL token
-  is masked for its first 512 characters only (the rest of a longer one
-  stays); an unquoted assignment value ends at ";" or a blank.
+  next blank (over-masks a following option); an unquoted assignment value
+  ends at ";" or a blank.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
 
