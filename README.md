@@ -35,12 +35,12 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M01 | Diagnostika | Systémové informácie (OS, HW, disky, procesy...), triáž pádov (stop kódy, WHEA, história spoľahlivosti, výpisy pádov) |
 | M02 | Čistenie | Temp súbory, cache, kôš, Windows Update cache... |
 | M03 | Oprava | Disk: SMART, verdikt zdravia diskov, NTFS scan/SpotFix, TRIM, chkdsk pri reštarte |
-| M04 | Oprava | Integrita systému: DISM, SFC, AppX, WMI |
+| M04 | Oprava | Integrita systému: DISM, SFC, AppX, WMI, prehľad aplikácie Xbox a Gaming Services |
 | M05 | Oprava | Windows Update: reset služieb a cache, DLL, detekcia, stav Windows 10 ESU (koniec Consumer ESU 12. 10. 2027) |
 | M06 | Oprava | Sieť: DNS, hosts, DHCP, Winsock, TCP/IP |
 | M07 | Diagnostika | Autostart: registry Run, Startup, úlohy, služby, WMI, IFEO backdoor, služby bez úvodzoviek, súpis bez položiek Microsoftu (podpis, SHA256) |
 | M08 | Zabezpečenie | Defender, firewall, UAC audit + rýchly sken, WPBT disable |
-| M09 | Oprava | Tuning: plán napájania, vizuálne efekty, End Task, Sticky Keys, klasické menu, HAGS, Game DVR (úpravy registra s undo na presný pôvodný stav), Storage Sense (prehľad a mesačné čistenie s presným undo) |
+| M09 | Oprava | Tuning: plán napájania, vizuálne efekty, End Task, Sticky Keys, klasické menu, HAGS, Game DVR (úpravy registra s undo na presný pôvodný stav), Storage Sense (prehľad a mesačné čistenie s presným undo), hry: pripravenosť na anti-cheat (TPM, Secure Boot, VBS), prehľad herných nastavení (Game Mode, HAGS, VRR, obnovovacia frekvencia), vypnutie integrity pamäte (znižuje zabezpečenie, mimo „Vybrať všetko“) |
 | M10 | Diagnostika | Drivery: problémové zariadenia (+ reštart), ovládače tretích strán, sieť/GPU, záloha/obnova |
 | M11 | — | Reporting (HTML report po každej dávke, nie katalóg) |
 | M12 | Diagnostika | Online: test pripojenia po vrstvách, DNS, proxy |
@@ -51,7 +51,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 | M17 | Oprava | Prehliadače: rozšírenia, policy, únos domovskej stránky, reset profilu |
 | M18 | Oprava | Záloha používateľských priečinkov (Desktop/Documents/Pictures/Favorites), záloha na iný disk so SHA-256 manifestom a overením |
 | M19 | Oprava | Voliteľné funkcie Windows: prehľad, .NET 3.5, PowerShell v2, Sandbox |
-| M20 | Oprava | Aktualizácia softvéru cez winget: zoznam, zastaraný softvér, update all |
+| M20 | Oprava | Aktualizácia softvéru cez winget: zoznam, zastaraný softvér, update all, Visual C++ a DirectX knižnice (prehľad, inštalácia Visual C++ v14) |
 | M21 | Oprava | Hardvérové senzory: PawnIO stav/inštalácia (CPU teplota/hodinky cez LibreHardwareMonitor), opotrebenie batérie (verdikt), test pamäte RAM pri reštarte a jeho výsledok |
 | M22 | Čistenie | Hlbšie čistenie: osamotené uninstall položky, duplicitné súbory, nefunkčné odkazy (.lnk), bezpečné prepísanie voľného miesta |
 | M23 | Antivírus | Microsoft Defender: stav, história hrozieb s verdiktom, aktualizácia definícií, rýchly/úplný/offline sken, výnimky, ochrana pred PUA |

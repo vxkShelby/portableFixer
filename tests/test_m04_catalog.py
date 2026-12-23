@@ -50,11 +50,11 @@ def _run_ps(tmp_path: Path, stubs: list, names: list, command: str, env: dict | 
     return result, log.read_text(encoding="utf-8-sig").splitlines()
 
 
-def test_m04_catalog_loads_15_actions_in_repair_category():
+def test_m04_catalog_loads_16_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m04_integrity"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 15
+    assert len(module.actions) == 16
 
 
 def test_m04_catalog_risk_distribution():
@@ -62,7 +62,7 @@ def test_m04_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 7
+    assert len(by_risk[RiskLevel.SAFE]) == 8
     assert len(by_risk[RiskLevel.MODERATE]) == 5
     assert len(by_risk[RiskLevel.DESTRUCTIVE]) == 1
     assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 2
@@ -87,6 +87,7 @@ def test_m04_catalog_covers_expected_ids():
         "perf_counters_rebuild",
         "profile_list_report",
         "secpol_export_snapshot",
+        "xbox_app_stack_report",
     }
 
 
@@ -493,3 +494,28 @@ def test_sfc_scannow_hash_mismatch_without_a_counted_repair_is_not_ok(tmp_path):
     ])
     assert result.returncode == 0, result.stdout + result.stderr
     assert _sfc_verdict(result.stdout).startswith("VERDICT: CHECK - 1 hash mismatch(es)")
+
+
+# --- Wave 3 WP2: xbox_app_stack_report -------------------------------------------
+
+def test_xbox_app_stack_report_names_missing_pieces_and_the_self_inflicted_cause(tmp_path):
+    action = _action("xbox_app_stack_report")
+    assert action.risk == RiskLevel.SAFE and action.undo_command is None
+    stubs = [
+        "function Get-AppxPackage { [CmdletBinding()] param([switch] $AllUsers, [string] $Name) "
+        "if ($AllUsers) { throw 'Access denied' }; "
+        "if ($Name -in 'Microsoft.XboxIdentityProvider', 'Microsoft.GamingServices') { return }; "
+        "[pscustomobject]@{ Name = $Name; Version = '1.0.0.0'; Status = 'Ok' } }",
+        "function Get-Service { [CmdletBinding()] param([string] $Name) "
+        "if ($Name -like 'GamingServices*') { return }; "
+        "[pscustomobject]@{ Name = $Name; Status = 'Running'; StartType = 'Manual' } }",
+    ]
+    result, _ = _run_ps(tmp_path, stubs, ["Get-AppxPackage", "Get-Service"], action.command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "Not run as administrator" in out
+    assert "debloat_remove_xbox_identity" in out
+    assert "KB5004327" in out
+    verdict = next(line for line in out.splitlines() if line.startswith("VERDICT: "))
+    assert "Microsoft.XboxIdentityProvider" in verdict and "service GamingServices" in verdict
+    assert "Microsoft.WindowsStore" not in verdict
