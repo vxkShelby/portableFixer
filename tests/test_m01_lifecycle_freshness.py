@@ -1,5 +1,5 @@
 """P-16: the Windows 11 lifecycle table in m01 os_edition_eol cannot age
-silently. When this fails, re-check learn.microsoft.com/lifecycle (Windows 11
+silently. When the first test warns, re-check learn.microsoft.com/lifecycle (Windows 11
 Home and Pro, Enterprise and Education), add the new release and update
 $tableUpdated - then also the ESU date in m05 os_win10_esu_status."""
 
@@ -20,11 +20,15 @@ def _table():
     return {int(build): (name, date.fromisoformat(home), date.fromisoformat(ent)) for build, name, home, ent in rows}
 
 
-def test_newest_home_pro_end_date_is_at_least_six_months_ahead():
+def test_newest_home_pro_end_date_is_at_least_six_months_ahead(capsys):
     # Home/Pro, not Enterprise: the consumer column is the one that runs out
     # first, and most client PCs are Home or Pro.
     newest = max(home for _, home, _ in _table().values())
-    assert newest - date.today() >= MIN_RUNWAY, f"newest Home/Pro end date {newest} is less than 6 months away"
+    if newest - date.today() < MIN_RUNWAY:
+        # A warning on the CI run, not a failure: main must not turn red on a
+        # date with no code change, that would block a hotfix release (review M9).
+        with capsys.disabled():
+            print(f"\n::warning title=Lifecycle table is old::newest Home/Pro end date {newest} is less than 6 months away - see {Path(__file__).name}")
 
 
 def test_table_rows_are_consistent():

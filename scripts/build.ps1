@@ -17,6 +17,8 @@
 #
 # -Phase runs one part of that pipeline so the release key never sits in the
 # environment of PyInstaller, its hooks or Inno Setup (review S4):
+# release.yml also gives the signing its own job, on a machine where neither
+# PyInstaller nor Inno Setup ever ran (review M6).
 #   build      steps 1-5 without the signature  (no key in the environment)
 #   (caller)   sign_release.py Data\SHA256SUMS    (key, nothing else runs)
 #   zip        steps 6-7 without the signature  (no key)
@@ -117,10 +119,11 @@ if ($Tag) {
 }
 Write-Host "Building PortableFix $appVersion"
 
-# build_release_zip.ps1 and the installer copy Modules\ and Vendor\ from the
-# working tree wholesale, so an untracked or ignored file there (a stray
-# __pycache__, a scratch copy) would ship signed. A release is built from a
-# clean checkout; a development build only gets told.
+# build_release_zip.ps1 and the installer copy App\, Modules\ and Vendor\ from
+# the working tree wholesale, so an untracked or ignored file there (a stray
+# __pycache__, a scratch copy) would ship signed. App\ holds the built exe and
+# nothing else. A release is built from a clean checkout; a development build
+# only gets told.
 $strayFiles = @()
 $gitChecked = $false
 if (Get-Command git -ErrorAction SilentlyContinue) {
@@ -129,6 +132,8 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
         $listing = @(& git -C $root clean -ndx -- Modules Vendor 2>$null)
         $gitChecked = ($LASTEXITCODE -eq 0)
         $strayFiles = @($listing | Where-Object { $_ })
+        $strayFiles += @(Get-ChildItem -LiteralPath $distStage -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne "$distStage\PortableFix.exe" } | ForEach-Object { $_.FullName })
     } catch {
         # Windows PowerShell 5.1 turns a native command's stderr into an error.
         $gitChecked = $false
@@ -136,7 +141,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
     $global:LASTEXITCODE = 0
 }
 if ($strayFiles.Count -gt 0) {
-    $message = "Modules\ or Vendor\ hold files git does not track - they would ship in the zip and installer:`n  " + ($strayFiles -join "`n  ")
+    $message = "App\, Modules\ or Vendor\ hold files that do not belong to the release - they would ship in the zip and installer:`n  " + ($strayFiles -join "`n  ")
     if ($Tag) { throw $message }
     Write-Warning $message
 } elseif ($Tag -and -not $gitChecked) {
@@ -201,7 +206,7 @@ foreach ($candidate in @(
     if (Test-Path $candidate) { $isccPath = $candidate; break }
 }
 if (-not $isccPath) { $isccPath = (Get-Command ISCC.exe -EA SilentlyContinue).Source }
-if ((-not $isccPath) -and ($Tag -or $RequirePinnedIscc) -and ($runBuild -or $runInstaller)) {
+if ((-not $isccPath) -and ($Tag -or $RequirePinnedIscc) -and $runInstaller) {
     # Checked before anything is built: a release is published with its
     # installer, and a stale Setup.exe left in Output\ by an earlier build
     # must not be uploaded in its place.

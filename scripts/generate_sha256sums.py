@@ -10,8 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from portablefix.integrity import TARGET_DIRS, compute_sha256
-from portablefix.sha256sums import manifest_version_line
+from portablefix.sha256sums import TARGET_DIRS, compute_sha256, manifest_version_line
 from portablefix.update_swap import ROOT_ALLOWLIST
 from portablefix.version import APP_VERSION
 
