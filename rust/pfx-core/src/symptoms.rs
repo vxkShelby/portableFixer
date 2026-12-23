@@ -52,6 +52,9 @@ pub struct Symptom {
     /// SAFE actions a suggestion may select to run first.
     pub diagnostics: Vec<String>,
     pub fixes: Vec<String>,
+    /// The terms of each phrase, filled in by [`parse`].
+    #[serde(skip)]
+    phrase_terms: Vec<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -238,6 +241,7 @@ fn symptom(raw: &Value, index: usize, seen: &[String]) -> Result<Symptom, String
         phrases,
         diagnostics: id_list(raw, "diagnostics", &at, true)?,
         fixes: id_list(raw, "fixes", &at, false)?,
+        phrase_terms: vec![],
         id,
     })
 }
@@ -276,7 +280,9 @@ pub fn parse(data: &Value) -> Result<(SymptomTable, Vec<String>), String> {
     let mut seen = Vec::new();
     for (index, raw) in raw_symptoms.iter().enumerate() {
         match symptom(raw, index, &seen) {
-            Ok(s) => {
+            Ok(mut s) => {
+                s.phrase_terms =
+                    s.phrases.iter().map(|p| table.terms(p).into_iter().map(|(_, term)| term).collect()).collect();
                 seen.push(s.id.clone());
                 table.symptoms.push(s);
             }
@@ -379,9 +385,8 @@ pub fn suggest<'a>(table: &'a SymptomTable, text: &str) -> Vec<SymptomMatch<'a>>
     let mut results = Vec::new();
     for symptom in &table.symptoms {
         let (mut best, mut best_hits) = (0.0, BTreeSet::new());
-        for phrase in &symptom.phrases {
-            let phrase: BTreeSet<String> = table.terms(phrase).into_iter().map(|(_, term)| term).collect();
-            let (score, hits) = score(&query_terms, &phrase, &table.weak);
+        for phrase in &symptom.phrase_terms {
+            let (score, hits) = score(&query_terms, phrase, &table.weak);
             if score > best {
                 (best, best_hits) = (score, hits);
             }

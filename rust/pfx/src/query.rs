@@ -120,7 +120,7 @@ fn parse(argv: &[String]) -> Result<Query, String> {
             "--json" => {}
             "--language" if !matches!(values[0], "sk" | "en") => {
                 let choice = pyjson::repr(&text(values[0]));
-                return Err(format!("argument --language: invalid choice: {choice} (choose from 'sk', 'en')"));
+                return Err(format!("argument --language: invalid choice: {choice} (choose from sk, en)"));
             }
             "--language" => query.language = Some(values[0].to_owned()),
             "--root" => query.root = PathBuf::from(values[0]),
