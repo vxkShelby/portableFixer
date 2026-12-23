@@ -38,7 +38,7 @@ impl RiskLevel {
 }
 
 /// The module group the window files a module under (`ModuleCategory`).
-pub const CATEGORIES: [&str; 9] = [
+pub const CATEGORIES: [&str; 10] = [
     "DIAGNOSTICS",
     "CLEANUP",
     "REPAIR",
@@ -48,6 +48,7 @@ pub const CATEGORIES: [&str; 9] = [
     "WINGET",
     "UNINSTALLER",
     "DASHBOARD",
+    "HARDWARE",
 ];
 
 #[derive(Debug, Clone, Serialize)]

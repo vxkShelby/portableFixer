@@ -5,9 +5,10 @@ from dataclasses import replace
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,11 +25,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import style
+from . import hw_tests, style
 from .. import paths, preflight, target_user
-from ..models import ActionDef, ModuleCategory, RiskLevel
+from ..models import ActionDef, ModuleCategory, ModuleDef, RiskLevel
 from ..version import APP_VERSION
-from .mw_common import CONSOLE_MAX_LINES, _DashboardTile, _UPDATE_PHASE_KEYS
+from .mw_common import (
+    CONSOLE_MAX_LINES,
+    _DashboardTile,
+    _ModuleGroup,
+    _RowCheckBox,
+    _RowPushButton,
+    _UPDATE_PHASE_KEYS,
+)
 
 
 class LayoutMixin:
@@ -101,6 +109,7 @@ class LayoutMixin:
         """Gear menu > Help: brings the dismissed first-run card back on the
         Dashboard (first_run_seen stays set, so it is gone again next start)."""
         self.category_list.setCurrentRow(0)
+        self.risk_filter.setCurrentIndex(0)
         self.first_run_banner.setVisible(True)
         self._first_run_close.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -130,6 +139,48 @@ class LayoutMixin:
         chip.setProperty("risk", "UNDO" if action.has_undo else "NOUNDO")
         chip.setToolTip(self._t("undo_chip_yes_tip" if action.has_undo else "review_note_no_undo"))
         return chip
+
+    def _build_module_group(self, module: ModuleDef) -> _ModuleGroup:
+        key = f"module_title_{module.module_id}"
+        title = self._t(key)
+        group = _ModuleGroup(
+            title if title != key else module.module_id,  # a UserModules/ module has no title
+            [action.id for action in module.actions],
+            any(not action.exclude_from_select_all for action in module.actions),
+        )
+        group.toggle.clicked.connect(lambda _checked=False: self._toggle_module_group(module.module_id))
+        group.select_button.clicked.connect(lambda _checked=False: self._toggle_group_selection(group))
+        self._module_groups[module.module_id] = group
+        return group
+
+    def _build_hardware_card(self) -> QFrame:
+        """The hand-over form's hardware tests (P-10) as a page of their own;
+        both read and write the same form in the run's audit log."""
+        card = QFrame()
+        card.setObjectName("actionCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 10, 14, 10)
+        heading = QLabel(self._t("category_hardware"))
+        heading.setObjectName("cardHeading")
+        card_layout.addWidget(heading)
+        hint = QLabel(self._t("hardware_page_hint"))
+        hint.setObjectName("selectionScope")
+        hint.setWordWrap(True)
+        card_layout.addWidget(hint)
+        grid = QGridLayout()
+        grid.setColumnStretch(2, 1)
+        for row, check in enumerate(hw_tests.TESTS):
+            name = self._t(f"outtake_check_{check}")
+            grid.addWidget(QLabel(name), row, 0)
+            button = self._make_selection_button(self._t("hw_test_button"), lambda c=check: self._open_hw_test(c))
+            grid.addWidget(button, row, 1)
+            result = QLabel()
+            result.setObjectName("actionStatus")
+            grid.addWidget(result, row, 2)
+            self._hw_test_rows[check] = (button, result)
+        card_layout.addLayout(grid)
+        self._refresh_hw_results()
+        return card
 
     def _build_ui(self) -> None:
         self.setWindowTitle(f"{self._t('app_title')} v{APP_VERSION}")
@@ -229,6 +280,7 @@ class LayoutMixin:
             ModuleCategory.WINGET: "category_winget",
             ModuleCategory.UNINSTALLER: "category_uninstaller",
             ModuleCategory.DASHBOARD: "category_dashboard",
+            ModuleCategory.HARDWARE: "category_hardware",
         }
         # Home mode (wave 3 U1) lists SAFE actions only: the rows below are
         # built from this list, so a non-SAFE action gets no checkbox at all
@@ -243,22 +295,21 @@ class LayoutMixin:
         for module in listed_modules:
             if module.category not in self._categories_order:
                 self._categories_order.append(module.category)
+        # The live winget panel is on this page - it needs no catalog action.
+        if ModuleCategory.WINGET not in self._categories_order:
+            self._categories_order.append(ModuleCategory.WINGET)
         # Uninstaller has no YAML-declared actions of its own (installed
         # programs are dynamic, discovered at dialog-open time, not a fixed
         # catalog) - always show its sidebar entry regardless of modules,
         # except in Home mode, which leaves uninstalling to the technician.
         if not home_mode and ModuleCategory.UNINSTALLER not in self._categories_order:
             self._categories_order.append(ModuleCategory.UNINSTALLER)
+        # Its results go into the hand-over form, which Home mode hides too.
+        if not home_mode and ModuleCategory.HARDWARE not in self._categories_order:
+            self._categories_order.append(ModuleCategory.HARDWARE)
         # Dashboard is a pure navigation/overview screen, not module-backed -
         # always shown first so it's the default landing view.
         self._categories_order.insert(0, ModuleCategory.DASHBOARD)
-
-        risk_tab_order = [RiskLevel.SAFE, RiskLevel.MODERATE, RiskLevel.DESTRUCTIVE, RiskLevel.REQUIRES_REBOOT]
-        self._risk_action_ids: dict[RiskLevel, list[str]] = {r: [] for r in risk_tab_order}
-        for module in listed_modules:
-            for action in module.actions:
-                self._risk_action_ids[action.risk].append(action.id)
-        self._risk_tabs_order = [r for r in risk_tab_order if self._risk_action_ids[r]]
 
         body_layout = QHBoxLayout()
         body_layout.setSpacing(10)
@@ -266,18 +317,16 @@ class LayoutMixin:
         self.category_list.setObjectName("categoryList")
         self.category_list.setAccessibleName(self._t("a11y_category_list"))
         category_labels = [self._t(category_i18n_keys[category]) for category in self._categories_order]
-        category_labels += [f"{self._t('risk_tab_prefix')} {self._risk_text(risk)}" for risk in self._risk_tabs_order]
         for label in category_labels:
             self.category_list.addItem(QListWidgetItem(label))
-        # Fixed 190px clipped longer entries (e.g. "Risk: REQUIRES_REBOOT")
+        # Fixed 190px clipped longer entries (e.g. "Uninstall programs")
         # behind a horizontal scrollbar - size to the longest actual label
         # instead so everything is readable without scrolling sideways.
         # +64 covers the stylesheet's item padding (12px each side) and
         # margin (4px each side), list padding (6px each side) and border.
         # Measured in bold: the selected item is rendered bold (see style.py),
         # and measuring the regular weight elided the longest labels
-        # ("Odinstalovanie programov", "Riziko: REQUIRES_REBOOT") with "..."
-        # as soon as they were selected.
+        # ("Odinstalovanie programov") with "..." as soon as they were selected.
         self.category_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         bold_font = QFont(self.category_list.font())
         bold_font.setBold(True)
@@ -331,6 +380,18 @@ class LayoutMixin:
         self.global_select_button.setMenu(global_select_menu)
         global_select_row.addWidget(self.global_select_button)
         global_select_row.addStretch(1)
+        # Risk is a filter, not a place: it works across every category and
+        # together with the search. One combo box, so the row stays narrow.
+        listed_risks = {action.risk for module in listed_modules for action in module.actions}
+        self.risk_filter = QComboBox()
+        self.risk_filter.setAccessibleName(self._t("risk_filter_a11y"))
+        self.risk_filter.addItem(self._t("risk_filter_all"), "")
+        for risk in (RiskLevel.SAFE, RiskLevel.MODERATE, RiskLevel.DESTRUCTIVE, RiskLevel.REQUIRES_REBOOT):
+            if risk in listed_risks:
+                self.risk_filter.addItem(self._risk_text(risk), risk.value)
+        self.risk_filter.setVisible(len(listed_risks) > 1)
+        self.risk_filter.currentIndexChanged.connect(lambda _index: self._on_search_changed(self.search_box.text()))
+        global_select_row.addWidget(self.risk_filter)
         self.search_box = QLineEdit()
         self.search_box.setObjectName("searchBox")
         self.search_box.setPlaceholderText(self._t("search_placeholder"))
@@ -394,6 +455,8 @@ class LayoutMixin:
         self._dashboard_tiles: dict[ModuleCategory, _DashboardTile] = {}
         self._category_i18n_keys = category_i18n_keys
         self._health_tiles: dict = {}
+        self._module_groups: dict[str, _ModuleGroup] = {}
+        self._hw_test_rows: dict[str, tuple[QPushButton, QLabel]] = {}
         for category in self._categories_order:
             if category == ModuleCategory.DASHBOARD:
                 self._category_action_ids[category] = []
@@ -407,6 +470,13 @@ class LayoutMixin:
                 self._category_groups[category] = card
                 scroll_layout.addWidget(card)
                 continue
+            if category == ModuleCategory.HARDWARE:
+                self._category_action_ids[category] = []
+                card = self._build_hardware_card()
+                self._category_groups[category] = card
+                scroll_layout.addWidget(card)
+                continue
+            category_modules = [module for module in listed_modules if module.category == category]
             card = QFrame()
             card.setObjectName("actionCard")
             card_layout = QVBoxLayout(card)
@@ -417,12 +487,13 @@ class LayoutMixin:
                 row.setSpacing(6)
                 row.addStretch(1)
                 all_btn = self._make_selection_button(
-                    self._t("select_all"), lambda: self._apply_selection(self._category_action_ids[c], "all")
+                    self._t("select_all"),
+                    lambda: self._apply_selection(self._shown_ids(self._category_action_ids[c]), "all"),
                 )
                 row.addWidget(all_btn)
                 safe_btn = self._make_selection_button(
                     self._t("select_risk_only").format(risk=self._risk_text(RiskLevel.SAFE)),
-                    lambda: self._apply_selection(self._category_action_ids[c], RiskLevel.SAFE.value),
+                    lambda: self._apply_selection(self._shown_ids(self._category_action_ids[c]), RiskLevel.SAFE.value),
                 )
                 row.addWidget(safe_btn)
                 none_btn = self._make_selection_button(
@@ -443,21 +514,25 @@ class LayoutMixin:
                 heading_row.addStretch(1)
             card_layout.addLayout(heading_row)
             if category == ModuleCategory.WINGET:
-                # The live update panel now lives on the Prehlad dashboard
-                # card - this page keeps only the static winget actions
-                # (list installed, export, source management).
-                card_layout.addLayout(_make_select_buttons_row())
+                self._winget_panel = self._build_winget_updates_panel()
+                card_layout.addWidget(self._winget_panel)
+                if category_modules:
+                    card_layout.addLayout(_make_select_buttons_row())
             self._category_action_ids[category] = []
-            for module in listed_modules:
-                if module.category != category:
-                    continue
+            for module in category_modules:
+                rows_layout = card_layout
+                if len(category_modules) > 1:
+                    # One module needs no second heading under the card's own.
+                    group = self._build_module_group(module)
+                    card_layout.addWidget(group)
+                    rows_layout = group.rows
                 for action in module.actions:
                     self._category_action_ids[category].append(action.id)
                     row_widget = QWidget()
                     row = QHBoxLayout(row_widget)
                     row.setContentsMargins(0, 0, 0, 0)
                     row.setSpacing(8)
-                    checkbox = QCheckBox(action.label(self.settings.language))
+                    checkbox = _RowCheckBox(action.label(self.settings.language))
                     checkbox.setToolTip(action.description(self.settings.language))
                     checkbox.setAccessibleDescription(action.description(self.settings.language))
                     checkbox.setAccessibleName(self._action_accessible_name(action))
@@ -506,8 +581,11 @@ class LayoutMixin:
                     if action.preview_command:
                         # Only where a real preview exists - no guessed numbers
                         # for the rest (research-design-additions item 6).
-                        preview_button = self._make_selection_button(
-                            self._t("preview_button"), lambda a=action.id: self._on_preview_clicked(a)
+                        preview_button = _RowPushButton(self._t("preview_button"))
+                        preview_button.setObjectName("selectionBtn")
+                        preview_button.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # Right arrow, see _RowKeys
+                        preview_button.clicked.connect(
+                            lambda _checked=False, a=action.id: self._on_preview_clicked(a)
                         )
                         preview_button.setToolTip(self._t("preview_tooltip"))
                         preview_button.setAccessibleName(
@@ -521,46 +599,15 @@ class LayoutMixin:
                     self._action_detail_panels[action.id] = detail_panel
                     row.addWidget(detail_toggle)
                     row_container = self._wrap_row_with_detail_panel(row_widget, detail_panel)
-                    card_layout.addWidget(row_container)
+                    rows_layout.addWidget(row_container)
                     self._action_rows[action.id] = row_container
             self._category_groups[category] = card
             scroll_layout.addWidget(card)
-        self._nav_row_order: list[QWidget] = [self._category_groups[c] for c in self._categories_order]
-
-        self._risk_view_checkboxes: dict[str, QCheckBox] = {}
-        self._risk_view_rows: dict[str, QWidget] = {}
-        self._risk_view_detail_toggles: dict[str, QToolButton] = {}
-        self._risk_view_detail_panels: dict[str, QWidget] = {}
-        # The four risk cards repeat every row of the catalog - their rows
-        # are built on the first visit (_ensure_risk_card), which took the
-        # start-up build from ~10 s to a few.
-        self._risk_card_layouts: dict[RiskLevel, QVBoxLayout] = {}
-        for risk in self._risk_tabs_order:
-            card = QFrame()
-            card.setObjectName("actionCard")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(14, 10, 14, 10)
-            card_layout.setSpacing(2)
-            heading_row = QHBoxLayout()
-            heading_row.setSpacing(6)
-            heading = QLabel(f"{self._t('risk_tab_prefix')} {self._risk_text(risk)}")
-            heading.setObjectName("cardHeading")
-            heading_row.addWidget(heading)
-            heading_row.addStretch(1)
-            heading_row.addWidget(self._make_selection_button(
-                self._t("select_all"), lambda r=risk: self._apply_selection(self._risk_action_ids[r], "all")
-            ))
-            heading_row.addWidget(self._make_selection_button(
-                self._t("select_none"), lambda r=risk: self._apply_selection(self._risk_action_ids[r], "none")
-            ))
-            card_layout.addLayout(heading_row)
-            self._risk_card_layouts[risk] = card_layout
-            scroll_layout.addWidget(card)
-            card.setHidden(True)
-            self._nav_row_order.append(card)
+        self._refresh_module_groups()
 
         scroll_layout.addStretch(1)
         scroll.setWidget(scroll_content)
+        self._action_scroll = scroll
         center_layout.addWidget(scroll, 1)
 
         self.progress_label = QLabel()
@@ -589,7 +636,8 @@ class LayoutMixin:
         run_row.addWidget(self.cancel_button)
         center_layout.addLayout(run_row)
         body_layout.addLayout(center_layout, 2)
-        body_layout.addWidget(self._build_sysinfo_panel(), 1)
+        self._sysinfo_panel = self._build_sysinfo_panel()
+        body_layout.addWidget(self._sysinfo_panel, 1)
         body_widget = QWidget()
         body_widget.setLayout(body_layout)
 
@@ -651,6 +699,8 @@ class LayoutMixin:
             self._console_expanded_sizes = None
 
         self.category_list.currentRowChanged.connect(self._on_category_changed)
+        # A click on the page that is already current must leave the filter too.
+        self.category_list.itemClicked.connect(lambda _item: self.risk_filter.setCurrentIndex(0))
         if self._categories_order:
             self.category_list.setCurrentRow(0)
         self._update_status_bar()

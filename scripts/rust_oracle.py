@@ -412,11 +412,9 @@ LIVE_CASES = [
     *[("preview", a) for a in ("tune_visual_effects_performance", "tune_sticky_keys_disable", "tune_classic_context_menu",
                                "tune_disable_game_dvr")],
     # Not os_info: its "Uptime:" line differs between the two runs by design.
-    # Not sec_lsa_runasppl_status: on the CI runner Python sometimes reads RunAsPPL as
-    # "not set" and Rust as "0" (seen on four runs, passes on others); unexplained, so
-    # it is out of the live list until someone reproduces it. The plan differential
-    # still covers its text.
-    *[("run", a) for a in ("bios_info", "tune_power_plan_report", "sec_rdp_status", "sec_uac_status",
+    # sec_lsa_runasppl_status needs the RunAsPPL value rust.yml sets first: Windows
+    # writes it itself some minutes after boot, between the two runs.
+    *[("run", a) for a in ("bios_info", "tune_power_plan_report", "sec_rdp_status", "sec_uac_status", "sec_lsa_runasppl_status",
                            "sec_wdigest_status", "tune_path_sanity_report", "net_flush_dns",
                            "disk_check_scheduled", "sec_autologon_check")],
     *[("script", s) for s in (

@@ -1,7 +1,7 @@
 """Review M6: fixed-name undo backups. A second run in the same visit
 (backup younger than 12 h) keeps the first saved values, so undo restores the
-state from before the first run; an older backup is replaced; a successful
-undo deletes the backup. Behaviour runs live in the test_mXX_catalog.py files;
+state from before the first run; an older backup is replaced, except in the
+STATE_MODULES; a successful undo deletes the backup. Behaviour runs live in the test_mXX_catalog.py files;
 this pins every action that writes such a backup."""
 import os
 import re
@@ -15,10 +15,9 @@ from portablefix.module_engine import load_module
 from report_rig import ps_quote, registry_stub, run_ps
 
 MODULES = Path(__file__).resolve().parent.parent / "Modules"
-# Review 3 M3: Test-PfFresh (ps_helpers) - UTC, a timestamp in the future is not
-# fresh. The modules below still carry the older inline local-time check.
-OLD_FRESH = ".LastWriteTime -gt (Get-Date).AddHours(-12)"
-OLD_FRESH_MODULES = {"m13_debloat", "m14_printing", "m18_user_backup", "m19_win_features"}
+# These compare the current state instead of the backup's age: a backup of any
+# age is kept while the PC still is as the action left it.
+STATE_MODULES = {"m13_debloat", "m14_printing", "m18_user_backup", "m19_win_features"}
 # `$bk = "...\\name.json"`, with or without the user's SID in the name; a name
 # built from a timestamp is a new file on every run and does not match.
 FIXED_NAME = re.compile(r"\$(\w+) = [^;]*?['\"\\](\w+?)(?:_\$sid|_\$\(\$wu\.Sid\))?\.(?:json|csv|txt)['\"]")
@@ -52,10 +51,11 @@ def test_the_catalog_scan_finds_the_fixed_name_backups():
 def test_backup_is_reused_only_within_the_visit_and_consumed_by_undo(module, action_id, var):
     action = _action(module, action_id)
     command, undo = action.command, action.undo_command
-    fresh = OLD_FRESH if module in OLD_FRESH_MODULES else f"Test-PfFresh ${var}"
+    # Review 3 M3: Test-PfFresh (ps_helpers) - UTC, a timestamp in the future is not fresh.
+    fresh = f"Test-Path -LiteralPath ${var}" if module in STATE_MODULES else f"Test-PfFresh ${var}"
     write = re.search(r"(?:Set-Content|Export-Csv) -(?:Literal)?Path \$" + var + r"\b", command)
     assert write and fresh in command and command.index(fresh) < write.start()
-    assert "AddHours(-12)" not in command or module in OLD_FRESH_MODULES
+    assert "AddHours(-12)" not in command
     if action_id != "print_reset_print_system":  # its undo keeps the backup on purpose
         assert re.search(r"Remove-Item -LiteralPath \$\w+ -Force|\[IO\.File\]::Delete\(\$", undo)
 

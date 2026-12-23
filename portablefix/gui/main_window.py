@@ -58,6 +58,7 @@ from .mw_common import (
     _DashboardTile,
     _UPDATE_PHASE_KEYS,
     _console_severity,
+    _RowToolButton,
     _elapsed_text,
     _ignore_deleted,
     _thread_running,
@@ -292,6 +293,10 @@ class MainWindow(
             QMessageBox.warning(self, self._t("app_title"), self._t("no_modules_warning"))
         self._action_checkboxes: dict[str, QCheckBox] = {}
         self._action_rows: dict[str, QWidget] = {}
+        # Module groups the technician (or a recommended fix) opened: kept
+        # across the window rebuild of a language switch.
+        self._expanded_modules: set[str] = set()
+        self._module_groups: dict = {}
         self._action_status_labels: dict[str, QLabel] = {}
         self._action_detail_toggles: dict[str, QToolButton] = {}
         self._action_detail_panels: dict[str, QWidget] = {}
@@ -508,6 +513,8 @@ class MainWindow(
             # G17: the language button is disabled mid-batch; so is this.
             ("Ctrl+L", lambda: None if self._batch_active else self._on_toggle_language()),
             ("F1", self._show_shortcuts_help),
+            ("F6", lambda: self._focus_next_region(1)),
+            ("Shift+F6", lambda: self._focus_next_region(-1)),
         ):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(handler)
@@ -528,6 +535,34 @@ class MainWindow(
         self.search_box.setFocus()
         self.search_box.selectAll()
 
+    def _focus_next_region(self, step: int) -> None:
+        """F6 / Shift+F6: sidebar, page, Run row, system panel, output. A
+        region with nothing to focus (Run with no selection) is skipped."""
+        scroll = self._action_scroll
+        regions = (
+            (self.category_list,),
+            (scroll.widget(), scroll),
+            (self.run_button, self.cancel_button),
+            (self._sysinfo_panel,),
+            (self.console, self._console_panel),
+        )
+        focused = self.focusWidget()
+        current = -1 if step > 0 else 0  # nothing focused: start at the first (or last) region
+        for index, region in enumerate(regions):
+            if focused is not None and any(w is focused or w.isAncestorOf(focused) for w in region):
+                current = index
+        for offset in range(1, len(regions) + 1):
+            for root in regions[(current + step * offset) % len(regions)]:
+                for widget in (root, *root.findChildren(QWidget)):
+                    if (
+                        widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isEnabled()
+                        and widget.isVisibleTo(self) and widget.window() is self
+                    ):
+                        widget.setFocus(Qt.FocusReason.TabFocusReason)
+                        if scroll.widget().isAncestorOf(widget):
+                            scroll.ensureWidgetVisible(widget)
+                        return
+
     def _show_shortcuts_help(self) -> None:
         box = QMessageBox(self)
         box.setWindowTitle(self._t("shortcuts_title"))
@@ -545,11 +580,11 @@ class MainWindow(
             return
         # G17: only from the sidebar or an action row - with focus in, say,
         # the uninstaller's program list it ticked every DESTRUCTIVE action.
-        rows = (*self._action_rows.values(), *self._risk_view_rows.values())
+        rows = self._action_rows.values()
         if focused not in (None, self, self.category_list) and not any(row.isAncestorOf(focused) for row in rows):
             self.statusBar().showMessage(self._t("select_all_shortcut_refused"), 5000)  # G2-6: not silent
             return
-        self._apply_selection(list(self._action_checkboxes), "all")
+        self._apply_selection(self._shown_ids(list(self._action_checkboxes)), "all")
 
     def _on_run_shortcut(self) -> None:
         # run_button.setEnabled(False) during a batch stops a stray mouse
@@ -775,64 +810,67 @@ class MainWindow(
         return self._t(key).format(count=count, noun=noun_text, **fields)
 
     def _on_category_changed(self, row: int) -> None:
+        # Going to a page leaves the risk filter, or the click would show nothing.
+        self.risk_filter.setCurrentIndex(0)
         if self.search_box.text().strip():
             # A search is active - it decides which cards show, whatever
             # the sidebar is on (see _on_search_changed).
             self._on_search_changed(self.search_box.text())
             return
-        for index, widget in enumerate(self._nav_row_order):
-            widget.setHidden(index != row)
+        for index, category in enumerate(self._categories_order):
+            self._category_groups[category].setHidden(index != row)
         if 0 <= row < len(self._categories_order):
             self._start_checks(self._category_action_ids.get(self._categories_order[row], []))
-        elif 0 <= row - len(self._categories_order) < len(self._risk_tabs_order):
-            self._ensure_risk_card(self._risk_tabs_order[row - len(self._categories_order)])
 
-    def _ensure_risk_card(self, risk: RiskLevel) -> None:
-        """Fills a risk card's rows on its first visit (see _build_ui)."""
-        card_layout = self._risk_card_layouts.pop(risk, None)
-        if card_layout is None:
-            return
-        for action_id in self._risk_action_ids[risk]:
-            module, action = self._find_action(action_id)
-            row_widget = QWidget()
-            row = QHBoxLayout(row_widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
-            mirror_checkbox = QCheckBox(action.label(self.settings.language))
-            mirror_checkbox.setToolTip(action.description(self.settings.language))
-            mirror_checkbox.setAccessibleDescription(action.description(self.settings.language))
-            canonical_checkbox = self._action_checkboxes[action_id]
-            mirror_checkbox.setChecked(canonical_checkbox.isChecked())
-            # Two views, one source of truth: setChecked() only emits
-            # stateChanged on an actual value change, so this pair never
-            # loops - whichever view the user clicks, the other follows.
-            mirror_checkbox.stateChanged.connect(
-                lambda state, c=canonical_checkbox: c.setChecked(state != 0)
-            )
-            canonical_checkbox.stateChanged.connect(
-                lambda state, m=mirror_checkbox: m.setChecked(state != 0)
-            )
-            self._risk_view_checkboxes[action_id] = mirror_checkbox
-            row.addWidget(mirror_checkbox)
-            category_label = QLabel(self._t(self._category_i18n_keys[module.category]))
-            category_label.setObjectName("actionStatus")
-            row.addWidget(category_label)
-            row.addStretch(1)
-            # Independent from the category view's toggle on purpose:
-            # expand/collapse is display-only, not selection state, so
-            # unlike the checkboxes above it has no two-way sync to break.
-            detail_toggle, detail_panel = self._make_action_detail_toggle(action)
-            self._risk_view_detail_toggles[action_id] = detail_toggle
-            self._risk_view_detail_panels[action_id] = detail_panel
-            row.addWidget(detail_toggle)
-            row_container = self._wrap_row_with_detail_panel(row_widget, detail_panel)
-            self._risk_view_rows[action_id] = row_container
-            card_layout.addWidget(row_container)
-        needle = self.search_box.text().strip().lower()
-        if needle:
-            for action_id in self._risk_action_ids[risk]:
-                _, action = self._find_action(action_id)
-                self._risk_view_rows[action_id].setHidden(needle not in self._action_search_haystack(action))
+    # --- module groups inside a category card ----------------------------------
+
+    def _toggle_module_group(self, module_id: str) -> None:
+        self._expanded_modules ^= {module_id}
+        self._refresh_module_groups()
+
+    def _toggle_group_selection(self, group) -> None:
+        if any(self._action_checkboxes[aid].isChecked() for aid in group.action_ids):
+            self._apply_selection(group.action_ids, "none")
+        else:
+            self._apply_selection(self._shown_ids(group.action_ids), "all")
+
+    def _refresh_module_groups(self) -> None:
+        # A search or risk filter opens every group with a hit; the folded
+        # state comes back when the filter is cleared.
+        filtering = self._filtering()
+        for module_id, group in self._module_groups.items():
+            expanded = filtering or module_id in self._expanded_modules
+            selected = sum(self._action_checkboxes[aid].isChecked() for aid in group.action_ids)
+            count = self._t("module_group_count").format(selected=selected, total=len(group.action_ids))
+            group.body.setHidden(not expanded)
+            group.toggle.setEnabled(not filtering)
+            group.toggle.setText(f"{'▾' if expanded else '▸'} {group.title}")
+            state = self._t("module_group_expanded" if expanded else "module_group_collapsed")
+            group.toggle.setAccessibleName(f"{group.title}, {count}, {state}")
+            group.count_label.setText(count)
+            select_text = self._t("module_group_clear" if selected else "module_group_select")
+            group.select_button.setText(select_text)
+            group.select_button.setAccessibleName(f"{select_text}: {group.title}")
+            group.select_button.setEnabled(bool(selected) or group.selectable)
+
+    def _shown_ids(self, action_ids: list[str]) -> list[str]:
+        """Without the rows a search or risk filter hides: "Select all" must
+        not tick an action the technician cannot see in the filtered list."""
+        return [aid for aid in action_ids if not self._action_rows[aid].isHidden()]
+
+    def _reveal_actions(self, action_ids: list[str]) -> None:
+        """Opens the page of the first category holding one of the actions,
+        and every module group holding one."""
+        wanted = set(action_ids)
+        self._expanded_modules.update(
+            module_id for module_id, group in self._module_groups.items() if wanted.intersection(group.action_ids)
+        )
+        self.risk_filter.setCurrentIndex(0)
+        for index, category in enumerate(self._categories_order):
+            if wanted.intersection(self._category_action_ids.get(category, [])):
+                self.category_list.setCurrentRow(index)
+                break
+        self._refresh_module_groups()
 
     # --- "already applied?" status chips (research G09) ----------------------
 
@@ -900,48 +938,48 @@ class MainWindow(
         # reading it would say nothing about what this action changes.
         return ops.describe(action.ops) if action.ops else action.command
 
+    def _filtering(self) -> bool:
+        return bool(self.search_box.text().strip() or self.risk_filter.currentData())
+
     def _on_search_changed(self, text: str) -> None:
+        """Applies the search text and the risk filter together."""
         needle = text.strip().lower()
-        if not needle:
+        risk = self.risk_filter.currentData()
+        filtering = self._filtering()
+        self._winget_panel.setHidden(filtering)
+        if not filtering:
             self._search_empty_label.setHidden(True)
             self._on_category_changed(self.category_list.currentRow())
         matched_ids: set[str] = set()
         for action_id, row_widget in self._action_rows.items():
-            if not needle:
+            if not filtering:
                 row_widget.setHidden(False)
                 continue
             _, action = self._find_action(action_id)
-            haystack = self._action_search_haystack(action)
-            is_match = needle in haystack
+            is_match = (not risk or action.risk.value == risk) and needle in self._action_search_haystack(action)
             row_widget.setHidden(not is_match)
             if is_match:
                 matched_ids.add(action_id)
-        for action_id, row_widget in self._risk_view_rows.items():
-            if not needle:
-                row_widget.setHidden(False)
-                continue
-            _, action = self._find_action(action_id)
-            haystack = self._action_search_haystack(action)
-            row_widget.setHidden(needle not in haystack)
+        for group in self._module_groups.values():
+            group.setHidden(filtering and not matched_ids.intersection(group.action_ids))
+        self._refresh_module_groups()
 
-        if not needle:
+        if not filtering:
             self._update_status_bar()
             return
 
         # Search every category at once instead of just the one the sidebar
         # has open - a match hidden inside an unopened card looked identical
         # to "no such action". Only cards with a hit are shown: the
-        # Dashboard, the Uninstaller and the risk views (which repeat every
-        # row) would only bury the results.
+        # Dashboard and the Uninstaller would only bury the results.
         for category in self._categories_order:
             ids = self._category_action_ids.get(category, ())
             self._category_groups[category].setHidden(not any(aid in matched_ids for aid in ids))
-        for card in self._nav_row_order[len(self._categories_order):]:
-            card.setHidden(True)
-        self._search_empty_label.setText(self._t("search_empty_state").format(query=text.strip()))
+        query = " · ".join(part for part in (text.strip(), self.risk_filter.currentText() if risk else "") if part)
+        self._search_empty_label.setText(self._t("search_empty_state").format(query=query))
         self._search_empty_label.setHidden(bool(matched_ids))
         if not matched_ids:
-            self.statusBar().showMessage(self._t("search_no_matches").format(query=text.strip()))
+            self.statusBar().showMessage(self._t("search_no_matches").format(query=query))
         else:
             self.statusBar().showMessage(self._t("search_matches_count").format(count=len(matched_ids)))
 
@@ -1043,8 +1081,9 @@ class MainWindow(
         # cautious/technical user can read it before ever checking the box.
         # Collapsed by default so the row density doesn't change for anyone
         # who doesn't click it.
-        toggle = QToolButton()
+        toggle = _RowToolButton()
         toggle.setObjectName("actionDetailToggle")
+        toggle.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # Right arrow, see _RowKeys
         toggle.setCheckable(True)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.setToolTip(self._t("show_action_details"))

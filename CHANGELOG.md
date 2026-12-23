@@ -23,6 +23,10 @@ this repository.
 - Screen readers get a name for every field and list in the main window and
   the job, hand-over, purge, summary and hardware test dialogs.
 - The active half of the mode switch no longer has its text cut off.
+- Running a telemetry, printer removal, System Restore or Windows feature action
+  again on a later day no longer overwrites the original values that undo needs.
+- Undo of Clear Windows Update policy leftovers refuses a backup file that
+  holds any other registry key.
 - "Undo…" in the run history shows the undo script of that run and the command
   to run it. PortableFix does not run it by itself. The command is offered only
   for a script that is unchanged since a run made as administrator wrote it
@@ -40,6 +44,17 @@ this repository.
   named above the progress bar.
 - Error boxes name what failed and can open the log. Failed actions get a hint
   for a pending restart, a file in use and no network.
+- Actions are grouped by topic (Network, Printing, Windows Update...) inside
+  each category; a group folds, shows how many actions are selected and can
+  be selected as a whole.
+- The four "Risk:" pages are now one risk filter above the list. It works
+  across all categories and together with the search, and "Select all" ticks
+  only the actions the filter shows.
+- The live winget update list is on the "Winget updates" page; the dashboard
+  keeps one status line with a link.
+- New "Hardware tests" page. Its results go into the hand-over form.
+- F6 and Shift+F6 move between the parts of the window. Tab goes from action
+  to action; the Right arrow reaches a row's preview and details.
 
 ## 1.25.0 - 2026-12-23
 
