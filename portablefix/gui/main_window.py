@@ -526,7 +526,7 @@ class MainWindow(
             (self._sysinfo_panel,),
             (self.console, self._console_panel),
         )
-        focused = QApplication.focusWidget()
+        focused = self.focusWidget()
         current = -1 if step > 0 else 0  # nothing focused: start at the first (or last) region
         for index, region in enumerate(regions):
             if focused is not None and any(w is focused or w.isAncestorOf(focused) for w in region):

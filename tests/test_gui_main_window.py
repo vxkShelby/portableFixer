@@ -1862,6 +1862,8 @@ def test_f6_cycles_the_window_regions(qtbot, tmp_path):
     qtbot.waitActive(window, timeout=5000)
     window._action_checkboxes["net_safe"].setChecked(True)  # Run is enabled
     window.category_list.setFocus()
+    # Shortcuts need the window active in QApplication too, which is asynchronous.
+    qtbot.waitUntil(lambda: window.category_list.hasFocus(), timeout=5000)
     regions = [window._action_scroll, window.run_button, window._sysinfo_panel, window._console_panel, window.category_list]
     for region in regions:
         qtbot.keyClick(window.focusWidget(), Qt.Key.Key_F6)
