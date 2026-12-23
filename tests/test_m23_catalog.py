@@ -10,6 +10,7 @@ import pytest
 from portablefix import preflight
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m23_antivirus" / "actions.yaml"
 
@@ -155,7 +156,7 @@ def _run_ps(tmp_path, stubs: dict, command: str, extra_env=None):
     # Set inside the script, not in the child's environment - Windows
     # PowerShell may not even start with redirected system variables.
     env_lines = [f"$env:{name} = {_ps_quote(value)}" for name, value in env_values.items()]
-    script = "; ".join(["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + functions + [guard, command])
+    script = "; ".join(["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + functions + [guard, helpers_for(command) + command])
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
         env=dict(os.environ), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -627,6 +628,8 @@ def test_pua_already_enabled_changes_nothing_and_its_undo_leaves_pua_on(tmp_path
     # overwrite it - otherwise its undo would switch PUA protection off.
     _pua_backup(tmp_path).parent.mkdir(parents=True)
     _pua_backup(tmp_path).write_text('{"PUAProtection": 0}', encoding="utf-8")
+    stamp = _pua_backup(tmp_path).stat().st_mtime - 13 * 3600
+    os.utime(_pua_backup(tmp_path), (stamp, stamp))
     result, calls = _run_pua(tmp_path, initial=1)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already enabled - nothing changed" in result.stdout
@@ -966,3 +969,35 @@ def test_cfa_report_stops_at_a_link_in_the_path(tmp_path):
     assert f"Blocked by Controlled folder access: {path} - 2 time(s)" in result.stdout
     assert "path contains a link - signature not checked" in result.stdout
     assert _called(calls, "Test-Path") == [] and _called(calls, "Get-AuthenticodeSignature") == []
+
+
+def _run_exclusions(tmp_path, script, exclusions):
+    """Get-MpPreference answers from `exclusions` until Remove-MpPreference ran."""
+    values = "; ".join(f"Exclusion{k} = [string[]]@({', '.join(_ps_quote(v) for v in vs)})" for k, vs in exclusions.items())
+    params = "$ExclusionPath, $ExclusionExtension, $ExclusionProcess, $ExclusionIpAddress"
+    stubs = {
+        "Get-MpPreference": ("", f"if ($global:PfCleared) {{ [pscustomobject]@{{ ExclusionPath = $null }} }} else {{ [pscustomobject]@{{ {values} }} }}"),
+        "Remove-MpPreference": (params, "$global:PfCleared = $true"),
+        "Add-MpPreference": (params, ""),
+    }
+    try:
+        return _run_ps(tmp_path, stubs, script)
+    except PermissionError:
+        pytest.skip("the antivirus on this PC blocks a command line that names Defender exclusions")
+
+
+def test_clear_exclusions_run_again_keeps_the_first_list_and_adds_new_ones(tmp_path):
+    # Review 3 M2: run 2 saved four empty lists and the exclusions were gone for good.
+    action = _action("hard_defender_clear_exclusions")
+    bk = tmp_path / "ProgramData" / "PortableFix" / "defender_exclusions_backup.json"
+    for exclusions in ({"Path": ["C:\\Backup", "D:\\Uct"], "Process": ["pohoda.exe"]}, {}, {"Path": ["C:\\Backup", "E:\\Nove"]}):
+        result, _ = _run_exclusions(tmp_path, action.command, exclusions)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == {
+        "Path": ["C:\\Backup", "D:\\Uct", "E:\\Nove"], "Extension": [], "Process": ["pohoda.exe"], "IpAddress": [],
+    }
+    undo, calls = _run_exclusions(tmp_path, action.undo_command, {})
+    assert undo.returncode == 0, undo.stdout + undo.stderr
+    assert _called(calls, "Add-MpPreference") == [
+        "Add-MpPreference ExclusionPath=C:\\Backup D:\\Uct E:\\Nove", "Add-MpPreference ExclusionProcess=pohoda.exe"]
+    assert not bk.exists()

@@ -7,6 +7,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m03_disk" / "actions.yaml"
 
@@ -148,7 +149,7 @@ def _run_full_scan(tmp_path, chkdsk_exit=0, dirty=False, boot=(DEFAULT_BOOT,), v
     script = "; ".join(
         ["[Console]::OutputEncoding=[Text.Encoding]::UTF8", "$env:SystemDrive = 'C:'",
          f"$env:ProgramData = {_ps_quote(str(tmp_path / 'ProgramData'))}"] + stubs
-        + [guard, "try { " + command + " } finally { Write-PfBoot }"]
+        + [guard, "try { " + helpers_for(command) + command + " } finally { Write-PfBoot }"]
     )
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],

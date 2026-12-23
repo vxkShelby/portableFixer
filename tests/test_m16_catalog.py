@@ -183,6 +183,7 @@ def test_m16_outlook_profile_reset_runs_for_the_same_user():
 
 
 ADDIN_STUBS = [
+    f"function Pf-WindowsIdentity {{ [pscustomobject]@{{ User = [pscustomobject]@{{ Value = '{PROCESS_SID}' }} }} }}",
     "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) "
     "if ($Path -like '*.json') { Microsoft.PowerShell.Management\\Test-Path -LiteralPath $Path } else { $true } }",
     "function Get-ChildItem { [CmdletBinding()] param([Parameter(Position=0)] $Path) "
@@ -206,7 +207,8 @@ def _run_addins(tmp_path, field="command", outlook_running=False, fail="", targe
         f"$env:PF_FAIL = '{fail}'", f"$env:PF_LOAD_DEFAULT = '{load_default}'", "$global:__pfLoad = @{}",
     ]
     result, ran = _run_stubbed(getattr(_m16("office_com_addin_disable_all_thirdparty"), field), env + ADDIN_STUBS, ADDIN_STUBBED, target)
-    return result, ran, program_data / "PortableFix" / "office_addins_backup.json"
+    sid = CLIENT_SID if target else PROCESS_SID
+    return result, ran, program_data / "PortableFix" / f"office_addins_backup_{sid}.json"
 
 
 def test_m16_addin_disable_writes_the_backup_only_once(tmp_path):
@@ -250,6 +252,35 @@ def test_m16_addin_disable_and_undo_use_the_signed_in_users_hive(tmp_path):
     assert sorted(ran) == sorted(
         f"STUB Set-ItemProperty {target.hive}\\Software\\Microsoft\\Office\\Outlook\\Addins\\{k} 3" for k in ("Acme.Addin", "Contoso.Sync")
     ), ran
+    assert not backup.exists()
+
+
+def test_m16_addin_backup_is_per_user_and_merged_within_the_visit(tmp_path):
+    client = _target(target_user.DIFFERENT, CLIENT_SID)
+    _, _, tech_backup = _run_addins(tmp_path, load_default=2)
+    _, _, client_backup = _run_addins(tmp_path, target=client)
+    # an add-in installed after the first run is added, the first-seen value stays
+    client_backup.write_text(json.dumps([{"Key": "Acme.Addin", "LoadBehavior": 3}]), encoding="utf-8")
+    _run_addins(tmp_path, target=client, load_default=0)
+    saved = {e["Key"]: e["LoadBehavior"] for e in json.loads(client_backup.read_text(encoding="utf-8-sig"))}
+    assert saved == {"Acme.Addin": 3, "Contoso.Sync": 0}
+    assert {e["LoadBehavior"] for e in json.loads(tech_backup.read_text(encoding="utf-8-sig"))} == {2}
+    # a backup of an earlier visit is replaced
+    stamp = client_backup.stat().st_mtime - 13 * 3600
+    os.utime(client_backup, (stamp, stamp))
+    _run_addins(tmp_path, target=client, load_default=1)
+    assert {e["LoadBehavior"] for e in json.loads(client_backup.read_text(encoding="utf-8-sig"))} == {1}
+
+
+def test_m16_addin_undo_restores_a_backup_with_the_old_name_and_keeps_it_after_a_failure(tmp_path):
+    legacy = tmp_path / "ProgramData" / "PortableFix" / "office_addins_backup.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps([{"Key": "Acme.Addin", "LoadBehavior": 3}]), encoding="utf-8")
+    result, _, _ = _run_addins(tmp_path, field="undo_command", fail="Acme.Addin")
+    assert result.returncode == 1 and "Could not restore: Acme.Addin (" in result.stdout and legacy.exists()
+    result, ran, _ = _run_addins(tmp_path, field="undo_command")
+    assert result.returncode == 0 and len(ran) == 1 and ran[0].endswith("Acme.Addin 3"), result.stdout + result.stderr
+    assert not legacy.exists()
 
 
 def test_m16_long_running_repairs_have_extended_inactivity_timeouts():

@@ -840,8 +840,9 @@ def test_wu_pause_never_shortens_a_longer_pause(tmp_path):
     far = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
     result, backup = _pause_with(tmp_path, {"PauseUpdatesExpiryTime": far})
     assert "nothing was changed" in result.stdout
-    assert "Windows updates paused until" not in result.stdout  # exits before any write
-    assert backup is None
+    assert "Windows updates paused until" not in result.stdout  # exits before any registry write
+    # a run that changes nothing records an undo step too: it must put back this pause, not an old visit's values
+    assert backup["PauseUpdatesExpiryTime"] == far
 
 
 def test_wu_pause_run_again_while_paused_keeps_the_original_backup(tmp_path):
@@ -1106,3 +1107,35 @@ def test_policy_clear_without_a_policy_key_changes_nothing(tmp_path):
 
 def test_policy_clear_is_out_of_select_all():
     assert _wp1_action("wu_policy_leftovers_clear").exclude_from_select_all
+
+
+def test_wu_full_reset_run_again_still_undoes_to_the_original_folders(tmp_path):
+    # Review 3 M2/M3: run 2 renames the folders Windows recreated after run 1.
+    action = _m05_action("wu_full_reset")
+    sd, cr = _make_wu_folders(tmp_path)
+    first, _ = _reset_run(tmp_path, action.command)
+    assert first.returncode == 0, first.stdout + first.stderr
+    sd.mkdir()
+    cr.mkdir()
+    later = "function Get-Date { param($Format) '20990101_000000' }; "  # another second than run 1
+    second, _ = _reset_run(tmp_path, later + action.command)
+    assert second.returncode == 0, second.stdout + second.stderr
+    undone, _ = _reset_run(tmp_path, action.undo_command)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert (sd / "keep.txt").exists() and (cr / "keep.txt").exists()
+    assert not (tmp_path / "PD" / "PortableFix" / "wu_full_reset_backup.json").exists()
+
+
+def test_policy_clear_run_again_keeps_the_first_backup_for_undo(tmp_path):
+    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
+    assert result.returncode == 0, result.stdout + result.stderr
+    folder = tmp_path / "pd" / "PortableFix" / "wu_policy_backup"
+    first = next(folder.glob("WindowsUpdate_*.reg"))
+    renamed = first.rename(folder / "WindowsUpdate_20200101_000000.reg")  # not the same second as run 2
+    (folder / "last_backup.json").write_text(json.dumps({"Backup": renamed.name}), encoding="utf-8")
+    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
+    assert result.returncode == 0 and "kept for undo" in result.stdout, result.stdout + result.stderr
+    # nothing left to remove: the record of this visit stays
+    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {})
+    result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
+    assert calls[-1] == f"reg import {renamed}", result.stdout + result.stderr

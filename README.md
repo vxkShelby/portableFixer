@@ -390,9 +390,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   súborov a súborov v koši starších ako 30 dní, Stiahnuté nechá vypnuté.
   PC tak zostane čisté aj po odchode technika bez akéhokoľvek agenta.
   Presné predošlé hodnoty (typ, hodnotu aj to, či existovali) uloží do
-  `%ProgramData%\PortableFix\storage_sense_backup.json` a undo ich presne
+  `%ProgramData%\PortableFix\storage_sense_backup_<SID>.json` a undo ich presne
   obnoví, hodnoty, ktoré predtým neexistovali, zmaže; bez zálohy undo
-  odmietne bežať. Opakované zapnutie ponechá prvú zálohu toho istého
+  odmietne bežať. Opakované zapnutie do 12 hodín ponechá prvú zálohu toho istého
   používateľa, takže undo vráti pôvodný stav. **HKCU je hive
   používateľa, pod ktorým PortableFix beží** - obe akcie (aj ESU) vypíšu jeho meno a SID a upozornia, ak je
   prihlásený iný používateľ (technik zvýšil práva vlastným účtom).

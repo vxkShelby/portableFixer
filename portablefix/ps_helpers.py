@@ -90,6 +90,12 @@ HELPERS: dict[str, str] = {
     "Test-PfReparse": (
         "function Test-PfReparse([string]$p) { (Test-Path -LiteralPath $p) -and (([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0) }"
     ),
+    # A backup saved in this visit: written in the last 12 h (UTC, so a DST change
+    # does not move it) and not in the future - written while the clock was ahead.
+    "Test-PfFresh": (
+        "function Test-PfFresh([string]$p) { $t = [IO.File]::GetLastWriteTimeUtc($p); $u = [DateTime]::UtcNow; "
+        "($t -le $u) -and ($t -gt $u.AddHours(-12)) }"
+    ),
 }
 
 _USES = {name: re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", re.IGNORECASE) for name in HELPERS}

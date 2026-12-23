@@ -20,6 +20,7 @@ import pytest
 from portablefix import target_user
 from portablefix.executor import build_execution_plan
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 MODULES_DIR = Path(__file__).resolve().parent.parent / "Modules"
 STUB_GUARD_EXIT = 97
@@ -183,7 +184,7 @@ def test_per_user_actions_fall_back_to_hkcu_without_the_prelude(tmp_path, module
         f"$env:ProgramData = {_ps_quote(str(program_data))}", "$env:PF_HIVE = 'HKCU:'",
         f"$env:PF_PROCESS_SID = '{PROCESS_SID}'",
         f"$env:PF_BACKUP_JSON = {_ps_quote(backup_json)}",
-        STUBS, "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script,
+        STUBS, "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + helpers_for(script) + script,
     ])
     result = subprocess.run(
         [_pwsh_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
