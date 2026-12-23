@@ -1447,6 +1447,23 @@ def test_p14_files_on_long_paths_are_backed_up_verified_restored_and_undone(tmp_
         assert "SKIPPED, not in the manifest: 1 file(s)" in result.stdout and "unlisted.txt" in result.stdout
         assert "Restore INCOMPLETE - not restored: 1 file(s) the manifest does not list" in result.stdout
         assert restored.read_bytes() == b"mine.txt" and not os.path.exists(_long(box.profile / rel / "unlisted.txt"))
+        # Should robocopy copy an excluded file after all, it is removed and reported.
+        os.remove(restored)
+        no_xf = ("function robocopy { $a = @(); $skip = $false; foreach ($x in $args) { $x = [string]$x; "
+                 "if ($x -eq '/XF') { $skip = $true; continue }; if ($skip -and -not $x.StartsWith('/')) { continue }; "
+                 "$skip = $false; $a += $x.Replace('E:\\', (Get-PSDrive E).Root.TrimEnd('\\') + '\\') }; robocopy.exe @a }")
+        result = box.run(_action(RESTORE_ID).command, extra_stubs=[*stubs, no_xf])
+        assert result.returncode == 1 and "was copied and removed again" in result.stdout, result.stdout + result.stderr
+        assert restored.read_bytes() == b"mine.txt" and not os.path.exists(_long(box.profile / rel / "unlisted.txt"))
+        # An unlisted name Windows would rewrite (trailing dot) refuses the whole backup.
+        odd = Path(str(extra) + ".")
+        odd.write_bytes(b"x")
+        os.remove(restored)
+        result = box.run(_action(RESTORE_ID).command, extra_stubs=stubs)
+        assert result.returncode == 1 and "Not in the manifest: 2 file(s)" in result.stdout, result.stdout + result.stderr
+        assert not restored.exists()
+        os.remove(odd)
+        restored.write_bytes(b"mine.txt")
         # With an unlisted file on a short path too, the whole backup is refused as before.
         short = box.drive / "PortableFix_Backups" / backup.name / "Files" / "Documents" / "planted.exe"
         short.write_bytes(b"MZ")
