@@ -1,13 +1,14 @@
 """The Python side of the Rust differential test (rust/README.md). Not shipped.
 
-    rust_oracle.py resources <out.json>   PowerShell texts the Rust crate embeds
+    rust_oracle.py resources              rewrites every generated file under rust/*/resources
     rust_oracle.py oracle <out.json>      catalog, symptoms, plans, phase 2a cases to compare
     rust_oracle.py live <out.json>        runs curated read-only/SAFE plans with Python's executor
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
 
-`resources` writes the constant PowerShell fragments (ps_helpers, backup_acl,
-the ops engine) once, so the Rust side embeds the very same text instead of a
-hand-typed copy; CI regenerates it and fails when the committed copy is stale.
+`resources` writes the constant texts (PowerShell fragments, the SK/EN table,
+the report's fixed head, CSS and script, the update swap script) once, so the
+Rust side embeds the very same text instead of a hand-typed copy; CI
+regenerates them and fails when a committed copy is stale.
 
 `oracle` dumps what the Python engine builds - every module and action as
 loaded, the symptom table, and the execution plan of every action in every
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -39,12 +41,14 @@ except ImportError:
     sys.modules["PySide6.QtCore"] = qtcore
 
 from portablefix import (  # noqa: E402
-    action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, symptoms, undo,
+    action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, report, symptoms, undo,
 )
 from portablefix import items as items_mod  # noqa: E402
 from portablefix import target_user  # noqa: E402
+from portablefix.i18n import _STRINGS  # noqa: E402
 from portablefix.module_engine import load_all_modules  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
+from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_redaction_oracle  # noqa: E402
@@ -57,7 +61,36 @@ TEMP_PROTECT = r"C:\Users\tech\AppData\Local\Temp\PortableFix-stick"
 ITEM_IDS = ["Item.One", "{GUID-2}", "Item.One"]
 
 
-def resources() -> dict:
+def _json_text(data) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=1) + "\n"
+
+
+def report_head() -> str:
+    """The report's constant HTML: the <head> lines before <title>, with the
+    CSP hash of report.js. Unpacking fails if they ever depend on the language."""
+    # platform.platform() asks WMI: slow, and it can crash Python 3.12 when WMI does not answer in time.
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp, mock.patch("platform.platform", return_value=""):
+        [head] = {
+            report.render_report_html(report.build_report_data(Path(tmp), "run", [], language, {}, {}))
+            .split("<head>", 1)[1].split("<title>", 1)[0]
+            for language in _STRINGS
+        }
+    return head
+
+
+def resources() -> dict[str, str]:
+    """Every generated file: path under rust/ -> text."""
+    return {
+        "pfx-core/resources/ps_text.json": _json_text(ps_text()),
+        "pfx-app/resources/i18n.json": _json_text(_STRINGS),
+        "pfx-app/resources/report_head.html": report_head(),
+        "pfx-app/resources/report.css": report._CSS,
+        "pfx-app/resources/report.js": report._JS,
+        "pfx-app/resources/update_swap.ps1": SWAP_SCRIPT,
+    }
+
+
+def ps_text() -> dict:
     return {
         "helpers": [[name, body] for name, body in ps_helpers.HELPERS.items()],
         "harden_ps": backup_acl.HARDEN_PS,
@@ -546,23 +579,26 @@ def check_audit(path: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("resources", "oracle", "live", "check-audit"):
+    if argv[1:] == ["resources"]:
+        for name, text in resources().items():
+            path = ROOT / "rust" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        return 0
+    if len(argv) != 3 or argv[1] not in ("oracle", "live", "check-audit"):
         print(__doc__)
         return 2
     out = Path(argv[2])
     if argv[1] == "check-audit":
         return check_audit(out)
-    if argv[1] == "resources":
-        data = resources()
-    else:
-        if sys.platform != "win32":
-            print(f"rust_oracle.py {argv[1]}: Windows only (the plans hold Windows paths)")
-            return 2
-        # A fresh folder for the items files prepare_plan writes: a file left
-        # from an earlier run would get the next one a "-2" name.
-        with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
-            data = oracle(Path(state_dir)) if argv[1] == "oracle" else live(Path(state_dir))
-    out.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    if sys.platform != "win32":
+        print(f"rust_oracle.py {argv[1]}: Windows only (the plans hold Windows paths)")
+        return 2
+    # A fresh folder for the items files prepare_plan writes: a file left
+    # from an earlier run would get the next one a "-2" name.
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
+        data = oracle(Path(state_dir)) if argv[1] == "oracle" else live(Path(state_dir))
+    out.write_text(_json_text(data), encoding="utf-8", newline="\n")
     return 0
 
 
