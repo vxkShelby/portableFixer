@@ -203,7 +203,20 @@ class BatchReviewDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setMaximumHeight(380)
         scroll.setWidget(rows)
+        # WP-E: a Narrator user tabbing through must hear what is being
+        # confirmed, not only the ticks and the two buttons.
+        scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        scroll.setAccessibleName(self._t("review_items_a11y").format(count=len(review.items)))
+        scroll.setAccessibleDescription("; ".join(
+            f"{i18n.risk_text(item.risk.value, review.language)}: {item.label}" for item in review.items
+        ))
+        self.items_view = scroll
         layout.addWidget(scroll)
+        self.setAccessibleDescription(" ".join(
+            [header.text()]
+            + [f"{self._t('review_blocker')}: {issue.text(review.language)}" for issue in result.blockers]
+            + [f"{self._t('review_warning')}: {issue.text(review.language)}" for issue in result.warnings]
+        ))
 
         irreversible = [item.label for item in review.items if item.irreversible]
         if irreversible:

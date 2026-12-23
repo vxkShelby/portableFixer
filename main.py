@@ -358,6 +358,7 @@ def main() -> int:
             _message_box(i18n.translate("already_running", "sk") + "\n" + i18n.translate("already_running", "en"))
         return 0
     crash_log_dir = None
+    settings = None
     try:
         app = QApplication(sys.argv)
         # The native Windows style (windowsvista/windows11) paints its own
@@ -497,7 +498,8 @@ def main() -> int:
     except Exception as exc:
         if crash_log_dir is not None:
             write_crash_log(crash_log_dir, exc)
-        _styled_box("critical", "PortableFix", f"Startup failed:\n{exc}")
+        language = settings.language if settings is not None else "en"
+        _styled_box("critical", "PortableFix", f"{i18n.translate('startup_failed', language)}:\n{exc}")
         return 1
 
 
