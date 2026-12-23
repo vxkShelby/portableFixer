@@ -19,6 +19,7 @@ class ModuleCategory(str, Enum):
     WINGET = "WINGET"
     UNINSTALLER = "UNINSTALLER"
     DASHBOARD = "DASHBOARD"
+    HARDWARE = "HARDWARE"
 
 
 @dataclass

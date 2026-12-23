@@ -89,12 +89,6 @@ def _toggle_language(qtbot, window):
     window._on_toggle_language()
 
 
-def _build_risk_cards(window):
-    # Risk cards fill their rows on the first visit (GUI review A4).
-    for risk in window._risk_tabs_order:
-        window._ensure_risk_card(risk)
-
-
 def _make_base_dir(tmp_path: Path, yaml_text: str = ACTIONS_YAML) -> Path:
     module_dir = tmp_path / "Modules" / "m01_diagnostics"
     module_dir.mkdir(parents=True)
@@ -1132,9 +1126,8 @@ def test_category_list_deduplicates_same_category_across_modules(qtbot, tmp_path
     settings = Settings(language="en", dry_run=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_cat1")
     qtbot.addWidget(window)
-    # +1 for the always-present Dashboard (first), +1 for the always-present
-    # Uninstaller, +1 for the "Risk: SAFE" tab (both test actions are SAFE).
-    assert window.category_list.count() == 4
+    # Dashboard (first), Winget updates, Uninstaller and Hardware tests are always there.
+    assert window.category_list.count() == 5
     assert window.category_list.item(0).text() == "Dashboard"
     assert window.category_list.item(1).text() == "Diagnostics"
 
@@ -1145,11 +1138,10 @@ def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tm
     settings = Settings(language="en", dry_run=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_cat2")
     qtbot.addWidget(window)
-    # +1 for the always-present Dashboard, +1 for the always-present
-    # Uninstaller, +1 for the "Risk: SAFE" tab (both test actions are SAFE).
-    assert window.category_list.count() == 5
+    # Dashboard, Winget updates, Uninstaller and Hardware tests are always there.
+    assert window.category_list.count() == 6
     labels = {window.category_list.item(i).text() for i in range(window.category_list.count())}
-    assert labels == {"Dashboard", "Diagnostics", "System repair", "Uninstall programs", "Risk: ● Safe"}
+    assert labels == {"Dashboard", "Diagnostics", "System repair", "Winget updates", "Uninstall programs", "Hardware tests"}
 
 
 def test_category_click_shows_only_selected_category_group(qtbot, tmp_path):
@@ -1187,10 +1179,14 @@ def test_winget_category_builds_dynamic_update_panel_without_crashing(qtbot, tmp
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_winget")
     qtbot.addWidget(window)
 
-    # The live update panel lives on the Prehlad/Dashboard card, not the
-    # Winget category page (which only keeps the static winget actions).
-    assert ModuleCategory.DASHBOARD in window._category_groups
-    card = window._category_groups[ModuleCategory.DASHBOARD]
+    # The live update panel lives on the Winget page, above its static
+    # actions; the dashboard has one status line and a link to the page.
+    card = window._category_groups[ModuleCategory.WINGET]
+    dashboard = window._category_groups[ModuleCategory.DASHBOARD]
+    assert card.isAncestorOf(window._winget_panel) and not dashboard.isAncestorOf(window._winget_panel)
+    window.winget_open_button.click()
+    assert window.category_list.currentItem().text() == "Winget updates"
+    assert card.isHidden() is False
 
     def scan_settled() -> bool:
         texts = [label.text() for label in card.findChildren(QLabel)]
@@ -1203,6 +1199,7 @@ def test_winget_category_builds_dynamic_update_panel_without_crashing(qtbot, tmp
     # settle on any outcome - updates, none, or winget unavailable/failed
     # (a machine without winget) - without the window ever crashing.
     qtbot.waitUntil(scan_settled, timeout=20000)
+    assert window._winget_status_line.text() in [label.text() for label in card.findChildren(QLabel)]
 
 
 def test_checkbox_state_survives_category_switch(qtbot, tmp_path):
@@ -1739,22 +1736,167 @@ def test_search_box_shows_all_rows_when_cleared(qtbot, tmp_path):
     assert window._action_rows["temp_cleanup"].isHidden() is False
 
 
-def test_search_box_also_filters_the_risk_tab_view(qtbot, tmp_path):
-    base_dir = _make_base_dir(tmp_path, MIXED_RISK_ACTIONS_YAML)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_search_risk")
+def _set_risk(window, risk):
+    window.risk_filter.setCurrentIndex(window.risk_filter.findData(risk))
+
+
+def test_risk_filter_works_across_categories_and_with_the_search(qtbot, tmp_path):
+    from portablefix.models import ModuleCategory
+
+    _write_mixed_module(tmp_path, "m01_diagnostics", "DIAGNOSTICS", "diag_safe", "diag_moderate")
+    _write_mixed_module(tmp_path, "m02_cleanup", "CLEANUP", "clean_safe", "clean_moderate")
+    window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en"), is_admin=True, run_id="run_risk_filter")
     qtbot.addWidget(window)
-    _build_risk_cards(window)
+    # A filter, not sidebar pages; only the risks the catalog has.
+    assert window.category_list.count() == len(window._categories_order)
+    assert [window.risk_filter.itemText(i) for i in range(window.risk_filter.count())] == [
+        "Any risk", "● Safe", "▲ Changes settings"]
 
-    window.search_box.setText("moderate")
+    def shown():
+        return {aid for aid, row in window._action_rows.items() if not row.isHidden()}
 
-    assert window._risk_view_rows["moderate_one"].isHidden() is False
-    assert window._risk_view_rows["safe_one"].isHidden() is True
-    assert window._risk_view_rows["destructive_one"].isHidden() is True
+    _set_risk(window, "MODERATE")
+    groups = window._category_groups
+    assert shown() == {"diag_moderate", "clean_moderate"}
+    assert not groups[ModuleCategory.DIAGNOSTICS].isHidden() and not groups[ModuleCategory.CLEANUP].isHidden()
+    assert groups[ModuleCategory.DASHBOARD].isHidden() and groups[ModuleCategory.WINGET].isHidden()
+
+    # "Select all" ticks only what the filter shows.
+    window._category_select_buttons[ModuleCategory.CLEANUP][0].click()
+    assert _checked_ids(window) == {"clean_moderate"}
+
+    window.search_box.setText("diag_")
+    assert shown() == {"diag_moderate"}
+    assert groups[ModuleCategory.CLEANUP].isHidden()
 
     window.search_box.setText("")
+    # Going to a page leaves the filter.
+    window.category_list.setCurrentRow(window._categories_order.index(ModuleCategory.CLEANUP))
+    assert not window.risk_filter.currentData()
+    assert shown() == {"diag_safe", "diag_moderate", "clean_safe", "clean_moderate"}
+    assert groups[ModuleCategory.DIAGNOSTICS].isHidden() and not groups[ModuleCategory.CLEANUP].isHidden()
 
-    assert window._risk_view_rows["moderate_one"].isHidden() is False
-    assert window._risk_view_rows["safe_one"].isHidden() is False
+
+def test_language_toggle_keeps_the_risk_filter_and_open_groups(qtbot, tmp_path):
+    window = _grouped_window(qtbot, tmp_path, "run_filter_lang")
+    window._module_groups["m06_network"].toggle.click()
+    _set_risk(window, "MODERATE")
+    _toggle_language(qtbot, window)
+    assert window.risk_filter.currentData() == "MODERATE"
+    assert window._action_rows["net_safe"].isHidden() and not window._action_rows["net_moderate"].isHidden()
+    window.risk_filter.setCurrentIndex(0)
+    assert not window._module_groups["m06_network"].body.isHidden()
+    assert window._module_groups["m14_printing"].body.isHidden()
+
+
+def _grouped_window(qtbot, tmp_path, run_id):
+    from portablefix.models import ModuleCategory
+
+    _write_mixed_module(tmp_path, "m06_network", "REPAIR", "net_safe", "net_moderate")
+    _write_mixed_module(tmp_path, "m14_printing", "REPAIR", "print_safe", "print_moderate")
+    window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en"), is_admin=True, run_id=run_id)
+    qtbot.addWidget(window)
+    window.category_list.setCurrentRow(window._categories_order.index(ModuleCategory.REPAIR))
+    return window
+
+
+def test_module_groups_fold_count_and_select_their_own_actions(qtbot, tmp_path):
+    window = _grouped_window(qtbot, tmp_path, "run_groups")
+    network, printing = window._module_groups["m06_network"], window._module_groups["m14_printing"]
+    assert network.toggle.text() == "▸ Network" and network.body.isHidden()
+
+    network.toggle.click()
+    assert network.toggle.text() == "▾ Network" and not network.body.isHidden()
+    assert network.body.isAncestorOf(window._action_rows["net_safe"]) and printing.body.isHidden()
+
+    network.select_button.click()
+    assert _checked_ids(window) == {"net_safe", "net_moderate"}
+    assert network.count_label.text() == "2 / 2 selected" and printing.count_label.text() == "0 / 2 selected"
+    assert network.toggle.accessibleName() == "Network, 2 / 2 selected, expanded"
+
+    # Folding hides the rows, not the selection.
+    network.toggle.click()
+    assert network.body.isHidden() and _checked_ids(window) == {"net_safe", "net_moderate"}
+    assert network.select_button.text() == "Clear group"
+    network.select_button.click()
+    assert _checked_ids(window) == set()
+
+
+def test_search_opens_the_groups_with_a_hit_and_folds_them_again(qtbot, tmp_path):
+    window = _grouped_window(qtbot, tmp_path, "run_groups_search")
+    network, printing = window._module_groups["m06_network"], window._module_groups["m14_printing"]
+    window.search_box.setText("print_safe")
+    assert network.isHidden() and not printing.isHidden() and not printing.body.isHidden()
+    window.search_box.setText("")
+    assert not network.isHidden() and printing.body.isHidden()
+
+
+def test_a_recommended_fix_opens_its_group(qtbot, tmp_path):
+    window = _grouped_window(qtbot, tmp_path, "run_groups_fix")
+    window._apply_recommended_selection(["print_safe"], None)
+    assert not window._module_groups["m14_printing"].body.isHidden()
+    assert window._module_groups["m06_network"].body.isHidden()
+
+
+def test_real_catalog_has_a_titled_group_per_repair_module(qtbot, tmp_path):
+    from portablefix import i18n
+    from portablefix.models import ModuleCategory
+
+    window = MainWindow(assets_dir=Path(__file__).parents[1], state_dir=tmp_path, settings=Settings(language="en"), is_admin=True, run_id="run_groups_real")
+    qtbot.addWidget(window)
+    repair = [m for m in window.modules if m.category == ModuleCategory.REPAIR]
+    assert len(repair) >= 13
+    for module in repair:
+        group = window._module_groups[module.module_id]
+        assert group.action_ids == [a.id for a in module.actions]
+        assert group.title == i18n.translate(f"module_title_{module.module_id}", "en")
+    for module in window.modules:
+        for language in ("sk", "en"):
+            assert f"module_title_{module.module_id}" in i18n._STRINGS[language]
+
+
+def test_f6_cycles_the_window_regions(qtbot, tmp_path):
+    window = _grouped_window(qtbot, tmp_path, "run_f6")
+    window.show()
+    window.activateWindow()
+    qtbot.waitActive(window, timeout=5000)
+    window._action_checkboxes["net_safe"].setChecked(True)  # Run is enabled
+    window.category_list.setFocus()
+    regions = [window._action_scroll, window.run_button, window._sysinfo_panel, window._console_panel, window.category_list]
+    for region in regions:
+        qtbot.keyClick(window.focusWidget(), Qt.Key.Key_F6)
+        focused = window.focusWidget()
+        assert region is focused or region.isAncestorOf(focused), region
+    qtbot.keyClick(window.focusWidget(), Qt.Key.Key_F6, Qt.KeyboardModifier.ShiftModifier)
+    assert window._console_panel.isAncestorOf(window.focusWidget())
+
+    # With nothing selected Run cannot take focus and is skipped.
+    window._action_checkboxes["net_safe"].setChecked(False)
+    window._action_scroll.setFocus()
+    window._focus_next_region(1)
+    assert window._sysinfo_panel.isAncestorOf(window.focusWidget())
+
+
+def test_tab_goes_from_action_to_action_and_arrows_reach_the_row_buttons(qtbot, tmp_path):
+    base_dir = _make_base_dir(tmp_path, ACTIONS_YAML + "    preview_command: \"Write-Output 'p'\"\n")
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_tabs")
+    qtbot.addWidget(window)
+    checkbox, preview, details = (
+        window._action_checkboxes["hello"], window._preview_buttons["hello"], window._action_detail_toggles["hello"])
+    assert checkbox.focusPolicy() & Qt.FocusPolicy.TabFocus
+    assert not (preview.focusPolicy() | details.focusPolicy()) & Qt.FocusPolicy.TabFocus
+
+    window.category_list.setCurrentRow(1)
+    window.show()
+    window.activateWindow()
+    qtbot.waitActive(window, timeout=5000)
+    checkbox.setFocus()
+    for key, target in (
+        (Qt.Key.Key_Right, preview), (Qt.Key.Key_Right, details), (Qt.Key.Key_Right, details),
+        (Qt.Key.Key_Left, preview), (Qt.Key.Key_Left, checkbox),
+    ):
+        qtbot.keyClick(window.focusWidget(), key)
+        assert window.focusWidget() is target
 
 
 def _two_category_window(qtbot, tmp_path, run_id):
@@ -1777,7 +1919,6 @@ def test_search_shows_only_the_categories_with_a_hit(qtbot, tmp_path):
     assert groups[ModuleCategory.CLEANUP].isHidden() is False
     assert groups[ModuleCategory.DIAGNOSTICS].isHidden() is True
     assert groups[ModuleCategory.DASHBOARD].isHidden() is True
-    assert all(card.isHidden() for card in window._nav_row_order[len(window._categories_order):])
     assert window._search_empty_label.isHidden() is True
 
     window.search_box.setText("")
@@ -1805,7 +1946,7 @@ def test_search_with_no_hit_shows_an_empty_state(qtbot, tmp_path):
 
     assert window._search_empty_label.isHidden() is False
     assert "zzz" in window._search_empty_label.text()
-    assert all(card.isHidden() for card in window._nav_row_order)
+    assert all(card.isHidden() for card in window._category_groups.values())
 
 
 def test_search_box_shows_no_matches_message(qtbot, tmp_path):
@@ -2377,47 +2518,6 @@ def test_global_select_moderate_destructive_reboot_buttons_select_only_that_risk
     assert [aid for aid, cb in window._action_checkboxes.items() if cb.isChecked()] == ["reboot_one"]
 
 
-def test_risk_tabs_are_appended_after_categories_in_nav_list(qtbot, tmp_path):
-    base_dir = _make_base_dir(tmp_path, MIXED_RISK_ACTIONS_YAML)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_risk_tabs")
-    qtbot.addWidget(window)
-
-    # 1 category (all four test actions default to the same category) + one
-    # risk tab per distinct risk level actually present (4 here).
-    labels = [window.category_list.item(i).text() for i in range(window.category_list.count())]
-    assert labels[-4:] == ["Risk: ● Safe", "Risk: ▲ Changes settings", "Risk: ■ Irreversible", "Risk: ↻ Needs restart"]
-
-
-def test_clicking_a_risk_tab_shows_only_that_risk_card(qtbot, tmp_path):
-    base_dir = _make_base_dir(tmp_path, MIXED_RISK_ACTIONS_YAML)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_risk_click")
-    qtbot.addWidget(window)
-
-    category_row_count = window.category_list.count() - 4
-    safe_tab_row = category_row_count
-    window.category_list.setCurrentRow(safe_tab_row)
-
-    for index, widget in enumerate(window._nav_row_order):
-        assert widget.isHidden() == (index != safe_tab_row)
-
-
-def test_risk_tab_mirror_checkbox_syncs_bidirectionally_with_canonical(qtbot, tmp_path):
-    base_dir = _make_base_dir(tmp_path, MIXED_RISK_ACTIONS_YAML)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_risk_mirror")
-    qtbot.addWidget(window)
-    _build_risk_cards(window)
-
-    canonical = window._action_checkboxes["moderate_one"]
-    mirror = window._risk_view_checkboxes["moderate_one"]
-    assert mirror.isChecked() is False
-
-    canonical.setChecked(True)
-    assert mirror.isChecked() is True
-
-    mirror.setChecked(False)
-    assert canonical.isChecked() is False
-
-
 def test_sysinfo_panel_has_a_label_for_every_expected_field(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_sysinfo_labels")
@@ -2652,14 +2752,12 @@ actions:
 """
 
 
-def test_action_detail_panel_starts_hidden_in_both_views(qtbot, tmp_path):
+def test_action_detail_panel_starts_hidden(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path, DETAILED_ACTION_YAML)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_detail1")
     qtbot.addWidget(window)
-    _build_risk_cards(window)
 
     assert window._action_detail_panels["detailed_action"].isHidden() is True
-    assert window._risk_view_detail_panels["detailed_action"].isHidden() is True
 
 
 def test_clicking_detail_toggle_shows_description_command_and_undo_command(qtbot, tmp_path):
@@ -2706,21 +2804,6 @@ def test_detail_panel_omits_undo_section_when_action_has_no_undo_command(qtbot, 
 
     command_texts = [w.toPlainText() for w in panel.findChildren(QPlainTextEdit)]
     assert command_texts == ["Write-Output 'hello-from-gui-test'"]
-
-
-def test_expand_state_is_independent_between_category_and_risk_tab_views(qtbot, tmp_path):
-    # Expand/collapse is a pure display convenience, not selection state - it
-    # deliberately has no two-way sync like the checkboxes do, so expanding
-    # one view's row must never affect the other view's row for the same action.
-    base_dir = _make_base_dir(tmp_path, DETAILED_ACTION_YAML)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_detail5")
-    qtbot.addWidget(window)
-    _build_risk_cards(window)
-
-    window._action_detail_toggles["detailed_action"].click()
-
-    assert window._action_detail_panels["detailed_action"].isHidden() is False
-    assert window._risk_view_detail_panels["detailed_action"].isHidden() is True
 
 
 def test_close_during_active_batch_prompts_and_can_be_cancelled(qtbot, tmp_path, monkeypatch):
@@ -4435,7 +4518,7 @@ def _winget_window(qtbot, tmp_path, monkeypatch, run_id, dry_run, package, is_ad
         is_admin=is_admin, run_id=run_id,
     )
     qtbot.addWidget(window)
-    card = window._category_groups[ModuleCategory.DASHBOARD]
+    card = window._category_groups[ModuleCategory.WINGET]
 
     def package_row():
         return next((cb for cb in card.findChildren(QCheckBox) if cb.toolTip() == package.id), None)
@@ -4706,7 +4789,7 @@ def _winget_failed_window(qtbot, tmp_path, monkeypatch, run_id, error, ignored_i
         is_admin=True, run_id=run_id,
     )
     qtbot.addWidget(window)
-    card = window._category_groups[ModuleCategory.DASHBOARD]
+    card = window._category_groups[ModuleCategory.WINGET]
     banner = next(label for label in card.findChildren(QLabel) if label.objectName() == "wingetBanner")
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
     qtbot.waitUntil(lambda: banner.text() != window._t("winget_scanning"), timeout=10000)
@@ -4978,7 +5061,6 @@ def test_global_risk_buttons_skip_excluded_actions(qtbot, tmp_path):
     base_dir = _write_module_with_excluded_risk_actions(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_risk_excl")
     qtbot.addWidget(window)
-    _build_risk_cards(window)
 
     window.global_select_moderate_button.trigger()
     assert _checked_ids(window) == {"mod_normal"}
@@ -4994,9 +5076,9 @@ def test_global_risk_buttons_skip_excluded_actions(qtbot, tmp_path):
     category_safe_btn.click()
     assert _checked_ids(window) == {"safe_normal"}
 
-    # Deliberate selection still works, from either view.
+    # Deliberate selection still works.
     window._action_checkboxes["mod_excluded"].setChecked(True)
-    window._risk_view_checkboxes["reboot_excluded"].setChecked(True)
+    window._action_checkboxes["reboot_excluded"].setChecked(True)
     assert _checked_ids(window) == {"safe_normal", "mod_excluded", "reboot_excluded"}
 
 
@@ -8689,7 +8771,7 @@ def test_sysinfo_panel_collapses_to_a_rail_and_remembers_it(qtbot, tmp_path):
     assert panel.minimumWidth() == 280
 
 
-# --- detail panels and risk cards are built on first use (GUI review A4) ------
+# --- detail panels are built on first use (GUI review A4) ------
 
 
 def test_detail_panels_are_built_on_first_expand_only(qtbot, tmp_path):
@@ -8701,19 +8783,12 @@ def test_detail_panels_are_built_on_first_expand_only(qtbot, tmp_path):
 
     # Only the consoles exist - no detail panel was built for any row.
     assert all(w.objectName() == "console" for w in window.findChildren(QPlainTextEdit))
-    assert window._risk_view_rows == {}
 
     window._action_detail_toggles["detailed_action"].click()
 
     panel = window._action_detail_panels["detailed_action"]
     assert panel.isHidden() is False
     assert "Write-Output 'run-me'" in [w.toPlainText() for w in panel.findChildren(QPlainTextEdit)]
-
-    # The first visit of a risk card fills its rows, mirrors included.
-    window.category_list.setCurrentRow(len(window._categories_order))
-    assert "detailed_action" in window._risk_view_checkboxes
-    window._action_checkboxes["detailed_action"].setChecked(True)
-    assert window._risk_view_checkboxes["detailed_action"].isChecked() is True
 
 
 # --- closing never destroys a live quick runner (GUI review A5) ---------------

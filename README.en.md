@@ -242,7 +242,9 @@ PowerShell.
   during a long DISM/SFC run) the taskbar entry flashes and a system
   notification shows the OK/failed counts.
 - **Keyboard shortcuts:** F5 run, Ctrl+A select all, Ctrl+F search, Esc
-  clear search, Ctrl+S save preset, Ctrl+J job details, F1 overview.
+  clear search, Ctrl+S save preset, Ctrl+J job details, F6 / Shift+F6 next /
+  previous part of the window, Right arrow in an action row for its preview
+  and details, F1 overview.
 - **Program uninstaller and winget updates:** these panels respect DRY-RUN
   (they only print the commands), ask before changing anything, and every
   program, package and deleted leftover registry entry (backed up to

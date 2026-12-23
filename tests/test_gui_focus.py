@@ -68,6 +68,11 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
     module_dir = tmp_path / "Modules" / "m01_diagnostics"
     module_dir.mkdir(parents=True)
     (module_dir / "actions.yaml").write_text(ACTIONS_YAML, encoding="utf-8")
+    # A second module in the category gives both a group header.
+    second = tmp_path / "Modules" / "m07_autoruns"
+    second.mkdir()
+    (second / "actions.yaml").write_text(
+        ACTIONS_YAML.replace("m01_diagnostics", "m07_autoruns").replace("id: hello", "id: other"), encoding="utf-8")
     settings = Settings(language="en", theme=theme, quiet_mode=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_focus")
     qtbot.addWidget(window)
@@ -75,6 +80,7 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
     window.category_list.setCurrentRow(1)  # row 0 is the dashboard
+    window._module_groups["m01_diagnostics"].toggle.click()
     toggle = window._action_detail_toggles["hello"]
 
     targets = {
@@ -83,6 +89,7 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
         "live mode": window.mode_live_button,
         "detail toggle": toggle,
         "sidebar": window.category_list,
+        "module group": window._module_groups["m01_diagnostics"].toggle,
     }
     for name, widget in targets.items():
         window.search_box.setFocus()

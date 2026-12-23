@@ -38,7 +38,7 @@ def _window(qtbot, tmp_path, monkeypatch, run_id, dry_run, write_file=True, igno
         is_admin=True, run_id=run_id,
     )
     qtbot.addWidget(window)
-    card = window._category_groups[ModuleCategory.DASHBOARD]
+    card = window._category_groups[ModuleCategory.WINGET]
     qtbot.waitUntil(lambda: _panel_button(card, window._t("winget_refresh_button")).isEnabled(), timeout=10000)
     return window, card
 

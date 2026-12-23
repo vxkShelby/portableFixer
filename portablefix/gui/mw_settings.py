@@ -1,5 +1,6 @@
 """Settings menu, appearance, job/branding dialogs and presets."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import job_forms, style
+from . import hw_tests, job_forms, style
 from .. import intake, visits
 from ..settings import (
     MAX_CUSTOM_PRESETS,
@@ -182,11 +183,7 @@ class SettingsMixin:
         # the right boxes correctly but left whichever category the sidebar
         # already happened to be on visible, which usually wasn't the one
         # the preset actually touched.
-        wanted_set = set(wanted)
-        for index, category in enumerate(self._categories_order):
-            if wanted_set.intersection(self._category_action_ids.get(category, [])):
-                self.category_list.setCurrentRow(index)
-                break
+        self._reveal_actions(wanted)
 
     def _make_selection_button(self, text: str, on_click) -> QPushButton:
         button = QPushButton(text)
@@ -352,7 +349,42 @@ class SettingsMixin:
             self._log_system_event(kind, 0, intake.form_to_output(form))
             changed = True
         if changed:
+            self._refresh_hw_results()
             self._refresh_report()
+
+    def _open_hw_test(self, check: str) -> None:
+        dialog = hw_tests.HwTestDialog(check, self.settings.language, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._hw_dialog = dialog
+        dialog.finished.connect(lambda _code: self._save_hw_result(check, dialog.outcome))
+        dialog.open()
+
+    def _save_hw_result(self, check: str, outcome: str) -> None:
+        """A Pass / Fail from the hardware page, saved as the hand-over
+        form's check - the form and the report then show it."""
+        if not outcome:
+            return
+        entries = self._run_audit_entries()
+        saved_intake = intake.latest_intake(entries)
+        saved_outtake = intake.latest_outtake(entries)
+        outtake_form = saved_outtake[0] if saved_outtake else intake.OuttakeForm()
+        self._save_forms(
+            saved_intake[0] if saved_intake else intake.IntakeForm(),
+            replace(outtake_form, checks={**outtake_form.checks, check: outcome}),
+        )
+
+    def _refresh_hw_results(self) -> None:
+        saved = intake.latest_outtake(self._run_audit_entries())
+        checks = saved[0].checks if saved else {}
+        for check, (button, result) in self._hw_test_rows.items():
+            outcome = checks.get(check, "")
+            text = self._t(f"outtake_result_{outcome}") if outcome else ""
+            result.setText(text)
+            result.setProperty("state", {intake.CHECK_PASS: "ok", intake.CHECK_FAIL: "fail"}.get(outcome, ""))
+            result.style().unpolish(result)
+            result.style().polish(result)
+            name = f"{self._t('hw_test_button')} - {self._t(f'outtake_check_{check}')}"
+            button.setAccessibleName(f"{name}, {text}" if text else name)
 
     def _open_branding_dialog(self, parent: QWidget | None = None) -> None:
         values = {
@@ -526,8 +558,8 @@ class SettingsMixin:
         # By what the row shows, not its index: a Home/Tech switch changes
         # which rows exist.
         row = self.category_list.currentRow()
-        nav = [*self._categories_order, *self._risk_tabs_order]
-        saved_nav = nav[row] if 0 <= row < len(nav) else None
+        saved_category = self._categories_order[row] if 0 <= row < len(self._categories_order) else None
+        saved_risk = self.risk_filter.currentData()
         saved_focused_action_id = next(
             (aid for aid, cb in self._action_checkboxes.items() if cb.hasFocus()), None
         )
@@ -545,7 +577,7 @@ class SettingsMixin:
         # its widget.
         for rows in (
             self._action_rows, self._action_status_labels, self._action_check_chips,
-            self._action_detail_toggles, self._action_detail_panels, self._preview_buttons,
+            self._action_detail_toggles, self._action_detail_panels, self._preview_buttons, self._module_groups,
         ):
             rows.clear()
         self._build_ui()
@@ -561,9 +593,9 @@ class SettingsMixin:
         self._refresh_dashboard()
         if old_central is not None:
             old_central.deleteLater()
-        nav = [*self._categories_order, *self._risk_tabs_order]
-        if saved_nav in nav:
-            self.category_list.setCurrentRow(nav.index(saved_nav))
+        if saved_category in self._categories_order:
+            self.category_list.setCurrentRow(self._categories_order.index(saved_category))
+        self.risk_filter.setCurrentIndex(max(self.risk_filter.findData(saved_risk), 0))
         if saved_focused_action_id is not None:
             checkbox = self._action_checkboxes.get(saved_focused_action_id)
             if checkbox is not None:
