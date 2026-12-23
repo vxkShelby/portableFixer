@@ -7,14 +7,16 @@ the third-party components below. Each stays under its own licence; the MIT
 License does not change their terms.
 
 This file lives in `Vendor\` so that it ships in the portable zip and the
-installer next to the files it describes.
+installer next to the files it describes. The full licence texts are in
+`Vendor\Licenses\`, copied unchanged from the projects themselves (see
+"Where the licence texts come from").
 
 ## Shipped in `Vendor\`
 
 | Component | Version | Licence | Source |
 |---|---|---|---|
 | LibreHardwareMonitorLib (`Vendor\LibreHardwareMonitor\LibreHardwareMonitorLib.dll`) | 0.9.6 | MPL-2.0 (text: `Vendor\LibreHardwareMonitor\LICENSE.txt`) | https://github.com/LibreHardwareMonitor/LibreHardwareMonitor |
-| System.Buffers, System.Memory, System.Numerics.Vectors, System.Runtime.CompilerServices.Unsafe, System.Threading.Tasks.Extensions (`Vendor\LibreHardwareMonitor\`) | 4.6.x / 6.1.x | MIT (.NET Foundation and Contributors) | https://github.com/dotnet/maintenance-packages |
+| System.Buffers, System.Memory, System.Numerics.Vectors, System.Runtime.CompilerServices.Unsafe, System.Threading.Tasks.Extensions (`Vendor\LibreHardwareMonitor\`) | 4.6.x / 6.1.x | MIT (.NET Foundation and Contributors; text: `Vendor\Licenses\dotnet-maintenance-packages.txt`) | https://github.com/dotnet/maintenance-packages |
 | Sora font, Bold and SemiBold (`Vendor\Fonts\`) | - | SIL Open Font License 1.1 (text: `Vendor\Fonts\OFL.txt`) | https://github.com/sora-xor/sora-font |
 
 The LibreHardwareMonitor DLLs are shipped unmodified, as published by
@@ -27,22 +29,23 @@ the version.
 The exe is a PyInstaller onefile build. At start it unpacks the Python
 runtime and the libraries below into a temporary folder and loads them as
 separate files (DLLs and Python modules); nothing is statically linked into
-PortableFix's own code.
+PortableFix's own code. File names in the licence column are in
+`Vendor\Licenses\`.
 
 | Component | Version | Licence | Source |
 |---|---|---|---|
-| CPython | 3.12 | PSF-2.0 | https://www.python.org/downloads/source/ |
-| PySide6-Essentials (Qt for Python) and the Qt 6 libraries it contains | 6.12.1 | LGPL-3.0-only (also offered as GPL-2.0/GPL-3.0) | https://code.qt.io/cgit/pyside/pyside-setup.git/ , https://download.qt.io/official_releases/QtForPython/ , Qt sources: https://download.qt.io/official_releases/qt/ |
-| shiboken6 | 6.12.1 | LGPL-3.0-only (also offered as GPL-2.0/GPL-3.0) | https://code.qt.io/cgit/pyside/pyside-setup.git/ |
-| pywin32 | 312 | PSF-2.0 | https://github.com/mhammond/pywin32 |
-| PyYAML | 6.0.5 | MIT | https://github.com/yaml/pyyaml |
-| pythonnet | 3.2.1 | MIT | https://github.com/pythonnet/pythonnet |
-| clr-loader | 0.3.1 | MIT | https://github.com/pythonnet/clr-loader |
-| PyNaCl | 1.6.2 | Apache-2.0 | https://github.com/pyca/pynacl |
-| libsodium (inside PyNaCl) | - | ISC | https://github.com/jedisct1/libsodium |
-| cffi | 2.1.1 | MIT-0 (as declared on PyPI) | https://github.com/python-cffi/cffi |
-| pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
-| PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the PyInstaller bootloader exception, which allows distributing the built exe under any licence | https://github.com/pyinstaller/pyinstaller |
+| CPython | 3.12 | PSF-2.0 (text, with the notices of the libraries its Windows build contains: `Python.txt`) | https://www.python.org/downloads/source/ |
+| PySide6-Essentials (Qt for Python) and the Qt 6 libraries it contains | 6.12.1 | LGPL-3.0-only (also offered as GPL-2.0/GPL-3.0; texts: `LGPL-3.0.txt`, `GPL-3.0.txt`) | https://code.qt.io/cgit/pyside/pyside-setup.git/ , https://download.qt.io/official_releases/QtForPython/ , Qt sources: https://download.qt.io/official_releases/qt/ |
+| shiboken6 | 6.12.1 | LGPL-3.0-only (also offered as GPL-2.0/GPL-3.0; texts: `LGPL-3.0.txt`, `GPL-3.0.txt`) | https://code.qt.io/cgit/pyside/pyside-setup.git/ |
+| pywin32 | 312 | "PSF" as declared on PyPI; the texts it ships are BSD-style (`pywin32-win32.txt`, `pywin32-com.txt`) | https://github.com/mhammond/pywin32 |
+| PyYAML | 6.0.5 | MIT (`PyYAML.txt`) | https://github.com/yaml/pyyaml |
+| pythonnet | 3.2.1 | MIT (`pythonnet.txt`) | https://github.com/pythonnet/pythonnet |
+| clr-loader | 0.3.1 | MIT (`clr-loader.txt`) | https://github.com/pythonnet/clr-loader |
+| PyNaCl | 1.6.2 | Apache-2.0 (`PyNaCl.txt`) | https://github.com/pyca/pynacl |
+| libsodium (inside PyNaCl) | - | ISC (`libsodium.txt`) | https://github.com/jedisct1/libsodium |
+| cffi | 2.1.1 | MIT-0 (`cffi.txt`) | https://github.com/python-cffi/cffi |
+| pycparser | 3.12 | BSD-3-Clause (`pycparser.txt`) | https://github.com/eliben/pycparser |
+| PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the PyInstaller bootloader exception, which allows distributing the built exe under any licence (`PyInstaller.txt`) | https://github.com/pyinstaller/pyinstaller |
 
 Exact versions are pinned in `requirements.txt` and `requirements-build.lock`
 in the source repository. Windows system libraries (for example the
@@ -53,8 +56,8 @@ system platform.
 
 PortableFix uses Qt and PySide6 unmodified, as published on PyPI, under
 the GNU Lesser General Public License version 3
-(https://www.gnu.org/licenses/lgpl-3.0.html, with the GPL-3.0 it builds on:
-https://www.gnu.org/licenses/gpl-3.0.html). The Qt and PySide6 libraries
+(`Vendor\Licenses\LGPL-3.0.txt`, with the GPL-3.0 it builds on:
+`Vendor\Licenses\GPL-3.0.txt`). The Qt and PySide6 libraries
 are loaded at run time as separate DLLs and Python extension modules, which
 the user can replace:
 
@@ -70,6 +73,20 @@ the user can replace:
   the resulting exe bundles your Qt/PySide6 instead.
 - Nothing in PortableFix prevents this, and its licence (MIT) allows
   modifying it and reverse engineering it for debugging such changes.
+
+### Where the licence texts come from
+
+- `LGPL-3.0.txt`, `GPL-3.0.txt`: `LICENSES/LGPL-3.0-only.txt` and
+  `LICENSES/GPL-3.0-only.txt` of https://github.com/qt/qtbase, tag v6.12.1.
+- `Python.txt`: `LICENSE.txt` of the python.org Windows build of 3.12.10.
+- `PyNaCl.txt`, `libsodium.txt`, `PyYAML.txt`, `pythonnet.txt`,
+  `clr-loader.txt`, `cffi.txt`, `pycparser.txt`, `pywin32-*.txt`,
+  `PyInstaller.txt`: the project's repository; the same texts are in the
+  packages on PyPI in the versions above.
+- `dotnet-maintenance-packages.txt`: `LICENSE` of
+  https://github.com/dotnet/maintenance-packages.
+
+When a version in the tables changes, check whether its text changed too.
 
 ## Downloaded on request, not shipped
 

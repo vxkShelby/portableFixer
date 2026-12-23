@@ -1,0 +1,197 @@
+# Changelog
+
+What changed for people who use PortableFix, newest version first. When a
+version is released, its section here is the text of the GitHub release.
+
+Versions up to 1.12.0: see the
+[GitHub releases](https://github.com/vxkShelby/portableFixer/releases) and,
+for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
+this repository.
+
+## Unreleased
+
+- When the app's folder is not writable, reports, backups and `undo.ps1` go to
+  `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
+  cleanups could delete them. Data already in the old folder stays there.
+- Setup shows the licence and refuses a folder where `App`, `Modules` or
+  `Vendor` belongs to another program.
+- Two starts at the same moment no longer wait 60 seconds for each other
+  without a window.
+- The licence texts of all bundled components ship in `Vendor/Licenses/`.
+
+## 1.25.0 - 2026-12-23
+
+### New
+
+- **Home mode and a first-run wizard:** Home mode shows only SAFE actions and
+  hides the uninstaller; it is off by default and is switched in the settings
+  menu. A fresh copy asks for the language, the view and explains DRY-RUN.
+- **Windows Update and boot:** update failure code triage, why a new Windows
+  version is not offered, leftover Windows Update policies (report, and clear
+  with a backup), free space on the EFI partition, repair of the Secure Boot
+  2023 certificate task, prevention of automatic device encryption, and why
+  the Windows Hello PIN does not work.
+- **Gaming:** anti-cheat readiness, gaming settings, Xbox app and Gaming
+  Services report, memory integrity off (lowers security, never part of
+  "Select all"), Visual C++ and DirectX runtime report and Visual C++ install.
+- **Security and hardware reports:** Controlled folder access and ASR blocks,
+  blocked SMB guest access, graphics driver resets, CPU speed limited by
+  firmware.
+- **OneDrive, Office and keyboard:** OneDrive client reset, files OneDrive
+  cannot sync, Office licence and activation, new or classic Outlook,
+  keyboard layouts and system locale.
+
+### Fixes and hardening
+
+- **Undo:** each step of `undo.ps1` now runs on its own. A failed step is
+  reported and the older steps still run; before, it could end the whole
+  script. Running an action again in the same visit no longer overwrites the
+  backup its undo needs.
+- **Cleanups and browser resets** that run as administrator no longer follow
+  a junction or symbolic link in the user's folders.
+- **Backup, OneDrive and Defender reports** no longer touch network paths
+  found in the user's registry or in event logs, which could send the
+  account's credentials to another server.
+- **Redaction** also masks passwords and tokens in command lines, URLs and
+  assignments, more Wi-Fi name forms and the DHCPv6 client ID. It remains
+  best effort: read a report before you share it.
+- **Updater:** stricter version, signature and checksum checks; downloads
+  follow redirects only to GitHub's download hosts.
+- **Accessibility:** buttons and the batch review name what they belong to
+  for screen readers.
+
+### Under the hood
+
+- An experimental Rust port (`rust/`) is developed and tested next to the
+  Python engine. It is not part of the download.
+
+## 1.24.0 - 2026-12-22
+
+- Guided restore of a backup made on another PC.
+- `net_wifi_restore_after_reset` adds the saved Wi-Fi networks back after a
+  full network reset and deletes the plain-text exports.
+- MIT licence, third-party notices and `docs/CODE_SIGNING.md`.
+- The uninstaller and registry actions work on the signed-in user's registry
+  hive, not the technician's.
+- The signed manifest is checked before elevation; changed modules are not
+  loaded in an elevated run from a user-writable folder.
+- `wipe_free_space` cleans up after Cancel and runs only on a confirmed HDD.
+- A new start waits for an instance that is closing instead of reporting
+  "already running".
+
+## 1.23.0 - 2026-12-22
+
+- The batch review warns when actions need the internet and the PC is offline,
+  and about BitLocker before boot or firmware actions.
+- New repair actions, among them: pause Windows Update, full Windows Update
+  reset, enable WinRE and System Protection, wake timers and devices, repair
+  of App Installer (winget), DISM RestoreHealth from a source, Quick Assist.
+- Hardware function tests in the hand-over form; disk wear and battery
+  trends across visits; a shop's standard app set through winget.
+- Realistic timeouts for long actions; child processes end with a timeout.
+- `net_full_reset` exports the saved Wi-Fi networks first.
+- Windows 10 consumer ESU end date corrected to 2027-10-12.
+- The executable shrank from about 45 MB to about 29 MB.
+
+## 1.22.0 - 2026-12-01
+
+- Backups and SAFE reports read the client's profile, not the elevated
+  technician's.
+- System tools start by their full System32 path; tools the app downloads run
+  from a protected folder.
+- Client data can be purged from the stick (`--purge-client-data` or the
+  Reports panel).
+- New module M26: in-place repair readiness, network reset, icon cache
+  rebuild, boot repair guidance.
+- The release signing key is kept apart from PyInstaller and Inno Setup.
+
+## 1.21.0 - 2026-11-18
+
+- Export of a visits log of every PC whose reports are on the stick.
+- Cancel button for winget update runs and an elapsed counter while a restore
+  point is being created.
+
+## 1.20.2 - 2026-11-18
+
+- Packages with an unknown version are no longer listed after a successful
+  winget update.
+
+## 1.20.1 - 2026-11-18
+
+- A winget update run says how it ended and why each package failed.
+- The folded console opens when a panel writes into it.
+
+## 1.20.0 - 2026-11-18
+
+- New module M25: what wakes the PC or keeps it awake, Sleep Study.
+- Windows 11 lifecycle verdict, upgrade readiness and Smart App Control
+  report; backup follows redirected folders; reinstall preparation actions.
+- Administrator Protection is detected and per-user cleanups refuse under it.
+- Fixes for Windows 11 24H2 (Wi-Fi, update removal, Copilot, power plan).
+- Cancel and timeouts end the whole process tree.
+
+## 1.19.0 - 2026-10-17
+
+- Light theme, with an Auto/Light/Dark setting.
+- A redacted report for the client also keeps the technician's full one.
+- Setup and the uninstaller notice a running PortableFix.
+
+## 1.18.0 - 2026-10-16
+
+- Five new read-only reports; an action that disables machine-wide
+  third-party Office add-ins, with undo.
+- The computer name is masked in redacted reports and hand-off packages.
+- `PortableFix-Setup.exe` has a published SHA-256 file.
+
+## 1.17.1 - 2026-10-11
+
+- The `%ProgramData%\PortableFix` backup folder is locked down before a backup
+  or an undo uses it.
+- Symptom-first dashboard, settings menu, batch progress with an estimate.
+
+## 1.17.0 - 2026-10-11
+
+- Reports: attention strip, health tiles, light and dark theme, better print.
+- Redaction masks e-mails, account SIDs, local accounts, network names and
+  domains.
+- Many catalog fixes: honest success and failure results, undo that restores
+  the previous state, and per-user actions that follow the signed-in user.
+- The updater refuses a package that is not newer and finishes an interrupted
+  swap.
+- The window fits a 1366 x 768 screen at 125 % scaling; the language can be
+  switched without losing the selection.
+
+## 1.16.1 - 2026-10-02
+
+- The release signing key was replaced.
+
+## 1.16.0 - 2026-10-02
+
+- Coloured console, time per action and copy of the batch summary.
+- New debloat, cleanup and security checks (WDigest, exploit mitigations).
+- Debloat no longer clears neighbouring values in shared registry keys.
+
+## 1.15.0 - 2026-09-29
+
+- Releases are signed (ed25519). The updater installs only signed packages
+  and the app blocks built-in modules that do not match the signed manifest.
+- Autostart views read the signed-in user's registry hive.
+- A batch continued after a restart keeps its selected items; the command
+  line saves the registry hives before the first DESTRUCTIVE action.
+
+## 1.14.0 - 2026-09-29
+
+- New module M24: second-opinion scans with AdwCleaner, Microsoft Safety
+  Scanner and Kaspersky KVRT.
+- "Client's complaint" field that suggests matching diagnostics and fixes.
+- Missing administrator rights are reported before a restore point or a panel
+  action starts.
+
+## 1.13.0 - 2026-09-27
+
+- Actions can offer a list of items to pick from; autostart entries can be
+  disabled one by one, with an exact undo.
+- Actions that are already applied are skipped.
+- Command line without a window (`--preset`).
+- Health per area (OK, Attention, Critical, Unknown) replaces the score.
+- Own actions in `UserModules/`; `Vendor/` is part of the integrity check.

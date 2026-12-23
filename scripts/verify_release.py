@@ -8,15 +8,15 @@ and the release workflow runs it once more on the installer:
 
   verify_release.py --setup <exe> [--setup-sha <file>]
 
---tree: Data/SHA256SUMS covers exactly the files under App/ and Modules/,
-with their current hashes. A manifest generated before the exe was signed
+--tree: Data/SHA256SUMS covers exactly the files under App/, Modules/ and
+Vendor/, with their current hashes. A manifest generated before the exe was signed
 (or rebuilt) is a tamper warning on every launch of every copy.
 
 --zip: the zip is staged with update_swap.stage_update, the very code the
 clients run, so a package they would refuse never gets published. On top of
 that it applies the release rules clients cannot enforce: Data/ holds only
 the allowlist (never a build machine's settings.json), the manifest covers
-the whole App/ and Modules/, the icon is there, and the .sha256 file next
+the whole App/, Modules/ and Vendor/, the icon is there, and the .sha256 file next
 to the zip matches it. Both SHA256SUMS (checked by stage_update) and the
 .sha256 must carry the release key's signature (scripts/sign_release.py).
 
