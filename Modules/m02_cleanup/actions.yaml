@@ -223,9 +223,13 @@ actions:
     description_sk: "Vymaže cache prekompilovaných shaderov (DirectX, NVIDIA, AMD). Bezpečné - pri ďalšom použití sa cache automaticky vytvorí znova. Cez junction ani symlink nejde. Ak je prihlásený iný používateľ než účet, pod ktorým beží PortableFix (zvýšenie oprávnení 'cez rameno'), akcia odmietne bežať - vyčistila by cache technika, nie používateľa. Pri zapnutej ochrane správcu (Administrator Protection, Windows 11) beží PortableFix pod skrytým účtom správcu a akcia odmietne bežať - spusti ju v relácii prihláseného používateľa alebo ochranu správcu na čas návštevy vypni."
     description_en: "Clears compiled shader caches (DirectX, NVIDIA, AMD). Safe, regenerates automatically on next use. Never follows a junction or symlink. If the signed-in user differs from the account PortableFix runs as (over-the-shoulder elevation), the action refuses - it would clear the technician's cache, not the user's. With Administrator Protection on (Windows 11), PortableFix runs as a hidden admin account and the action refuses to run - run it from the signed-in user's own session or turn Administrator Protection off for the visit."
 
-    # Junction guard (also user_temp, wer_reports, thumbnail_cache): every
-    # folder is resolved with Test-PfRealDir and checked again right before
-    # listing and before each delete. A residual race remains: a process
+    # Junction guard (also user_temp, wer_reports, thumbnail_cache): each
+    # cache folder is resolved with Test-PfRealDir (every component from the
+    # base down to that folder). Here and in user_temp that same folder path
+    # is checked again right before listing and before each top-level
+    # Remove-PfSafe call. The re-check covers the validated folder only, not
+    # the entries below it - Remove-PfSafe checks each entry's own attributes
+    # and never descends into a link. A residual race remains: a process
     # already running as the signed-in user could swap a folder for a link
     # inside that narrow window during an attended technician session.
     # Closing it needs handle-relative deletes from the Rust elevated broker

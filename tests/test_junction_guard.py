@@ -218,11 +218,10 @@ def test_browser_profile_reset_checks_from_the_profile_root(tmp_path, action_id,
     victim, before = _victim(tmp_path, [str(Path("Local", *rel, "Default", "Preferences"))])
     profile = tmp_path / "Users" / "klient"
     _junction(profile / "AppData", victim)
-    sid = "S-1-5-21-7777-8888-9999-1002"
     script = (
-        f"$__pfUserSid = '{sid}'; "
+        "$__pfUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
         "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) "
-        f"if ($Path -like '*ProfileList\\{sid}') {{ [pscustomobject]@{{ ProfileImagePath = {_ps_quote(str(profile))} }} }} }}; "
+        f"if ($Path -like ('*ProfileList\\' + $__pfUserSid)) {{ [pscustomobject]@{{ ProfileImagePath = {_ps_quote(str(profile))} }} }} }}; "
         + _action("m17_browser_deep", action_id)["command"]
     )
     result, _ = _run_m02(tmp_path, ["function Get-Process { @() }"], ["Get-Process"], script, {"LOCALAPPDATA": tmp_path / "tech"})
