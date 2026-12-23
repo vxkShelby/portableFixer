@@ -894,6 +894,12 @@ _STRINGS = {
         "facts_none": "nie je",
         "confirm_ack_irreversible": "Rozumiem, že sa to nedá vrátiť späť",
         "confirm_reason_tick": "Ak chcete pokračovať, označte pole vyššie.",
+        "review_confirm_count": "Spustiť akcie: {run} z {total}",
+        "review_reason_hard_blocked": "Dávku zastavuje blokujúci problém uvedený vyššie. Najprv ho odstráňte.",
+        "review_reason_override": "Dávku zastavuje blokujúci problém. Ak chcete pokračovať aj tak, označte pole vyššie.",
+        "review_reason_nothing_left": "Nezostalo nič na spustenie. Označte aspoň jednu akciu, alebo dávku zrušte.",
+        "review_marker_restart": "reštart",
+        "review_marker_no_undo": "bez vrátenia",
         # --- end of package C ---
     },
     "en": {
@@ -1791,6 +1797,12 @@ _STRINGS = {
         "facts_none": "none",
         "confirm_ack_irreversible": "I understand this cannot be undone",
         "confirm_reason_tick": "Tick the box above to continue.",
+        "review_confirm_count": "Run {run} of {total} actions",
+        "review_reason_hard_blocked": "A blocker listed above stops this batch. Fix it first.",
+        "review_reason_override": "A blocker stops this batch. To go on anyway, tick the box above.",
+        "review_reason_nothing_left": "Nothing is left to run. Tick at least one action, or cancel the batch.",
+        "review_marker_restart": "restart",
+        "review_marker_no_undo": "no undo",
         # --- end of package C ---
     },
 }

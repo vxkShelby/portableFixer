@@ -5749,9 +5749,11 @@ def test_batch_review_lists_restore_point_irreversible_and_reboot_on_screen(qtbo
     # so the restore point stays planned with the DESTRUCTIVE one unticked.
     assert texts[0] == i18n.translate("review_restore_point_yes", "en")
     assert i18n.translate("review_restore_point_yes", "en") in texts[1:]
-    assert "Cannot be undone through PortableFix: Wipe thing, Reboot thing" in texts
-    assert "Needs a restart to finish: Reboot thing" in texts
-    assert any("Tweak one" in text and "[Changes settings]" in text for text in texts)
+    # Counts in the facts line; each row carries its own markers.
+    assert "Cannot be undone through PortableFix: 2  |  Needs a restart to finish: 1" in texts
+    assert texts.count(i18n.translate("review_marker_no_undo", "en")) == 2
+    assert texts.count(i18n.translate("review_marker_restart", "en")) == 1
+    assert "Tweak one" in texts and i18n.risk_text("MODERATE", "en") in texts
 
 
 def test_batch_review_cancel_runs_nothing_and_logs_every_decline(qtbot, tmp_path, monkeypatch):
