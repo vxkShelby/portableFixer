@@ -13,11 +13,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m21_hardware_sensors" / "actions.yaml"
 
 
-def test_m21_catalog_loads_5_actions_in_repair_category():
+def test_m21_catalog_loads_6_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m21_hardware_sensors"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 5
+    assert len(module.actions) == 6
 
 
 def test_m21_catalog_risk_distribution():
@@ -25,7 +25,8 @@ def test_m21_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert by_risk[RiskLevel.SAFE] == ["pawnio_status_report", "battery_wear", "mem_test_result"]
+    assert by_risk[RiskLevel.SAFE] == ["pawnio_status_report", "battery_wear", "mem_test_result",
+                                       "thermal_throttle_report"]
     assert by_risk[RiskLevel.MODERATE] == ["pawnio_install"]
     assert by_risk[RiskLevel.REQUIRES_REBOOT] == ["mem_test_schedule"]
     assert RiskLevel.DESTRUCTIVE not in by_risk
@@ -36,7 +37,7 @@ def test_m21_catalog_only_install_and_mem_test_schedule_have_undo():
     by_id = {a.id: a for a in module.actions}
     assert by_id["pawnio_install"].undo_command is not None
     assert by_id["mem_test_schedule"].undo_command is not None
-    for read_only in ("pawnio_status_report", "battery_wear", "mem_test_result"):
+    for read_only in ("pawnio_status_report", "battery_wear", "mem_test_result", "thermal_throttle_report"):
         assert by_id[read_only].undo_command is None, read_only
 
 
@@ -70,7 +71,8 @@ def test_no_undo_command_in_any_catalog_runs_through_cmd_exe():
 def test_m21_catalog_covers_expected_ids():
     module = load_module(CATALOG_PATH)
     ids = {a.id for a in module.actions}
-    assert ids == {"pawnio_status_report", "pawnio_install", "battery_wear", "mem_test_schedule", "mem_test_result"}
+    assert ids == {"pawnio_status_report", "pawnio_install", "battery_wear", "mem_test_schedule", "mem_test_result",
+                   "thermal_throttle_report"}
 
 
 def test_m21_catalog_every_action_has_both_language_labels_and_descriptions():
@@ -713,3 +715,69 @@ def test_g17_actions_never_read_localized_text(action_id):
         for forbidden in ("Select-String", "-match", "-imatch", "-cmatch", "-replace", "-split",
                           ".Message", "[regex]", "IndexOf", "Out-String"):
             assert forbidden not in text, f"{action_id}: {forbidden}"
+
+
+# --- Wave 3 WP3: thermal_throttle_report ---------------------------------------
+
+THROTTLE_ID = "thermal_throttle_report"
+PLAN_GUID = "381b4222-f694-41f0-9685-ff5bb260df2e"
+NO_EVENTS = ("$PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new("
+             "[System.Exception]::new('Nenašli sa žiadne udalosti.'), 'NoMatchingEventsFound', 'ObjectNotFound', $null))")
+
+
+def _run_throttle(events=0, temp_kelvin10=None, ac=100, dc=100):
+    event_body = ("@(" + ", ".join(f"[pscustomobject]@{{ Id = 37; TimeCreated = (Get-Date).AddHours(-{i + 1}) }}"
+                                   for i in range(events)) + ")") if events else NO_EVENTS
+    thermal = (f"@([pscustomobject]@{{ CurrentTemperature = {temp_kelvin10} }})" if temp_kelvin10
+               else "throw [System.Exception]::new('Nepodporované.')")
+    cim = (
+        "function Get-CimInstance { [CmdletBinding()] param($ClassName, $Namespace, $Filter) "
+        "switch ($ClassName) { "
+        "'Win32_Processor' { [pscustomobject]@{ Name = ' Intel(R) Core(TM) i5 '; CurrentClockSpeed = 800; MaxClockSpeed = 2400 } } "
+        "'Win32_PerfFormattedData_Counters_ProcessorInformation' { [pscustomobject]@{ PercentProcessorPerformance = 34 } } "
+        f"'Win32_PowerPlan' {{ [pscustomobject]@{{ IsActive = $true; InstanceID = 'Microsoft:PowerPlan\\{{{PLAN_GUID}}}' }} }} "
+        "'Win32_PowerSettingDataIndex' { "
+        f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN_GUID}}}\\AC\\{{bc5038f7-23e0-4960-96da-33abaf5935ec}}'; SettingIndexValue = {ac} }}; "
+        f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN_GUID}}}\\DC\\{{bc5038f7-23e0-4960-96da-33abaf5935ec}}'; SettingIndexValue = {dc} }} }} "
+        f"'MSAcpi_ThermalZoneTemperature' {{ {thermal} }} "
+        "default { throw ('unexpected class ' + $ClassName) } } }"
+    )
+    stubs = [f"function Get-WinEvent {{ [CmdletBinding()] param($FilterHashtable) {event_body} }}", cim]
+    return _run_ps(stubs, ["Get-WinEvent", "Get-CimInstance"], _action(THROTTLE_ID).command)
+
+
+def test_throttle_no_events_is_ok_and_lists_clock_plan_and_performance():
+    result = _run_throttle()
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "Kernel-Processor-Power event 37) in the last 7 days: 0" in out
+    assert "Intel(R) Core(TM) i5: current 800 MHz, maximum 2400 MHz" in out
+    assert "Processor performance right now: 34 %" in out
+    assert "plugged in 100 %, on battery 100 %" in out
+    assert _verdict(out).startswith("VERDICT: OK")
+
+
+def test_throttle_events_without_temperature_never_say_overheating():
+    result = _run_throttle(events=3)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _verdict(result.stdout).startswith("VERDICT: LIMITED - the firmware is limiting the CPU speed (3 event(s)")
+    assert "overheat" not in result.stdout.lower()
+    assert "No temperature reading" in result.stdout
+
+
+def test_throttle_events_with_a_hot_thermal_zone_is_overheating():
+    result = _run_throttle(events=2, temp_kelvin10=3682)  # 95.05 C
+    assert _verdict(result.stdout).startswith("VERDICT: OVERHEATING")
+    assert "95.1 C" in result.stdout or "95 C" in result.stdout
+
+
+def test_throttle_events_with_a_cool_thermal_zone_stay_limited():
+    result = _run_throttle(events=2, temp_kelvin10=3232)  # 50 C
+    assert _verdict(result.stdout).startswith("VERDICT: LIMITED")
+    assert "overheat" not in result.stdout.lower()
+
+
+def test_throttle_power_plan_cap_without_events():
+    result = _run_throttle(dc=50)
+    assert "on battery 50 %" in result.stdout
+    assert _verdict(result.stdout).startswith("VERDICT: CAPPED BY POWER PLAN")

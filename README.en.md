@@ -38,11 +38,11 @@ PowerShell.
 | M03 | Repair | Disk: SMART, disk health verdict, NTFS scan/SpotFix, TRIM, chkdsk on restart |
 | M04 | Repair | System integrity: DISM, SFC, AppX, WMI |
 | M05 | Repair | Windows Update: service/cache reset, DLL re-registration, detection, Windows 10 ESU status (Consumer ESU ends 2027-10-12) |
-| M06 | Repair | Network: DNS, hosts, DHCP, Winsock, TCP/IP |
+| M06 | Repair | Network: DNS, hosts, DHCP, Winsock, TCP/IP, blocked SMB guest access to shares (event 31017) |
 | M07 | Diagnostics | Autostart: Run registry keys, Startup, tasks, services, WMI, IFEO backdoors, unquoted service paths, inventory without Microsoft entries (signature, SHA256) |
 | M08 | Security | Defender, firewall, UAC audit + quick scan, WPBT disable |
 | M09 | Repair | Tuning: power plan, visual effects, End Task, Sticky Keys, classic context menu, HAGS, Game DVR (registry tweaks whose undo restores the exact previous state), Storage Sense (report and monthly cleanup with exact undo) |
-| M10 | Diagnostics | Drivers: problem devices (+ restart), third-party drivers, network/GPU, backup/restore |
+| M10 | Diagnostics | Drivers: problem devices (+ restart), third-party drivers, network/GPU, graphics driver resets (TDR, event 4101), backup/restore |
 | M11 | — | Reporting (HTML report after every batch, not a catalog) |
 | M12 | Diagnostics | Online: layered connectivity test, DNS, proxy |
 | M13 | Cleanup | Debloat: telemetry, scheduled tasks, Fast Startup, Explorer ads, Recall/Click to Do, activity history, location, Spotlight, feedback |
@@ -53,9 +53,9 @@ PowerShell.
 | M18 | Repair | Back up user folders (Desktop/Documents/Pictures/Favorites), backup to another drive with a SHA-256 manifest and verification |
 | M19 | Repair | Windows optional features: overview, .NET 3.5, PowerShell v2, Sandbox |
 | M20 | Repair | Software updates via winget: list, outdated software, update all |
-| M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result |
+| M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result, CPU speed limited by firmware (event 37) |
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
-| M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection |
+| M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection, Controlled folder access and ASR rules (report, allow a blocked app with undo) |
 | M25 | Diagnostics | Sleep and wake (read-only): what woke the PC last (`powercfg /lastwake`), wake timers, devices allowed to wake the PC, what keeps it awake (`/requests`), Modern Standby state and the Sleep Study report. powercfg's text is shown as Windows prints it; success is judged by the exit code |
 | M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically) |
 

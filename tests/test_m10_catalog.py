@@ -126,11 +126,11 @@ def test_m1_driver_backup_and_restore_declare_long_timeouts():
         assert _action(aid).inactivity_timeout_sec >= 1800, aid
 
 
-def test_m10_catalog_loads_11_actions_in_driver_updates_category():
+def test_m10_catalog_loads_12_actions_in_driver_updates_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m10_drivers"
     assert module.category == ModuleCategory.DRIVER_UPDATES
-    assert len(module.actions) == 11
+    assert len(module.actions) == 12
 
 
 def test_m10_catalog_risk_distribution():
@@ -147,6 +147,7 @@ def test_m10_catalog_risk_distribution():
         "drv_unsigned_report",
         "drv_network_adapter_versions",
         "drv_gpu_info",
+        "drv_gpu_tdr_report",
     }
     assert set(by_risk[RiskLevel.MODERATE]) == {"drv_restore_backup", "drv_restart_problem_devices"}
     assert set(by_risk[RiskLevel.REQUIRES_REBOOT]) == {"drv_install_updates"}
@@ -174,6 +175,7 @@ def test_m10_catalog_covers_expected_ids():
         "drv_restart_problem_devices",
         "drv_network_adapter_versions",
         "drv_gpu_info",
+        "drv_gpu_tdr_report",
     }
 
 
@@ -307,3 +309,59 @@ def test_m10_catalog_driver_backup_counts_exported_folders_not_localized_labels(
     assert "Total driver packages" not in action.command
     assert "Select-String" not in action.command
     assert "@(Get-ChildItem -LiteralPath $dest -Directory).Count" in action.command
+
+
+# --- Wave 3 WP3: drv_gpu_tdr_report ------------------------------------------------
+
+TDR_ID = "drv_gpu_tdr_report"
+TDR_NO_EVENTS = ("$PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new("
+                 "[System.Exception]::new('Nenašli sa žiadne udalosti.'), 'NoMatchingEventsFound', 'ObjectNotFound', $null)); ")
+
+
+def _run_tdr(days_ago=(), log_error=False, dumps=0):
+    if log_error:
+        events = "throw [System.UnauthorizedAccessException]::new('Prístup bol odmietnutý.')"
+    elif days_ago:
+        events = "@(" + ", ".join(
+            f"[pscustomobject]@{{ Id = 4101; TimeCreated = (Get-Date).AddDays(-{d}); Properties = @([pscustomobject]@{{ Value = 'nvlddmkm' }}) }}"
+            for d in days_ago) + ")"
+    else:
+        events = TDR_NO_EVENTS
+    stubs = (
+        f"function Get-WinEvent {{ [CmdletBinding()] param($FilterHashtable) {events} }}; "
+        "function Get-ChildItem { [CmdletBinding()] param($LiteralPath, $Filter, [switch]$File) "
+        f"1..{dumps} | Where-Object {{ $_ -gt 0 }} | ForEach-Object {{ [pscustomobject]@{{ LastWriteTime = (Get-Date).AddDays(-$_) }} }} }}; "
+        "function Get-CimInstance { [CmdletBinding()] param($ClassName) "
+        "[pscustomobject]@{ Name = 'Contoso RTX 4060'; DriverVersion = '32.0.15.6094'; DriverDate = [datetime]'2026-10-01' } }; "
+    )
+    return _run(_action(TDR_ID).command, stubs, ["Get-WinEvent", "Get-ChildItem", "Get-CimInstance"])
+
+
+def _tdr_verdict(stdout):
+    lines = [line for line in stdout.splitlines() if line.startswith("VERDICT: ")]
+    assert len(lines) == 1, stdout
+    return lines[0]
+
+
+def test_tdr_empty_log_is_ok():
+    result = _run_tdr()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "event 4101) in the last 90 days: 0 ---" in result.stdout
+    assert "Contoso RTX 4060: version 32.0.15.6094, driver date 2026-10-01" in result.stdout
+    assert _tdr_verdict(result.stdout).startswith("VERDICT: OK")
+
+
+def test_tdr_resets_are_counted_per_driver_with_a_verdict():
+    result = _run_tdr(days_ago=(60, 10, 2), dumps=2)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Driver nvlddmkm: 3 reset(s)" in result.stdout
+    assert "WATCHDOG: 2, newest" in result.stdout
+    verdict = _tdr_verdict(result.stdout)
+    assert verdict.startswith("VERDICT: ATTENTION - 3 graphics driver reset(s) since")
+    assert "2 in the last 30 days" in verdict
+
+
+def test_tdr_unreadable_log_exits_one():
+    result = _run_tdr(log_error=True)
+    assert result.returncode == 1
+    assert "The System event log could not be read" in result.stdout
