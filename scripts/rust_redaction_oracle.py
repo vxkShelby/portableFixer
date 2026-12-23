@@ -152,6 +152,14 @@ _TEXTS = [
     # Non-ASCII words and Python \w details.
     "Používateľ Ľubomír: C:\\Users\\Ľubo\\x Ľubo² and Ľubo_x ľubo",
     "IP ١٩٢.١٦٨.١.١ and x²192.168.1.1",
+    # Office licence output and work OneDrive folder names (wave 3 WP4).
+    "Last 5 characters of installed product key: 2WC00\n"
+    '"UserPrincipalName":  "jan.novak@contoso.sk",\n"TenantId":  "72f988bf-86f1-41af-91ab-2d7cd011db47",\n'
+    "Tenant ID : 72f988bf-86f1-41af-91ab-2d7cd011db47",
+    r"OneDrive folder: C:\Users\jnovak\OneDrive - Contoso Ltd" "\n"
+    r"  C:\Users\jnovak\OneDrive - Contoso Ltd\Plans\CON.txt  <- reserved name" "\n"
+    r"Documents = D:\Data\OneDrive - Contoso Ltd\Documents : inside OneDrive" "\n"
+    r"OneDrive - Contoso Ltd : inside OneDrive" "\n" r"C:\Users\jnovak\OneDrive\Documents",
     # Secrets in command lines and URLs, SSID forms, DUID (review 3 M4, L1).
     "curl --password Tajne123 ftp://x\nwget --ftp-pass X1 --user=a\ncmd --api-key=abc123 --verbose",
     'tool --token "a b c" next\ncmdkey /add:srv /user:jan /pass:Tajne123\nplink -ssh -pw Tajne123 root@host',
@@ -186,6 +194,9 @@ _TEXTS = [
     "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b http://jan:p@ss#w@proxy/x",
     "--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b\n"
     "password=;a;b x password=; y sshpass -p a;--token=b mysql -u r -pa;b\n"
+    '--pass=a;--token b x --pass=a;--token "b c" y --pass=a;password="b c" z --pass=a;--token=b\n'
+    'password=;secret="x y" token: "" https://x/api?apikey=abc123&q=1 a&amp;token=b&amp;c=1\n'
+    "--token " + "x" * 600 + " ?token=" + "y" * 600 + "\n"
     "password=a&b;c=1 password=a&lt;b;c=1 password=a&#39;b&#X27;c&quot;d PASSWORD=a&AMP;b\n"
     "--pass=" + "a;" * 2000 + " --pass=" + ";" * 2000 + "x",
     "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,

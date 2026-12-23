@@ -734,6 +734,10 @@ _SECRET_CASES = [
     ("--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b",
      f"--pass={KEY} x --pass={KEY} y --pass={KEY} z --pass={KEY} -p {KEY}"),
     ("password=;a;b x", f"password={KEY};b x"),
+    # Round 5: every rule runs on the original text and the union is masked.
+    ('--pass=a;--token b x --pass=a;--token "b c" y --pass=a;password="b c" z --pass=a;--token=b',
+     f'--pass={KEY} {KEY} x --pass={KEY} "{KEY}" y --pass={KEY}"{KEY}" z --pass={KEY}'),
+    ('password=;secret="x y" token: ""', f'password=;secret="{KEY}" token: "{KEY}"'),
     ("password=a&b;c=1 password=a&lt;b;c=1", f"password={KEY};c=1 password={KEY};c=1"),
     ('    SSID name              : "Novakovci 5G"', f'    SSID name              : "{SSID}"'),
     ("Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G",
@@ -785,3 +789,22 @@ def test_review3_rules_stay_linear_on_adversarial_input():
                  "--pass=a;" + "b" * 80000, "://a:" + "@" * 80000):
         redact_text(text)
     assert time.monotonic() - started < 20
+
+
+# Wave 3 WP4: Office licence output and work OneDrive folder names.
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Last 5 characters of installed product key: 2WC00", f"Last 5 characters of installed product key: {KEY}"),
+    ('"UserPrincipalName":  "jan.novak@contoso.sk",', f'"UserPrincipalName":  "{EMAIL}",'),
+    ('"TenantId":  "72f988bf-86f1-41af-91ab-2d7cd011db47",', f'"TenantId":  "{KEY_ID}",'),
+    (r"OneDrive folder: C:\Users\jnovak\OneDrive - Contoso Ltd",
+     rf"OneDrive folder: C:\Users\{USER}\OneDrive - {DOMAIN}"),
+    (r"  C:\Users\jnovak\OneDrive - Contoso Ltd\Plans\CON.txt  <- reserved name",
+     rf"  C:\Users\{USER}\OneDrive - {DOMAIN}\Plans\CON.txt  <- reserved name"),
+    (r"Documents = D:\Data\OneDrive - Contoso Ltd\Documents : inside OneDrive",
+     rf"Documents = D:\Data\OneDrive - {DOMAIN}\Documents : inside OneDrive"),
+    (r"OneDrive - Contoso Ltd : inside OneDrive", rf"OneDrive - {DOMAIN} : inside OneDrive"),
+    # The personal OneDrive folder carries no organisation.
+    (r"C:\Users\jnovak\OneDrive\Documents", rf"C:\Users\{USER}\OneDrive\Documents"),
+])
+def test_office_licence_and_onedrive_org_are_masked(text, expected):
+    assert redact_text(text) == expected

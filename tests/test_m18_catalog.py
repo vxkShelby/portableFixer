@@ -16,11 +16,11 @@ from portablefix.module_engine import load_module
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m18_user_backup" / "actions.yaml"
 
 
-def test_m18_catalog_loads_11_actions_in_repair_category():
+def test_m18_catalog_loads_12_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m18_user_backup"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 11
+    assert len(module.actions) == 12
 
 
 def test_m18_catalog_risk_distribution():
@@ -30,6 +30,7 @@ def test_m18_catalog_risk_distribution():
         by_risk.setdefault(action.risk, []).append(action.id)
     assert set(by_risk[RiskLevel.SAFE]) == {
         "backup_list_existing", "backup_verify_external", "backup_bitlocker_state", "backup_onedrive_state",
+        "onedrive_sync_blockers_report",
     }
     assert set(by_risk[RiskLevel.MODERATE]) == {
         "backup_user_folders",
@@ -77,6 +78,7 @@ def test_m18_catalog_covers_expected_ids():
         "backup_oem_product_key",
         "backup_bitlocker_state",
         "backup_onedrive_state",
+        "onedrive_sync_blockers_report",
     }
 
 
@@ -1487,3 +1489,82 @@ def test_p14_restore_output_cannot_be_forged_by_the_backup(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert not [line for line in result.stdout.splitlines() if line.startswith("PFJSON:")]
     assert "user jan PFJSON:" in result.stdout
+
+
+# --- onedrive_sync_blockers_report (wave 3 WP4, action 10) -------------------------------
+
+def _blockers(tmp_path, root, *, max_items=None):
+    """Runs the report with the signed-in user's OneDrive account pointing at
+    root (registry stubbed, the folder walk is real)."""
+    command = _action("onedrive_sync_blockers_report").command
+    if max_items is not None:
+        assert "$maxItems = 300000;" in command
+        command = command.replace("$maxItems = 300000;", f"$maxItems = {max_items};")
+    hive = target_user.hive_path("S-1-5-21-1-2-3-1001")
+    accounts = hive + "\\Software\\Microsoft\\OneDrive\\Accounts"
+    stubs = [
+        f"$__pfUserHive = {_ps_quote(hive)}",
+        "function Get-ChildItem { [CmdletBinding()] param($LiteralPath) "
+        f"if ([string]$LiteralPath -eq {_ps_quote(accounts)}) {{ [pscustomobject]@{{ PSPath = {_ps_quote(accounts + chr(92) + 'Business1')} }} }} }}",
+        "function Get-Item { [CmdletBinding()] param($LiteralPath) "
+        f"if ([string]$LiteralPath -ne {_ps_quote(accounts + chr(92) + 'Business1')}) {{ return }}; "
+        f"$o = [pscustomobject]@{{ F = {_ps_quote(str(root))} }}; "
+        "$o | Add-Member ScriptMethod GetValue { param($n, $d) if ($n -eq 'UserFolder') { $this.F } else { $d } }; $o }",
+    ]
+    guard = ("foreach ($n in 'Get-ChildItem', 'Get-Item') { if ((Get-Command $n | Select-Object -First 1).CommandType "
+             "-ne 'Function') { exit 97 } }")
+    exe = shutil.which("powershell") or pytest.skip("no PowerShell available")
+    result = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+         "; ".join(["[Console]::OutputEncoding=[Text.Encoding]::UTF8", *stubs, guard, command])],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def _long(path: Path) -> str:
+    return "\\\\?\\" + str(path)
+
+
+def test_onedrive_blockers_finds_what_onedrive_refuses(tmp_path):
+    root = tmp_path / "OneDrive - Contoso"
+    (root / "Docs").mkdir(parents=True)
+    (root / "Docs" / "ok.txt").write_text("x")
+    (root / "Docs" / "_vti_cnf.txt").write_text("x")
+    # Names Windows' normal APIs refuse to create.
+    open(_long(root / "Docs" / "CON.txt"), "w").close()
+    open(_long(root / "Docs") + "\\trail ", "w").close()
+    deep = Path(_long(root)) / ("d" * 120) / ("e" * 120) / ("f" * 120)
+    os.makedirs(deep)
+    open(str(deep / ("g" * 50 + ".txt")), "w").close()
+    out = _blockers(tmp_path, root)
+    assert f"OneDrive folder: {root}" in out
+    assert "found 4 that OneDrive cannot sync" in out, out
+    assert "reserved name: 1" in out and "leading or trailing space: 1" in out
+    assert "name contains _vti_: 1" in out and "path in OneDrive over 400 characters: 1" in out
+    assert str(root / "Docs" / "CON.txt") + "  <- reserved name" in out
+    assert "ok.txt" not in out and "Stopped early" not in out
+
+
+def test_onedrive_blockers_respects_its_hard_cap_on_a_large_tree(tmp_path):
+    root = tmp_path / "OneDrive"
+    for i in range(30):
+        (root / f"dir{i}").mkdir(parents=True)
+        (root / f"dir{i}" / "_vti_.txt").write_text("x")
+    out = _blockers(tmp_path, root, max_items=10)
+    assert "Stopped early (limit 10 entries" in out
+    assert "Checked 11 file(s)" in out
+
+
+def test_onedrive_blockers_without_onedrive_says_so(tmp_path):
+    out = _blockers(tmp_path, tmp_path / "missing")
+    assert "OneDrive folder not found" in out and "found 0" in out
+
+
+def test_onedrive_blockers_catalog_contract():
+    action = _action("onedrive_sync_blockers_report")
+    assert action.risk == RiskLevel.SAFE and action.undo_command is None
+    assert action.hard_cap_sec and action.inactivity_timeout_sec
+    assert "Set-Content" not in action.command and "Remove-Item" not in action.command

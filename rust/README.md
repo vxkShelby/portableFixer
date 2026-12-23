@@ -134,7 +134,7 @@ the Windows Python wrote. The differential test is skipped when
   metrics, check state, verdicts, 100 `ops:` undo cases from synthetic v1/v2
   state files incl. refused ones, `undo_outcome` for every action x exit code
   x target user x payloads (~1900), undo.ps1, audit lines),
-  `redaction_differential.rs` (154 cases);
+  `redaction_differential.rs` (156 cases);
 - `live.rs`: `rust_oracle.py live` runs read-only checks, previews and SAFE
   read actions (plus `ipconfig /flushdns`) and a few raw scripts (PFJSON,
   `exit -1`, UTF-16 from `cmd /u`, `\r` progress, stderr) with Python's
@@ -247,11 +247,11 @@ Phase 2a:
   Redaction itself is best effort, in both ports: it matches labels and
   value shapes, so a secret or name printed without either (an unlabelled
   password, an unquoted connection-string password with a blank) stays.
-  Known limitations of the secret rules: a command-line value runs to the
-  next blank (over-masks a following option); rules run one after another
-  on the already masked text, so a value that swallows the key of a later
-  rule's secret (e.g. `--token=Bearer x`) can leave that secret readable; an
-  unquoted assignment value ends at ";" or a blank.
+  Known limitations of the secret rules (all rules run on the original text
+  and the union of their spans is masked): a command-line value runs to the
+  next blank (over-masks a following option); an unquoted value or URL token
+  is masked for its first 512 characters only (the rest of a longer one
+  stays); an unquoted assignment value ends at ";" or a blank.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
 

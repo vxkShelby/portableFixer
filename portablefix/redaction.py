@@ -120,10 +120,17 @@ _REGISTERED_OWNER = re.compile(
     re.IGNORECASE,
 )
 
-# The partial product key line of SoftwareLicensingProduct (five characters).
+# The partial product key line of SoftwareLicensingProduct and of Office's
+# ospp.vbs /dstatus (five characters).
 _PARTIAL_KEY = re.compile(
-    r"(?P<key>\bPartialProductKey\"?[ \t]*[:=][ \t]*\"?)(?P<value>[A-Za-z0-9]{5})\b",
+    r"(?P<key>\b(?:PartialProductKey|Last 5 characters of installed product key)\"?[ \t]*[:=][ \t]*\"?)"
+    r"(?P<value>[A-Za-z0-9]{5})\b",
 )
+
+# The organisation in a work OneDrive folder name ("OneDrive - Contoso Ltd",
+# m18 onedrive_sync_blockers_report and UserFolder values): up to the next
+# path separator, quote, column gap, " :" or the end of the line.
+_ONEDRIVE_ORG = re.compile(r"(?P<key>\bOneDrive - )(?P<value>[^\\/:*?\"<>|\r\n\t]+?)(?=[\\/\"']|[ \t]{2}|[ \t]+:|[ \t]*(?:\r|\n|$))")
 
 # "SSID : name" as netsh wlan prints it (the field names are not localized)
 # and "SSID": "..." in JSON. BSSID is a MAC and handled by _MAC. The network
@@ -198,7 +205,7 @@ def _account_parts(match: re.Match) -> tuple[str, str] | None:
 # ordinary GUIDs - driver, product and package IDs - readable.
 _GUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
 _KEY_ID = re.compile(
-    rf"(?P<key>\b(?:Recovery key ID|KeyProtectorId)\"?[ \t]*[:=][ \t]*\"?)\{{?{_GUID}\}}?(?:,[ \t]*\{{?{_GUID}\}}?)*",
+    rf"(?P<key>\b(?:Recovery key ID|KeyProtectorId|TenantId|Tenant ID)\"?[ \t]*[:=][ \t]*\"?)\{{?{_GUID}\}}?(?:,[ \t]*\{{?{_GUID}\}}?)*",
     re.IGNORECASE,
 )
 
@@ -231,9 +238,9 @@ _QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
 # A command-line value runs up to a blank or a double quote; in an assignment
 # (a connection string) ";" ends it too, but not the ";" of an HTML entity.
 # Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
-_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\"))+"
+_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\")){1,512}"
 _ASSIGNED_UNIT = r"&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s\";\\]|\\(?!\")"
-_UNQUOTED_ASSIGNED = rf"(?!<key>)(?:;(?:{_ASSIGNED_UNIT})*|(?:{_ASSIGNED_UNIT})+)"
+_UNQUOTED_ASSIGNED = rf"(?!<key>)(?:;(?![\w -]+[=:])(?:{_ASSIGNED_UNIT}){{0,512}}|(?:{_ASSIGNED_UNIT}){{1,512}})"
 # http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
 # authority (a password may hold "@"), also an empty user or no password;
 # after "user:" the password may also hold "?" and "#".
@@ -243,7 +250,7 @@ _PUBLIC_URL_USERS = {"git", "anonymous", "ftp"}
 _URL_SECRET = re.compile(
     r"(?P<key>[?&](?:amp;)?(?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key"
     r"|client_secret|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature"
-    r"|x-goog-credential)=)(?P<value>[^&\s\"'#<>\\]+)",
+    r"|x-goog-credential)=)(?P<value>[^&\s\"'#<>\\]{1,512})",
     re.IGNORECASE,
 )
 # --password X, --ftp-pass=X, -Password X, -pw X (plink), /pass:X (cmdkey).
@@ -263,7 +270,7 @@ _TOOL_PASSWORD = re.compile(
 # password=X; (connection strings), DB_PASSWORD=X, "api_key": "X", token: X.
 # "PasswordLastSet : ..." has no separator right after the name and stays.
 _ASSIGNED_SECRET = re.compile(
-    r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret"
+    r"(?P<key>(?<![\w$?&-])(?<!&amp;)(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret"
     r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key"
     r"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)(?:\\?[\"']|&quot;|&#x27;)?[ \t]*[:=][ \t]*)"
     rf"(?P<value>{_QUOTED}|{_UNQUOTED_ASSIGNED})",
@@ -281,7 +288,7 @@ _AUTH_TOKEN = re.compile(
 # The secret path of a Slack, Discord or Teams incoming webhook.
 _WEBHOOK = re.compile(
     r"(?P<key>\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks"
-    r"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s\"'<>]+)",
+    r"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s\"'<>]{1,512})",
     re.IGNORECASE,
 )
 # DHCPv6 Client DUID (ipconfig /all): 14 bytes, the last six the MAC. Seven or
@@ -294,17 +301,64 @@ _SSID_ADDED = re.compile(
 )
 
 
-def _secret(match: re.Match) -> str:
-    value = match.group("value")
+def _secret_spans(match: re.Match) -> list[tuple[int, int, str]]:
+    """The value of a secret match without its quotes."""
+    value, start = match.group("value"), match.start("value")
     quote = next((q for q in _QUOTES if len(value) >= 2 * len(q) and value.startswith(q) and value.endswith(q)), "")
-    return match.group("key") + quote + KEY + quote
+    return [(start + len(quote), match.end("value") - len(quote), KEY)]
 
 
-def _userinfo(match: re.Match) -> str:
+def _userinfo_spans(match: re.Match) -> list[tuple[int, int, str]]:
     user, colon, _ = match.group(0)[:-1].partition(":")
+    start, end = match.start(), match.end() - 1
     if not colon:
-        return match.group(0) if not user or user.lower() in _PUBLIC_URL_USERS else f"{USER}@"
-    return f"{USER if user else ''}:{KEY}@"
+        return [] if not user or user.lower() in _PUBLIC_URL_USERS else [(start, end, USER)]
+    spans = [(start, start + len(user), USER)] if user else []
+    return spans + [(start + len(user) + 1, end, KEY)]
+
+
+# Each rule with its spans and whether a match may hold another match of the
+# same rule (a value running to the blank can swallow the next key: the
+# search goes on from the value's start, not the match's end).
+_SECRET_RULES = (
+    (_URL_USERINFO, _userinfo_spans, False),
+    (_URL_SECRET, _secret_spans, True),
+    (_WEBHOOK, _secret_spans, True),
+    (_TOOL_PASSWORD, _secret_spans, True),
+    (_CLI_SECRET, _secret_spans, True),
+    (_ASSIGNED_SECRET, _secret_spans, True),
+    (_AUTH_TOKEN, _secret_spans, False),
+)
+
+
+def _mask_secrets(text: str, kept: tuple[str, ...]) -> str:
+    """Every secret rule runs on the original text and the union of their
+    value spans is masked - one long value cannot hide the key of another
+    secret. Values are at most 512 characters, so the overlapping search
+    stays linear."""
+    spans = _kept_spans(text, kept)
+    found: list[tuple[int, int, str]] = []
+    for pattern, spans_of, nested in _SECRET_RULES:
+        position = 0
+        while (match := pattern.search(text, position)) is not None:
+            if not (spans and _inside(match.start(), match.end(), spans)):
+                found.extend(spans_of(match))
+            position = max(match.start() + 1, match.start("value") if nested else match.end())
+    if not found:
+        return text
+    found.sort()
+    out, last, current = [], 0, None
+    for start, end, placeholder in found:
+        if current is not None and (start < current[1] or (start, end) == (current[0], current[1])):
+            current = [current[0], max(current[1], end), current[2] if current[2] == placeholder else KEY]
+            continue
+        if current is not None:
+            out.append(text[last:current[0]] + current[2])
+            last = current[1]
+        current = [start, end, placeholder]
+    out.append(text[last:current[0]] + current[2])
+    out.append(text[current[1]:])
+    return "".join(out)
 
 # Values collected once (an SSID, a serial number, a profile name) are masked
 # wherever else they appear too - e.g. the Wi-Fi profile line naming the
@@ -518,14 +572,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
         return f"S-1-5-21-{SID}{match.group('rid') or ''}"
 
     # Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
-    text = _sub(_URL_USERINFO, text, kept, _userinfo)
-    text = _sub(_URL_SECRET, text, kept, _secret)
-    text = _sub(_WEBHOOK, text, kept, _secret)
-    # The tool rule first: a long --pass value could swallow "sshpass" but not "-p X".
-    text = _sub(_TOOL_PASSWORD, text, kept, _secret)
-    text = _sub(_CLI_SECRET, text, kept, _secret)
-    text = _sub(_ASSIGNED_SECRET, text, kept, _secret)
-    text = _sub(_AUTH_TOKEN, text, kept, _secret)
+    text = _mask_secrets(text, kept)
     text = _sub(_UNC_HOST, text, (), unc_host)
     text = _sub(_USER_PATH, text, (), user)
     text = _sub(_AZUREAD_USER, text, (), account)
@@ -540,6 +587,7 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_DEVICE_SERIAL, text, kept, lambda m: m.group("key") + SERIAL)
     text = _sub(_REGISTERED_OWNER, text, (), lambda m: m.group("key") + USER)
     text = _sub(_PARTIAL_KEY, text, kept, lambda m: m.group("key") + KEY)
+    text = _sub(_ONEDRIVE_ORG, text, kept, lambda m: m.group("key") + DOMAIN)
     text = _sub(_SECRET_LABEL, text, kept, lambda m: m.group("key") + KEY)
     text = _sub(_RECOVERY_PASSWORD, text, kept, lambda m: KEY)
     text = _sub(_DUID, text, kept, lambda m: DUID)

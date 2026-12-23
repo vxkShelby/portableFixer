@@ -246,7 +246,21 @@ pattern!(
     )
 );
 pattern!(REGISTERED_OWNER, true, r#"(?P<key>\bRegistered ?Owner"?[ \t]*[:=][ \t]*"?)"#.to_owned() + VALUE);
-pattern!(PARTIAL_KEY, false, r#"(?P<key>\bPartialProductKey"?[ \t]*[:=][ \t]*"?)(?P<value>[A-Za-z0-9]{5})\b"#);
+// Also the "Last 5 characters" line of Office's ospp.vbs /dstatus.
+pattern!(
+    PARTIAL_KEY,
+    false,
+    concat!(
+        r#"(?P<key>\b(?:PartialProductKey|Last 5 characters of installed product key)"?[ \t]*[:=][ \t]*"?)"#,
+        r"(?P<value>[A-Za-z0-9]{5})\b",
+    )
+);
+// The organisation in a work OneDrive folder name ("OneDrive - Contoso Ltd").
+pattern!(
+    ONEDRIVE_ORG,
+    false,
+    r#"(?P<key>\bOneDrive - )(?P<value>[^\\/:*?"<>|\r\n\t]+?)(?=[\\/"']|[ \t]{2}|[ \t]+:|[ \t]*(?:\r|\n|$))"#
+);
 pattern!(
     SSID_RE,
     false,
@@ -287,7 +301,7 @@ pattern!(
     KEY_ID_RE,
     true,
     format!(
-        r#"(?P<key>\b(?:Recovery key ID|KeyProtectorId)"?[ \t]*[:=][ \t]*"?)\{{?{GUID}\}}?(?:,[ \t]*\{{?{GUID}\}}?)*"#
+        r#"(?P<key>\b(?:Recovery key ID|KeyProtectorId|TenantId|Tenant ID)"?[ \t]*[:=][ \t]*"?)\{{?{GUID}\}}?(?:,[ \t]*\{{?{GUID}\}}?)*"#
     )
 );
 pattern!(
@@ -308,12 +322,13 @@ const QUOTED: &str = concat!(
 );
 const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
 /// Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
-const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!"))+"#;
-/// In an assignment ";" ends the value too (a leading one is part of it), but
-/// not the ";" of an HTML entity.
+/// At most 512 characters: the overlapping search of `mask_secrets` stays linear.
+const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!")){1,512}"#;
+/// In an assignment ";" ends the value too (a leading one is part of it
+/// unless another assignment follows), but not the ";" of an HTML entity.
 const UNQUOTED_ASSIGNED: &str = concat!(
-    r#"(?!<key>)(?:;(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))*"#,
-    r#"|(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))+)"#,
+    r#"(?!<key>)(?:;(?![\w -]+[=:])(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!")){0,512}"#,
+    r#"|(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!")){1,512})"#,
 );
 const PUBLIC_URL_USERS: &[&str] = &["git", "anonymous", "ftp"];
 pattern!(URL_USERINFO, false, r#"(?<=://)(?:[^/\s:@"'<>]*:[^/\s"'<>]+@|[^/?#\s"']*@)"#);
@@ -323,7 +338,7 @@ pattern!(
     concat!(
         r"(?P<key>[?&](?:amp;)?(?:access_token|refresh_token|id_token|token|sig|signature|code|key|api[-_]?key",
         r"|client_secret|secret|password|passwd|pass|pwd|auth|x-amz-signature|x-amz-credential|x-goog-signature",
-        r#"|x-goog-credential)=)(?P<value>[^&\s"'#<>\\]+)"#,
+        r#"|x-goog-credential)=)(?P<value>[^&\s"'#<>\\]{1,512})"#,
     )
 );
 pattern!(
@@ -352,7 +367,7 @@ pattern!(
     format!(
         "{}(?P<value>{QUOTED}|{UNQUOTED_ASSIGNED})",
         concat!(
-            r"(?P<key>(?<![\w$-])(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
+            r"(?P<key>(?<![\w$?&-])(?<!&amp;)(?:[A-Za-z0-9]+_)*(?:password|passwd|pwd|client[-_]?secret|secret",
             r"|(?:access|refresh|auth|id)[-_]?token|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key",
             r#"|account[-_]?key|shared[-_]?access[-_]?key|sas[-_]?token)(?:\\?["']|&quot;|&#x27;)?[ \t]*[:=][ \t]*)"#,
         )
@@ -372,7 +387,7 @@ pattern!(
     true,
     concat!(
         r"(?P<key>\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks",
-        r#"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s"'<>]+)"#,
+        r#"|webhook\.office\.com/webhookb2)/)(?P<value>[^\s"'<>]{1,512})"#,
     )
 );
 pattern!(DUID_RE, false, r"(?<![\w:-])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){6,}(?![\w:-])");
@@ -660,14 +675,7 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     // First: a name like ABCD1-EFGH2 would otherwise be taken for a key.
     let text = masker.mask_hosts(text);
     // Secrets before e-mail: "peter:pw@proxy.firma.sk" looks like an address.
-    let text = sub(&URL_USERINFO, &text, kept, userinfo);
-    let text = sub(&URL_SECRET, &text, kept, secret);
-    let text = sub(&WEBHOOK, &text, kept, secret);
-    // The tool rule first: a long --pass value could swallow "sshpass" but not "-p X".
-    let text = sub(&TOOL_PASSWORD, &text, kept, secret);
-    let text = sub(&CLI_SECRET, &text, kept, secret);
-    let text = sub(&ASSIGNED_SECRET, &text, kept, secret);
-    let text = sub(&AUTH_TOKEN, &text, kept, secret);
+    let text = mask_secrets(&text, kept);
     let text = sub(&UNC_HOST, &text, &[], |caps, _| {
         let host = group(caps, "host").unwrap_or("");
         if LOCAL_UNC_HOSTS.contains(&host.to_lowercase().as_str()) || found(&IPV4_FULL, host) {
@@ -704,6 +712,7 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     let text = sub(&DEVICE_SERIAL, &text, kept, labelled(SERIAL));
     let text = sub(&REGISTERED_OWNER, &text, &[], labelled(USER));
     let text = sub(&PARTIAL_KEY, &text, kept, labelled(KEY));
+    let text = sub(&ONEDRIVE_ORG, &text, kept, labelled(DOMAIN));
     let text = sub(&SECRET_LABEL, &text, kept, labelled(KEY));
     let text = sub(&RECOVERY_PASSWORD, &text, kept, |_, _| KEY.to_owned());
     let text = sub(&DUID_RE, &text, kept, |_, _| DUID.to_owned());
@@ -740,26 +749,104 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     masker.apply(&text, kept)
 }
 
-/// The key and a placeholder, in the quotes of a quoted value.
-fn secret(caps: &Caps, _: usize) -> String {
-    let value = group(caps, "value").unwrap_or("");
+/// A byte span of the text and its placeholder.
+type Span = (usize, usize, &'static str);
+type SpansOf = fn(&Caps) -> Vec<Span>;
+
+/// The value of a secret match without its quotes.
+fn secret_spans(caps: &Caps) -> Vec<Span> {
+    let Some(value) = caps.name("value") else { return Vec::new() };
+    let text = value.as_str();
     let quote = QUOTES
         .into_iter()
-        .find(|q| value.len() >= 2 * q.len() && value.starts_with(q) && value.ends_with(q))
+        .find(|q| text.len() >= 2 * q.len() && text.starts_with(q) && text.ends_with(q))
         .unwrap_or("");
-    format!("{}{quote}{KEY}{quote}", group(caps, "key").unwrap_or(""))
+    vec![(value.start() + quote.len(), value.end() - quote.len(), KEY)]
 }
 
 /// URL userinfo: the user and the password, an empty user stays empty and a
 /// public user name ("git") without a password stays.
-fn userinfo(caps: &Caps, _: usize) -> String {
-    let info = whole(caps);
-    let info = &info[..info.len() - 1];
+fn userinfo_spans(caps: &Caps) -> Vec<Span> {
+    let Some(m) = caps.get(0) else { return Vec::new() };
+    let (start, end) = (m.start(), m.end() - 1);
+    let info = &m.as_str()[..m.as_str().len() - 1];
     match info.split_once(':') {
-        None if info.is_empty() || PUBLIC_URL_USERS.contains(&info.to_lowercase().as_str()) => format!("{info}@"),
-        None => format!("{USER}@"),
-        Some((user, _)) => format!("{}:{KEY}@", if user.is_empty() { "" } else { USER }),
+        None if info.is_empty() || PUBLIC_URL_USERS.contains(&info.to_lowercase().as_str()) => Vec::new(),
+        None => vec![(start, end, USER)],
+        Some((user, _)) => {
+            let mut spans = if user.is_empty() { Vec::new() } else { vec![(start, start + user.len(), USER)] };
+            spans.push((start + user.len() + 1, end, KEY));
+            spans
+        }
     }
+}
+
+/// Every secret rule runs on the original text and the union of their value
+/// spans is masked - one long value cannot hide the key of another secret. A
+/// rule whose value can hold its own key searches on from the value's start;
+/// values are at most 512 characters, so that stays linear.
+fn mask_secrets(text: &str, kept: &[String]) -> String {
+    let spans = if kept.is_empty() { Vec::new() } else { kept_spans(text, kept) };
+    let (secret, userinfo): (SpansOf, SpansOf) = (secret_spans, userinfo_spans);
+    let rules: [(&Regex, SpansOf, bool); 7] = [
+        (&*URL_USERINFO, userinfo, false),
+        (&*URL_SECRET, secret, true),
+        (&*WEBHOOK, secret, true),
+        (&*TOOL_PASSWORD, secret, true),
+        (&*CLI_SECRET, secret, true),
+        (&*ASSIGNED_SECRET, secret, true),
+        (&*AUTH_TOKEN, secret, false),
+    ];
+    let mut found: Vec<Span> = Vec::new();
+    for (pattern, spans_of, nested) in rules {
+        let (mut position, mut byte_at, mut char_at) = (0, 0, 0);
+        while position <= text.len() {
+            let caps = match pattern.captures_from_pos(text, position) {
+                Ok(Some(caps)) => caps,
+                Ok(None) => break,
+                // A failed search masks the whole text rather than less.
+                Err(_) => return FAILED.to_owned(),
+            };
+            let Some(m) = caps.get(0) else { break };
+            char_at += chars(&text[byte_at..m.start()]);
+            byte_at = m.start();
+            if spans.is_empty() || !inside(char_at, char_at + chars(m.as_str()), &spans) {
+                found.extend(spans_of(&caps));
+            }
+            let next = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
+            let resume = if nested { caps.name("value").map_or(m.end(), |v| v.start()) } else { m.end() };
+            position = next.max(resume);
+        }
+    }
+    if found.is_empty() {
+        return text.to_owned();
+    }
+    found.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut current: Option<Span> = None;
+    for (start, end, placeholder) in found {
+        if let Some(cur) = &mut current {
+            if start < cur.1 || (start, end) == (cur.0, cur.1) {
+                cur.1 = cur.1.max(end);
+                if cur.2 != placeholder {
+                    cur.2 = KEY;
+                }
+                continue;
+            }
+            out.push_str(&text[last..cur.0]);
+            out.push_str(cur.2);
+            last = cur.1;
+        }
+        current = Some((start, end, placeholder));
+    }
+    if let Some(cur) = current {
+        out.push_str(&text[last..cur.0]);
+        out.push_str(cur.2);
+        last = cur.1;
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 fn labelled(placeholder: &'static str) -> impl Fn(&Caps, usize) -> String {
