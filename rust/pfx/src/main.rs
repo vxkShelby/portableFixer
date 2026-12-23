@@ -1,6 +1,6 @@
 //! `pfx` - PortableFix headless CLI (Rust port, phases 1 and 2a; not shipped).
 //!
-//!     pfx catalog [--root DIR] [--verified]
+//!     pfx catalog [--root DIR] [--unverified]
 //!     pfx plan <action-id> [--mode run|dry-run|check|items|undo] ...   (prints, runs nothing)
 //!     pfx run <action-id> [--apply] [--user SID ...] [--item ID]... [--state-dir DIR]
 //!     pfx check <action-id> [--user SID ...]
@@ -12,12 +12,15 @@
 //! An elevated process runs nothing at all (no run, dry-run or check; the
 //! elevated broker comes later). Every run writes the audit log Python writes; a real run also
 //! writes undo.ps1 like Python. Processes start only in `pfx_core::exec`.
+//! The catalog is the signed one unless `--unverified`, and a release build
+//! starts no PowerShell from an unverified catalog (review M1).
+#![forbid(unsafe_code)]
 
 use pfx_core::audit::{self, AuditEntry};
 use pfx_core::catalog::load_catalog;
 use pfx_core::exec::{self, CancelHandle, RunOptions};
 use pfx_core::integrity::{
-    check_integrity, parse_manifest_version, release_keys, verified_body, MANIFEST, TARGET_DIRS,
+    check_integrity, parse_manifest_version, release_keys, sha256_hex, undersized, verified_body, MANIFEST, TARGET_DIRS,
 };
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::plan::{self, RunContext, TargetUser, POWERSHELL_EXE};
@@ -33,19 +36,21 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage:
-  pfx catalog [--root DIR] [--verified]
+  pfx catalog [--root DIR] [--unverified]
   pfx plan <action-id> [--mode run|dry-run|check|items|undo] [--user SID] [--profile PATH]
            [--admin-protection] [--item ID]... [--temp-protect PATH] [--state-dir DIR]
-           [--run-id ID] [--root DIR] [--verified] [--script]
+           [--run-id ID] [--root DIR] [--unverified] [--script]
   pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]] [--item ID]...
-          [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--verified]
-  pfx check <action-id> [--user SID [--profile PATH] [--admin-protection]] [--root DIR] [--verified]
+          [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--unverified]
+  pfx check <action-id> [--user SID [--profile PATH] [--admin-protection]] [--root DIR] [--unverified]
   pfx undo <run-id> [--state-dir DIR]
   pfx verify [--root DIR]
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 
---root is the PortableFix folder (with Modules/ and Data/), default: the current folder.
---verified loads only modules that match the signed Data/SHA256SUMS, from the bytes it hashed.
+--root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
+The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
+bytes that were hashed. --unverified loads every module, UserModules/ too (development); a
+release build then only prints (catalog, plan) and runs nothing (--verified: the default).
 plan prints the PowerShell a run would start; it never runs anything.
 run is a DRY-RUN (the action's preview, if it has one) unless --apply. --apply runs only SAFE
 actions and refuses in an elevated process. Logs/, Backups/ go to --state-dir (default: --root).
@@ -81,7 +86,8 @@ struct Args {
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
-        root: PathBuf::from("."),
+        root: PathBuf::new(),
+        verified: true,
         mode: "run".into(),
         run_id: "pfx-plan".into(),
         language: "en".into(),
@@ -95,6 +101,7 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--root" => args.root = PathBuf::from(value(&mut argv, &arg)?),
             "--verified" => args.verified = true,
+            "--unverified" => args.verified = false,
             "--mode" => args.mode = value(&mut argv, &arg)?,
             "--user" => args.user = Some(value(&mut argv, &arg)?),
             "--profile" => args.profile = value(&mut argv, &arg)?,
@@ -120,6 +127,16 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
             _ if args.command == "update-verify" && args.positional.len() < 2 => args.positional.push(arg),
             _ => return Err(format!("unexpected argument {arg}")),
         }
+    }
+    // Review M1/L5: the default is pfx.exe's own folder, never the current
+    // one, and every path is absolute before it reaches a script.
+    if args.root.as_os_str().is_empty() {
+        let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
+        args.root = exe.parent().ok_or("the folder of pfx.exe")?.to_path_buf();
+    }
+    args.root = std::path::absolute(&args.root).map_err(|e| format!("--root: {e}"))?;
+    if let Some(dir) = &args.state_dir {
+        args.state_dir = Some(std::path::absolute(dir).map_err(|e| format!("--state-dir: {e}"))?.display().to_string());
     }
     Ok(args)
 }
@@ -300,12 +317,20 @@ fn apply_refusal(action: &ActionDef, elevated: bool) -> Option<String> {
 }
 
 /// Why pfx must not start this action's PowerShell at all (dry-run, check
-/// and item listing included), checked before every `exec::run`.
-fn exec_refusal(elevated: bool) -> Option<String> {
-    elevated.then(|| {
-        "this process is elevated - pfx runs nothing as an administrator \
-         (elevated execution comes with the broker, phase 3)"
-            .into()
+/// and item listing included), checked before every `exec::run` (which
+/// refuses an elevated process itself too; this is for the message).
+/// A release build runs only a verified catalog: an unverified one is
+/// whatever a folder holds, and even its DRY-RUN preview is code (review M1).
+fn exec_refusal(elevated: bool, verified: bool) -> Option<String> {
+    if elevated {
+        return Some(
+            "this process is elevated - pfx runs nothing as an administrator \
+             (elevated execution comes with the broker, phase 3)"
+                .into(),
+        );
+    }
+    (!verified && !cfg!(debug_assertions)).then(|| {
+        "--unverified: a release build starts nothing from an unverified catalog (catalog and plan only print)".into()
     })
 }
 
@@ -374,11 +399,11 @@ fn write_items_file(path: &str, ids: &[String]) -> Result<(), String> {
 
 /// One action through the same steps as `cli._Run.run_action`.
 fn run_cmd(args: &Args) -> Result<ExitCode, String> {
-    let (module, action) = find_action(args)?;
     let elevated = is_elevated();
-    if let Some(why) = exec_refusal(elevated) {
+    if let Some(why) = exec_refusal(elevated, args.verified) {
         return Err(format!("refused: {why}"));
     }
+    let (module, action) = find_action(args)?;
     if args.apply {
         if let Some(why) = apply_refusal(&action, elevated) {
             return Err(format!("refused: {why}"));
@@ -453,6 +478,24 @@ fn run_action(
         redact: if args.redact { Some(&redact) } else { None },
         program: None,
     };
+    if !dry_run {
+        // Review M2: on record before anything changes, so a run that never
+        // finishes (pfx killed: the job then ends the tree) is still visible.
+        let mut begun = AuditEntry::new(
+            "_system",
+            "action_started",
+            &prepared.display_command,
+            None,
+            &format!("{} started; its own entry follows when it ends.", action.id),
+        );
+        begun.dry_run = false;
+        begun.run_id = run_id.clone();
+        begun.subject = format!("{}/{}", module.module_id, action.id);
+        begun.risk = action.risk.as_str().into();
+        begun.elevated = elevated;
+        audit::append_entry(&state_dir, &run_id, &begun)
+            .map_err(|e| format!("refused: the audit log could not be written, nothing was changed: {e}"))?;
+    }
     out(&format!("[PortableFix] {} ...", action.id));
     let started = Instant::now();
     let result = exec::run(&prepared, &opts, &cancel, &mut |line| out(line));
@@ -523,10 +566,10 @@ fn run_action(
 
 /// `action_service.check_state`: APPLIED / NOT_APPLIED / UNKNOWN.
 fn check_cmd(args: &Args) -> Result<ExitCode, String> {
-    let (_, action) = find_action(args)?;
-    if let Some(why) = exec_refusal(is_elevated()) {
+    if let Some(why) = exec_refusal(is_elevated(), args.verified) {
         return Err(format!("refused: {why}"));
     }
+    let (_, action) = find_action(args)?;
     let (user, _, _) = run_target(args)?;
     let check = action.check_command.as_deref().ok_or("this action has no check_command")?;
     let check = plan::read_only_plan(check, user.as_ref()).map_err(|e| e.to_string())?;
@@ -550,13 +593,20 @@ fn undo_cmd(args: &Args) -> Result<ExitCode, String> {
     }
     let state_dir = args.state_dir.as_ref().map_or_else(|| args.root.clone(), PathBuf::from);
     let path = state_dir.join("Backups").join(run_id).join("undo.ps1");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    out(&format!("# {}", path.display()));
-    out(text.strip_prefix('\u{feff}').unwrap_or(&text).trim_end_matches('\n'));
+    let fail = |e: String| format!("{}: {e}", path.display());
+    let data = undo::read_capped_regular_file(&path, undo::MAX_UNDO_SCRIPT).map_err(fail)?;
+    let text = undo::check_undo_script(&data, run_id).map_err(fail)?;
+    // Review M5: not signed - anyone who can write the state folder can
+    // replace it. The hash lets the user check that the file they run as
+    // administrator later is still the one shown here.
+    let hash = sha256_hex(&data).to_uppercase();
+    out(&format!("# {}\n# SHA-256: {hash}", path.display()));
+    out(text.trim_end_matches('\n'));
     if args.apply {
         return Err(format!(
             "pfx undo never runs undo.ps1 in phase 2a (it changes the system as an administrator; the broker \
-             comes later). Run it yourself: powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+             comes later). Check it is unchanged - (Get-FileHash \"{0}\").Hash must be {hash} - then run it \
+             yourself: powershell -NoProfile -ExecutionPolicy Bypass -File \"{0}\"",
             path.display()
         ));
     }
@@ -565,7 +615,10 @@ fn undo_cmd(args: &Args) -> Result<ExitCode, String> {
 
 fn verify(args: &Args) -> ExitCode {
     let keys = release_keys();
-    let mismatches = check_integrity(&args.root, &TARGET_DIRS, true, &keys);
+    let mut mismatches = check_integrity(&args.root, &TARGET_DIRS, true, &keys);
+    if !mismatches.iter().any(|m| m == MANIFEST) {
+        mismatches.extend(undersized(&args.root, &keys));
+    }
     let version = std::fs::read(args.root.join(MANIFEST))
         .ok()
         .and_then(|raw| verified_body(&raw, &keys).and_then(|b| parse_manifest_version(&String::from_utf8_lossy(b))));
@@ -680,8 +733,25 @@ mod tests {
 
     #[test]
     fn an_elevated_process_runs_nothing() {
-        assert!(exec_refusal(true).unwrap().contains("elevated"));
-        assert_eq!(exec_refusal(false), None);
+        assert!(exec_refusal(true, true).unwrap().contains("elevated"));
+        assert_eq!(exec_refusal(false, true), None);
+    }
+
+    #[test]
+    fn verified_and_the_exe_folder_are_the_defaults() {
+        let args = parse_args(["run", "x"].map(String::from).into_iter()).unwrap();
+        assert!(args.verified);
+        let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        assert_eq!(args.root, exe_dir);
+        let args = parse_args(
+            ["run", "x", "--unverified", "--root", "rel", "--state-dir", "st"].map(String::from).into_iter(),
+        )
+        .unwrap();
+        assert!(!args.verified);
+        assert!(args.root.is_absolute() && args.root.ends_with("rel"));
+        assert!(Path::new(args.state_dir.as_deref().unwrap()).is_absolute());
+        // A release build starts nothing from an unverified catalog; a debug (development) build may.
+        assert_eq!(exec_refusal(false, false).is_some(), !cfg!(debug_assertions));
     }
 
     #[test]
