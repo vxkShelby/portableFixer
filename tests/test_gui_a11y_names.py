@@ -7,7 +7,7 @@ import json
 import socket
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractButton, QScrollBar, QWidget
+from PySide6.QtWidgets import QAbstractButton, QMessageBox, QScrollBar, QWidget
 
 from portablefix import i18n, preflight
 from portablefix.gui.batch_review import BatchReviewDialog, build_review
@@ -33,7 +33,9 @@ def _run(run_id, when):
     return {f"Reports/{host}_{run_id}.json": json.dumps(data), f"Reports/{host}_{run_id}.html": "<html></html>"}
 
 
-def _dashboard_window(make_window):
+def _dashboard_window(make_window, monkeypatch):
+    # SYMPTOMS carries one deliberately broken symptom: its load warning is expected.
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: None)
     files = {"Modules/symptoms.yaml": SYMPTOMS}
     files.update(_run("20260901T100000Z_a", "2026-09-01T10:00:00+00:00"))
     files.update(_run("20260902T100000Z_b", "2026-09-02T11:00:00+00:00"))
@@ -49,16 +51,16 @@ def _dashboard_window(make_window):
     return window
 
 
-def test_every_focusable_dashboard_widget_has_a_name_and_no_two_share_one(make_window):
-    window = _dashboard_window(make_window)
+def test_every_focusable_dashboard_widget_has_a_name_and_no_two_share_one(make_window, monkeypatch):
+    window = _dashboard_window(make_window, monkeypatch)
     dashboard = window.first_run_banner.parentWidget()
     names = [_name(w) for w in _focusable(dashboard, window)]
     assert names and all(names), names
     assert sorted({n for n in names if names.count(n) > 1}) == []
 
 
-def test_repeated_dashboard_buttons_name_their_subject(make_window):
-    window = _dashboard_window(make_window)
+def test_repeated_dashboard_buttons_name_their_subject(make_window, monkeypatch):
+    window = _dashboard_window(make_window, monkeypatch)
     fix_buttons = {area: tile[3] for area, tile in window._health_tiles.items()}
     assert fix_buttons["disk"].isVisibleTo(window) and fix_buttons["updates"].isVisibleTo(window)
     for area, button in fix_buttons.items():
