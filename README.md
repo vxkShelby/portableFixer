@@ -237,7 +237,9 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   dlhého DISM/SFC), bliká na paneli úloh a zobrazí systémovú notifikáciu
   s počtom OK/zlyhaných akcií.
 - **Klávesové skratky:** F5 spustiť, Ctrl+A vybrať všetko, Ctrl+F hľadať,
-  Esc vymazať hľadanie, Ctrl+S uložiť predvoľbu, Ctrl+J zákazka, F1 prehľad.
+  Esc vymazať hľadanie, Ctrl+S uložiť predvoľbu, Ctrl+J zákazka,
+  F6 / Shift+F6 ďalšia / predošlá časť okna, šípka vpravo v riadku akcie
+  náhľad a podrobnosti, F1 prehľad.
 - **Odinštalovanie programov a winget aktualizácie:** tieto panely
   rešpektujú DRY-RUN (len vypíšu príkazy), pred akoukoľvek zmenou sa
   opýtajú a každý program, balík aj vymazaný zvyšok v registri (ten sa

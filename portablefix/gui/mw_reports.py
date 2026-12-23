@@ -397,11 +397,7 @@ class ReportsMixin:
             return
         self._apply_selection(list(self._action_checkboxes), "none")
         self._apply_selection(action_ids, "all")
-        wanted_set = set(action_ids)
-        for index, category in enumerate(self._categories_order):
-            if wanted_set.intersection(self._category_action_ids.get(category, [])):
-                self.category_list.setCurrentRow(index)
-                break
+        self._reveal_actions(action_ids)
         if dialog is not None:
             dialog.close()
 

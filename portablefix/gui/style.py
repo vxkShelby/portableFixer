@@ -410,6 +410,17 @@ QLabel#actionStatus[state="running"] { color: $warn; }
 QLabel#actionStatus[state="ok"] { color: $ok; }
 QLabel#actionStatus[state="fail"] { color: $bad; }
 
+QToolButton#moduleGroupHeader {
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 4px;
+    padding: 3px 4px;
+    font-size: 11pt;
+    font-weight: bold;
+    color: $text;
+}
+QToolButton#moduleGroupHeader:hover { color: $accent; }
+QToolButton#moduleGroupHeader:focus { border-color: $accent; }
 QToolButton#actionDetailToggle {
     background: transparent;
     border: 1px dashed $line_strong;

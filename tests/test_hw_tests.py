@@ -167,6 +167,26 @@ def test_fail_and_close_on_external_tests(qtbot, monkeypatch):
     assert forms.check_combos["microphone"].currentData() == ""
 
 
+def test_hardware_page_result_lands_in_the_hand_over_form(make_window):
+    window = make_window(language="en", run_id="run_hw_page")
+    assert window.category_list.item(window.category_list.count() - 1).text() == "Hardware tests"
+    assert set(window._hw_test_rows) == set(hw_tests.TESTS)
+    button, result = window._hw_test_rows["keyboard"]
+    button.click()
+    window._hw_dialog.fail_button.click()
+    assert result.text() == "Fail" and button.accessibleName().endswith("Fail")
+    # Closed without a result: nothing is saved.
+    window._hw_test_rows["sound"][0].click()
+    window._hw_dialog.reject()
+    window._open_forms_dialog()
+    forms = window._forms_dialog
+    assert forms.outtake_form().checks == {"keyboard": intake.CHECK_FAIL}
+    # And back: the form's change shows on the page.
+    forms.check_combos["keyboard"].setCurrentIndex(forms.check_combos["keyboard"].findData(intake.CHECK_PASS))
+    forms.accept()
+    assert result.text() == "Pass"
+
+
 def test_every_test_has_its_check_and_texts():
     assert set(hw_tests.TESTS) <= set(intake.OUTTAKE_CHECKS)
     keys = [f"hw_test_{kind}_{check}" for kind in ("title", "hint") for check in hw_tests.TESTS]
