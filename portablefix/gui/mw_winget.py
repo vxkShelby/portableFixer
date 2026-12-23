@@ -71,6 +71,7 @@ class WingetPanelMixin:
         list_scroll.setMinimumHeight(380)
         list_scroll.setMaximumHeight(420)
         list_scroll.setWidget(list_container)
+        list_scroll.setAccessibleName(self._t("a11y_winget_list"))
         list_scroll.setVisible(False)
         panel_layout.addWidget(list_scroll)
 
@@ -107,7 +108,7 @@ class WingetPanelMixin:
         auto_check_interval.setAccessibleName(self._t("a11y_winget_interval"))
         _AUTO_CHECK_MINUTES = [15, 30, 60, 120]
         for minutes in _AUTO_CHECK_MINUTES:
-            auto_check_interval.addItem(f"{minutes} min", minutes)
+            auto_check_interval.addItem(self._t("winget_interval_minutes").format(minutes=minutes), minutes)
         auto_check_row.addWidget(auto_check_interval)
         auto_check_row.addStretch(1)
         auto_check_row_widget = QWidget()
@@ -727,7 +728,7 @@ class WingetPanelMixin:
                     return
                 elapsed_state["seconds"] += 1
                 progress.setTextVisible(True)
-                progress.setFormat(f"{elapsed_state['seconds']}s")
+                progress.setFormat(self._t("winget_elapsed_seconds").format(seconds=elapsed_state["seconds"]))
 
             elapsed_timer.timeout.connect(tick_elapsed)
 
