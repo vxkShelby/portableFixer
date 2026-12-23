@@ -71,7 +71,7 @@ PowerShell.
   to get the full technician view back.
 - **What is not working?** The box on the Dashboard: type what the client
   said ("Outlook does not open", "no internet", "slow startup", Slovak or
-  English) and the 3 closest problems appear with a *why* line. **Select
+  English) or paste an error code (`0x80073712`) and the 3 closest problems appear with a *why* line. **Select
   diagnostics** ticks the SAFE diagnostics, **Diagnostics + fixes** the
   related fixes too; nothing changes until the technician presses **Apply
   selected** and approves everything above SAFE in the review. The map is
@@ -121,6 +121,14 @@ PowerShell.
   (something was skipped, or a diagnostic found a problem), 3 unsupported
   Windows, 4 restart pending (a live run refused by the pre-flight check,
   or an action that needs one succeeded), 5 running from %TEMP%.
+- **For scripts:** `--list-actions` prints every action (id, risk, module,
+  name); `--symptom "<text or error code>"` prints what the *What is not
+  working?* box shows: the closest problems, their diagnostics and fixes. It
+  runs nothing and exits with 2 when nothing matches. `--json` with any
+  command prints one JSON object at the end instead of text (`exit_code`,
+  `messages` and, by command, `actions`, `symptoms` or `run_id`, `dry_run`,
+  `results`, `findings`, `report`). The PortableFix window must be closed,
+  otherwise the command ends with exit code 1 and plain text.
 - **Custom actions (`UserModules/`):** catalogs in
   `UserModules/<id>/actions.yaml` (same format as `Modules/`) load next to
   the built-in ones, carry a **custom** badge in the window and the report,

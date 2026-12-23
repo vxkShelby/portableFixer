@@ -90,6 +90,26 @@ def test_every_shipped_diagnostic_is_safe_and_every_fix_exists(table, catalog):
     ("stopped working after update", "after_update_problem"),
     ("potrebujem vzdialenú pomoc", "remote_help"),
     ("start quick assist", "remote_help"),
+    ("prečo mi neponúka 26H2", "feature_update_not_offered"),
+    ("some settings are managed by your organization", "managed_by_organization"),
+    ("prehliadač spravuje organizácia", "browser_hijacked"),
+    ("nejde mi PIN", "pin_not_working"),
+    ("OneDrive nesynchronizuje", "onedrive_not_syncing"),
+    ("excel nie je aktivovaný", "office_unlicensed"),
+    ("windows nie je aktivovaný", "windows_not_activated"),
+    ("hra vyžaduje Secure Boot", "game_wont_launch_anticheat"),
+    ("Xbox app won't install games", "xbox_app_install_fails"),
+    ("VCRUNTIME140_1.dll was not found", "missing_dll"),
+    ("word nemôže uložiť do dokumentov", "app_blocked_from_saving"),
+    ("klávesnica píše iné znaky", "keyboard_wrong_layout"),
+    ("nefunguje klávesnica", "usb_device_not_recognized"),
+    # A pasted error code, alone or with the text around it.
+    ("0x80073712", "windows_update_fails"),
+    ("chyba aktualizácie (0X800F0922)", "windows_update_fails"),
+    ("Install error - 0x80070643", "windows_update_fails"),
+    ("error code: 0x80073d26", "xbox_app_install_fails"),
+    ("0x80090016", "pin_not_working"),
+    ("WslRegisterDistribution failed with error: 0x80370102", "virtual_machine_wont_start"),
 ])
 def test_client_complaints_find_their_symptom(table, complaint, expected):
     assert _top(table, complaint) == expected
@@ -327,3 +347,23 @@ def test_review2_recipes_put_each_fix_where_it_works(table):
     # M2-8: the plain-text Wi-Fi export is restored and deleted after the reset's restart.
     no_internet = _fixes(table, "no_internet")
     assert no_internet[-2:] == ["net_full_reset", "net_wifi_restore_after_reset"]
+
+
+# --- wave 3 (WP5) -------------------------------------------------------------
+
+def test_every_shipped_phrase_finds_its_own_symptom_first(table):
+    wrong = [(s.id, phrase, _top(table, phrase)) for s in table.symptoms for phrase in s.phrases
+             if _top(table, phrase) != s.id]
+    assert wrong == []
+
+
+def test_wave3_evidence_is_attached_and_the_security_lowering_fix_is_last(table):
+    by_id = {s.id: s for s in table.symptoms}
+    for sid, aid in [("windows_update_fails", "wu_failure_code_triage"), ("windows_update_fails", "boot_esp_free_space_report"),
+                     ("network_share_unreachable", "net_smb_client_block_events_report"),
+                     ("overheating", "thermal_throttle_report"), ("games_low_fps", "game_settings_report"),
+                     ("display_problems", "drv_gpu_tdr_report"), ("display_problems", "game_settings_report"),
+                     ("outlook_wont_open", "outlook_new_vs_classic_report")]:
+        assert aid in by_id[sid].diagnostics, f"{sid}: {aid}"
+    assert by_id["games_low_fps"].fixes[-1] == "tune_memory_integrity_off_for_gaming"
+    assert by_id["bitlocker_recovery"].fixes == ("boot_secureboot_ca2023_task_repair",)

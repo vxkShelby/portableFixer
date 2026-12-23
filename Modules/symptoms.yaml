@@ -14,6 +14,8 @@
 #     "neotvára" also finds "neotvárajú";
 #   - synonyms: one word each; every variant counts as the canonical term,
 #     and no word may belong to two terms;
+#   - an error code ("0x80073712") is a phrase of its own: a pasted code
+#     finds the symptom;
 #   - weak: words that help a phrase match but never match on their own.
 #   - quote "no", "yes", "on", "off" - bare, YAML reads them as true/false.
 
@@ -85,8 +87,8 @@ symptoms:
   - id: outlook_wont_open
     title_sk: Outlook sa neotvára alebo padá
     title_en: Outlook won't open or crashes
-    why_sk: Najčastejšie za tým je doplnok tretej strany alebo priveľký OST/PST - najprv ich skontroluje, oprava Office príde až potom.
-    why_en: Usually a third-party add-in or an oversized OST/PST - checks those first, an Office repair comes after.
+    why_sk: Najprv zistí, či ide o nový alebo klasický Outlook. Najčastejšie za tým je doplnok tretej strany alebo priveľký OST/PST - najprv ich skontroluje, oprava Office príde až potom.
+    why_en: First tells the new Outlook from the classic one. Usually a third-party add-in or an oversized OST/PST - checks those first, an Office repair comes after.
     phrases_sk:
       - outlook sa neotvára
       - outlook padá
@@ -98,7 +100,7 @@ symptoms:
       - outlook crashes
       - outlook not responding
       - email not working
-    diagnostics: [office_addins_report, office_ost_pst_report, office_version_channel_report]
+    diagnostics: [outlook_new_vs_classic_report, office_addins_report, office_ost_pst_report, office_version_channel_report]
     fixes: [office_com_addin_disable_all_thirdparty, office_quick_repair, office_reset_outlook_profile]
 
   - id: no_internet
@@ -252,8 +254,8 @@ symptoms:
   - id: windows_update_fails
     title_sk: Aktualizácie Windows zlyhávajú
     title_en: Windows Update fails
-    why_sk: Stav služieb, čakajúci reštart a stav úložiska súčastí sú tri najčastejšie príčiny - reset cache až po nich.
-    why_en: Service state, a pending restart and component store health are the three usual causes - the cache reset comes after.
+    why_sk: Kód chyby povie, čo opraviť - potom stav služieb, čakajúci reštart, úložisko súčastí a miesto na EFI oddieli. Reset cache až po nich.
+    why_en: The error code says what to repair - then service state, a pending restart, the component store and EFI partition space. The cache reset comes after.
     phrases_sk:
       - nejdú aktualizácie
       - aktualizácia zlyháva
@@ -263,7 +265,10 @@ symptoms:
       - windows update fails
       - updates won't install
       - update error
-    diagnostics: [wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report, inplace_repair_readiness]
+      - "0x800f0922"
+      - "0x80073712"
+      - "0x80070643"
+    diagnostics: [wu_failure_code_triage, wu_check_services, pending_reboot, dism_checkhealth, recent_hotfixes, wu_pause_status_report, boot_esp_free_space_report, inplace_repair_readiness]
     # Review 2 M2-4: wu_full_reset already renames SoftwareDistribution and
     # catroot2; wu_reset_cache after it failed or reset a second time.
     fixes: [wu_full_reset, wu_reregister_dlls, dism_restorehealth, dism_restorehealth_from_source, wu_trigger_detection]
@@ -450,8 +455,8 @@ symptoms:
   - id: overheating
     title_sk: Prehrieva sa, hlučný ventilátor
     title_en: Overheating, loud fan
-    why_sk: Čo zaťažuje procesor a aký je plán napájania - trvalá záťaž na pozadí je častejšia než zanesený chladič.
-    why_en: What loads the CPU and which power plan is active - a constant background load is more common than a clogged cooler.
+    why_sk: Čo zaťažuje procesor, aký je plán napájania a či firmvér obmedzil jeho frekvenciu - trvalá záťaž na pozadí je častejšia než zanesený chladič.
+    why_en: What loads the CPU, which power plan is active and whether the firmware limited its speed - a constant background load is more common than a clogged cooler.
     phrases_sk:
       - prehrieva sa
       - hlučný ventilátor
@@ -460,7 +465,7 @@ symptoms:
       - overheating
       - loud fan
       - fan always on
-    diagnostics: [top_cpu_processes, tune_power_plan_report, tune_memory_usage_report]
+    diagnostics: [top_cpu_processes, thermal_throttle_report, tune_power_plan_report, tune_memory_usage_report]
     fixes: [tune_pause_background_services]
 
   - id: store_apps_broken
@@ -494,16 +499,14 @@ symptoms:
     fixes: [search_index_rebuild, appx_reregister, sfc_scannow]
 
   - id: system_files_damaged
-    title_sk: Poškodené systémové súbory, chýba DLL
-    title_en: Damaged system files, missing DLL
+    title_sk: Poškodené systémové súbory
+    title_en: Damaged system files
     why_sk: Kontrola úložiska súčastí a súborov len na čítanie - oprava DISM ide pred SFC, lebo SFC čerpá z úložiska.
     why_en: Read-only component store and file checks - the DISM repair goes before SFC, because SFC restores from the store.
     phrases_sk:
-      - chýba dll
       - poškodené systémové súbory
       - windows hlási poškodenie
     phrases_en:
-      - missing dll
       - corrupted system files
     diagnostics: [dism_checkhealth, sfc_verifyonly, dism_scanhealth, inplace_repair_readiness]
     fixes: [dism_restorehealth, dism_restorehealth_from_source, sfc_scannow]
@@ -607,8 +610,8 @@ symptoms:
   - id: display_problems
     title_sk: Obrazovka bliká, zlé rozlíšenie, druhý monitor nejde
     title_en: Screen flickers, wrong resolution, second monitor not working
-    why_sk: Grafická karta, jej ovládač a jeho vek - blikanie a zlé rozlíšenie býva starý alebo generický ovládač.
-    why_en: The graphics card, its driver and the driver's age - flicker and a wrong resolution are usually an old or generic driver.
+    why_sk: Grafická karta, vek ovládača a jeho resety, obnovovacia frekvencia - blikanie a zlé rozlíšenie býva starý alebo generický ovládač.
+    why_en: The graphics card, the driver's age and resets, the refresh rate - flicker and a wrong resolution are usually an old or generic driver.
     phrases_sk:
       - obrazovka bliká
       - zlé rozlíšenie
@@ -620,7 +623,7 @@ symptoms:
       - wrong resolution
       - second monitor not detected
       - graphics driver
-    diagnostics: [drv_gpu_info, drv_problem_devices, drv_stale_report]
+    diagnostics: [drv_gpu_info, drv_gpu_tdr_report, game_settings_report, drv_problem_devices, drv_stale_report]
     fixes: [drv_install_updates, drv_restart_problem_devices]
 
   - id: office_apps_crash
@@ -674,8 +677,8 @@ symptoms:
   - id: games_low_fps
     title_sk: Hry sa sekajú, nízke FPS
     title_en: Games stutter, low FPS
-    why_sk: Grafika, plán napájania a záťaž na pozadí - nahrávanie Game Bar a úsporný plán sú najčastejšia brzda.
-    why_en: Graphics, the power plan and background load - Game Bar recording and a power-saving plan are the usual brakes.
+    why_sk: Grafika, obnovovacia frekvencia, plán napájania a záťaž na pozadí - nahrávanie Game Bar a úsporný plán sú najčastejšia brzda. Posledná oprava vypína integritu pamäte a znižuje bezpečnosť - len na skúšku.
+    why_en: Graphics, the refresh rate, the power plan and background load - Game Bar recording and a power-saving plan are the usual brakes. The last fix turns memory integrity off and lowers security - only as a test.
     phrases_sk:
       - hry sa sekajú
       - nízke fps
@@ -684,8 +687,8 @@ symptoms:
       - games stutter
       - low fps
       - game lagging
-    diagnostics: [drv_gpu_info, tune_power_plan_report, top_cpu_processes]
-    fixes: [tune_power_high_performance, tune_disable_game_dvr, directx_shader_cache, tune_gpu_hardware_scheduling]
+    diagnostics: [drv_gpu_info, game_settings_report, tune_power_plan_report, top_cpu_processes]
+    fixes: [tune_power_high_performance, tune_disable_game_dvr, directx_shader_cache, tune_gpu_hardware_scheduling, tune_memory_integrity_off_for_gaming]
 
   - id: high_memory
     title_sk: Plná pamäť RAM
@@ -723,8 +726,8 @@ symptoms:
   - id: bitlocker_recovery
     title_sk: Pýta kľúč BitLocker pri štarte
     title_en: Asks for the BitLocker recovery key at startup
-    why_sk: Stav šifrovania, TPM a Secure Boot - výzva po aktualizácii BIOS býva zmena TPM; kľúč patrí do záznamu pre klienta.
-    why_en: Encryption, TPM and Secure Boot state - a prompt after a BIOS update is usually a TPM change; the key belongs in the client's record.
+    why_sk: Stav šifrovania, TPM a Secure Boot - výzva po aktualizácii BIOS býva zmena TPM; kľúč patrí do záznamu pre klienta. Oprava len pri verdikte ACTION NEEDED (certifikáty Secure Boot 2023).
+    why_en: Encryption, TPM and Secure Boot state - a prompt after a BIOS update is usually a TPM change; the key belongs in the client's record. The fix is only for an ACTION NEEDED verdict (Secure Boot 2023 certificates).
     phrases_sk:
       - pýta bitlocker kľúč
       - obnovovací kľúč bitlocker
@@ -733,7 +736,7 @@ symptoms:
       - bitlocker recovery key
       - asks for bitlocker key
     diagnostics: [boot_bitlocker_status, boot_tpm_status, boot_secureboot_ca2023_status]
-    fixes: []
+    fixes: [boot_secureboot_ca2023_task_repair]
 
   - id: temp_profile
     title_sk: Prihlásil sa dočasný profil, zmizla plocha
@@ -754,8 +757,8 @@ symptoms:
   - id: network_share_unreachable
     title_sk: Nedostanem sa na zdieľaný disk alebo NAS
     title_en: Can't reach a shared drive or NAS
-    why_sk: Kompatibilita SMB, zariadenia v sieti a staré protokoly - staré NAS chcú SMB1, ktoré PortableFix naslepo nezapína.
-    why_en: SMB compatibility, the devices on the network and legacy protocols - old NAS boxes want SMB1, which PortableFix does not turn on blindly.
+    why_sk: Kompatibilita SMB, zablokovaný prístup hosťa, zariadenia v sieti a staré protokoly - staré NAS chcú SMB1, ktoré PortableFix naslepo nezapína.
+    why_en: SMB compatibility, blocked guest access, the devices on the network and legacy protocols - old NAS boxes want SMB1, which PortableFix does not turn on blindly.
     phrases_sk:
       - nejde zdieľaný disk
       - sieťový disk sa nepripojí
@@ -765,7 +768,7 @@ symptoms:
       - shared drive not accessible
       - network drive not connecting
       - can't see nas
-    diagnostics: [print_smb_compat_report, net_lan_inspector, feature_legacy_insecure_report, net_ip_config_report]
+    diagnostics: [print_smb_compat_report, net_smb_client_block_events_report, net_lan_inspector, feature_legacy_insecure_report, net_ip_config_report]
     fixes: []
 
   - id: remote_desktop_fails
@@ -906,4 +909,214 @@ symptoms:
       - remote assistance
       - help me remotely
     diagnostics: [quick_assist_launch]
+    fixes: []
+
+  - id: feature_update_not_offered
+    title_sk: Neponúka sa nová verzia Windows 11
+    title_en: The new Windows 11 version is not offered
+    why_sk: Zadržanie zo strany Microsoftu (safeguard hold), politika cieľovej verzie alebo plný EFI oddiel - zadržanie treba počkať, zvyšky politík sa dajú vymazať.
+    why_en: A Microsoft safeguard hold, a target-version policy or a full EFI partition - wait for a hold to end, leftover policies can be cleared.
+    phrases_sk:
+      - neponúka novú verziu windows
+      - nová verzia windows sa neponúka
+      - neponúka 25h2
+      - neponúka 26h2
+      - inovácia windows sa neponúka
+    phrases_en:
+      - new windows version not offered
+      - feature update not offered
+      - 25h2 not offered
+      - 26h2 not offered
+      - safeguard hold
+    diagnostics: [wu_safeguard_hold_report, wu_policy_leftovers_report, boot_esp_free_space_report, os_edition_eol]
+    fixes: [wu_policy_leftovers_clear]
+
+  - id: managed_by_organization
+    title_sk: Niektoré nastavenia spravuje organizácia
+    title_en: Some settings are managed by your organization
+    why_sk: Na domácom počítači to bývajú zvyšky politík po „tweak“ nástroji alebo firme - report rozlíši naozaj spravovaný počítač, ten sa nemení.
+    why_en: On a home PC these are usually policies left by a tweak tool or a company - the report tells a really managed PC, which is left alone.
+    phrases_sk:
+      - niektoré nastavenia spravuje organizácia
+      - nastavenia spravuje vaša organizácia
+      - spravuje organizácia
+    phrases_en:
+      - some settings are managed by your organization
+      - managed by your organization
+      - managed by organisation
+    diagnostics: [wu_policy_leftovers_report, browser_policy_report]
+    fixes: [wu_policy_leftovers_clear]
+
+  - id: pin_not_working
+    title_sk: Nefunguje PIN (Windows Hello)
+    title_en: Windows Hello PIN not working
+    why_sk: Služby Windows Hello, TPM a chyby z logu - najprv overte, že klient pozná heslo k účtu, potom Nastavenia > Kontá > Možnosti prihlásenia > PIN > Zabudol som PIN.
+    why_en: Windows Hello services, the TPM and log errors - first make sure the client knows the account password, then Settings > Accounts > Sign-in options > PIN > I forgot my PIN.
+    phrases_sk:
+      - nefunguje pin
+      - nejde pin
+      - pin nie je k dispozícii
+      - neberie pin
+      - zabudnutý pin
+      - nejde windows hello
+    phrases_en:
+      - pin not working
+      - your pin isn't available
+      - forgot pin
+      - windows hello not working
+      - "0x80090016"
+    diagnostics: [hello_pin_status_report, boot_tpm_status]
+    fixes: []
+
+  - id: onedrive_not_syncing
+    title_sk: OneDrive nesynchronizuje
+    title_en: OneDrive is not syncing
+    why_sk: Názvy a dĺžky ciest, ktoré OneDrive odmieta, a stav priečinkov - reset klienta až potom, lebo spustí úplnú synchronizáciu odznova.
+    why_en: File names and path lengths OneDrive refuses, and the folder state - the client reset only after that, because it starts a full sync again.
+    phrases_sk:
+      - onedrive nesynchronizuje
+      - nejde onedrive
+      - onedrive sa zasekol
+      - súbory sa nesynchronizujú
+    phrases_en:
+      - onedrive not syncing
+      - onedrive stuck
+      - onedrive sync problem
+      - files not syncing
+    diagnostics: [onedrive_sync_blockers_report, backup_onedrive_state]
+    fixes: [onedrive_reset_client]
+
+  - id: office_unlicensed
+    title_sk: Office nie je aktivovaný
+    title_en: Office is not activated
+    why_sk: Typ a stav licencie a kanál Office ukážu, či licencia chýba alebo je pod iným účtom - rýchla oprava len ak je poškodená inštalácia.
+    why_en: The licence type and state and the Office channel show whether the licence is missing or under another account - the quick repair is only for a damaged install.
+    phrases_sk:
+      - office nie je aktivovaný
+      - office nelicencovaný produkt
+      - aktivácia office zlyhala
+      - word chce aktivovať
+    phrases_en:
+      - office not activated
+      - office unlicensed product
+      - unlicensed product
+      - office activation failed
+    diagnostics: [office_license_activation_report, office_version_channel_report]
+    fixes: [office_quick_repair]
+
+  - id: game_wont_launch_anticheat
+    title_sk: Hra sa nespustí kvôli anti-cheatu
+    title_en: A game won't launch because of anti-cheat
+    why_sk: Anti-cheat vyžaduje TPM 2.0, Secure Boot alebo integritu pamäte - report ukáže, čo chýba; zapína sa to v UEFI, nie z PortableFix.
+    why_en: Anti-cheat requires TPM 2.0, Secure Boot or memory integrity - the report shows what is missing; it is turned on in UEFI setup, not by PortableFix.
+    phrases_sk:
+      - hra sa nespustí
+      - hra vyžaduje secure boot
+      - hra vyžaduje tpm
+      - anticheat chyba
+      - valorant sa nespustí
+    phrases_en:
+      - game won't launch
+      - game requires secure boot
+      - game requires tpm
+      - anti-cheat error
+      - anti cheat error
+      - vanguard error
+    diagnostics: [game_anticheat_readiness_report, sec_smart_app_control_status]
+    fixes: []
+
+  - id: xbox_app_install_fails
+    title_sk: Aplikácia Xbox alebo Game Pass neinštaluje hry
+    title_en: Xbox app or Game Pass won't install games
+    why_sk: Chýbajúce Gaming Services alebo Xbox Identity Provider a čakajúci reštart - potom cache obchodu; Gaming Services sa preinštalujú z aplikácie Xbox.
+    why_en: Missing Gaming Services or Xbox Identity Provider and a pending restart - then the Store cache; Gaming Services are reinstalled from the Xbox app.
+    phrases_sk:
+      - nejde xbox
+      - xbox neinštaluje hry
+      - game pass nejde nainštalovať
+      - gaming services chyba
+    phrases_en:
+      - xbox app not working
+      - xbox app won't install games
+      - game pass won't install
+      - gaming services error
+      - "0x80073D26"
+    diagnostics: [xbox_app_stack_report, pending_reboot]
+    fixes: [store_cache_reset]
+
+  - id: missing_dll
+    title_sk: Programu chýba DLL (MSVCP140, VCRUNTIME140, d3dx9)
+    title_en: A program is missing a DLL (MSVCP140, VCRUNTIME140, d3dx9)
+    why_sk: Väčšinou chýba balík Visual C++ alebo starší DirectX, nie súbor Windows - report povie ktorý, oprava doinštaluje Visual C++.
+    why_en: Usually the Visual C++ package or legacy DirectX is missing, not a Windows file - the report names it, the fix installs Visual C++.
+    phrases_sk:
+      - chýba dll
+      - nenašiel sa súbor dll
+      - chýba msvcp140.dll
+      - chýba vcruntime140.dll
+      - chýba vcruntime140_1.dll
+      - chýba visual c++
+    phrases_en:
+      - missing dll
+      - dll was not found
+      - msvcp140.dll missing
+      - vcruntime140.dll missing
+      - vcruntime140_1.dll missing
+      - d3dx9_43.dll missing
+      - visual c++ runtime missing
+    diagnostics: [runtime_vcredist_directx_report]
+    fixes: [runtime_vcredist_install]
+
+  - id: app_blocked_from_saving
+    title_sk: Program alebo hra nemôže ukladať súbory
+    title_en: A program or game can't save files
+    why_sk: Často to blokuje riadený prístup k priečinkom v Defenderi - report ukáže zablokovaný program a jeho podpis; povolenie pridá technik ručne v Zabezpečení Windows.
+    why_en: Often Defender's Controlled folder access blocks it - the report shows the blocked program and its signer; the technician allows it by hand in Windows Security.
+    phrases_sk:
+      - nedá sa uložiť súbor
+      - hra neukladá postup
+      - word nemôže uložiť do dokumentov
+      - riadený prístup k priečinkom
+      - neoprávnené zmeny zablokované
+    phrases_en:
+      - can't save file
+      - game can't save
+      - word can't save to documents
+      - controlled folder access
+      - unauthorized changes blocked
+    diagnostics: [sec_defender_cfa_asr_report]
+    fixes: []
+
+  - id: keyboard_wrong_layout
+    title_sk: Klávesnica píše iné znaky
+    title_en: The keyboard types the wrong characters
+    why_sk: Rozloženia používateľa a prihlasovacej obrazovky - iné rozloženie pri prihlásení vyzerá ako nesprávne heslo.
+    why_en: The layouts of the user and of the sign-in screen - a different layout at sign-in looks like a wrong password.
+    phrases_sk:
+      - klávesnica píše iné znaky
+      - zlé rozloženie klávesnice
+      - prehodené y a z
+      - prepína sa jazyk klávesnice
+      - neberie heslo pri prihlásení
+    phrases_en:
+      - wrong keyboard layout
+      - keyboard types wrong characters
+      - y and z swapped
+      - keyboard language keeps changing
+    diagnostics: [lang_keyboard_layouts_report]
+    fixes: []
+
+  - id: virtual_machine_wont_start
+    title_sk: WSL alebo virtuálny počítač sa nespustí
+    title_en: WSL or a virtual machine won't start
+    why_sk: Kód 0x80370102 znamená vypnutú virtualizáciu v UEFI/BIOS alebo chýbajúcu súčasť Virtual Machine Platform - zoznam súčastí ukáže, či je zapnutá.
+    why_en: Code 0x80370102 means virtualization is off in UEFI/BIOS or the Virtual Machine Platform feature is missing - the feature list shows whether it is on.
+    phrases_sk:
+      - nejde wsl
+      - virtuálny počítač sa nespustí
+    phrases_en:
+      - wsl not working
+      - virtual machine won't start
+      - "0x80370102"
+    diagnostics: [feature_list_report]
     fixes: []
