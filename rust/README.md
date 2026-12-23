@@ -247,6 +247,11 @@ Phase 2a:
   Redaction itself is best effort, in both ports: it matches labels and
   value shapes, so a secret or name printed without either (an unlabelled
   password, an unquoted connection-string password with a blank) stays.
+  Known limitations of the secret rules: a command-line value runs to the
+  next blank (over-masks a following option); rules run one after another
+  on the already masked text, so a value that swallows the key of a later
+  rule's secret (e.g. `--token=Bearer x`) can leave that secret readable; an
+  unquoted assignment value ends at ";" or a blank.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
 

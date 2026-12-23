@@ -185,6 +185,7 @@ _TEXTS = [
     "sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db --pass=a;b\n"
     "http://jan:p#ss?w@proxy/x http://:a?b#c@proxy http://host:8080?x=a@b http://jan:p@ss#w@proxy/x",
     "--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b\n"
+    "password=;a;b x password=; y sshpass -p a;--token=b mysql -u r -pa;b\n"
     "password=a&b;c=1 password=a&lt;b;c=1 password=a&#39;b&#X27;c&quot;d PASSWORD=a&AMP;b\n"
     "--pass=" + "a;" * 2000 + " --pass=" + ";" * 2000 + "x",
     "password=&quot;" + "a" * 2000 + "password=&" + "a" * 2000 + " " + "://a:" + "?" * 2000 +" password=" + "\\" * 2000 + " ://" + "a@" * 2000 + " " + "&amp;token=" * 500,

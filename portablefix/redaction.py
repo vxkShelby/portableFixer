@@ -230,9 +230,10 @@ _QUOTED = (r"\\\"[^\"\r\n]*\\\"|&quot;(?:(?!&quot;)[^\r\n])*&quot;|&#x27;(?:(?!&
 _QUOTES = ('\\"', "&quot;", "&#x27;", '"', "'")
 # A command-line value runs up to a blank or a double quote; in an assignment
 # (a connection string) ";" ends it too, but not the ";" of an HTML entity.
-# A ";" before another option, assignment or tool starts the next secret.
-_UNQUOTED = (r"(?!<key>)(?:(?!&quot;)[^\s\";\\]|;(?![-/]|[\w-]+[=:]|sshpass|mysql)|\\(?!\"))+")
-_UNQUOTED_ASSIGNED = r"(?!<key>)(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s\";\\]|\\(?!\"))+"
+# Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
+_UNQUOTED = r"(?!<key>)(?:(?!&quot;)[^\s\"\\]|\\(?!\"))+"
+_ASSIGNED_UNIT = r"&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s\";\\]|\\(?!\")"
+_UNQUOTED_ASSIGNED = rf"(?!<key>)(?:;(?:{_ASSIGNED_UNIT})*|(?:{_ASSIGNED_UNIT})+)"
 # http://peter:Tajne123@proxy:3128 - everything up to the last "@" of the
 # authority (a password may hold "@"), also an empty user or no password;
 # after "user:" the password may also hold "?" and "#".
@@ -520,8 +521,9 @@ def _redact(text: str, kept: tuple[str, ...], masker: "_Masker") -> str:
     text = _sub(_URL_USERINFO, text, kept, _userinfo)
     text = _sub(_URL_SECRET, text, kept, _secret)
     text = _sub(_WEBHOOK, text, kept, _secret)
-    text = _sub(_CLI_SECRET, text, kept, _secret)
+    # The tool rule first: a long --pass value could swallow "sshpass" but not "-p X".
     text = _sub(_TOOL_PASSWORD, text, kept, _secret)
+    text = _sub(_CLI_SECRET, text, kept, _secret)
     text = _sub(_ASSIGNED_SECRET, text, kept, _secret)
     text = _sub(_AUTH_TOKEN, text, kept, _secret)
     text = _sub(_UNC_HOST, text, (), unc_host)

@@ -730,9 +730,10 @@ _SECRET_CASES = [
     ("sshpass -p a;b ssh x; password=a&amp;b&#x27;c;Server=db", f"sshpass -p {KEY} ssh x; password={KEY};Server=db"),
     ("http://jan:p#ss?w@proxy/x http://:a?b#c@proxy", f"http://{USER}:{KEY}@proxy/x http://:{KEY}@proxy"),
     ("http://jan:p@ss#w@proxy/x", f"http://{USER}:{KEY}@proxy/x"),
-    # One value never swallows the next secret's key.
+    # A command-line value runs to the blank: a following secret is masked with it.
     ("--pass=a;--token=b x --pass=a;/pwd:b y --pass=a;password=b z --pass=a;sshpass -p b",
-     f"--pass={KEY};--token={KEY} x --pass={KEY};/pwd:{KEY} y --pass={KEY};password={KEY} z --pass={KEY};sshpass -p {KEY}"),
+     f"--pass={KEY} x --pass={KEY} y --pass={KEY} z --pass={KEY} -p {KEY}"),
+    ("password=;a;b x", f"password={KEY};b x"),
     ("password=a&b;c=1 password=a&lt;b;c=1", f"password={KEY};c=1 password={KEY};c=1"),
     ('    SSID name              : "Novakovci 5G"', f'    SSID name              : "{SSID}"'),
     ("Profile Novakovci 5G is added on interface Wi-Fi.\nconnected to Novakovci 5G",

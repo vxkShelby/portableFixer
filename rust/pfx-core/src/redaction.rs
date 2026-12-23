@@ -307,10 +307,14 @@ const QUOTED: &str = concat!(
     r#"|"[^"\r\n]*"|'[^'\r\n]*'"#,
 );
 const QUOTES: [&str; 5] = ["\\\"", "&quot;", "&#x27;", "\"", "'"];
-/// A ";" before another option, assignment or tool starts the next secret.
-const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s";\\]|;(?![-/]|[\w-]+[=:]|sshpass|mysql)|\\(?!"))+"#;
-/// In an assignment ";" ends the value too, but not the ";" of an HTML entity.
-const UNQUOTED_ASSIGNED: &str = r#"(?!<key>)(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))+"#;
+/// Over-masking on purpose: "--pass=a;--token=b" is masked to the blank whole.
+const UNQUOTED: &str = r#"(?!<key>)(?:(?!&quot;)[^\s"\\]|\\(?!"))+"#;
+/// In an assignment ";" ends the value too (a leading one is part of it), but
+/// not the ";" of an HTML entity.
+const UNQUOTED_ASSIGNED: &str = concat!(
+    r#"(?!<key>)(?:;(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))*"#,
+    r#"|(?:&(?:amp|lt|gt|apos|#\d+|#x[0-9a-f]+);|(?!&quot;)[^\s";\\]|\\(?!"))+)"#,
+);
 const PUBLIC_URL_USERS: &[&str] = &["git", "anonymous", "ftp"];
 pattern!(URL_USERINFO, false, r#"(?<=://)(?:[^/\s:@"'<>]*:[^/\s"'<>]+@|[^/?#\s"']*@)"#);
 pattern!(
@@ -659,8 +663,9 @@ fn redact(text: &str, kept: &[String], masker: &Masker) -> String {
     let text = sub(&URL_USERINFO, &text, kept, userinfo);
     let text = sub(&URL_SECRET, &text, kept, secret);
     let text = sub(&WEBHOOK, &text, kept, secret);
-    let text = sub(&CLI_SECRET, &text, kept, secret);
+    // The tool rule first: a long --pass value could swallow "sshpass" but not "-p X".
     let text = sub(&TOOL_PASSWORD, &text, kept, secret);
+    let text = sub(&CLI_SECRET, &text, kept, secret);
     let text = sub(&ASSIGNED_SECRET, &text, kept, secret);
     let text = sub(&AUTH_TOKEN, &text, kept, secret);
     let text = sub(&UNC_HOST, &text, &[], |caps, _| {
