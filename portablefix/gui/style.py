@@ -255,6 +255,8 @@ QLabel#riskBadge[risk="MODERATE"] { background-color: $warn; color: $on_fill; }
 QLabel#riskBadge[risk="DESTRUCTIVE"] { background-color: $bad; color: $on_fill; }
 QLabel#riskBadge[risk="REQUIRES_REBOOT"] { background-color: $purple; color: $on_fill; }
 QLabel#riskBadge[risk="CUSTOM"] { background: transparent; border: 1px solid $accent2; color: $accent2; }
+QLabel#riskBadge[risk="UNDO"] { background: transparent; border: 1px solid $accent; color: $accent; }
+QLabel#riskBadge[risk="NOUNDO"] { background: transparent; border: 1px solid $line_strong; color: $muted; }
 QLabel#riskBadge[risk="ADMIN"] { background: transparent; border: 1px solid $warn; color: $warn; }
 
 QPushButton {
@@ -284,13 +286,39 @@ QPushButton#runButton:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 $run_a_hover, stop:1 $run_b_hover);
 }
-/* DRY-RUN on: amber, so it is obvious the batch will change nothing. */
-QPushButton#runButton[dryrun="true"] { background: $warn; }
-QPushButton#runButton[dryrun="true"]:hover { background: rgba($warn_rgb, 210); }
+/* Live mode: amber, so it is obvious the batch will change this PC. */
+QPushButton#runButton[dryrun="false"] { background: $warn; }
+QPushButton#runButton[dryrun="false"]:hover { background: rgba($warn_rgb, 210); }
 QPushButton#runButton:disabled,
-QPushButton#runButton[dryrun="true"]:disabled {
+QPushButton#runButton[dryrun="false"]:disabled {
     background: $line_strong;
     color: $disabled;
+}
+/* Mode switch: focus is a 2px border with 1px less padding (same size). */
+QPushButton#modeBtn { padding: 5px 12px; }
+QPushButton#modeBtn:hover { border: 1px solid $accent; }
+QPushButton#modeBtn:checked {
+    border: 1px solid $accent;
+    color: $accent;
+    font-weight: bold;
+}
+QPushButton#modeBtn:disabled { color: $disabled; }
+QPushButton#modeBtn:focus {
+    border: 2px solid $accent;
+    padding: 4px 11px;
+}
+QPushButton#modeBtn[live="true"]:checked {
+    background-color: $bad;
+    border: 1px solid $bad;
+    color: $on_fill;
+}
+QPushButton#modeBtn[live="true"]:checked:focus { border: 2px solid $on_fill; }
+QLabel#liveModeBanner {
+    background-color: $bad;
+    border-radius: 10px;
+    padding: 6px 12px;
+    color: $on_fill;
+    font-weight: bold;
 }
 QPushButton#cancelButton {
     background-color: $surface;

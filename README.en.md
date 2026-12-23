@@ -26,8 +26,9 @@ PowerShell.
 2. Run `PortableFix.cmd` (or `python main.py` in dev).
 3. Without admin rights the app runs in diagnostics-only mode; the
    **Restart as Administrator** button unlocks full access.
-4. Check the actions you want, verify in **DRY-RUN** mode (on by
-   default), then turn DRY-RUN off and run for real.
+4. Check the actions you want, verify them in **Preview only (DRY-RUN)**
+   mode (on by default), then switch to **Apply changes** at the top and
+   run for real.
 
 ## Modules
 
@@ -602,7 +603,9 @@ PowerShell.
   numeric values and CIM enum names decide, never localized text.
 - **DRY-RUN:** on by default — actions only print (or run a read-only
   preview), nothing changes. So a DRY-RUN asks for no confirmation and
-  makes no pre-flight check or restore point.
+  makes no restore point; its summary lists what you will have to confirm
+  before changes are applied. On a different PC than last time the app
+  always starts in Preview only mode.
 - **Restore point:** once per batch, before the first action that
   **changes the system**, a System Restore Point is created on the
   system drive (best-effort; on failure the app asks whether to continue

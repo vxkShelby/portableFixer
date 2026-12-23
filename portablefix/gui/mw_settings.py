@@ -451,12 +451,23 @@ class SettingsMixin:
 
     def _on_dry_run_toggled(self, checked: bool) -> None:
         self.settings.dry_run = checked
+        self._sync_mode_switch()
         self._apply_run_button_dry_run_tint()
 
+    def _sync_mode_switch(self) -> None:
+        dry_run = bool(self.settings.dry_run)
+        # Set on every click too: a click on the active half unchecks it.
+        self.mode_preview_button.setChecked(dry_run)
+        self.mode_live_button.setChecked(not dry_run)
+        self.mode_switch.setAccessibleName(
+            self._t("mode_switch_a11y").format(mode=self._t("mode_preview" if dry_run else "mode_live"))
+        )
+        self.live_mode_banner.setVisible(not dry_run)
+
     def _apply_run_button_dry_run_tint(self) -> None:
-        """The Run button's look and label: amber while DRY-RUN is on
-        (research-design-additions item 9 - QSS runButton[dryrun="true"], like
-        riskBadge[risk=...]), the selected count in the label, and disabled
+        """The Run button's look and label: amber while it would change the
+        PC (QSS runButton[dryrun="false"], like riskBadge[risk=...]), the
+        mode and the selected count in the label, and disabled
         (neutral grey, via QSS) while nothing is selected or a batch runs."""
         dry_run = bool(self.settings.dry_run)
         count = sum(1 for cb in self._action_checkboxes.values() if cb.isChecked())
