@@ -8,11 +8,12 @@
 //! section 4). Everything here takes bytes or reads files read-only, and
 //! every check runs in the order Python runs it, with Python's messages.
 //!
+//! A version or tag with a non-ASCII digit-like character is an error, and
+//! the signature's base64 must be canonical, as in Python (`version.py`,
+//! `signing.py`).
+//!
 //! Stricter than Python on purpose (each one refuses where Python would
 //! go on; listed in rust/README.md and in the differential test):
-//! * a version with a non-ASCII digit-like character is an error (Python
-//!   reads any Unicode decimal digit and crashes on superscripts);
-//! * the signature's base64 must be canonical (as in [`crate::integrity`]);
 //! * JSON `NaN`/`Infinity` and lone surrogates are refused ([`crate::pyjson`]);
 //! * a bracketed host is checked with Rust's IPv6 parser, not `ipaddress`.
 
@@ -35,7 +36,7 @@ pub const SWAP_FOLDERS: [&str; 3] = ["App", "Modules", "Vendor"];
 /// `update_swap._FREE_SPACE_FACTOR` / `_FREE_SPACE_EXTRA`.
 const FREE_SPACE_FACTOR: f64 = 1.1;
 const FREE_SPACE_EXTRA: u128 = 20 * 1024 * 1024;
-/// Python's `int()` refuses longer digit strings (`sys.get_int_max_str_digits()`).
+/// `version.MAX_COMPONENT_DIGITS` (Python's own `int()` limit, pinned).
 const INT_MAX_STR_DIGITS: usize = 4300;
 /// Upper bounds for what the CLI reads into memory (Python has none). The
 /// real files are ~4 KB (release JSON without notes), 100 bytes and ~200 KB.
@@ -64,8 +65,8 @@ pub const NFKC_FORBIDDEN: [u32; 19] = [
 
 /// `version.parse_version`: every component as its decimal digits without
 /// leading zeros (Python ints are unbounded, so no integer type here),
-/// padded to three. Err where Python's `int()` raises, and (stricter) for
-/// any non-ASCII numeric character.
+/// padded to three. Err, as in Python, for a component over
+/// [`INT_MAX_STR_DIGITS`] digits and for any non-ASCII numeric character.
 pub fn parse_version(v: &str) -> Result<Vec<String>, String> {
     let v = v.trim_start_matches(['v', 'V']);
     let mut parts = Vec::new();
@@ -205,14 +206,9 @@ fn check_bracketed_netloc(netloc: &str) -> Result<(), String> {
         .map_err(|_| format!("{} does not appear to be an IPv4 or IPv6 address", repr(&Value::Str(host.into()))))
 }
 
-/// `_is_trusted_download_url(value)` for any JSON value: urlparse treats a
-/// falsy non-str like "" and raises for a truthy one.
-fn is_trusted_value(v: &Value) -> Result<bool, String> {
-    match v {
-        Value::Str(s) => is_trusted_url(s),
-        other if !other.is_truthy() => Ok(false),
-        other => Err(format!("urlparse({})", repr(other))),
-    }
+/// `updater._trusted`: a URL urlparse cannot read is not trusted.
+fn trusted(url: &str) -> bool {
+    is_trusted_url(url).unwrap_or(false)
 }
 
 // --- the release JSON ----------------------------------------------------------
@@ -248,27 +244,17 @@ fn dict_get<'a>(v: &'a Value, key: &str) -> Result<Option<&'a Value>, String> {
     }
 }
 
-/// `next((a for a in assets if a.get("name", "").lower() == name), None)`.
-fn find_asset<'a>(assets: &'a Value, name: &str) -> Result<Option<&'a Value>, String> {
-    let items: &[Value] = match assets {
-        Value::Seq(items) => items,
-        Value::Map(m) if m.is_empty() => &[],
-        Value::Str(s) if s.is_empty() => &[],
-        // Iterating a dict gives its keys, a str its characters: neither has .get.
-        Value::Map(_) | Value::Str(_) => return Err(error("an asset is not a mapping")),
-        other => return Err(error(format!("assets {} are not iterable", repr(other)))),
-    };
-    for asset in items {
-        let asset_name = match dict_get(asset, "name")? {
-            None => String::new(),
-            Some(Value::Str(s)) => s.to_lowercase(),
-            Some(other) => return Err(error(format!("asset name {} has no .lower", repr(other)))),
-        };
-        if asset_name == name {
-            return Ok(Some(asset));
-        }
-    }
-    Ok(None)
+/// `updater._asset_url`: the `browser_download_url` of the first asset
+/// called `name` that has a non-empty str one; malformed entries are skipped.
+fn asset_url<'a>(assets: &'a Value, name: &str) -> Option<&'a str> {
+    let Value::Seq(items) = assets else { return None };
+    items.iter().find_map(|asset| match (asset, asset.get("name")) {
+        (Value::Map(_), Some(Value::Str(n))) if n.to_lowercase() == name => match asset.get("browser_download_url") {
+            Some(Value::Str(url)) if !url.is_empty() => Some(url.as_str()),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// `check_for_update` after the download of the release JSON.
@@ -289,27 +275,13 @@ fn check_release_inner(raw: &[u8], current_version: &str) -> Result<ReleaseCheck
     }
     let empty = Value::Seq(Vec::new());
     let assets = dict_get(&data, "assets")?.unwrap_or(&empty);
-    let zip_asset = find_asset(assets, PACKAGE_ASSET)?;
-    let Some(zip_asset) = zip_asset else { return Ok(ReleaseCheck::Failed(NO_TRUSTED_PACKAGE.into())) };
-    let package_url = zip_asset.get("browser_download_url").ok_or_else(|| error("KeyError browser_download_url"))?;
-    if !is_trusted_value(package_url).map_err(error)? {
+    let Some(package_url) = asset_url(assets, PACKAGE_ASSET).filter(|u| trusted(u)) else {
         return Ok(ReleaseCheck::Failed(NO_TRUSTED_PACKAGE.into()));
-    }
-    let Value::Str(package_url) = package_url else { unreachable!("only a str can be trusted") };
-    let sha256_url = match find_asset(assets, SHA256_ASSET)? {
-        Some(a) => Some(a.get("browser_download_url").ok_or_else(|| error("KeyError browser_download_url"))?),
-        None => None,
     };
-    let sha256_url = match sha256_url {
-        Some(url) if url.is_truthy() => match (is_trusted_value(url).map_err(error)?, url) {
-            (true, Value::Str(s)) => Some(s.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
+    let sha256_url = asset_url(assets, SHA256_ASSET).filter(|u| trusted(u)).map(str::to_owned);
     Ok(ReleaseCheck::Newer(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_owned(),
-        package_url: package_url.clone(),
+        package_url: package_url.to_owned(),
         sha256_url,
         notes: dict_get(&data, "body")?.cloned().unwrap_or(Value::Str(String::new())),
     }))

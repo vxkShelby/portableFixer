@@ -52,15 +52,52 @@ GITHUB_API_LATEST_RELEASE = "https://api.github.com/repos/vxkShelby/portableFixe
 # cannot work on this machine.
 RELEASES_PAGE_URL = "https://github.com/vxkShelby/portableFixer/releases/latest"
 _TRUSTED_DOWNLOAD_HOSTS = {"github.com", "objects.githubusercontent.com"}
+# Where github.com sends a release asset download (a 302 since 2025); only
+# allowed as a redirect target, never as an asset URL itself.
+_TRUSTED_REDIRECT_HOSTS = _TRUSTED_DOWNLOAD_HOSTS | {"release-assets.githubusercontent.com"}
 # urlretrieve has no timeout at all - a stalled connection hangs the download
 # thread forever. This bounds each individual socket read/connect instead.
 DOWNLOAD_TIMEOUT_SEC = 30
 _DOWNLOAD_CHUNK_SIZE = 65536
 
 
-def _is_trusted_download_url(url: str) -> bool:
+def _is_trusted_download_url(url: str, hosts=_TRUSTED_DOWNLOAD_HOSTS) -> bool:
     parsed = urlparse(url)
-    return parsed.scheme == "https" and parsed.hostname in _TRUSTED_DOWNLOAD_HOSTS
+    return parsed.scheme == "https" and parsed.hostname in hosts
+
+
+class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to https on an allow-listed host (the signed
+    manifest still decides; this keeps the download itself on GitHub)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_trusted_download_url(newurl, _TRUSTED_REDIRECT_HOSTS):
+            raise urllib.error.HTTPError(newurl, code, "redirect to an untrusted host", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_download(url: str, timeout: float):
+    return urllib.request.build_opener(_TrustedRedirectHandler).open(url, timeout=timeout)
+
+
+def _asset_url(assets, name: str) -> str | None:
+    """browser_download_url of the first asset called name (case-insensitive)
+    that has one. Malformed entries (not a mapping, no str name, no str URL)
+    are skipped instead of failing the whole check; the URL is still checked
+    against the allow-list by the caller."""
+    for asset in assets if isinstance(assets, list) else ():
+        if isinstance(asset, dict) and isinstance(asset.get("name"), str) and asset["name"].lower() == name:
+            url = asset.get("browser_download_url")
+            if isinstance(url, str) and url:
+                return url
+    return None
+
+
+def _trusted(url: str | None) -> bool:
+    try:
+        return bool(url) and _is_trusted_download_url(url)
+    except ValueError:  # urlparse: a malformed bracketed host
+        return False
 
 
 class UpdateVerificationError(Exception):
@@ -102,18 +139,15 @@ def check_for_update(current_version: str, timeout: float = 5.0) -> UpdateInfo |
         if not is_newer(tag, current_version):
             return None
         assets = data.get("assets", [])
-        zip_asset = next((a for a in assets if a.get("name", "").lower() == "portablefix-portable.zip"), None)
-        if not zip_asset or not _is_trusted_download_url(zip_asset["browser_download_url"]):
+        package_url = _asset_url(assets, "portablefix-portable.zip")
+        if not _trusted(package_url):
             return UpdateCheckFailed("newer release without a trusted package")
-        sha_asset = next(
-            (a for a in assets if a.get("name", "").lower() == "portablefix-portable.zip.sha256"), None
-        )
-        sha256_url = sha_asset["browser_download_url"] if sha_asset else None
-        if sha256_url and not _is_trusted_download_url(sha256_url):
-            sha256_url = None
+        sha256_url = _asset_url(assets, "portablefix-portable.zip.sha256")
+        if not _trusted(sha256_url):
+            sha256_url = None  # download_update refuses to install without it
         return UpdateInfo(
             version=tag.lstrip("vV"),
-            package_url=zip_asset["browser_download_url"],
+            package_url=package_url,
             sha256_url=sha256_url,
             notes=data.get("body", ""),
         )
@@ -135,7 +169,7 @@ def download_update(
     dest_dir.mkdir(parents=True, exist_ok=True)
     zip_path = dest_dir / "PortableFix-update.zip"
     try:
-        with urllib.request.urlopen(info.package_url, timeout=DOWNLOAD_TIMEOUT_SEC) as resp, zip_path.open("wb") as f:
+        with _open_download(info.package_url, timeout=DOWNLOAD_TIMEOUT_SEC) as resp, zip_path.open("wb") as f:
             try:
                 total = int(resp.getheader("Content-Length") or 0)
             except (TypeError, ValueError):
@@ -159,7 +193,7 @@ def download_update(
         zip_path.unlink(missing_ok=True)
         raise
     try:
-        with urllib.request.urlopen(info.sha256_url, timeout=10) as resp:
+        with _open_download(info.sha256_url, timeout=10) as resp:
             raw_manifest = resp.read()
     except Exception:
         zip_path.unlink(missing_ok=True)
@@ -382,8 +416,11 @@ def _age_sec(path: Path, now: float) -> float:
 
 def _stage_version(stage_dir: Path) -> str | None:
     try:
-        return (stage_dir / "version.txt").read_text(encoding="utf-8").strip() or None
-    except OSError:
+        version = (stage_dir / "version.txt").read_text(encoding="utf-8").strip() or None
+        if version is not None:
+            parse_version(version)  # an unparsable version is treated as none: the stage is removed
+        return version
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
 
 

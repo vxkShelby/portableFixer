@@ -134,6 +134,7 @@ CASES = [
     # The clear action's undo is reg import of .reg files - no registry cmdlet.
     ("m17_browser_deep", "browser_policy_report", ("command",), None),
     ("m17_browser_deep", "browser_clear_policy_keys", ("command",), None),
+    ("m09_tuning", "game_settings_report", ("command",), None),
     ("m09_tuning", "storage_sense_enable", ("command", "undo_command", "preview_command"), {
         "User": "PC\\klient", "Sid": CLIENT_SID, "KeyExisted": True,
         "Key": CLIENT_HIVE + "\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy",
