@@ -1568,3 +1568,27 @@ def test_onedrive_blockers_catalog_contract():
     assert action.risk == RiskLevel.SAFE and action.undo_command is None
     assert action.hard_cap_sec and action.inactivity_timeout_sec
     assert "Set-Content" not in action.command and "Remove-Item" not in action.command
+
+
+@pytest.mark.parametrize("root", ["\\\\attacker\\share\\OneDrive", "\\\\?\\UNC\\attacker\\share", "//attacker/share", "OneDrive"])
+def test_onedrive_blockers_skips_a_root_that_is_not_on_a_local_drive(tmp_path, root):
+    # The root is a raw registry value: a UNC path must be refused before
+    # GetFullPath / Directory.Exists could authenticate to the server.
+    out = _blockers(tmp_path, root)
+    assert "Skipped a OneDrive folder that is not on a local drive." in out
+    assert "OneDrive folder not found" not in out and "OneDrive folder: " not in out
+    command = _action("onedrive_sync_blockers_report").command
+    assert command.index("-notmatch '^[A-Za-z]:\\\\'") < command.index("GetFullPath")
+    assert "StartsWith('\\\\')" not in command
+
+
+def test_onedrive_blockers_skips_a_root_behind_a_junction(tmp_path):
+    real = tmp_path / "real"
+    (real / "OneDrive").mkdir(parents=True)
+    (real / "OneDrive" / "_vti_.txt").write_text("x")
+    link = tmp_path / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = _blockers(tmp_path, link / "OneDrive")
+    assert f"Skipped a OneDrive folder behind a junction or link: {link}" in out
+    assert "_vti_" not in out.split("Skipped", 1)[0]
