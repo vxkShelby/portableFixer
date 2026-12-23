@@ -295,12 +295,12 @@ QPushButton#runButton[dryrun="false"]:disabled {
     color: $disabled;
 }
 /* Mode switch: focus is a 2px border with 1px less padding (same size). */
-QPushButton#modeBtn { padding: 5px 12px; }
+/* Bold in both states: Qt sizes a button without :checked, so bold only there cut the text. */
+QPushButton#modeBtn { padding: 5px 12px; font-weight: bold; }
 QPushButton#modeBtn:hover { border: 1px solid $accent; }
 QPushButton#modeBtn:checked {
     border: 1px solid $accent;
     color: $accent;
-    font-weight: bold;
 }
 QPushButton#modeBtn:disabled { color: $disabled; }
 QPushButton#modeBtn:focus {
