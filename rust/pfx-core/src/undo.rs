@@ -755,6 +755,66 @@ mod tests {
     }
 
     #[test]
+    fn undo_ps1_has_no_raw_typographic_quote() {
+        // PowerShell ends a '...' literal at U+2018..U+201B too: captured values
+        // holding one must reach undo.ps1 through ps_str's base64 form only.
+        const QUOTES: [char; 4] = ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+        let prior = "D\u{2018}Arcy \u{2019}x\u{201a} $(throw 'no') \u{201b}";
+        let op_list = crate::ops::parse_ops(
+            &crate::value::parse_yaml(
+                "- reg_set: {path: 'HKLM\\SOFTWARE\\Pf', name: S, type: String, value: new}\n\
+                 - reg_set: {path: 'HKLM\\SOFTWARE\\Pf', name: M, type: MultiString, value: [new]}\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let entry = |i: usize, name: &str, kind: &str, value: Value| {
+            Value::Map(
+                [
+                    ("i", Value::Int(i as i128)),
+                    ("op", Value::Str("reg_set".into())),
+                    ("key", Value::Str("HKLM\\SOFTWARE\\Pf".into())),
+                    ("name", Value::Str(name.into())),
+                    ("existed", Value::Bool(true)),
+                    ("kind", Value::Str(kind.into())),
+                    ("value", value),
+                ]
+                .into_iter()
+                .map(|(k, v)| (Value::Str(k.into()), v))
+                .collect(),
+            )
+        };
+        let state = Value::Map(vec![
+            (Value::Str("version".into()), Value::Int(2)),
+            (Value::Str("action".into()), Value::Str("a1".into())),
+            (Value::Str("sid".into()), Value::Str("S-1-5-21-1-2-3-1001".into())),
+            (Value::Str("user".into()), Value::Str("PC\\u".into())),
+            (
+                Value::Str("entries".into()),
+                Value::Seq(vec![
+                    entry(0, "S", "String", Value::Str(prior.into())),
+                    entry(
+                        1,
+                        "M",
+                        "MultiString",
+                        Value::Seq(vec![Value::Str(prior.into()), Value::Str("plain".into())]),
+                    ),
+                ]),
+            ),
+        ]);
+        let item_prior = [("path".to_owned(), Value::Str(prior.into())), ("n".to_owned(), Value::Int(1))];
+        let steps = [
+            ops_undo_script("a1", &op_list, &state, None).unwrap(),
+            item_undo_step("a2", "Restore-It", "item1", &item_prior, "").unwrap(),
+        ];
+        let text = undo_script_text(Path::new("C:\\S"), "R1", "PC", "T", &steps, &[], &[]);
+        let bytes = String::from_utf8(undo_script_bytes(&text)).unwrap();
+        assert!(bytes.contains("FromBase64String"));
+        let bad: Vec<&str> = bytes.lines().filter(|l| l.contains(QUOTES)).collect();
+        assert!(bad.is_empty(), "raw typographic quote in undo.ps1: {bad:?}");
+    }
+
+    #[test]
     fn undo_ps1_layout() {
         let text = undo_script_text(
             Path::new("C:\\S"),

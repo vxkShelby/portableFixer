@@ -77,9 +77,12 @@ jobs:
           git diff --exit-code -- rust/pfx-core/resources/ps_text.json
           python scripts/rust_oracle.py oracle "$RUNNER_TEMP/oracle.json"
           echo "PFX_ORACLE=$RUNNER_TEMP/oracle.json" >> "$GITHUB_ENV"
+          # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
+          python scripts/rust_update_oracle.py "$RUNNER_TEMP/update.json" "$RUNNER_TEMP/update-trees"
+          echo "PFX_UPDATE_ORACLE=$RUNNER_TEMP/update.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
-      - name: Python executor, live (read-only checks, previews, SAFE reads)
+      - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
         if: runner.os == 'Windows'
         working-directory: .
         run: |
@@ -103,7 +106,7 @@ jobs:
         run: |
           pfx=./target/release/pfx.exe
           st="$RUNNER_TEMP/pfx-state"
-          # Above SAFE is refused in phase 2a whatever the token.
+          # Above SAFE is refused whatever the token.
           if $pfx run tune_sticky_keys_disable --apply --root .. --state-dir "$st"; then
             echo "--apply ran a MODERATE action"; exit 1
           fi
@@ -124,3 +127,63 @@ jobs:
             test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
             echo "elevated runner: every pfx command that starts PowerShell refused, as it must"
           fi
+          # update-verify reads files only; a test-key package is not signed by the release key.
+          if ./target/release/pfx.exe update-verify "$RUNNER_TEMP/none.json" "$RUNNER_TEMP/none.sha256" --current 1.0; then
+            echo "update-verify accepted missing files"; exit 1
+          fi
+
+      # Hosted runners are elevated (and runas /trustlevel keeps TokenIsElevated
+      # there), so the step above only ever sees the refusals. Here the same
+      # binary runs as a throwaway standard user (not in Administrators) - the
+      # non-elevated success path. The password is a random CI-only value,
+      # masked, never stored; the user is deleted in the next step.
+      - name: pfx run / check as a standard user (not elevated)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $bytes = [byte[]]::new(24); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $pw = 'Aa1!' + [Convert]::ToBase64String($bytes)
+          "::add-mask::$pw"
+          $secure = ConvertTo-SecureString $pw -AsPlainText -Force
+          # net user prompts Y/N for passwords over 14 characters; New-LocalUser does not.
+          Import-Module Microsoft.PowerShell.LocalAccounts -UseWindowsPowerShell -WarningAction SilentlyContinue
+          New-LocalUser -Name pfxci -Password $secure -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop | Out-Null
+          $cred = [pscredential]::new("$env:COMPUTERNAME\pfxci", $secure)
+          $root = (Get-Location).Path
+          $pfx = Join-Path $root 'rust\target\release\pfx.exe'
+          icacls $root /grant 'pfxci:(OI)(CI)RX' /Q | Out-Null
+          $out = Join-Path $env:RUNNER_TEMP 'standard-user'
+          $st = 'C:\pfxci-state'
+          New-Item -ItemType Directory -Force $out, $st | Out-Null
+          icacls $st /grant 'pfxci:(OI)(CI)M' /Q | Out-Null
+          $cmds = @('run os_info', 'check tune_sticky_keys_disable', 'run net_flush_dns --apply', 'run user_temp',
+                    'run tune_sticky_keys_disable --apply')
+          $codes = @()
+          $n = 0
+          foreach ($cmd in $cmds) {
+            $n++
+            $p = Start-Process -FilePath $pfx -ArgumentList "$cmd --root `"$root`" --state-dir `"$st`"" -Credential $cred `
+              -LoadUserProfile -WorkingDirectory $st -NoNewWindow -Wait -PassThru `
+              -RedirectStandardOutput (Join-Path $out "out$n.txt") -RedirectStandardError (Join-Path $out "err$n.txt")
+            $codes += $p.ExitCode
+            "--- pfx $cmd (exit $($p.ExitCode))"
+            Get-Content (Join-Path $out "out$n.txt"), (Join-Path $out "err$n.txt")
+          }
+          if (Select-String -Path (Join-Path $out '*.txt') -Pattern 'this process is elevated' -Quiet) { throw 'pfx saw an elevated token' }
+          # os_info, the check, a SAFE --apply and the user_temp DRY-RUN succeed (2 = a finding above ok);
+          # a MODERATE --apply is refused.
+          foreach ($i in 0..3) { if ($codes[$i] -notin 0, 2) { throw "pfx $($cmds[$i]) failed" } }
+          if ($codes[4] -ne 1) { throw 'a MODERATE --apply was not refused' }
+          $logs = @(Get-ChildItem (Join-Path $st 'Logs') -Filter *.jsonl)
+          if (-not $logs) { throw 'no audit log written' }
+          $logs | ForEach-Object { python scripts/rust_oracle.py check-audit $_.FullName; if ($LASTEXITCODE) { throw "audit $($_.Name)" } }
+
+      - name: Delete the standard test user
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Import-Module Microsoft.PowerShell.LocalAccounts -UseWindowsPowerShell -WarningAction SilentlyContinue
+          Remove-LocalUser -Name pfxci -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force C:\pfxci-state -ErrorAction SilentlyContinue
+          exit 0

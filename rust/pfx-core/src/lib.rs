@@ -13,12 +13,15 @@
 //! * [`symptoms`] - loading and catalog check of `Modules/symptoms.yaml`;
 //! * [`exec`], [`output`] - `executor.PlanRun` and how it reads output (phase 2a);
 //! * [`undo`], [`audit`] - `action_service.undo_outcome`, `undo.py`, `audit_log.py`;
-//! * [`redaction`] - `portablefix/redaction.py`; [`pyjson`] - Python's `json`.
+//! * [`redaction`] - `portablefix/redaction.py`; [`pyjson`] - Python's `json`;
+//! * [`update`] - the updater's checks (`updater.py`, `update_swap.py`), phase 2b;
+//! * [`temp`], [`target`] - %TEMP% self-protection and target-user detection, phase 2b.
 //!
 //! Only [`exec`] starts processes and only `win` uses `unsafe`; nothing
 //! opens a socket (rust/clippy.toml).
 
 pub mod audit;
+pub mod casefold;
 pub mod catalog;
 pub mod exec;
 pub mod integrity;
@@ -31,7 +34,10 @@ pub mod pyjson;
 pub mod pystr;
 pub mod redaction;
 pub mod symptoms;
+pub mod target;
+pub mod temp;
 pub mod undo;
+pub mod update;
 pub mod value;
 #[cfg(windows)]
 pub mod win;
