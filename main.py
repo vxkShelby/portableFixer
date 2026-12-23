@@ -304,7 +304,8 @@ def _attach_parent_console() -> None:
 
 def _main_cli() -> int:
     """The headless run (research G21, portablefix/cli.py) - same mutexes as
-    the window, so it never runs beside a window or an update."""
+    the window, so nothing that changes anything runs beside a window or an
+    update. cli.run prints the refusal, as JSON with --json."""
     from portablefix import cli
 
     _attach_parent_console()
@@ -315,11 +316,10 @@ def _main_cli() -> int:
         # wait for a window or an update to finish.
         return cli.run(sys.argv)
     if update_swap.update_mutex_present():
-        cli.say("[PortableFix] An update is being installed - try again in a minute.")
-        return cli.EXIT_ERROR
+        return cli.run(sys.argv, deps=cli.Deps(refusal="An update is being installed - try again in a minute."))
     if not _acquire_single_instance_lock():
-        cli.say("[PortableFix] PortableFix is already running.")
-        return cli.EXIT_ERROR
+        # --list-actions and --symptom only read the catalog: they still answer.
+        return cli.run(sys.argv, deps=cli.Deps(refusal="PortableFix is already running.", queries_allowed=True))
     # As the window does: a swap cut short can leave Modules\ as Modules.old.
     updater.recover_interrupted_swap(get_base_dir())
     return cli.run(sys.argv)
