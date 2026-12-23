@@ -116,9 +116,9 @@ jobs:
           pip install --require-hashes -r requirements-dev.lock
           # The texts the crates embed must be the ones Python uses (status also sees a new or missing file).
           python scripts/rust_oracle.py resources
-          stale=$(git status --porcelain -- 'rust/*/resources')
+          stale=$(git status --porcelain -- 'rust/*/resources/*')
           if [ -n "$stale" ]; then
-            git --no-pager diff --stat -- 'rust/*/resources'
+            git --no-pager diff --stat -- 'rust/*/resources/*'
             echo "::error::Stale generated files: $(echo $stale). Run 'python scripts/rust_oracle.py resources' in the repository root and commit rust/."
             exit 1
           fi
