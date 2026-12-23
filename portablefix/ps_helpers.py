@@ -60,6 +60,19 @@ HELPERS: dict[str, str] = {
         "if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return ('LINK:' + $i.FullName) }; "
         "if (-not $i.PSIsContainer) { return '' } }; return $i.FullName }"
     ),
+    # A path from the user's own hive: '' when it is on a local drive and no folder
+    # on the way down from the drive root is a junction or link, else the reason.
+    # Checked before any filesystem call, so a UNC path never makes Windows send
+    # the account's NTLM credentials. LinkType, not the ReparsePoint attribute:
+    # OneDrive's own cloud placeholders are reparse points too.
+    "Test-PfLocalPath": (
+        "function Test-PfLocalPath([string]$p) { if ($p -notmatch '^[A-Za-z]:\\\\') { return 'not on a local drive' }; "
+        "try { if (@('Fixed', 'Removable') -notcontains [string](New-Object IO.DriveInfo($p.Substring(0, 1))).DriveType) "
+        "{ return 'not on a local drive' }; $full = [IO.Path]::GetFullPath($p) } catch { return 'not on a local drive' }; "
+        "$q = $full.Substring(0, 2); foreach ($s in @($full.Substring(2) -split '\\\\' | Where-Object { $_ })) { $q += '\\' + $s; "
+        "$i = Get-Item -LiteralPath $q -Force -EA SilentlyContinue; if (-not $i) { return '' }; "
+        "if ($i.LinkType -eq 'Junction' -or $i.LinkType -eq 'SymbolicLink') { return ('behind a junction or link (' + $q + ')') } }; '' }"
+    ),
     "Get-PfProfiles": (
         "function Get-PfProfiles([string]$Root, [bool]$Opera) { $rp = [IO.FileAttributes]::ReparsePoint; $out = @(); "
         "if ($Opera -and (Test-Path -LiteralPath (Join-Path $Root 'Preferences') -PathType Leaf)) { $out += '' }; "

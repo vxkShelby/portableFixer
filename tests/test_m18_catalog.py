@@ -12,6 +12,7 @@ import pytest
 from portablefix import target_user
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m18_user_backup" / "actions.yaml"
 
@@ -243,7 +244,8 @@ class Box:
             # other key (HKCU: above all) does not exist. Files: the real one.
             "function Get-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, [switch] $Force) "
             "$p = if ($LiteralPath) { [string]$LiteralPath } else { [string]$Path }; "
-            "if (-not ($p -like 'Registry::*' -or $p -like 'HK*:*')) { return (Microsoft.PowerShell.Management\\Get-Item -LiteralPath $p -Force:$Force) }; "
+            f"if (-not ($p -like 'Registry::*' -or $p -like 'HK*:*')) {{ Add-Content -LiteralPath {lg} -Encoding UTF8 -Value ('item ' + $p); "
+            "return (Microsoft.PowerShell.Management\\Get-Item -LiteralPath $p -Force:$Force) }; "
             f"Add-Content -LiteralPath {lg} -Value ('regkey ' + $p); "
             f"$keys = @{{ {_ps_quote(USF_KEY)} = {key_map(usf) if usf is not None else '$null'}; "
             f"{_ps_quote(CLIENT_HIVE + chr(92) + 'Environment')} = {key_map(user_env)} }}; "
@@ -312,7 +314,7 @@ class Box:
             f"Set-Location {_ps_quote(location)}",
         ]
         script = "; ".join(
-            ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + preload + stubs + list(extra_stubs) + [guard] + setup + [command]
+            ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + preload + stubs + list(extra_stubs) + [guard] + setup + [helpers_for(command) + command]
         )
         result = subprocess.run(
             [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -516,7 +518,8 @@ def test_g14_backup_never_takes_the_portablefix_drive_as_a_source(tmp_path):
     _populate(box)
     result = box.run(_action(BACKUP_ID).command, usf={"Personal": "E:\\"})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Skipped Documents = E:\\: outside the user's profile folder" in result.stdout
+    # E: is only a PowerShell drive here: off a real local drive it is not even looked at.
+    assert re.search(r"Skipped Documents = E:\\: (outside the user's profile folder|not on a local drive)", result.stdout)
     assert not any(c.startswith("robocopy E:") for c in box.calls("robocopy "))
 
 
@@ -1592,3 +1595,113 @@ def test_onedrive_blockers_skips_a_root_behind_a_junction(tmp_path):
     out = _blockers(tmp_path, link / "OneDrive")
     assert f"Skipped a OneDrive folder behind a junction or link: {link}" in out
     assert "_vti_" not in out.split("Skipped", 1)[0]
+
+
+# --- Folder paths from the user's own hive never reach the network -------------------------
+# A shell-folder value is writable by the user: a UNC path (or a link to one) there would
+# make Windows authenticate to that server with the account PortableFix runs under.
+
+_FREE_LETTER = next((c for c in "ZYXWVUTSRQPONMLKJIHGF" if not os.path.exists(c + ":\\")), "Z")
+_NET_USF = {
+    "Desktop": "\\\\attacker.invalid\\share\\Desktop",
+    "Personal": "\\\\?\\UNC\\attacker.invalid\\share\\Docs",
+    "My Pictures": "//attacker.invalid/share/Pics",
+    # A mapped-drive-style letter: not a fixed or removable drive.
+    "Favorites": _FREE_LETTER + ":\\pfmapped\\Fav",
+    "{374DE290-123F-4565-9164-39C4925E467B}": "pfrelative\\Downloads",
+    # Join-Path below it must not fail on a missing drive, so a UNC path here.
+    "Local AppData": "\\\\attacker.invalid\\share\\Local",
+    "AppData": "\\\\attacker.invalid\\share\\Roaming",
+}
+_NET_MARKERS = ("attacker.invalid", "pfmapped", "pfrelative")
+
+
+def _fs_log_stubs(box: Box) -> list[str]:
+    lg = _ps_quote(box.log)
+    return [f"function {n} {{ Add-Content -LiteralPath {lg} -Encoding UTF8 -Value ('fs {n} ' + ($args -join '|')); "
+            f"Microsoft.PowerShell.Management\\{n} @args }}" for n in ("Test-Path", "Get-ChildItem")]
+
+
+def _fs_calls(box: Box) -> list[str]:
+    return box.calls("fs ") + box.calls("item ")
+
+
+@pytest.mark.parametrize("aid, field, skipped", [
+    ("backup_user_folders", "preview_command", 4),
+    ("backup_user_folders", "command", 4),
+    ("backup_user_folders", "undo_command", 1),
+    ("backup_restore_latest", "command", 1),
+    ("backup_user_data_external", "preview_command", 5 + 3 + 1),
+    ("backup_user_data_external", "command", 5 + 3 + 1),
+    ("backup_onedrive_state", "command", 3),
+])
+def test_hive_paths_off_a_local_drive_are_skipped_before_any_filesystem_call(tmp_path, aid, field, skipped):
+    box = Box(tmp_path)
+    _quick_setup(box)
+    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000" / "Desktop" / "a.txt", b"x")
+    result = box.run(getattr(_action(aid), field), usf=_NET_USF, extra_stubs=_fs_log_stubs(box),
+                     extra_names=["Test-Path", "Get-ChildItem"])
+    out = result.stdout
+    assert out.count("not on a local drive") == skipped, out + result.stderr
+    assert not [c for c in _fs_calls(box) if any(m in c for m in _NET_MARKERS)], _fs_calls(box)
+    assert box.calls("robocopy ") == [] or not any(m in c for c in box.calls("robocopy ") for m in _NET_MARKERS)
+
+
+def test_restore_from_other_pc_skips_hive_paths_off_a_local_drive(tmp_path):
+    old = Box(tmp_path / "old")
+    _populate(old)
+    _backup(old)
+    box = _restore_box(tmp_path, old)
+    for field in ("preview_command", "command"):
+        box.log.write_text("", encoding="utf-8")
+        result = _restore(box, field=field, usf=_NET_USF)
+        assert "Documents -> " + _NET_USF["Personal"] + " : SKIPPED, not on a local drive" in result.stdout, result.stdout
+        assert "Chrome bookmarks -> " + _NET_USF["Local AppData"] + "\\Google\\Chrome\\User Data : SKIPPED, not on a local drive" in result.stdout
+        assert not [c for c in _fs_calls(box) if any(m in c for m in _NET_MARKERS)], _fs_calls(box)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+@pytest.mark.parametrize("aid, field", [
+    ("backup_user_folders", "command"), ("backup_user_data_external", "preview_command"),
+    ("backup_onedrive_state", "command"), ("backup_restore_latest", "command"),
+])
+def test_hive_path_below_a_junction_is_skipped_without_looking_through_it(tmp_path, aid, field):
+    box = Box(tmp_path)
+    _quick_setup(box)
+    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000" / "Desktop" / "a.txt", b"x")
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "Docs" / "secret.txt", b"not the client's")
+    _junction(box.profile / "J", elsewhere)
+    usf = {"Personal": "%USERPROFILE%\\J\\Docs", "Desktop": "%USERPROFILE%\\J\\Docs"}
+    result = box.run(getattr(_action(aid), field), usf=usf, extra_stubs=_fs_log_stubs(box),
+                     extra_names=["Test-Path", "Get-ChildItem"])
+    assert f"behind a junction or link ({box.profile / 'J'})" in result.stdout, result.stdout + result.stderr
+    # The link itself is looked at, never anything through it.
+    assert not [c for c in _fs_calls(box) if "J\\Docs" in c], _fs_calls(box)
+    assert "secret.txt" not in result.stdout
+
+
+def test_hive_path_checks_come_before_any_filesystem_call_in_the_command_text():
+    for a in load_module(CATALOG_PATH).actions:
+        for field in ("command", "undo_command", "preview_command"):
+            s = getattr(a, field) or ""
+            if "$chk ={" in s:
+                assert "$chk ={ param($p, $roots) $w = Test-PfLocalPath $p; if ($w) { return $w }; $full =" in s, (a.id, field)
+            if "$chkNew = {" in s:
+                assert "$chkNew = { param($p) $w = Test-PfLocalPath $p; if ($w) { return $w }; $full =" in s, (a.id, field)
+    command = _action("onedrive_sync_blockers_report").command
+    assert command.index("-notmatch '^[A-Za-z]:\\\\'") < command.index("GetFullPath")
+    assert command.index("$it.LinkType -eq 'Junction'") < command.index("[IO.Directory]::Exists")
+    assert "Split-Path -Parent $q" not in command
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs an NTFS junction")
+def test_onedrive_blockers_skips_a_root_whose_parent_is_a_junction(tmp_path):
+    real = tmp_path / "real"
+    (real / "Users" / "jan" / "OneDrive").mkdir(parents=True)
+    (real / "Users" / "jan" / "OneDrive" / "_vti_.txt").write_text("x")
+    link = tmp_path / "link"
+    _junction(link, real)
+    out = _blockers(tmp_path, link / "Users" / "jan" / "OneDrive")
+    assert f"Skipped a OneDrive folder behind a junction or link: {link}" in out
+    assert "OneDrive folder not found" not in out and "_vti_" not in out
