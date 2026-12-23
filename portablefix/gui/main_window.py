@@ -784,9 +784,13 @@ class MainWindow(
         for action_id in self._risk_action_ids[risk]:
             module, action = self._find_action(action_id)
             row_widget = QWidget()
-            row = QHBoxLayout(row_widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
+            outer_row = QHBoxLayout(row_widget)
+            outer_row.setContentsMargins(0, 0, 0, 0)
+            outer_row.setSpacing(8)
+            # The label and its badges wrap on a narrow screen; the buttons
+            # after them stay at the right edge.
+            row = FlowLayout(8)
+            outer_row.addLayout(row, 1)
             mirror_checkbox = QCheckBox(action.label(self.settings.language))
             mirror_checkbox.setToolTip(action.description(self.settings.language))
             mirror_checkbox.setAccessibleDescription(action.description(self.settings.language))
@@ -806,14 +810,13 @@ class MainWindow(
             category_label = QLabel(self._t(self._category_i18n_keys[module.category]))
             category_label.setObjectName("actionStatus")
             row.addWidget(category_label)
-            row.addStretch(1)
             # Independent from the category view's toggle on purpose:
             # expand/collapse is display-only, not selection state, so
             # unlike the checkboxes above it has no two-way sync to break.
             detail_toggle, detail_panel = self._make_action_detail_toggle(action)
             self._risk_view_detail_toggles[action_id] = detail_toggle
             self._risk_view_detail_panels[action_id] = detail_panel
-            row.addWidget(detail_toggle)
+            outer_row.addWidget(detail_toggle)
             row_container = self._wrap_row_with_detail_panel(row_widget, detail_panel)
             self._risk_view_rows[action_id] = row_container
             card_layout.addWidget(row_container)

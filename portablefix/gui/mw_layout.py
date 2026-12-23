@@ -462,9 +462,13 @@ class LayoutMixin:
                 for action in module.actions:
                     self._category_action_ids[category].append(action.id)
                     row_widget = QWidget()
-                    row = QHBoxLayout(row_widget)
-                    row.setContentsMargins(0, 0, 0, 0)
-                    row.setSpacing(8)
+                    outer_row = QHBoxLayout(row_widget)
+                    outer_row.setContentsMargins(0, 0, 0, 0)
+                    outer_row.setSpacing(8)
+                    # The label and its badges wrap on a narrow screen; the buttons
+                    # after them stay at the right edge.
+                    row = FlowLayout(8)
+                    outer_row.addLayout(row, 1)
                     checkbox = QCheckBox(action.label(self.settings.language))
                     checkbox.setToolTip(action.description(self.settings.language))
                     checkbox.setAccessibleDescription(action.description(self.settings.language))
@@ -510,7 +514,6 @@ class LayoutMixin:
                         self._action_check_chips[action.id] = check_chip
                         row.addWidget(check_chip)
                         self._set_check_chip(action.id, self._check_results.get(action.id))
-                    row.addStretch(1)
                     if action.preview_command:
                         # Only where a real preview exists - no guessed numbers
                         # for the rest (research-design-additions item 6).
@@ -523,11 +526,11 @@ class LayoutMixin:
                         )
                         preview_button.setEnabled(self._preview_runner is None)
                         self._preview_buttons[action.id] = preview_button
-                        row.addWidget(preview_button)
+                        outer_row.addWidget(preview_button)
                     detail_toggle, detail_panel = self._make_action_detail_toggle(action)
                     self._action_detail_toggles[action.id] = detail_toggle
                     self._action_detail_panels[action.id] = detail_panel
-                    row.addWidget(detail_toggle)
+                    outer_row.addWidget(detail_toggle)
                     row_container = self._wrap_row_with_detail_panel(row_widget, detail_panel)
                     card_layout.addWidget(row_container)
                     self._action_rows[action.id] = row_container

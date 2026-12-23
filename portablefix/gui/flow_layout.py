@@ -65,7 +65,8 @@ class FlowLayout(QLayout):
                 continue
             hint = item.sizeHint()
             width = min(hint.width(), rect.width())
-            if not rows or x + width > rect.width():
+            # An empty label (width 0) must not open a row of its own.
+            if not rows or (width and x + width > rect.width()):
                 rows.append((0, []))
                 x = 0
             height, placed = rows[-1]
