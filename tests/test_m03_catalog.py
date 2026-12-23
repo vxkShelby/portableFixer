@@ -343,10 +343,15 @@ def test_m03_trim_status_verdict_follows_disable_delete_notify():
     assert "not set (default 0 = TRIM on)" in absent.stdout and "TRIM is enabled for NTFS" in absent.stdout
 
 
-def test_full_scan_reboot_second_run_before_the_restart_keeps_the_undo_record(tmp_path):
-    # Review 2 M2-6: run 2 finds run 1's entry and must not record "not added".
+@pytest.mark.parametrize("hours_later", [0, 13], ids=["same-visit", "next-day"])
+def test_full_scan_reboot_second_run_before_the_restart_keeps_the_undo_record(tmp_path, hours_later):
+    # Review 2 M2-6: run 2 finds run 1's entry and must not record "not added" -
+    # also a day later, while the check PortableFix queued is still waiting.
     result, _, final = _run_full_scan(tmp_path, boot=(DEFAULT_BOOT,))
     assert result.returncode == 0, result.stdout + result.stderr
+    record = tmp_path / "ProgramData" / "PortableFix" / "disk_full_scan_reboot_backup.json"
+    stamp = record.stat().st_mtime - hours_later * 3600
+    os.utime(record, (stamp, stamp))
     again, _, final = _run_full_scan(tmp_path, boot=tuple(final))
     assert again.returncode == 0, again.stdout + again.stderr
     undo, _, final = _run_full_scan(tmp_path, boot=tuple(final), field="undo_command")

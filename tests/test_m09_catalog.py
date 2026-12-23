@@ -956,17 +956,28 @@ def test_hp_switch_does_not_overwrite_the_saved_plan_when_hp_is_already_active(t
     assert active == HP and saved.read_text(encoding="utf-8-sig").strip() == OEM
 
 
-@pytest.mark.parametrize("saved_guid", [None, OEM, "not a guid"])
+@pytest.mark.parametrize("saved_guid", [OEM, "not a guid"])
 def test_hp_undo_falls_back_to_balanced_without_a_usable_saved_plan(tmp_path, saved_guid):
-    # Nothing saved, the saved plan was deleted meanwhile (OEM not in the
-    # plan list) or the file is junk: Balanced, and it says so.
-    if saved_guid:
-        saved = tmp_path / "ProgramData" / "PortableFix" / "previous_power_plan_guid.txt"
-        saved.parent.mkdir(parents=True)
-        saved.write_text(saved_guid, encoding="ascii")
+    # The saved plan was deleted meanwhile (OEM not in the plan list) or the
+    # file is junk: Balanced, and it says so.
+    saved = tmp_path / "ProgramData" / "PortableFix" / "previous_power_plan_guid.txt"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(saved_guid, encoding="ascii")
     result, _, active, _ = _power_run(tmp_path, _action("tune_power_high_performance").undo_command, HP, [HP, BALANCED])
     assert result.returncode == 0, result.stdout + result.stderr
     assert active == BALANCED and "Balanced" in result.stdout
+
+
+def test_hp_undo_steps_of_two_runs_restore_the_plan_once_and_then_leave_it(tmp_path):
+    # Two runs record two undo steps; the second found no file and switched to Balanced.
+    action = _action("tune_power_high_performance")
+    for active in (OEM, HP):
+        assert _power_run(tmp_path, action.command, active, [OEM, HP, BALANCED])[0].returncode == 0
+    undo = action.undo_command + "; " + action.undo_command + "; Write-Output 'NEXT STEP RAN'"
+    result, calls, active, saved = _power_run(tmp_path, undo, HP, [OEM, HP, BALANCED])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert active == OEM and [c for c in calls if c.startswith("powercfg /setactive")] == [f"powercfg /setactive {OEM}"]
+    assert "No saved power plan found" in result.stdout and "NEXT STEP RAN" in result.stdout
 
 
 def test_hp_switch_and_undo_report_a_failed_setactive(tmp_path):
@@ -1142,14 +1153,47 @@ def test_memory_integrity_run_again_in_the_same_visit_still_undoes(tmp_path):
     assert f"SET {HVCI} Enabled=1" in result.stdout, result.stdout + result.stderr
 
 
-def test_hp_plan_of_an_earlier_visit_is_not_restored(tmp_path):
+def test_hp_plan_of_an_earlier_visit_is_replaced_only_when_the_plan_was_changed_since(tmp_path):
     saved = tmp_path / "ProgramData" / "PortableFix" / "previous_power_plan_guid.txt"
     saved.parent.mkdir(parents=True)
     saved.write_text(OEM, encoding="ascii")
     command = _action("tune_power_high_performance").command
-    assert _power_run(tmp_path, command, HP, [OEM, HP])[0].returncode == 0
-    assert saved.read_text(encoding="ascii").strip() == OEM  # this visit's: kept
     stamp = saved.stat().st_mtime - 13 * 3600
     os.utime(saved, (stamp, stamp))
-    assert _power_run(tmp_path, command, HP, [OEM, HP])[0].returncode == 0
-    assert saved.read_text(encoding="ascii").strip() == HP
+    # still High Performance, as PortableFix left it: the saved plan is the original
+    assert _power_run(tmp_path, command, HP, [OEM, HP, BALANCED])[0].returncode == 0
+    assert saved.read_text(encoding="ascii").strip() == OEM
+    # somebody chose another plan since: that one is the plan to go back to
+    assert _power_run(tmp_path, command, BALANCED, [OEM, HP, BALANCED])[0].returncode == 0
+    assert saved.read_text(encoding="ascii").strip() == BALANCED
+
+
+def test_storage_sense_enable_on_a_later_day_keeps_the_original_values(tmp_path):
+    # A backup older than the visit was replaced by the values PortableFix itself had set.
+    rig = _StorageSenseRig(tmp_path, _reg({"01": ("DWord", 0)}))
+    action = _action("storage_sense_enable")
+    assert rig.run(action.command).returncode == 0
+    first = rig.backup.read_text(encoding="utf-8-sig")
+    stamp = rig.backup.stat().st_mtime - 13 * 3600
+    os.utime(rig.backup, (stamp, stamp))
+    assert "Would keep the earlier backup" in rig.run(action.preview_command).stdout
+    result = rig.run(action.command)
+    assert result.returncode == 0 and "An earlier backup of PC\\technik is kept" in result.stdout, result.stdout + result.stderr
+    assert rig.backup.read_text(encoding="utf-8-sig") == first
+
+
+def test_storage_sense_enable_after_an_update_takes_over_the_old_named_backup_of_the_same_user(tmp_path):
+    # The run saved the already changed values under the new per-user name, and undo prefers that file.
+    rig = _StorageSenseRig(tmp_path, _reg({"01": ("DWord", 0)}))
+    action = _action("storage_sense_enable")
+    assert rig.run(action.command).returncode == 0
+    legacy = rig.backup.with_name("storage_sense_backup.json")  # the name up to 1.25.0
+    rig.backup.rename(legacy)
+    rig.who = ("PC\\zakaznik", "S-1-5-21-1000-2000-3000-1002")
+    assert rig.run(action.command).returncode == 0 and legacy.exists()  # another user's backup is left alone
+    rig.who = TECH
+    result = rig.run(action.command)
+    assert result.returncode == 0 and "An earlier backup of PC\\technik is kept" in result.stdout, result.stdout + result.stderr
+    assert not legacy.exists()
+    assert rig.run(action.undo_command).returncode == 0
+    assert rig.state()[SS_KEY] == {"01": ["DWord", 0]}
