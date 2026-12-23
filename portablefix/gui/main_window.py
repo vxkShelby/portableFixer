@@ -529,11 +529,11 @@ class MainWindow(
             return True
         if (
             watched is getattr(self, "_console_panel", None)
-            and event.type() == QEvent.Type.LayoutRequest
-            and (self._console_collapsed or self._console_window is not None)
+            and event.type() == QEvent.Type.Show
+            and self._console_collapsed
         ):
-            # Folded before the buttons got their real font: at a larger text
-            # size the first measure cut them off.
+            # Folded before it was shown, so before the buttons got their real
+            # font: at a larger text size that measure cut them off.
             watched.setMaximumHeight(self._console_toolbar_height())
         return super().eventFilter(watched, event)
 
