@@ -60,8 +60,15 @@ fn rust_executor_matches_python_live() {
                 if !dry_run {
                     opts.check = action.check_command.as_deref().map(|c| plan::read_only_plan(c, None).unwrap());
                 }
-                let ctx =
-                    RunContext { app_dir, state_dir, run_id, target_user: None, temp_protect: None, item_ids: &[] };
+                let ctx = RunContext {
+                    app_dir,
+                    state_dir,
+                    run_id,
+                    target_user: None,
+                    temp_protect: None,
+                    item_ids: &[],
+                    scanners_lib: None,
+                };
                 plan::prepare_plan(action, dry_run, &ctx)
             }
         };

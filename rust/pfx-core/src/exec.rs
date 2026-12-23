@@ -14,7 +14,8 @@
 //!   [`PIPE_DRAIN`] to reach EOF: a grandchild holding the inherited pipe
 //!   cannot keep it alive (research K5, C2-5); `pipe_held` then says so;
 //! * killing ends the whole tree: a Job Object on Windows (`taskkill /T`
-//!   as the fallback when Windows refuses to assign the job).
+//!   as the fallback when Windows refuses to assign the job); the child is
+//!   started suspended and resumed only once the job holds it (phase 2b).
 //!
 //! The executable and its arguments come from [`crate::plan`]; nothing here
 //! builds command text.
@@ -107,20 +108,26 @@ struct Killer {
 }
 
 impl Killer {
-    fn attach(child: &Child) -> Killer {
+    /// Puts the just-started (suspended) child into a new Job Object and only
+    /// then lets it run, so nothing it starts can be outside the job. None
+    /// when it could not be resumed: the child is killed, the run failed.
+    fn attach(child: &mut Child) -> Option<Killer> {
         #[cfg(windows)]
         {
-            // shortcut: the job is assigned right after CreateProcess; a child
-            // PowerShell starts in the first instant would escape it (it needs
-            // ~100 ms to start). Upgrade with PROC_THREAD_ATTRIBUTE_JOB_LIST
-            // (raw CreateProcessW) if that ever matters.
-            let job = crate::win::Job::new().filter(|j| j.assign(child));
-            Killer { job }
+            // A job Windows refuses (rare: a parent job forbidding nesting) leaves
+            // the taskkill fallback, as before; the child must run either way.
+            let killer = Killer { job: crate::win::Job::new().filter(|j| j.assign(child)) };
+            if crate::win::resume_process(child.id()) {
+                return Some(killer);
+            }
+            killer.kill(child);
+            let _ = child.wait();
+            None
         }
         #[cfg(not(windows))]
         {
             let _ = child;
-            Killer {}
+            Some(Killer {})
         }
     }
 
@@ -150,12 +157,15 @@ impl Killer {
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Started suspended: [`Killer::attach`] resumes it once the job holds it.
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 fn command(program: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args);
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     cmd
 }
 
@@ -304,7 +314,7 @@ fn run_process(
     // Our copies of the pipe's write end must close now, or EOF never comes.
     drop(cmd);
     let Ok(mut child) = spawned else { return not_started };
-    let killer = Killer::attach(&child);
+    let Some(killer) = Killer::attach(&mut child) else { return ProcessResult { end: End::Failed, pipe_held: false } };
     let (tx, rx) = mpsc::channel();
     // shortcut: a reader blocked on a pipe an orphan holds stays behind as a
     // detached thread until the orphan ends - one per such run, as in Python.
@@ -408,7 +418,10 @@ fn cleanup(plan: &ExecutionPlan, program: &str, cancel: &CancelHandle, say: &mut
         say("[PortableFix] Cleanup after termination did not finish.");
         return;
     };
-    let killer = Killer::attach(&child);
+    let Some(killer) = Killer::attach(&mut child) else {
+        say("[PortableFix] Cleanup after termination did not finish.");
+        return;
+    };
     let started = Instant::now();
     loop {
         match child.try_wait() {
