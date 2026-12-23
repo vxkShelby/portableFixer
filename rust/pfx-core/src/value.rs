@@ -163,6 +163,27 @@ impl<'de> Visitor<'de> for ValueVisitor {
 mod tests {
     use super::*;
 
+    /// Review I3 (was Suspected): YAML 1.1 (PyYAML) against serde-saphyr,
+    /// pinned. Where they differ, one side refuses the value in every field
+    /// type, except `0o17`, `1e3`, `1.0e3` in a number field (PyYAML: text,
+    /// refused; Rust: a number) - none occurs in the catalog.
+    #[test]
+    fn yaml_1_1_edge_cases_are_pinned() {
+        let one = |text: &str| parse_yaml(text).map(|v| v.get("a").cloned());
+        assert_eq!(one("a: 0o17"), Ok(Some(Value::Int(15)))); // PyYAML: "0o17"
+        assert_eq!(one("a: 1_000"), Ok(Some(Value::Int(1000)))); // PyYAML: 1000
+        assert_eq!(one("a: 1:30"), Ok(Some(Value::Str("1:30".into())))); // PyYAML: 90
+        assert_eq!(one("a: 2026-01-01"), Ok(Some(Value::Str("2026-01-01".into())))); // PyYAML: a date
+        assert_eq!(one("a: 1e3"), Ok(Some(Value::Float(1000.0)))); // PyYAML: "1e3"
+        assert_eq!(one("a: 0b101"), Ok(Some(Value::Int(5)))); // PyYAML: 5
+        assert_eq!(one("\u{feff}a: 1"), Ok(Some(Value::Int(1)))); // PyYAML skips the BOM too
+        assert!(one("a: .inf").is_err()); // PyYAML: inf
+        assert!(one("a: 1\n---\nb: 2\n").is_err()); // safe_load refuses two documents too
+        let merged = parse_yaml("b: &x {k: 1}\nc:\n  <<: *x\n").unwrap();
+        // Merge keys, as PyYAML.
+        assert_eq!(merged.get("c").and_then(|c| c.get("k")), Some(&Value::Int(1)));
+    }
+
     #[test]
     fn scalars_are_typed_safely() {
         let v =

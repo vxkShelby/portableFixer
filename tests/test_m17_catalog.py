@@ -487,13 +487,14 @@ def test_m17_profile_actions_share_the_profile_root_snippet():
         assert "$env:LOCALAPPDATA\\" not in command and "$env:APPDATA\\" not in command, action_id
 
 
-def _client_profile_script(action_id: str, profile: Path) -> str:
+def _client_profile_script(action_id: str, profile: Path, own_sid: bool = False) -> str:
     # The executor's prelude names the client's SID; ProfileList answers
     # with the client's profile folder.
+    sid = "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value" if own_sid else "'S-1-5-21-7777-8888-9999-1002'"
     return (
-        "$__pfUserSid = 'S-1-5-21-7777-8888-9999-1002'; "
+        f"$__pfUserSid = {sid}; "
         "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) "
-        "if ($Path -like '*ProfileList\\S-1-5-21-7777-8888-9999-1002') { [pscustomobject]@{ ProfileImagePath = "
+        "if ($Path -like ('*ProfileList\\' + $__pfUserSid)) { [pscustomobject]@{ ProfileImagePath = "
         + "'" + str(profile).replace("'", "''") + "' } } }; "
         + _m17(action_id).command
     )
@@ -501,15 +502,31 @@ def _client_profile_script(action_id: str, profile: Path) -> str:
 
 @pytest.mark.parametrize("action_id, proc, label, rel", RESETS)
 def test_m17_profile_reset_targets_the_signed_in_users_profile_folder(tmp_path, action_id, proc, label, rel):
+    # The folder comes from ProfileList, never from $env:LOCALAPPDATA.
     technician = tmp_path / "Local-technician"
     technician_root = _reset_tree(technician, rel)
     client = tmp_path / "Users" / "klient"
     client_root = _reset_tree(client / "AppData" / "Local", rel)
-    result, _ = _run_browser_ps(tmp_path, _client_profile_script(action_id, client), technician, None)
+    result, _ = _run_browser_ps(tmp_path, _client_profile_script(action_id, client, own_sid=True), technician, None)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (client_root / "Default").exists()
     assert (technician_root / "Default" / "Preferences").exists()
     assert str(client_root) in result.stdout
+
+
+@pytest.mark.parametrize("action_id, proc, label, rel", RESETS)
+def test_m17_profile_reset_refuses_when_the_signed_in_user_is_another_account(tmp_path, action_id, proc, label, rel):
+    # Over the shoulder the client controls the profile an admin rename would
+    # run in - refused, as the m02 per-user cleanups do.
+    technician_root = _reset_tree(tmp_path / "Local-technician", rel)
+    client = tmp_path / "Users" / "klient"
+    client_root = _reset_tree(client / "AppData" / "Local", rel)
+    result, _ = _run_browser_ps(tmp_path, _client_profile_script(action_id, client), tmp_path / "Local-technician", None)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Signed-in user differs from the elevated account" in result.stdout
+    assert "Nothing was changed." in result.stdout
+    assert (client_root / "Default" / "Preferences").exists()
+    assert (technician_root / "Default" / "Preferences").exists()
 
 
 def test_m17_reports_read_the_signed_in_users_browsers(tmp_path):

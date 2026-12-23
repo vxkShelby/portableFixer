@@ -261,7 +261,7 @@ def test_m08_catalog_uac_restore_verifies_the_registry_write_actually_worked():
     assert "-EA Stop" in action.command
     assert "exit 1" in action.command
     assert "-EA Stop" in action.undo_command
-    assert "exit 1" in action.undo_command
+    assert "throw 'see the message above'" in action.undo_command
 
 
 # --- Hardening undos restore the captured prior state ---

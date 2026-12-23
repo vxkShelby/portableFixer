@@ -176,7 +176,7 @@ fn phase2_matches_python() {
         m.eq(
             "powershell_executable",
             s(&p2["powershell_executable"]).to_owned(),
-            pfx_core::exec::powershell_executable(),
+            pfx_core::exec::powershell_executable().unwrap_or_default(),
         );
     }
 

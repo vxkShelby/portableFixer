@@ -1,8 +1,9 @@
 name: Rust
 
-# The staged Rust port (rust/README.md). NOT a required check yet: it does
-# not gate merges and changes nothing in the shipped Python app, its zip or
-# its installer. It proves, on every change, that the Rust engine still
+# The staged Rust port (rust/README.md). NOT a required check yet, but a
+# candidate for one (review M7: until it is, a pull request can merge with
+# clippy or cargo-deny red). It changes nothing in the shipped Python app,
+# its zip or its installer. It proves, on every change, that the Rust engine still
 # builds the same catalog and the same PowerShell plans as Python, reads
 # output, builds undo steps and writes audit lines the same way, and (live,
 # Windows) runs read-only and SAFE plans with the same results.
@@ -53,6 +54,24 @@ jobs:
       - name: Clippy (no process spawning, no network - rust/clippy.toml)
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # Review M7: the lints above are only as good as the places allowed to
+      # switch them off, and the test-only elevation opt-out must never reach pfx.
+      - name: Lint escape hatches (unsafe in win.rs, process spawning in exec.rs only)
+        run: |
+          bad=0
+          for pat in 'allow(unsafe_code' 'allow(clippy::disallowed'; do
+            hits=$(grep -rln --include='*.rs' "$pat" pfx-core pfx | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
+            if [ -n "$hits" ]; then echo "$pat outside win.rs/exec.rs: $hits"; bad=1; fi
+          done
+          grep -q 'allow(unsafe_code' pfx-core/src/exec.rs && { echo "unsafe allowed in exec.rs"; bad=1; }
+          grep -q 'allow(clippy::disallowed' pfx-core/src/win.rs && { echo "spawning allowed in win.rs"; bad=1; }
+          grep -q '^#!\[forbid(unsafe_code)\]' pfx/src/main.rs || { echo "pfx/src/main.rs must forbid unsafe_code"; bad=1; }
+          if grep -rn -e 'allow_elevated_for_tests' -e 'elevated-tests' pfx; then echo "pfx uses the test-only opt-out"; bad=1; fi
+          if cargo tree --locked -p pfx -e features,normal,build | grep -q 'elevated-tests'; then
+            echo "pfx's build enables pfx-core/elevated-tests"; bad=1
+          fi
+          exit $bad
+
       - name: Licenses, advisories, banned crates (rust/deny.toml)
         if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
@@ -99,29 +118,35 @@ jobs:
           size=$(stat -c %s target/release/pfx.exe)
           echo "pfx.exe: $size bytes"
           echo "### pfx.exe (release): $size bytes - not shipped" >> "$GITHUB_STEP_SUMMARY"
-          ./target/release/pfx.exe plan user_temp --root .. --mode dry-run > /dev/null
+          ./target/release/pfx.exe plan user_temp --root .. --unverified --mode dry-run > /dev/null
+          # The development build: the only one that runs a catalog from source (--unverified).
+          cargo build --locked -p pfx
 
       - name: pfx run / check / undo (refusals; DRY-RUN and audit log when not elevated)
         if: runner.os == 'Windows'
         run: |
-          pfx=./target/release/pfx.exe
+          # The checkout has no signed Data/SHA256SUMS: the development build with --unverified.
+          pfx="./target/debug/pfx.exe"
+          src="--root .. --unverified"
           st="$RUNNER_TEMP/pfx-state"
           # Above SAFE is refused whatever the token.
-          if $pfx run tune_sticky_keys_disable --apply --root .. --state-dir "$st"; then
+          if $pfx run tune_sticky_keys_disable --apply $src --state-dir "$st"; then
             echo "--apply ran a MODERATE action"; exit 1
           fi
           if $pfx undo ../evil --state-dir "$st"; then echo "undo took a path as run id"; exit 1; fi
-          if $pfx run os_info --root .. --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then
+          # Review M6: no signed manifest (or an empty one) is never "ok".
+          if ./target/release/pfx.exe verify --root ..; then echo "verify said ok without a signed manifest"; exit 1; fi
+          if $pfx run os_info $src --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then
             # Not elevated: DRY-RUNs, a check, SAFE --apply, and Python reads the audit log.
-            $pfx run tune_sticky_keys_disable --root .. --state-dir "$st"
-            $pfx check tune_sticky_keys_disable --root ..
-            $pfx run net_flush_dns --apply --root .. --state-dir "$st"
+            $pfx run tune_sticky_keys_disable $src --state-dir "$st"
+            $pfx check tune_sticky_keys_disable $src
+            $pfx run net_flush_dns --apply $src --state-dir "$st"
             for log in "$st"/Logs/*.jsonl; do python ../scripts/rust_oracle.py check-audit "$log"; done
           else
             # Elevated (hosted runners are): every command that starts PowerShell must refuse.
             grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
             for cmd in "check tune_sticky_keys_disable" "run tune_sticky_keys_disable" "run net_flush_dns --apply"; do
-              if $pfx $cmd --root .. --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then echo "$cmd ran elevated"; exit 1; fi
+              if $pfx $cmd $src --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then echo "$cmd ran elevated"; exit 1; fi
               grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
             done
             test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
@@ -151,7 +176,9 @@ jobs:
           New-LocalUser -Name pfxci -Password $secure -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop | Out-Null
           $cred = [pscredential]::new("$env:COMPUTERNAME\pfxci", $secure)
           $root = (Get-Location).Path
-          $pfx = Join-Path $root 'rust\target\release\pfx.exe'
+          # The checkout has no signed manifest: the development build runs it --unverified.
+          $pfx = Join-Path $root 'rust\target\debug\pfx.exe'
+          $release = Join-Path $root 'rust\target\release\pfx.exe'
           icacls $root /grant 'pfxci:(OI)(CI)RX' /Q | Out-Null
           $out = Join-Path $env:RUNNER_TEMP 'standard-user'
           $st = 'C:\pfxci-state'
@@ -163,7 +190,7 @@ jobs:
           $n = 0
           foreach ($cmd in $cmds) {
             $n++
-            $p = Start-Process -FilePath $pfx -ArgumentList "$cmd --root `"$root`" --state-dir `"$st`"" -Credential $cred `
+            $p = Start-Process -FilePath $pfx -ArgumentList "$cmd --root `"$root`" --unverified --state-dir `"$st`"" -Credential $cred `
               -LoadUserProfile -WorkingDirectory $st -NoNewWindow -Wait -PassThru `
               -RedirectStandardOutput (Join-Path $out "out$n.txt") -RedirectStandardError (Join-Path $out "err$n.txt")
             $codes += $p.ExitCode
@@ -175,6 +202,15 @@ jobs:
           # a MODERATE --apply is refused.
           foreach ($i in 0..3) { if ($codes[$i] -notin 0, 2) { throw "pfx $($cmds[$i]) failed" } }
           if ($codes[4] -ne 1) { throw 'a MODERATE --apply was not refused' }
+          # Review M1: a release build starts nothing from an unverified catalog (not even a DRY-RUN preview).
+          $p = Start-Process -FilePath $release -ArgumentList "run os_info --root `"$root`" --unverified --state-dir `"$st`"" `
+            -Credential $cred -LoadUserProfile -WorkingDirectory $st -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput (Join-Path $out 'rel-out.txt') -RedirectStandardError (Join-Path $out 'rel-err.txt')
+          if ($p.ExitCode -ne 1 -or -not (Select-String -Path (Join-Path $out 'rel-err.txt') -Pattern 'release build starts nothing' -Quiet)) {
+            Get-Content (Join-Path $out 'rel-out.txt'), (Join-Path $out 'rel-err.txt'); throw 'release pfx ran an unverified catalog'
+          }
+          # Review M2: a real run is on record before it starts.
+          if (-not (Select-String -Path (Join-Path $st 'Logs\*.jsonl') -Pattern '"action_id": "action_started"' -Quiet)) { throw 'no action_started entry' }
           $logs = @(Get-ChildItem (Join-Path $st 'Logs') -Filter *.jsonl)
           if (-not $logs) { throw 'no audit log written' }
           $logs | ForEach-Object { python scripts/rust_oracle.py check-audit $_.FullName; if ($LASTEXITCODE) { throw "audit $($_.Name)" } }
