@@ -125,6 +125,12 @@ jobs:
           # The development build: the only one that runs a catalog from source (--unverified).
           cargo build --locked -p pfx
 
+      # Every command line of CLI_CASES through main.py and pfx.exe: same stdout
+      # bytes and exit code, also beside an "open window" and during an "update".
+      - name: pfx --list-actions / --symptom / --json against PortableFix's own command line
+        if: runner.os == 'Windows'
+        run: python ../scripts/rust_oracle.py compare-cli target/debug/pfx.exe
+
       - name: pfx run / check / undo (refusals; DRY-RUN and audit log when not elevated)
         if: runner.os == 'Windows'
         run: |

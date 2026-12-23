@@ -10,7 +10,7 @@
 //! * [`plan`] - `executor.build_execution_plan` and `action_service.prepare_plan`;
 //! * [`ps_helpers`] - the shared PowerShell prelude (`portablefix/ps_helpers.py`);
 //! * [`integrity`] - `signing.py`, `sha256sums.py`, `integrity.py`;
-//! * [`symptoms`] - loading and catalog check of `Modules/symptoms.yaml`;
+//! * [`symptoms`] - `portablefix/symptoms.py`: `Modules/symptoms.yaml` and the complaint matcher;
 //! * [`exec`], [`output`] - `executor.PlanRun` and how it reads output (phase 2a);
 //! * [`undo`], [`audit`] - `action_service.undo_outcome`, `undo.py`, `audit_log.py`;
 //! * [`redaction`] - `portablefix/redaction.py`; [`pyjson`] - Python's `json`;
@@ -24,6 +24,7 @@ pub mod audit;
 pub mod casefold;
 pub mod catalog;
 pub mod exec;
+pub mod fold_table;
 pub mod integrity;
 pub mod model;
 pub mod ops;

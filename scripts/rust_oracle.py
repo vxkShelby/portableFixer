@@ -4,6 +4,7 @@
     rust_oracle.py oracle <out.json>      catalog, symptoms, plans, phase 2a cases to compare
     rust_oracle.py live <out.json>        runs curated read-only/SAFE plans with Python's executor
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
+    rust_oracle.py compare-cli <pfx.exe>  --list-actions / --symptom / --json: main.py and pfx, same bytes and exit code
 
 `resources` writes the constant PowerShell fragments (ps_helpers, backup_acl,
 the ops engine) once, so the Rust side embeds the very same text instead of a
@@ -18,12 +19,17 @@ pathlib joins with the OS separator.
 import dataclasses
 import json
 import os
+import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import types
+import unicodedata
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -40,6 +46,7 @@ except ImportError:
 
 from portablefix import (  # noqa: E402
     action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, symptoms, undo,
+    update_swap,
 )
 from portablefix import items as items_mod  # noqa: E402
 from portablefix import target_user  # noqa: E402
@@ -359,6 +366,90 @@ def phase2(tmp: Path, modules) -> dict:
     }
 
 
+# Complaints beside every phrase, title and synonym of symptoms.yaml: error
+# codes, misspellings, odd punctuation, characters that fold in odd ways.
+SYMPTOM_QUERIES = [
+    "", "   ", "?!", "_", "pc", "qwertzuiop", "nejde", "problem", "nejde internet", "NEJDE INTERNET!!!", "nejde internt",
+    "internett nefunguje", "outlok sa neotvara", "Outlook sa neotv\u00e1ra", "Outlook sa neotva\u0301ra", "outlook",
+    "tlaciaren netlac\u00ed", "tlaciarn", "tla\u010diare\u0148 nejde vobec", "printr not printing", "wi-fi", "WiFi won't connect",
+    "won\u2019t boot", "e-mail", "'e-mail'", "`-'", "blue screen", "bluescreen", "modr\u00e1 obrazovka smrti", "pomaly pocitac",
+    "slow computer very slow", "pocitac je pomaly a nejde internet a netlaci", "zvuk nehra bluetooth sluchadla",
+    "0x80073712", "0X80073712", "80073712", "0x8007", "0x80070005", "0x800f081f", "0x80070643", "0x8024402c", "0x80240034",
+    "0x0000011b", "0x00000709", "0x7E", "0xc0000005", "0xc000021a", "0x80004005", "error 0x80070002 update", "chyba 1068",
+    "INACCESSIBLE_BOOT_DEVICE", "inaccessible boot device", "VCRUNTIME140.dll", "err_connection_reset", "DNS_PROBE_FINISHED_NXDOMAIN",
+    "\uff29\uff2e\uff34\uff25\uff32\uff2e\uff25\uff34", "\U0001d422\U0001d427\U0001d42d\U0001d41e\U0001d42b\U0001d427\U0001d41e\U0001d42d",
+    "\ufb01rewall", "\u0130NTERNET", "\u212aeyboard", "internet\u4e2dwifi", "\u0441\u0435\u0442\u044c internet", "disk \u00bd plny", "\U0001f600 internet",
+    "internet\u200bwifi", "internet\nwifi\ttlac", "a" * 299 + " internet", "x " * 146 + "internet", "x " * 147 + "internet",
+]
+
+# What the shipped file does not hold: colliding and malformed synonyms, weak
+# words that are not text, a tie, a phrase of weak or stop words only.
+SYNTHETIC_SYMPTOMS = """
+synonyms:
+  spusta: [spustenie, 'two words', 5, pad]
+  pada: [pad, padne, spusti]
+  'not one': [x]
+  42: [answer]
+  tlac: notalist
+weak: [nejde, problem, 3, null]
+symptoms:
+  - {id: b_tie, title_sk: B, title_en: B, why_sk: w, why_en: w, phrases_sk: [alfa beta, nejde], diagnostics: [d]}
+  - {id: a_tie, title_sk: A, title_en: A, why_sk: w, why_en: w, phrases_en: [alfa beta, the pc], diagnostics: [d]}
+  - {id: c_weak, title_sk: C, title_en: C, why_sk: w, why_en: w, phrases_sk: [nejde alfa problem gama], diagnostics: [d], fixes: [d, e]}
+  - {id: d_syn, title_sk: D, title_en: D, why_sk: w, why_en: w, phrases_sk: [padne spustenie], diagnostics: [d]}
+  - {id: a_tie, title_sk: A, title_en: A, why_sk: w, why_en: w, phrases_en: [x], diagnostics: [d]}
+  - 7
+"""
+SYNTHETIC_QUERIES = ["alfa beta", "alfa", "alfabeta", "nejde", "nejde problem", "nejde alfa", "problem gama nejde", "pad", "spusti",
+                     "answer", "42", "beta gama alfa nejde problem"]
+
+
+def _matches(table, queries) -> list:
+    return [
+        {"query": q, "matches": [[m.symptom.id, m.score, list(m.matched_words)] for m in symptoms.suggest(table, q)]}
+        for q in queries
+    ]
+
+
+def _ranges(test) -> list:
+    """[first, last] of every run of code points `test` holds for."""
+    runs = []
+    for c in range(0x110000):
+        if test(chr(c)):
+            if runs and runs[-1][1] == c - 1:
+                runs[-1][1] = c
+            else:
+                runs.append([c, c])
+    return runs
+
+
+def symptom_matching(table) -> dict:
+    """symptoms.suggest() on every phrase, title and synonym of the table
+    plus the lists above, and the character tables behind words()."""
+    raw = yaml.safe_load((ROOT / "Modules" / symptoms.SYMPTOMS_FILE).read_text(encoding="utf-8"))
+    queries = [t for s in table.symptoms for t in (*s.phrases, s.title_sk, s.title_en)]
+    queries += [str(w) for canonical, variants in raw["synonyms"].items() for w in (canonical, *variants)]
+    # A dropped letter in every phrase.
+    queries += [p[: len(p) // 2] + p[len(p) // 2 + 1:] for s in table.symptoms for p in s.phrases]
+    synthetic, errors = symptoms.parse(yaml.safe_load(SYNTHETIC_SYMPTOMS))
+    word = re.compile(r"\w")
+    folds = []
+    for c in range(0x80, 0x110000):
+        if word.match(chr(c)):
+            folded = re.sub("[^a-z0-9]+", " ", symptoms.fold(chr(c)).translate(symptoms._JOINERS))
+            if folded != " ":
+                folds.append([c, folded])
+    return {
+        "synonyms": table.synonyms, "weak": sorted(table.weak),
+        "queries": _matches(table, dict.fromkeys(queries + SYMPTOM_QUERIES)),
+        "synthetic": {"yaml": SYNTHETIC_SYMPTOMS, "errors": errors, "synonyms": synthetic.synonyms, "weak": sorted(synthetic.weak),
+                      "queries": _matches(synthetic, SYNTHETIC_QUERIES)},
+        "folds": folds,
+        "word_chars": _ranges(word.match),
+        "unassigned": _ranges(lambda ch: unicodedata.category(ch) == "Cn"),
+    }
+
+
 def oracle(state_dir: Path) -> dict:
     modules, errors = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
@@ -392,6 +483,7 @@ def oracle(state_dir: Path) -> dict:
                 for s in table.symptoms
             ],
             "errors": symptom_errors,
+            "matching": symptom_matching(table),
         },
         "plans": plan_cases(modules, state_dir),
         "ops_synthetic": synthetic,
@@ -545,13 +637,66 @@ def check_audit(path: Path) -> int:
     return 0 if lines else 1
 
 
+# (arguments, name of the mutex held meanwhile or None): each is run through main.py and pfx.
+UPDATE_MUTEX, WINDOW_MUTEX = "Global\\PortableFix_UpdateInProgress", "Global\\PortableFix_SingleInstance_Mutex"
+CLI_CASES = [
+    *[([*args, *json_flag, "--language", language], None)
+      for language in ("sk", "en") for json_flag in ([], ["--json"])
+      for args in (["--list-actions"], ["--symptom", "nejde internet"], ["--symptom=0x80073712"], ["--symptom", "qwertzuiop"])],
+    (["--json", "--symptom", "Outlook sa neotv\u00e1ra"], None),
+    (["--symptom", ""], None), (["--symptom=", "--json"], None), (["--symptom", "-5", "--json"], None),
+    (["--symptom", "- wifi nejde"], None), (["--symptom", "a", "--symptom", "wifi"], None),
+    (["--symptom", "wifi", "--list-actions", "--language=en"], None),
+    # Refused command lines.
+    (["--symptom"], None), (["--symptom", "--json"], None), (["--symptom", "-x", "--json"], None),
+    (["--symptom", "nejde", "internet", "--json"], None), (["--list-actions", "--bogus", "x"], None),
+    (["--list-actions", "--language", "de", "--json"], None), (["--list-actions=1", "--json"], None),
+    (["--list-actions", "--language"], None),
+    # An open window: the two queries answer, a switch handled before them is refused.
+    (["--list-actions", "--json"], WINDOW_MUTEX), (["--symptom", "nejde internet"], WINDOW_MUTEX),
+    (["--list-actions", "--purge-client-data", "--json"], WINDOW_MUTEX),
+    (["--symptom", "wifi", "--export-preset", "quick_clean", "never-written.json"], WINDOW_MUTEX),
+    # An update: everything is refused; a bad command line is still reported first.
+    (["--list-actions"], UPDATE_MUTEX), (["--list-actions", "--json"], UPDATE_MUTEX),
+    (["--symptom", "nejde internet", "--json"], UPDATE_MUTEX), (["--symptom", "--json"], UPDATE_MUTEX),
+]
+
+
+def compare_cli(pfx: Path) -> int:
+    """Same stdout bytes and exit code from both programs. The checkout has
+    no signed manifest, so pfx loads the catalog --unverified."""
+    failed = 0
+    for args, mutex in CLI_CASES:
+        handle = 0
+        if mutex:
+            handle, error = update_swap.create_mutex(mutex)
+            if not handle:
+                raise OSError(f"could not create {mutex}: {error}")
+        try:
+            python, rust = (
+                subprocess.run([*cmd, *args], stdout=subprocess.PIPE, cwd=ROOT, timeout=120)
+                for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"])
+            )
+        finally:
+            update_swap.close_handle(handle)
+        if (python.returncode, python.stdout) != (rust.returncode, rust.stdout):
+            failed += 1
+            print(f"MISMATCH {args} ({mutex}): exit {python.returncode} / {rust.returncode}")
+            for name, run in (("python", python), ("rust", rust)):
+                print(f"  {name}: {run.stdout[:600]!r}")
+    print(f"compare-cli: {len(CLI_CASES)} command lines, {failed} mismatch(es)")
+    return 1 if failed else 0
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("resources", "oracle", "live", "check-audit"):
+    if len(argv) != 3 or argv[1] not in ("resources", "oracle", "live", "check-audit", "compare-cli"):
         print(__doc__)
         return 2
     out = Path(argv[2])
     if argv[1] == "check-audit":
         return check_audit(out)
+    if argv[1] == "compare-cli":
+        return compare_cli(out)
     if argv[1] == "resources":
         data = resources()
     else:
