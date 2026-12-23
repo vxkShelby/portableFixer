@@ -918,3 +918,22 @@ def test_cfa_write_action_is_not_in_the_catalog():
     # bound to the approved file content without a residual window.
     assert "sec_defender_cfa_allow_blocked_app" not in {a.id for a in load_module(CATALOG_PATH).actions}
     assert "Add-MpPreference -ControlledFolderAccessAllowedApplications" not in CATALOG_PATH.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["\\\\attacker\\share\\game.exe", "\\\\?\\UNC\\attacker\\share\\game.exe",
+                                  "\\\\.\\pipe\\x", "game.exe"])
+def test_cfa_report_never_touches_a_non_local_event_path(tmp_path, path):
+    # A UNC or device path from an event must not reach Test-Path or
+    # Get-AuthenticodeSignature: Windows would authenticate to that host.
+    stubs = {
+        "Get-MpPreference": ("", _pref(1)),
+        "Get-WinEvent": ("$FilterHashtable", "@(" + _event(1123, path) + ")"),
+        "Get-AuthenticodeSignature": ("$LiteralPath", _signature()),
+        "Test-Path": ("$LiteralPath, $PathType", "$true"),
+        "Get-Item": ("$LiteralPath", ""),
+    }
+    result, calls = _run_ps(tmp_path, stubs, _action(CFA_REPORT_ID).command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Blocked by Controlled folder access: {path} - 1 time(s)" in result.stdout
+    assert "not a local path - signature not checked" in result.stdout
+    assert _called(calls, "Test-Path") == [] and _called(calls, "Get-AuthenticodeSignature") == []
