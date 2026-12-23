@@ -1122,6 +1122,8 @@ class MainWindow(
 
     def _set_checks(self, action_ids: list[str], mode: str) -> None:
         for action_id in action_ids:
+            if action_id not in self._action_checkboxes:
+                continue  # not listed (Home mode lists SAFE actions only)
             if mode == "none":
                 checked = False
             else:
