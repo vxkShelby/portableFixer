@@ -13,11 +13,11 @@ from portablefix.ps_helpers import helpers_for
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m09_tuning" / "actions.yaml"
 
 
-def test_m09_catalog_loads_20_actions_in_repair_category():
+def test_m09_catalog_loads_23_actions_in_repair_category():
     module = load_module(CATALOG_PATH)
     assert module.module_id == "m09_tuning"
     assert module.category == ModuleCategory.REPAIR
-    assert len(module.actions) == 20
+    assert len(module.actions) == 23
 
 
 def test_m09_catalog_risk_distribution():
@@ -25,9 +25,9 @@ def test_m09_catalog_risk_distribution():
     by_risk = {}
     for action in module.actions:
         by_risk.setdefault(action.risk, []).append(action.id)
-    assert len(by_risk[RiskLevel.SAFE]) == 6
+    assert len(by_risk[RiskLevel.SAFE]) == 8
     assert len(by_risk[RiskLevel.MODERATE]) == 13
-    assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 1
+    assert len(by_risk[RiskLevel.REQUIRES_REBOOT]) == 2
     assert RiskLevel.DESTRUCTIVE not in by_risk
 
 
@@ -55,6 +55,9 @@ def test_m09_catalog_covers_expected_ids():
         "tune_path_sanity_report",
         "storage_sense_report",
         "storage_sense_enable",
+        "game_anticheat_readiness_report",
+        "game_settings_report",
+        "tune_memory_integrity_off_for_gaming",
     }
 
 
@@ -125,6 +128,7 @@ def test_m09_catalog_undo_commands_on_all_moderate_and_reboot_actions():
         "tune_classic_context_menu",
         "tune_pause_background_services",
         "storage_sense_enable",
+        "tune_memory_integrity_off_for_gaming",
     ):
         # has_undo: the migrated registry tweaks (research G10) generate
         # their undo from the state they capture instead of an undo_command.
@@ -1018,3 +1022,101 @@ def test_hp_undo_ignores_and_keeps_a_saved_plan_behind_a_reparse_point(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert active == BALANCED
     assert (elsewhere / "previous_power_plan_guid.txt").exists()
+
+
+# --- Wave 3 WP2: gaming pack ---------------------------------------------------
+#
+# The memory integrity switch and the gaming settings report run in PowerShell
+# against a tiny in-memory registry (Get-/Set-ItemProperty stubs, exit 97
+# unless both resolve to the stub), so the host registry is never touched.
+
+HVCI = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity"
+HVCI_POLICY = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceGuard"
+WP2_STUBS = r"""
+$global:R = @{}; if ($env:PF_REG) { $j = $env:PF_REG | ConvertFrom-Json; foreach ($k in $j.PSObject.Properties) { $h = @{}; foreach ($v in $k.Value.PSObject.Properties) { $h[$v.Name] = $v.Value }; $global:R[$k.Name] = $h } }
+function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] [string] $Path, [string] $Name) if ($global:R.ContainsKey($Path)) { [pscustomobject]$global:R[$Path] } }
+function Set-ItemProperty { [CmdletBinding()] param([string] $Path, [string] $Name, $Value, [string] $Type) [Console]::Out.WriteLine('SET ' + $Path + ' ' + $Name + '=' + $Value); if (-not $global:R.ContainsKey($Path)) { $global:R[$Path] = @{} }; $global:R[$Path][$Name] = $Value }
+function powercfg { 'Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)' }
+function Get-CimInstance { [CmdletBinding()] param([string] $ClassName, [string] $Namespace, [string] $Filter) if ($ClassName -ne 'Win32_VideoController') { throw 'not stubbed' }; [pscustomobject]@{ Name = 'GPU A'; CurrentRefreshRate = 60; MaxRefreshRate = 144 }; [pscustomobject]@{ Name = 'GPU B'; CurrentRefreshRate = 144; MaxRefreshRate = 144 } }
+foreach ($n in 'Get-ItemProperty', 'Set-ItemProperty', 'powercfg', 'Get-CimInstance') { if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }
+"""
+
+
+def _wp2_run(tmp_path, script, reg):
+    full = "\n".join([
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8",
+        f"$env:ProgramData = {_ps_quote(str(tmp_path))}",
+        f"$env:PF_REG = {_ps_quote(json.dumps(reg))}",
+        WP2_STUBS, script,
+    ])
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != STUB_GUARD_EXIT, "a cmdlet was not stubbed - refusing to run the real one"
+    return result
+
+
+def test_memory_integrity_off_is_excluded_from_select_all_presets_and_warns():
+    from portablefix.settings import PRESETS
+
+    action = _action("tune_memory_integrity_off_for_gaming")
+    assert action.risk == RiskLevel.REQUIRES_REBOOT
+    assert action.exclude_from_select_all is True
+    assert all(action.id not in ids for ids in PRESETS.values())
+    assert action.description_en.startswith("WARNING: lowers security.")
+    assert action.description_sk.startswith("UPOZORNENIE: znižuje zabezpečenie.")
+    assert action.undo_command and action.preview_command and action.check_command
+
+
+@pytest.mark.parametrize("reg", [
+    {HVCI: {"Enabled": 1, "Locked": 1}},
+    {HVCI: {"Enabled": 1}, HVCI_POLICY: {"HypervisorEnforcedCodeIntegrity": 1}},
+    {HVCI: {"Enabled": 1}, HVCI_POLICY: {"EnableVirtualizationBasedSecurity": 1}},
+], ids=["uefi-locked", "hvci-policy", "vbs-policy"])
+def test_memory_integrity_off_refuses_locked_or_policy_and_changes_nothing(tmp_path, reg):
+    action = _action("tune_memory_integrity_off_for_gaming")
+    result = _wp2_run(tmp_path, action.command, reg)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "REFUSED" in result.stdout and "SET " not in result.stdout
+    # undo.ps1 runs every step in one script, so the undo step refuses without exiting.
+    result = _wp2_run(tmp_path, action.undo_command + "; Write-Output 'NEXT STEP RAN'", reg)
+    assert "REFUSED" in result.stdout and "SET " not in result.stdout
+    assert "NEXT STEP RAN" in result.stdout
+
+
+def test_memory_integrity_off_and_undo_round_trip(tmp_path):
+    action = _action("tune_memory_integrity_off_for_gaming")
+    result = _wp2_run(tmp_path, action.preview_command, {HVCI: {"Enabled": 1, "Locked": 0}})
+    assert "Would set" in result.stdout and "SET " not in result.stdout
+    result = _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 1, "Locked": 0}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"SET {HVCI} Enabled=0" in result.stdout
+    assert _wp2_run(tmp_path, action.check_command, {HVCI: {"Enabled": 0}}).stdout.strip() == "APPLIED"
+    result = _wp2_run(tmp_path, action.undo_command, {HVCI: {"Enabled": 0}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"SET {HVCI} Enabled=1" in result.stdout
+
+
+def test_memory_integrity_already_off_is_a_no_op_and_its_undo_turns_nothing_on(tmp_path):
+    action = _action("tune_memory_integrity_off_for_gaming")
+    # An earlier real run left a "Wrote = 1" marker behind.
+    assert _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 1}}).returncode == 0
+    result = _wp2_run(tmp_path, action.command, {HVCI: {"Enabled": 0}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SET " not in result.stdout and "nothing to turn off" in result.stdout
+    result = _wp2_run(tmp_path, action.undo_command, {HVCI: {"Enabled": 0}})
+    assert result.returncode == 0 and "SET " not in result.stdout, result.stdout
+
+
+def test_game_settings_report_flags_a_high_refresh_display_running_at_60_hz(tmp_path):
+    result = _wp2_run(tmp_path, _action("game_settings_report").command, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    gpu_a = next(line for line in lines if line.startswith("Display adapter GPU A"))
+    gpu_b = next(line for line in lines if line.startswith("Display adapter GPU B"))
+    assert "CHECK: running at 60 Hz" in gpu_a
+    assert "CHECK" not in gpu_b
+    assert "Game Mode: not set (Windows default: on)" in result.stdout
+    assert "Nothing was changed." in result.stdout
