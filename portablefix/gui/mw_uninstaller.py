@@ -164,6 +164,7 @@ class UninstallerPanelMixin:
         list_layout.addStretch(1)
 
         list_scroll = QScrollArea()
+        list_scroll.setAccessibleName(heading.text())
         list_scroll.setWidgetResizable(True)
         list_scroll.setMaximumHeight(320)
         list_scroll.setWidget(list_container)

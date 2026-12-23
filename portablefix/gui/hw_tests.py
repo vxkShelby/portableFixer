@@ -280,6 +280,8 @@ class HwTestDialog(QDialog):
         self.content: QWidget | None = None
         if check == "keyboard":
             self.content = KeyboardMap(language)
+            self.content.setAccessibleName(self.windowTitle())
+            self.content.setAccessibleDescription(hint.text())
         elif check == "touchpad":
             self.content = TouchpadTargets(language)
         elif check == "display":

@@ -98,6 +98,8 @@ class FormsDialog(QDialog):
         self.condition_edit.setObjectName("actionDetailCommand")
         self.condition_edit.setPlaceholderText(self._t("intake_condition_placeholder"))
         self.condition_edit.setFixedHeight(54)
+        # No form label of its own: a placeholder is not a name.
+        self.condition_edit.setAccessibleName(self._t("intake_condition_placeholder").rstrip("…"))
         grid.addRow("", self.condition_edit)
         self.accessories_edit = QLineEdit(form.accessories)
         self.accessories_edit.setObjectName("searchBox")

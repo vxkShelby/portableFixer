@@ -26,6 +26,9 @@ PowerShell.
 2. Run `PortableFix.cmd` (or `python main.py` in dev).
 3. Without admin rights the app runs in diagnostics-only mode; the
    **Restart as Administrator** button unlocks full access.
+   On the first start a wizard asks for the language and the view (Home
+   or Technician mode), then a card with getting-started tips opens on the
+   Dashboard. Bring the card back with ⚙ > **Help - getting started**.
 4. Check the actions you want, verify in **DRY-RUN** mode (on by
    default), then turn DRY-RUN off and run for real.
 
@@ -56,11 +59,22 @@ PowerShell.
 | M21 | Repair | Hardware sensors: PawnIO status/install (CPU temp/clock via LibreHardwareMonitor), battery wear (verdict), RAM test at next restart and its result, CPU speed limited by firmware (event 37) |
 | M22 | Cleanup | Deep cleanup: orphaned uninstall entries, duplicate files, broken shortcuts (.lnk), secure free-space wipe |
 | M23 | Antivirus | Microsoft Defender: status, threat history with a verdict, signature update, quick/full/offline scan, exclusions, PUA protection, Controlled folder access and ASR rules (report of blocks with signer) |
+| M24 | Antivirus | Second opinion: AdwCleaner, Microsoft Safety Scanner and Kaspersky KVRT - scan without cleaning, started only with a verified signature; removing the findings is a separate DESTRUCTIVE action |
 | M25 | Diagnostics | Sleep and wake (read-only): what woke the PC last (`powercfg /lastwake`), wake timers, devices allowed to wake the PC, what keeps it awake (`/requests`), Modern Standby state and the Sleep Study report. powercfg's text is shown as Windows prints it; success is judged by the exit code |
 | M26 | Repair | Repair tools: in-place repair readiness (edition, build, free space, Windows Update services, unrepaired corruption in CBS/DISM logs, guided steps - nothing downloaded), full network reset (`netcfg -d`, configuration saved first, restart needed), icon cache rebuild, boot repair guidance (`bcdboot` steps, never run automatically), OneDrive client reset (`onedrive.exe /reset`, full resync; from an elevated PortableFix it only prints the command) |
 
 ## Technician features
 
+- **Home mode** (⚙ > *Home mode (safe actions only)*): shows only SAFE
+  actions, without the program uninstaller and the job forms. Turn it off
+  to get the full technician view back.
+- **What is not working?** The box on the Dashboard: type what the client
+  said ("Outlook does not open", "no internet", "slow startup", Slovak or
+  English) and the 3 closest problems appear with a *why* line. **Select
+  diagnostics** ticks the SAFE diagnostics, **Diagnostics + fixes** the
+  related fixes too; nothing runs until the technician presses **Run
+  selected** and approves everything above SAFE in the review. The map is
+  `Modules/symptoms.yaml`.
 - **Presets:** built-in (Quick clean, Full diagnostic, Privacy debloat) and
   **custom** ones - select actions, click **+ Save selection**, name it.
   Custom presets are written to `Data/settings.json` immediately (not only

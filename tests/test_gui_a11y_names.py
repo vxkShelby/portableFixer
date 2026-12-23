@@ -7,7 +7,9 @@ import json
 import socket
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractButton, QMessageBox, QScrollBar, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton, QDialog, QLabel, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
+)
 
 from portablefix import i18n, preflight
 from portablefix.gui.batch_review import BatchReviewDialog, build_review
@@ -119,3 +121,64 @@ def test_gear_menu_entries_including_home_mode_and_help_are_named_once(make_wind
     assert all(texts) and len(texts) == len(set(texts))
     for key in ("home_mode_toggle", "settings_menu_help"):
         assert i18n.translate(key, "en") in texts
+
+
+def _unnamed(root):
+    """Focusable widgets a screen reader announces by type only. A form
+    label names its buddy; a tab bar's tabs carry their own names; a spin
+    box's inner line edit hands its focus to the (named) spin box."""
+    buddies = {label.buddy() for label in root.findChildren(QLabel) if label.buddy() is not None and label.text()}
+    return [
+        (type(w).__name__, w.objectName()) for w in _focusable(root, root)
+        if not _name(w) and w not in buddies and not isinstance(w, QTabBar) and w.focusProxy() is None
+    ]
+
+
+def test_every_page_of_the_window_names_its_focusable_widgets(make_window, monkeypatch):
+    window = _dashboard_window(make_window, monkeypatch)
+    for row in range(window.category_list.count()):
+        window.category_list.setCurrentRow(row)
+        for toggle in window._action_detail_toggles.values():
+            toggle.setChecked(True)
+        assert _unnamed(window) == [], window.category_list.item(row).text()
+    boxes = window._action_detail_panels["renew"].findChildren(QPlainTextEdit)
+    assert boxes and all("DHCP" in box.accessibleName() for box in boxes)
+
+
+def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_path):
+    from portablefix import retention
+    from portablefix.gui.hw_tests import TESTS, HwTestDialog
+
+    window = make_window(language="en", run_id="run_a11y_dialogs")
+    window._open_job_dialog()
+    window._open_forms_dialog()
+    window._open_branding_dialog()
+    dialogs = [window._job_dialog, window._forms_dialog, window._branding_dialog]
+    window._batch_results = [("one", 1)]
+    monkeypatch.setattr(window, "_recommended_ids", lambda: ["one"])
+    window._show_batch_summary(tmp_path / "report.html")
+    dialogs.append(window._summary_dialog)
+    dialogs += [HwTestDialog(check, "en", window) for check in TESTS]
+    for dialog in dialogs:
+        dialog.show()
+        assert _unnamed(dialog) == [], dialog.windowTitle()
+    forms = window._forms_dialog
+    forms.tabs.setCurrentIndex(1)
+    assert _unnamed(forms) == []
+
+    # Modal, so it is checked from inside exec(). No stick or drive is read.
+    monkeypatch.setattr(retention, "find_artefacts", lambda *a, **k: [])
+    monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: False)
+    seen = []
+
+    def run(dialog):
+        dialog.show()
+        seen.append(_unnamed(dialog))
+        return 0
+
+    monkeypatch.setattr(QDialog, "exec", run)
+    purge = i18n.translate("purge_title", "en")
+    next(a for a in window._settings_menu.actions() if a.text().startswith(purge)).trigger()
+    assert seen == [[]]
+    for dialog in dialogs:
+        dialog.reject()

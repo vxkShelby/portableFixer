@@ -6,7 +6,7 @@ _STRINGS = {
         "dry_run_toggle": "DRY-RUN (nič nezmení)",
         "run_selected": "Spustiť vybrané",
         "run_selected_preview": "Spustiť vybrané (DRY-RUN)",
-        "admin_chip": "admin",
+        "admin_chip": "správca",
         "admin_chip_tip": "Vyžaduje administrátora – použite „Reštartovať ako administrátor“.",
         "cancel_batch": "Zrušiť beh",
         "category_diagnostics": "Diagnostika",
@@ -816,6 +816,8 @@ _STRINGS = {
         "winget_elapsed_seconds": "{seconds} s",
         "startup_failed": "Spustenie zlyhalo",
         "a11y_winget_list": "Zoznam dostupných aktualizácií",
+        "a11y_action_list": "Zoznam akcií",
+        "a11y_action_command": "Príkaz",
     },
     "en": {
         "app_title": "PortableFix",
@@ -1634,6 +1636,8 @@ _STRINGS = {
         "winget_elapsed_seconds": "{seconds}s",
         "startup_failed": "Startup failed",
         "a11y_winget_list": "Available updates",
+        "a11y_action_list": "Action list",
+        "a11y_action_command": "Command",
     },
 }
 

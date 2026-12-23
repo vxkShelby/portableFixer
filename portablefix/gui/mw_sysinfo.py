@@ -47,6 +47,7 @@ class SysinfoMixin:
         # set here, not the longest GPU name or button caption - the old
         # 460 px floor was a third of the 1501 px minimum window width.
         body_scroll = QScrollArea()
+        body_scroll.setAccessibleName(title.text())
         body_scroll.setWidgetResizable(True)
         body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()

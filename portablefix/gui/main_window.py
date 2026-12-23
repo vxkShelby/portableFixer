@@ -1069,6 +1069,8 @@ class MainWindow(
         command_box = QPlainTextEdit(self._action_command_text(action))
         command_box.setObjectName("actionDetailCommand")
         command_box.setReadOnly(True)
+        label = action.label(self.settings.language)
+        command_box.setAccessibleName(f"{self._t('a11y_action_command')}: {label}")
         command_box.setFixedHeight(60)
         panel_layout.addWidget(command_box)
 
@@ -1081,6 +1083,7 @@ class MainWindow(
             undo_box = QPlainTextEdit(action.undo_command or self._t("action_detail_ops_undo"))
             undo_box.setObjectName("actionDetailCommand")
             undo_box.setReadOnly(True)
+            undo_box.setAccessibleName(f"{undo_label.text()} {label}")
             undo_box.setFixedHeight(48)
             panel_layout.addWidget(undo_box)
 
