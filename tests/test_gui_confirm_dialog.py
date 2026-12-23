@@ -7,8 +7,10 @@ import socket
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton
+from PySide6.QtGui import QDesktopServices, QTextOption
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+)
 
 from portablefix.audit_log import audit_log_path
 from portablefix.gui import main_window as mw
@@ -122,6 +124,47 @@ def test_the_footer_stays_on_screen_with_200_rows_and_the_list_can_be_refilled(q
     assert dialog.isVisible() and not secondary.isDefault() and dialog.cancel_button.isDefault()
     dialog.set_lines(["one.exe, 12"])
     assert dialog.items_view.count() == 1 and dialog.items_view.item(0).text() == "one.exe, 12"
+
+
+@pytest.mark.parametrize("as_command", [True, False])
+def test_a_command_of_thousands_of_characters_is_shown_whole_and_the_footer_stays(qtbot, as_command):
+    # A per-user uninstall entry: the command comes from the client's registry.
+    command = '"C:\\Users\\client\\AppData\\Local\\App\\uninstall.exe" /S ' + "/x" * 3000 + " --end-marker"
+    text = f"Run this command as administrator?\n\n{command}\n\nIt runs with your rights."
+    dialog = ConfirmDialog(
+        "Uninstall", text, "Run the command", language="en", risk="DESTRUCTIVE",
+        command=command if as_command else "",
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    boxes = dialog.findChildren(QPlainTextEdit)
+    assert len(boxes) == 1 and boxes[0].isReadOnly() and command in boxes[0].toPlainText()
+    assert boxes[0].wordWrapMode() == QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+    assert boxes[0].accessibleName() and boxes[0].focusPolicy() & Qt.FocusPolicy.TabFocus
+    # Wrapped inside the box, never wider than it: no part is off to the right.
+    assert not boxes[0].horizontalScrollBar().isVisible() and boxes[0].verticalScrollBar().maximum() > 0
+    assert not any("--end-marker" in label.text() for label in dialog.findChildren(QLabel))
+    available = dialog.screen().availableGeometry()
+    assert dialog.height() <= available.height() and dialog.width() <= min(1040, available.width())
+    for widget in (boxes[0], dialog.confirm_button, dialog.cancel_button):
+        assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
+    assert dialog.cancel_button.isDefault() and dialog.accessibleDescription() == text
+
+
+def test_a_body_taller_than_the_screen_scrolls_and_the_footer_does_not(qtbot):
+    text = "\n\n".join(f"Paragraph {n}: " + "word " * 60 for n in range(60))
+    dialog = ConfirmDialog("Long", text, "Go on", language="en", acknowledge="I understand")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    scroll = dialog.findChild(QScrollArea)
+    assert dialog.height() <= dialog.screen().availableGeometry().height()
+    assert scroll.verticalScrollBar().maximum() > 0 and scroll.accessibleName() == "Long"
+    assert not scroll.horizontalScrollBar().isVisible()
+    for widget in (dialog.confirm_button, dialog.cancel_button, dialog.reason_label):
+        assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
+    # The tick is at the end of the body: it can be scrolled to.
+    scroll.ensureWidgetVisible(dialog.ack_checkbox)
+    assert scroll.viewport().rect().contains(dialog.ack_checkbox.mapTo(scroll.viewport(), dialog.ack_checkbox.rect().center()))
 
 
 def _history_window(make_window, tmp_path):

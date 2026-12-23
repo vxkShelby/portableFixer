@@ -5,15 +5,18 @@ without a safety net: uninstalls, winget, closing mid-batch, a missing
 restore point. The batch review (batch_review) is the same shell."""
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QListWidget, QPushButton, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QListWidget, QPlainTextEdit, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
 )
 
 from . import style
+from .mw_common import fit_lines
 from .. import i18n
 
+# A longer run of characters without a space cannot wrap in a label.
+_LONGEST_WORD = 48
 # Preferred widths in logical px (rule R4); nothing is narrower than 420.
 SMALL, MEDIUM, LARGE = 480, 640, 880
 BLOCKER, WARNING, INFO = "blocker", "warning", "info"
@@ -29,10 +32,10 @@ def facts(language: str, restore_point: str, undo: str, restart: str, estimate: 
 
 
 class DialogShell(QDialog):
-    """A header and body the caller fills (`self.body`), and a footer that
-    never leaves the screen: the reason line and the buttons. The dialog is
-    never taller than the screen, so whatever stretches in the body scrolls
-    (rule R1)."""
+    """A body the caller fills (`self.body`), and a footer that never
+    leaves the screen: the reason line and the buttons. The dialog is never
+    taller than the screen; a body that does not fit scrolls, so nothing in
+    it is ever cut off while Confirm can be pressed (rule R1)."""
 
     def __init__(self, title: str, *, language: str, width: int = SMALL, live: bool = False, parent=None):
         super().__init__(parent)
@@ -49,13 +52,21 @@ class DialogShell(QDialog):
             strip.setObjectName("liveModeBanner")
             strip.setWordWrap(True)
             outer.addWidget(strip)
-        content = QWidget()
-        self.body = QVBoxLayout(content)
+        self._content = QWidget()
+        self.body = QVBoxLayout(self._content)
         self.body.setContentsMargins(18, 14, 18, 14)
         self.body.setSpacing(8)
-        outer.addWidget(content, 1)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setAccessibleName(title)
+        self._scroll.setWidget(self._content)
+        # The dialog's own background, not the scroll area's.
+        self._scroll.viewport().setAutoFillBackground(False)
+        self._content.setAutoFillBackground(False)
+        outer.addWidget(self._scroll, 1)
 
-        footer = QFrame()
+        footer = self._footer = QFrame()
         footer.setObjectName("dialogFooter")
         footer_layout = QVBoxLayout(footer)
         footer_layout.setContentsMargins(16, 10, 16, 10)
@@ -77,8 +88,45 @@ class DialogShell(QDialog):
         self.setMaximumSize(min(1040, available.width()), available.height() - 40)
 
     def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        return QSize(max(hint.width(), self._width), hint.height()).boundedTo(self.maximumSize())
+        # A scroll area asks for a fixed small size; ask for what the body
+        # needs at the preferred width, up to the screen.
+        width = min(max(self._width, self._footer.sizeHint().width()), self.maximumWidth())
+        inner = self._content.heightForWidth(width) if self._content.hasHeightForWidth() else -1
+        if inner < 0:
+            inner = self._content.sizeHint().height()
+        chrome = super().sizeHint().height() - self._scroll.sizeHint().height()
+        return QSize(width, min(chrome + inner + 2, self.maximumHeight()))
+
+    def add_text(self, text: str, name: str = "") -> QWidget | None:
+        """A line or paragraph of the body, as plain text: it may hold
+        registry text a client's process wrote (K2). Text a label could not
+        wrap - a long command or path - goes into a box that wraps anywhere
+        and scrolls, so none of it is ever off screen."""
+        text = text.strip()
+        if not text:
+            return None
+        if max(len(word) for word in text.split()) > _LONGEST_WORD:
+            return self.add_command(text)
+        label = QLabel(text)
+        label.setObjectName(name)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.addWidget(label)
+        return label
+
+    def add_command(self, text: str) -> QPlainTextEdit:
+        """A read-only monospace box for a command, shown whole."""
+        box = QPlainTextEdit(text)
+        box.setObjectName("actionDetailCommand")
+        box.setReadOnly(True)
+        box.setTabChangesFocus(True)
+        box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        box.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        box.setAccessibleName(self.windowTitle())
+        fit_lines(box, min(max(len(text) // 50 + text.count("\n") + 1, 2), 8))
+        self.body.addWidget(box)
+        return box
 
     def add_buttons(self, confirm_text: str, cancel_text: str = "", *, danger: bool = False) -> None:
         """Platform order: Confirm, then Cancel at the far right. `danger`
@@ -117,14 +165,15 @@ class ConfirmDialog(DialogShell):
 
     `facts` (see facts()) and `notices` ((BLOCKER | WARNING | INFO, text)
     pairs) go between the question and the list. `acknowledge` is the text
-    of a tick that must be set before Confirm works. `live` repeats the
+    of a tick that must be set before Confirm works. `command` is a part of
+    `text` to show in a monospace box (when there is no list). `live` repeats the
     live-mode strip and implies `danger`, the red confirm button."""
 
     def __init__(
         self, title: str, text: str, confirm_text: str, *, language: str, risk: str = "",
         listed: str = "", lines: list[str] | None = None, cancel_text: str = "", heading: str = "",
         facts: list[str] | None = None, notices: list[tuple[str, str]] | None = None, acknowledge: str = "",
-        danger: bool = False, live: bool = False, width: int = 0, parent=None,
+        command: str = "", danger: bool = False, live: bool = False, width: int = 0, parent=None,
     ):
         super().__init__(title, language=language, width=width or (MEDIUM if listed else SMALL), live=live, parent=parent)
         notice_texts = [
@@ -135,18 +184,19 @@ class ConfirmDialog(DialogShell):
         self._blocked = ""
 
         if heading:
-            self._add_text(heading, "sectionHeading")
-        before, _, after = text.partition(listed) if listed else (text, "", "")
-        self._add_text(before)
+            self.add_text(heading, "sectionHeading")
+        middle = listed or command
+        before, _, after = text.partition(middle) if middle else (text, "", "")
+        self.add_text(before)
         if risk:
             badge = QLabel(i18n.risk_text(risk, language))
             badge.setObjectName("riskBadge")
             badge.setProperty("risk", risk)
             self.body.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
         if facts:
-            self._add_text("  |  ".join(facts), "dialogFacts")
+            self.add_text("  |  ".join(facts), "dialogFacts")
         for (kind, _), notice in zip(notices or [], notice_texts):
-            label = self._add_text(notice, "dialogNotice")
+            label = self.add_text(notice, "dialogNotice")
             if label is not None:
                 label.setProperty("kind", kind)
 
@@ -160,7 +210,9 @@ class ConfirmDialog(DialogShell):
             self.items_view.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
             self.set_lines(lines or [])
             self.body.addWidget(self.items_view, 1)
-        self._add_text(after)
+        elif command:
+            self.add_command(command)
+        self.add_text(after)
         if not listed:
             self.body.addStretch(1)
 
@@ -187,18 +239,6 @@ class ConfirmDialog(DialogShell):
     def _update_confirm(self) -> None:
         unticked = self.ack_checkbox is not None and not self.ack_checkbox.isChecked()
         self.set_reason(self._blocked or (i18n.translate("confirm_reason_tick", self.language) if unticked else ""))
-
-    def _add_text(self, text: str, name: str = "") -> QLabel | None:
-        if not text.strip():
-            return None
-        label = QLabel(text.strip())
-        label.setObjectName(name)
-        # Registry text a client's process could have written (K2).
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.body.addWidget(label)
-        return label
 
 
 def ask(parent, title: str, text: str, confirm_text: str, **options) -> bool:
