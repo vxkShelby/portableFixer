@@ -1156,6 +1156,18 @@ _STRINGS = {
         "preset_delete_confirm": "Odstrániť uloženú predvoľbu „{name}“? Akcie v katalógu zostanú, zmizne len tento uložený výber.",
         "preset_delete_verb": "Odstrániť",
         # --- end of redesign: finish ---
+        # --- redesign package R (report) ---
+        "report_title": "Servisný protokol",
+        "report_device": "Zariadenie",
+        "report_preview_banner": "Iba náhľad – na tomto počítači sa nič nezmenilo.",
+        "report_state_heading": "Stav počítača",
+        "report_not_recorded": "Nezaznamenané",
+        "report_sign_technician": "Podpis technika",
+        "report_sign_client": "Podpis klienta",
+        "report_tech_heading": "Technický záznam",
+        "report_run_facts": "Údaje o behu",
+        "report_actions_counts": "spolu {total}: hotové {ok}, zlyhané {failed}, náhľad {dry}",
+        # --- end of package R ---
     },
     "en": {
         "app_title": "PortableFix",
@@ -2314,6 +2326,18 @@ _STRINGS = {
         "preset_delete_confirm": "Delete the saved preset \"{name}\"? The actions stay in the catalog; only this saved selection goes.",
         "preset_delete_verb": "Delete",
         # --- end of redesign: finish ---
+        # --- redesign package R (report) ---
+        "report_title": "Service report",
+        "report_device": "Device",
+        "report_preview_banner": "Preview only - nothing on this PC was changed.",
+        "report_state_heading": "State of the PC",
+        "report_not_recorded": "Not recorded",
+        "report_sign_technician": "Technician's signature",
+        "report_sign_client": "Client's signature",
+        "report_tech_heading": "Technical record",
+        "report_run_facts": "Run facts",
+        "report_actions_counts": "{total} in total: {ok} done, {failed} failed, {dry} preview",
+        # --- end of package R ---
     },
 }
 
