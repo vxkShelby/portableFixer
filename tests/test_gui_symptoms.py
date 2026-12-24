@@ -82,13 +82,16 @@ def test_the_buttons_select_diagnostics_or_diagnostics_and_fixes(make_window, mo
     assert diag_button.text() == "Select diagnostics"
     diag_button.click()
     assert _checked(window) == {"ladder", "adapter"}
-    assert "2 actions selected" in window.statusBar().currentMessage()
+    # The run bar says what the click did.
+    assert "added 2, selected 2" in window.selection_summary_button.text()
     fix_button.click()
     # winsock is exclude_from_select_all - a named suggestion still ticks it.
     assert _checked(window) == {"ladder", "adapter", "renew", "winsock"}
-    assert "4 actions selected" in window.statusBar().currentMessage()
+    assert "added 2, selected 4" in window.selection_summary_button.text()
+    # D1: a symptom adds to the selection, it never clears ticks made before.
     diag_button.click()
-    assert _checked(window) == {"ladder", "adapter"}
+    assert _checked(window) == {"ladder", "adapter", "renew", "winsock"}
+    assert "added 0, selected 4" in window.selection_summary_button.text()
     # Selecting is all it does - nothing started.
     assert not window._batch_active
 

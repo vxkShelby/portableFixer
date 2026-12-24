@@ -12,6 +12,35 @@ this repository.
 
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
+- A bar at the bottom always shows what is selected (count, highest risk,
+  actions without an undo script, restarts) next to the Run button. While a
+  batch runs it shows the progress and Cancel; afterwards the result, with
+  the summary, the report and "Select failed".
+- The output panel is closed until something writes to it and then takes no
+  height; the "Output" button in the bottom bar opens it.
+- The navigation has a find box, the number of ticked actions on each entry
+  and an "All actions" page. Search results show on "All actions"; a click on
+  any entry ends the search.
+- Each page has a header with its name, how many actions it has and how many
+  are selected, the risk filter (for that page) and one "Select" menu.
+- The Overview shows the health of the PC right under "Analyze", with "Select
+  all recommended". The category tiles are gone; the navigation has them.
+- "Job and hand-over" is a page: the job, the hardware tests and the runs on
+  this PC. "Winget updates" is now called "Program updates".
+- "This PC" (the system panel) opens from the top bar and takes no width when
+  closed. It starts closed on screens narrower than 1440 px.
+- A preset asks before it replaces a selection made by hand. Health fixes and
+  symptoms add to the selection instead of replacing it. Each says in the
+  bottom bar what it did.
+- Ctrl+A selects the actions of the current page only. On "All actions" it
+  needs a search or a risk filter first.
+- A newer version of PortableFix is a dot on the settings button and a line
+  on the Overview, not a banner. The language button is gone from the top
+  bar; the language is in the settings and on Ctrl+L.
+- Whose profile the settings go to is on the account chip in the top bar. A
+  row appears only when the signed-in user could not be told for sure or
+  under Administrator Protection.
+- An internal error shows as a notice with "Open log" until dismissed.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
