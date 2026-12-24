@@ -64,7 +64,25 @@ build scripts. See "Threat notes" and "Deviations".
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
 Python modules by `scripts/rust_oracle.py resources`. Both sides therefore
-run the same bytes; CI regenerates the file and fails if it is stale.
+run the same bytes.
+
+The same command writes `pfx-app/resources/`, for the coming `pfx-app` crate:
+
+| File | From |
+|---|---|
+| `i18n.json` | `i18n.py`: `{"sk": {key: text}, "en": {key: text}}` |
+| `report_head.html` | the constant `<head>` lines of the report before `<title>`; holds the CSP hash of `report.js` |
+| `report.css`, `report.js` | `report.py` `_CSS`, `_JS` (the text between the tags, first and last line break included) |
+| `update_swap.ps1` | `update_swap_script.py` `SWAP_SCRIPT` |
+
+Never edit these files by hand. After a change to `i18n.py`, `report.py`,
+`update_swap_script.py`, `ps_helpers.py`, `backup_acl.py` or `ops.py`, or to
+settle a merge conflict in them, run this and commit the result (no Qt
+needed); CI runs it too and fails when a file is stale:
+
+```
+python scripts/rust_oracle.py resources
+```
 
 ## Use
 
