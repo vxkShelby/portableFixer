@@ -377,6 +377,20 @@ pub fn load_catalog(app_dir: &Path, verified: bool, keys: &[[u8; 32]]) -> (Vec<M
     load_all_modules(&app_dir.join("Modules"), Some(&app_dir.join(USER_MODULES_DIR)), &policy)
 }
 
+/// One module file (`rel`, e.g. "Modules/m03_disk/actions.yaml") without the
+/// rest of the catalog: parsed only from the bytes the signed manifest lists.
+pub fn load_signed_module(app_dir: &Path, rel: &str, keys: &[[u8; 32]]) -> Option<ModuleDef> {
+    let data = std::fs::read(app_dir.join(rel)).ok()?;
+    if integrity::signed_hashes(app_dir, keys).get(rel)? != integrity::sha256_hex(&data) {
+        return None;
+    }
+    let mut module = load_module(rel, std::str::from_utf8(&data).ok()?).ok()?;
+    for action in &mut module.actions {
+        action.provenance = Provenance::SIGNED;
+    }
+    Some(module)
+}
+
 /// `module_engine.load_catalog` for an elevated process (owner decision D13:
 /// the 1.x rule, not a stricter one). From a folder a standard user can
 /// write: signed files only, `allow_modified` (settings.json) ignored, no
