@@ -35,6 +35,45 @@ impl RiskLevel {
             Self::RequiresReboot => "REQUIRES_REBOOT",
         }
     }
+
+    /// `cli._RISK_RANK`: what an accepted risk covers; REQUIRES_REBOOT counts as MODERATE.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Safe => 0,
+            Self::Moderate | Self::RequiresReboot => 1,
+            Self::Destructive => 2,
+        }
+    }
+}
+
+/// Where an action's text came from. Only the catalog loader can make
+/// anything but the default, so an elevated [`crate::exec::run`] can tell a
+/// plan built from trusted files from any other text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Provenance(Origin);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Origin {
+    #[default]
+    Unverified,
+    Signed,
+    ProtectedInstall,
+}
+
+impl Provenance {
+    /// Parsed from the very bytes the signed manifest vouches for.
+    pub(crate) const SIGNED: Provenance = Provenance(Origin::Signed);
+    /// Loaded from under Program Files, where only an administrator can write (owner decision D13).
+    pub(crate) const PROTECTED_INSTALL: Provenance = Provenance(Origin::ProtectedInstall);
+
+    pub fn is_signed(self) -> bool {
+        self.0 == Origin::Signed
+    }
+
+    /// An elevated process may run it.
+    pub fn may_run_elevated(self) -> bool {
+        self.0 != Origin::Unverified
+    }
 }
 
 /// The module group the window files a module under (`ModuleCategory`).
@@ -78,6 +117,8 @@ pub struct ActionDef {
     pub check_command: Option<String>,
     pub cleanup_command: Option<String>,
     pub has_undo: bool,
+    #[serde(skip)]
+    pub provenance: Provenance,
 }
 
 impl ActionDef {

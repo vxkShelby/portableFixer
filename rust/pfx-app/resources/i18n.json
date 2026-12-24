@@ -1118,7 +1118,18 @@
   "update_later": "Neskôr",
   "update_notes_heading": "Čo je nové:",
   "update_steps": "1. Stiahne sa a overí. 2. Opýta sa pred reštartom. 3. PortableFix sa zavrie, aktualizuje a znova otvorí.",
-  "update_blocked_now": "Reštart počká, kým neskončí: {tasks}. Stiahnuť môžete už teraz."
+  "update_blocked_now": "Reštart počká, kým neskončí: {tasks}. Stiahnuť môžete už teraz.",
+  "winget_unavailable_unsafe": "winget sa nespustil – súbory Inštalátora aplikácií (App Installer) sa dajú zmeniť aj bez oprávnení správcu, takže podvrhnutý súbor by bežal ako správca. Preinštalujte ho z Microsoft Store alebo obnovte oprávnenia priečinka a kliknite na Obnoviť.",
+  "report_title": "Servisný protokol",
+  "report_device": "Zariadenie",
+  "report_preview_banner": "Iba náhľad – na tomto počítači sa nič nezmenilo.",
+  "report_state_heading": "Stav počítača",
+  "report_not_recorded": "Nezaznamenané",
+  "report_sign_technician": "Podpis technika",
+  "report_sign_client": "Podpis klienta",
+  "report_tech_heading": "Technický záznam",
+  "report_run_facts": "Údaje o behu",
+  "report_actions_counts": "spolu {total}: hotové {ok}, zlyhané {failed}, náhľad {dry}"
  },
  "en": {
   "app_title": "PortableFix",
@@ -2239,6 +2250,17 @@
   "update_later": "Later",
   "update_notes_heading": "What is new:",
   "update_steps": "1. Downloads and verifies it. 2. Asks before the restart. 3. PortableFix closes, updates and opens again.",
-  "update_blocked_now": "The restart waits until this finishes: {tasks}. You can download now."
+  "update_blocked_now": "The restart waits until this finishes: {tasks}. You can download now.",
+  "winget_unavailable_unsafe": "winget was not started - the App Installer files can be changed without administrator rights, so a planted file would run as administrator. Reinstall it from the Microsoft Store or restore the permissions of the folder, then click Refresh.",
+  "report_title": "Service report",
+  "report_device": "Device",
+  "report_preview_banner": "Preview only - nothing on this PC was changed.",
+  "report_state_heading": "State of the PC",
+  "report_not_recorded": "Not recorded",
+  "report_sign_technician": "Technician's signature",
+  "report_sign_client": "Client's signature",
+  "report_tech_heading": "Technical record",
+  "report_run_facts": "Run facts",
+  "report_actions_counts": "{total} in total: {ok} done, {failed} failed, {dry} preview"
  }
 }

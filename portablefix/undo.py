@@ -8,6 +8,7 @@ from pathlib import Path
 from .audit_log import audit_log_path
 from .backup_acl import HARDEN_PS, references_backup_dir
 from .ops import ps_str
+from .paths import powershell_executable
 
 
 _TITLE_LINE = "# PortableFix undo script"
@@ -127,7 +128,11 @@ def run_command(path: Path, sha256: str) -> str:
     script counts failed steps in $script: scope; a child powershell because
     it ends with `exit`. No double quotes, they would not survive the shell."""
     return (
-        "powershell -NoProfile -ExecutionPolicy Bypass -Command { "
+        f"{powershell_executable()} -NoProfile -ExecutionPolicy Bypass -Command {{ "
+        # The Windows folders only: PATH and the module path of the window this is
+        # pasted into can name folders a standard user can write. No cmdlet before it.
+        "$s = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $s + '\\WindowsPowerShell\\v1.0\\Modules'; "
+        "$env:PATH = $s + ';' + [IO.Path]::GetDirectoryName($s) + ';' + $s + '\\Wbem;' + $s + '\\WindowsPowerShell\\v1.0'; "
         f"$b = [IO.File]::ReadAllBytes({ps_str(str(path))}); "
         "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; "
         f"if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; "

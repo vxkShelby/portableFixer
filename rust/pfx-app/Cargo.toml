@@ -10,9 +10,5 @@ publish.workspace = true
 base64.workspace = true
 pfx-core = { path = "../pfx-core" }
 
-[dev-dependencies]
-# Hosted runners are elevated: the live system-information test needs the test-only opt-out.
-pfx-core = { path = "../pfx-core", features = ["elevated-tests"] }
-
 [lints]
 workspace = true

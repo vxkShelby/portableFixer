@@ -70,6 +70,18 @@ this repository.
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- The HTML report is headed "Service report" with the client, the device and
+  the date, and has two parts: the customer's page (what to do, what was found
+  and fixed, the state of the PC, intake and hand-over side by side with two
+  lines to sign in print) and a folded "Technical record" with everything else,
+  on its own pages in print. A run of previews says "Preview only - nothing on
+  this PC was changed" at the top. Restart and failures are named once at the
+  top and link into the record.
+- Security: running as administrator, PortableFix no longer lets a program or
+  PowerShell module planted in one of your own folders run with administrator
+  rights. The winget actions start only the App Installer package under
+  Program Files, after checking that nobody but administrators can change it,
+  and say why when they cannot.
 - Program names, folders, package ids and command output with HTML in them are
   shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to

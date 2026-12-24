@@ -52,7 +52,7 @@ fn rust_executor_matches_python_live() {
             "check" => {
                 opts.inactivity = Some(exec::CHECK_INACTIVITY);
                 opts.hard_cap = Some(exec::CHECK_HARD_CAP);
-                plan::read_only_plan(actions[name].check_command.as_deref().unwrap(), None)
+                plan::check_plan(actions[name], None).unwrap()
             }
             _ => {
                 let action = actions[name];
@@ -60,7 +60,7 @@ fn rust_executor_matches_python_live() {
                 opts.inactivity = action.inactivity_timeout_sec.map(Duration::from_secs);
                 opts.hard_cap = action.hard_cap_sec.map(Duration::from_secs);
                 if !dry_run {
-                    opts.check = action.check_command.as_deref().map(|c| plan::read_only_plan(c, None).unwrap());
+                    opts.check = plan::check_plan(action, None).map(Result::unwrap);
                 }
                 let ctx = RunContext {
                     app_dir,
