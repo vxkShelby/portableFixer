@@ -320,6 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_tab(arg("--tab").and_then(|t| t.parse().ok()).unwrap_or(0));
     app.set_as_list(arg("--console").as_deref() == Some("list"));
     apply_theme(&app);
+    app.window().set_size(slint::LogicalSize::new(1000.0, 680.0));
     let weak = app.as_weak();
     app.window().on_winit_window_event(move |_, e| {
         // winit swallows WM_SETTINGCHANGE, so High Contrast and text size are read again when the window gets the focus.

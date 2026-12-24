@@ -134,10 +134,6 @@ component Box inherits Rectangle {
     if checked : Text { text: "✓"; color: Theme.c.on-accent; font-size: Theme.fs; accessible-role: none; }
 }
 
-component Label inherits Text {
-    color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; accessible-role: none;
-}
-
 component RiskChip inherits Rectangle {
     in property <int> risk;
     property <color> tint: risk == 0 ? Theme.c.ok : risk == 1 ? Theme.c.warn : risk == 2 ? Theme.c.bad : Theme.c.accent;
@@ -187,7 +183,7 @@ export component App inherits Window {
     callback next-lang();
 
     public function follow() {
-        if (as-list) { lst.go(lines.length - 1, false); } else { sv.content-y = min(0px, sv.visible-height - sv.content-height); }
+        if (as-list) { lst.go(lines.length - 1, false); } else { sv.follow = true; }
     }
     public function put-clipboard(s: string) { clip.text = s; clip.select-all(); clip.copy(); }
     function copy-now() {
@@ -203,6 +199,7 @@ export component App inherits Window {
             Rectangle {
                 horizontal-stretch: 0;
                 accessible-role: tab-list;
+                accessible-label: "PortableFix";
                 accessible-item-count: 4;
                 HorizontalLayout {
                     spacing: 8px;
@@ -250,9 +247,9 @@ export component App inherits Window {
                                 accessible-action-default => { root.toggle-action(i); }
                                 accessible-action-expand => { root.toggle-action(i); }
                                 padding-left: 10px; padding-right: 20px; spacing: 10px;
-                                Label { text: r.open ? "▾" : "▸"; horizontal-stretch: 0; }
-                                Label { text: r.title; font-weight: 600; horizontal-stretch: 1; }
-                                Label { text: r.count; color: Theme.c.muted; horizontal-stretch: 0; }
+                                Text { accessible-role: none; text: r.open ? "▾" : "▸"; horizontal-stretch: 0; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.title; font-weight: 600; horizontal-stretch: 1; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.count; color: Theme.c.muted; horizontal-stretch: 0; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                             }
                             if !r.header : HorizontalLayout {
                                 accessible-role: checkbox;
@@ -266,8 +263,8 @@ export component App inherits Window {
                                 VerticalLayout { alignment: center; horizontal-stretch: 0; Box { checked: r.checked; } }
                                 VerticalLayout {
                                     alignment: center; horizontal-stretch: 1;
-                                    Label { text: r.title; }
-                                    Label { text: r.desc; color: Theme.c.muted; font-size: Theme.fs * 0.85; }
+                                    Text { accessible-role: none; text: r.title; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                    Text { accessible-role: none; text: r.desc; color: Theme.c.muted; font-size: Theme.fs * 0.85; vertical-alignment: center; overflow: elide; }
                                 }
                                 VerticalLayout { alignment: center; horizontal-stretch: 0; RiskChip { risk: r.risk; } }
                             }
@@ -309,10 +306,10 @@ export component App inherits Window {
                             HorizontalLayout {
                                 spacing: 8px; padding-left: 8px; padding-right: 20px;
                                 VerticalLayout { alignment: center; Box { checked: r.checked; } }
-                                Label { text: r.name; width: 40% * (parent.width - 54px); }
-                                Label { text: r.current; width: 15% * (parent.width - 54px); }
-                                Label { text: r.new; width: 15% * (parent.width - 54px); color: Theme.c.ok; }
-                                Label { text: r.source; horizontal-stretch: 1; color: Theme.c.muted; }
+                                Text { accessible-role: none; text: r.name; width: 40% * (parent.width - 54px); color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.current; width: 15% * (parent.width - 54px); color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.new; width: 15% * (parent.width - 54px); color: Theme.c.ok; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.source; horizontal-stretch: 1; color: Theme.c.muted; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                             }
                             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.line; }
                             if upd.has-focus && upd.current == i : FocusRing { }
@@ -337,6 +334,9 @@ export component App inherits Window {
                     vertical-stretch: 1; background: Theme.c.inset; border-width: con.has-focus ? 2px : 1px;
                     border-color: con.has-focus ? Theme.c.accent : Theme.c.line;
                     sv := ScrollView {
+                        in-out property <bool> follow;
+                        // The new height is known only after the layout, not when the text is set.
+                        changed content-height => { if (follow) { self.content-y = min(0px, self.visible-height - self.content-height); } }
                         visible: !root.as-list;
                         x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
                         content-width: max(self.visible-width, con.preferred-width);
