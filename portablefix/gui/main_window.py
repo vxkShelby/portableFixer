@@ -63,6 +63,7 @@ from .mw_common import (
     _ignore_deleted,
     _thread_running,
     fit_lines,
+    plain_tooltip,
 )
 from .mw_console import ConsoleMixin
 from .mw_layout import LayoutMixin
@@ -288,7 +289,10 @@ class MainWindow(
                 self._t("app_title"),
                 # Capped: a fully blocked catalog (research G32) also breaks
                 # every symptom entry - one line each outgrew the screen.
-                self._t("module_load_warning") + "\n" + format_mismatches(module_load_errors, self._t("load_errors_more")),
+                plain_tooltip(
+                    self._t("module_load_warning") + "\n"
+                    + format_mismatches(module_load_errors, self._t("load_errors_more"))
+                ),
             )
         elif not self.modules:
             QMessageBox.warning(self, self._t("app_title"), self._t("no_modules_warning"))
@@ -1386,7 +1390,7 @@ class MainWindow(
                 lines.append(f"{label}: {shown}")
             text = self._t("panel_running_programs_text").format(programs=self._panel_confirm_list(lines))
             answer = QMessageBox.warning(
-                self, title, text, QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
+                self, title, plain_tooltip(text), QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
             )
             if answer == QMessageBox.Retry:
                 continue
@@ -2539,6 +2543,7 @@ class MainWindow(
             self._t("preview_title").format(action=action.label(self.settings.language)),
             text, QMessageBox.StandardButton.Ok, self,
         )
+        box.setTextFormat(Qt.TextFormat.PlainText)  # the command's own output
         # Non-modal: the technician can read it next to the cards.
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.show()

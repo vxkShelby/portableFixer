@@ -20,7 +20,7 @@ from . import style
 from .. import backup_acl, panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
-from .mw_common import _ignore_deleted
+from .mw_common import _ignore_deleted, set_plain_tooltip
 
 
 def _plain_box(parent, icon, title: str, text: str, buttons=QMessageBox.Ok, default=QMessageBox.NoButton) -> int:
@@ -153,10 +153,8 @@ class UninstallerPanelMixin:
                 checkbox.setEnabled(False)
                 reason_text = self._t(f"uninstaller_protected_{reason}")
                 tooltip = f"{reason_text}\n{tooltip}" if tooltip else reason_text
-            checkbox.setToolTip(tooltip)
-            # Publisher, location or why it is protected: the tooltip text
-            # is invisible to a screen reader unless it is also the description.
-            checkbox.setAccessibleDescription(tooltip)
+            # Publisher, location or why it is protected.
+            set_plain_tooltip(checkbox, tooltip)
             row.addWidget(checkbox, 1)
             row_checkboxes[key] = checkbox
             row_widgets[key] = row_widget
@@ -249,8 +247,7 @@ class UninstallerPanelMixin:
                 cb = QCheckBox(orphan.name)
                 # Unchecked: every deleted entry is the technician's explicit
                 # pick, not a default they would have to notice and untick.
-                cb.setToolTip(f"{orphan.install_location or ''}\n{uninstaller.registry_key_name(*key)}")
-                cb.setAccessibleDescription(cb.toolTip())
+                set_plain_tooltip(cb, f"{orphan.install_location or ''}\n{uninstaller.registry_key_name(*key)}")
                 orphan_checkboxes[key] = cb
                 orphan_by_key[key] = orphan
                 cleanup_layout.addWidget(cb)
