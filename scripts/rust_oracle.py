@@ -683,11 +683,27 @@ def safe_live(state_dir: Path, only: list[str] | None = None) -> dict:
     return {"state_dir": str(state_dir), "cases": run_live(actions, [("run", a) for a in actions], state_dir)}
 
 
+# Lines that differ between any two runs, whichever engine: DISM prints its
+# progress when it likes, and a DNS cache entry expires while the test runs.
+_PROGRESS = re.compile(r"\[[= ]*\d+\.\d%[= ]*\]")
+_DNS_FIXED = "--- First 40 entries ---"
+
+
+def _missing_lines(name: str, before: list, rust: list, after: list) -> collections.Counter:
+    """What both Python runs printed and Rust did not. Spaces do not count:
+    Format-Table pads every row to its longest cell, and the process list
+    holds the test program itself."""
+    def lines(captured):
+        kept = (" ".join(line.split()) for line in captured if not _PROGRESS.fullmatch(line.strip()))
+        return collections.Counter(k for k in kept if name != "net_dns_cache_report" or k == _DNS_FIXED)
+    return (lines(before) & lines(after)) - lines(rust)
+
+
 def compare_safe(before_path: Path, rust_path: Path) -> int:
     """Where Rust differs from the Python run before it, Python runs the
     action again: if both Python runs agree, Rust is wrong; if they differ
     (times, sizes, counters), Rust must give one of the two exit codes and
-    states, and every line both Python runs have."""
+    states, and every line both Python runs have (see _missing_lines)."""
     before = {c["name"]: c for c in json.loads(before_path.read_text(encoding="utf-8"))["cases"]}
     rust = {c["name"]: c for c in json.loads(rust_path.read_text(encoding="utf-8"))["cases"]}
     if not before or before.keys() != rust.keys():
@@ -703,12 +719,11 @@ def compare_safe(before_path: Path, rust_path: Path) -> int:
         a, r, b = before[name], rust[name], after[name]
         problems = [f"{key}: python {a[key]!r} / {b[key]!r}, rust {r[key]!r}"
                     for key in ("exit_code", "check_state", "skipped") if r[key] not in (a[key], b[key])]
-        lines = [collections.Counter(c["captured"]) for c in (a, r, b)]
         if a["captured"] == b["captured"]:
             if r["captured"] != a["captured"]:
                 problems.append(f"lines: python {a['captured']!r}, rust {r['captured']!r}")
-        elif missing := (lines[0] & lines[2]) - lines[1]:
-            problems.append(f"lines both Python runs have and Rust has not: {list(missing)!r}")
+        elif missing := _missing_lines(name, a["captured"], r["captured"], b["captured"]):
+            problems.append(f"lines both Python runs have and Rust has not: {list(missing)!r}; Rust: {r['captured']!r}")
         if problems:
             failed += 1
             print(f"MISMATCH {name}: " + "; ".join(problems)[:3000])
