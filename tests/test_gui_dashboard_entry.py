@@ -166,7 +166,7 @@ def test_settings_menu_forwards_to_the_existing_settings(qtbot, tmp_path, monkey
     assert not _menu_action(window, "Quiet mode (no background network)").isChecked()
 
     _menu_action(window, "Quiet mode (no background network)").setChecked(True)
-    assert window.settings.quiet_mode is True and window.quiet_mode_checkbox.isChecked()
+    assert window.settings.quiet_mode is True and window.quiet_mode_action.isChecked()
     assert load_settings(tmp_path).quiet_mode is True
 
     _menu_action(window, "Redact for the client").setChecked(False)

@@ -6270,7 +6270,7 @@ def test_quiet_mode_starts_nothing_network_related_at_window_creation(qtbot, tmp
     assert window._hw_sensor_timer.isActive()
     # The saved winget auto-check interval is kept but its timer never runs.
     assert not [t for t in window.findChildren(QTimer) if t.isActive() and t.interval() == 15 * 60_000]
-    assert window.quiet_mode_checkbox.isChecked()
+    assert window.quiet_mode_action.isChecked()
     assert window._sysinfo_labels["ping"].text() == translate("quiet_mode_value", "en")
     assert window._sysinfo_labels["vpn"].text() == translate("quiet_mode_value", "en")
     assert window._quiet_status_label.text() == translate("quiet_mode_status_on", "en")
@@ -6293,7 +6293,7 @@ def test_default_mode_still_polls_and_checks_for_updates_at_start(qtbot, tmp_pat
     assert sorted(set(_names(log))) == ["ping", "update", "vpn", "winget"]
     assert window._ping_timer.isActive() and window._ping_timer.interval() == 4000
     assert window._vpn_timer.isActive() and window._vpn_timer.interval() == 60_000
-    assert not window.quiet_mode_checkbox.isChecked()
+    assert not window.quiet_mode_action.isChecked()
     assert window._quiet_status_label.text() == translate("quiet_mode_status_off", "en")
     assert window.check_network_button.isHidden()
     assert window.check_updates_button.isHidden()
@@ -6326,7 +6326,7 @@ def test_quiet_mode_toggle_stops_and_restarts_network_timers_and_persists(qtbot,
             runner.vpn_status_ready.emit("")
     log.clear()
 
-    window.quiet_mode_checkbox.setChecked(True)
+    window.quiet_mode_action.setChecked(True)
     assert window.settings.quiet_mode is True
     assert load_settings(base_dir).quiet_mode is True
     assert not window._ping_timer.isActive()
@@ -6335,7 +6335,7 @@ def test_quiet_mode_toggle_stops_and_restarts_network_timers_and_persists(qtbot,
     assert window.settings.winget_auto_check_minutes == 15
     assert log == []
 
-    window.quiet_mode_checkbox.setChecked(False)
+    window.quiet_mode_action.setChecked(False)
     assert load_settings(base_dir).quiet_mode is False
     assert window._ping_timer.isActive()
     assert window._vpn_timer.isActive()
@@ -6354,15 +6354,15 @@ def test_leaving_quiet_mode_runs_the_skipped_winget_scan_once(qtbot, tmp_path, m
     qtbot.addWidget(window)
     assert log == []
 
-    window.quiet_mode_checkbox.setChecked(False)
+    window.quiet_mode_action.setChecked(False)
     # The update check skipped at start runs too: loud mode has no button.
     assert sorted(_names(log)) == ["ping", "update", "vpn", "winget"]
     window._winget_scan_runner = None
     log.clear()
 
     # Only once: another quiet on/off round doesn't repeat it.
-    window.quiet_mode_checkbox.setChecked(True)
-    window.quiet_mode_checkbox.setChecked(False)
+    window.quiet_mode_action.setChecked(True)
+    window.quiet_mode_action.setChecked(False)
     assert "update" not in _names(log)
 
 
@@ -6379,7 +6379,7 @@ def test_leaving_quiet_mode_after_a_manual_update_check_does_not_repeat_it(qtbot
     log[0][1].check_finished.emit(None)
     log.clear()
 
-    window.quiet_mode_checkbox.setChecked(False)
+    window.quiet_mode_action.setChecked(False)
     assert "update" not in _names(log)
     window._winget_scan_runner = None
 
@@ -6503,7 +6503,7 @@ def test_minimized_window_pauses_all_polling_and_resumes_on_restore(qtbot, tmp_p
     assert sorted(_names(log)) == ["ping", "vpn"]
 
     # Restoring a quiet-mode window brings back only the local polling.
-    window.quiet_mode_checkbox.setChecked(True)
+    window.quiet_mode_action.setChecked(True)
     window.setWindowState(Qt.WindowState.WindowMinimized)
     window.setWindowState(Qt.WindowState.WindowNoState)
     assert window._sysinfo_timer.isActive() and window._hw_sensor_timer.isActive()
@@ -6522,7 +6522,7 @@ def test_quiet_mode_survives_a_language_toggle(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(window)
     _toggle_language(qtbot, window)
     assert log == []
-    assert window.quiet_mode_checkbox.isChecked()
+    assert window.quiet_mode_action.isChecked()
     assert window._sysinfo_labels["ping"].text() == translate("quiet_mode_value", "sk")
     assert window._quiet_status_label.text() == translate("quiet_mode_status_on", "sk")
     assert not window._ping_timer.isActive()

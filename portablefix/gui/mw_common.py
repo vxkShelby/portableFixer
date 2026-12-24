@@ -4,10 +4,11 @@ Re-exported from main_window, which is where tests import them from."""
 
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
@@ -29,7 +30,8 @@ CUSTOM_PRESET_PREFIX = "custom:"
 # More saved presets than this fold behind a "More presets" button.
 VISIBLE_CUSTOM_PRESETS = 4
 CONSOLE_MAX_LINES = 20000
-HISTORY_MAX_ROWS = 5
+# Runs listed on the Job page; the Overview shows the latest one.
+HISTORY_MAX_ROWS = 20
 # Dashboard one-click complaints (ids in Modules/symptoms.yaml); a missing id is skipped.
 DASHBOARD_SYMPTOM_CHIPS = ("no_internet", "slow_pc", "printer_not_working", "outlook_wont_open")
 
@@ -64,46 +66,80 @@ def _elapsed_text(seconds: float) -> str:
     return f"{seconds:.1f}s" if seconds < 60 else intake.format_clock(seconds)
 
 
-class _DashboardTile(QFrame):
-    """Dashboard category tile. Was a QFrame with a patched mousePressEvent,
-    unreachable by Tab and silent for screen readers
-    (research-accessibility.md "keyboard-only operability")."""
+class _Notice:
+    """A row of the notice area under the top bar. setVisible() only records
+    whether the row has something to say; the window decides which rows fit
+    (LayoutMixin._arrange_notices) and shows them with place()."""
 
-    activated = Signal()
+    wanted = False
+    arrange = None
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        # Picked up by the "tile" focus rule in style.py.
-        self.setProperty("tile", "true")
+    def setVisible(self, visible: bool) -> None:
+        self.wanted = bool(visible)
+        if self.arrange is None:
+            super().setVisible(visible)
+        else:
+            self.arrange()
 
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.activated.emit()
-        super().mousePressEvent(event)
+    def place(self, shown: bool) -> None:
+        super().setVisible(shown)
 
-    def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.activated.emit()
-            return
-        super().keyPressEvent(event)
+
+class _NoticeBox(_Notice, QFrame):
+    pass
+
+
+class _NoticeLabel(_Notice, QLabel):
+    pass
+
+
+class _WatchedLabel(QLabel):
+    """Tells the notice area when its text changes: whether the update row
+    is urgent depends on what it says."""
+
+    changed = None
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        if self.changed is not None:
+            self.changed()
 
 
 class _RowKeys:
     """Left / Right move between an action row's checkbox and its buttons.
-    The buttons are out of the Tab chain, so Tab and Up / Down go from row
-    to row instead of stopping up to three times in each."""
+    The buttons join the Tab chain only while their row has the focus, so
+    Tab finds them without stopping three times in each of 330 rows."""
+
+    def _row_buttons(self) -> list:
+        # The children in the order they were added; the row's layout is nested.
+        return [w for w in self.parentWidget().children() if isinstance(w, QAbstractButton)]
 
     def keyPressEvent(self, event) -> None:
         step = {Qt.Key.Key_Right: 1, Qt.Key.Key_Left: -1}.get(event.key())
         if step is None:
             super().keyPressEvent(event)
             return
-        # The children in the order they were added; the row's layout is nested.
-        stops = [w for w in self.parentWidget().children() if isinstance(w, QAbstractButton) and w.isEnabled()]
+        stops = [w for w in self._row_buttons() if w.isEnabled()]
         target = stops.index(self) + step
         if 0 <= target < len(stops):
             stops[target].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _set_row_tab_stops(self, on: bool) -> None:
+        policy = Qt.FocusPolicy.StrongFocus if on else Qt.FocusPolicy.ClickFocus
+        for widget in self._row_buttons():
+            if not isinstance(widget, QCheckBox):
+                widget.setFocusPolicy(policy)
+
+    def focusInEvent(self, event) -> None:
+        self._set_row_tab_stops(True)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        # Qt has the new focus widget set before it sends this event.
+        now = QApplication.focusWidget()
+        if now is None or now.parentWidget() is not self.parentWidget():
+            self._set_row_tab_stops(False)
+        super().focusOutEvent(event)
 
 
 class _RowCheckBox(_RowKeys, QCheckBox):
@@ -137,10 +173,14 @@ class _ModuleGroup(QWidget):
         self.toggle.setObjectName("moduleGroupHeader")
         self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         header.addWidget(self.toggle)
+        # How many actions of each risk are inside (set once by the window).
+        self.risk_label = QLabel()
+        self.risk_label.setObjectName("selectionScope")
+        header.addWidget(self.risk_label)
+        header.addStretch(1)
         self.count_label = QLabel()
         self.count_label.setObjectName("selectionScope")
         header.addWidget(self.count_label)
-        header.addStretch(1)
         self.select_button = QPushButton()
         self.select_button.setObjectName("selectionBtn")
         header.addWidget(self.select_button)
