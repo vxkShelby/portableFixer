@@ -5,9 +5,8 @@ beforehand - an item is changed only when the technician picked it.
 Three outcomes, each with its own button (redesign PAGES.md B5): use the
 ticked items, skip this action, cancel the whole batch."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -23,6 +22,16 @@ from ..items import Item
 from .confirm_dialog import LARGE, DialogShell
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
+
+
+class _Tree(QTreeWidget):
+    """Asks for the height of three to twelve of its rows and scrolls the
+    rest itself (as the decision dialog's list does)."""
+
+    def sizeHint(self) -> QSize:
+        row = max(self.sizeHintForRow(0), self.fontMetrics().lineSpacing())
+        rows = min(max(self.topLevelItemCount(), 3), 12)
+        return QSize(super().sizeHint().width(), row * rows + self.header().sizeHint().height() + 2 * self.frameWidth())
 
 
 class ItemsDialog(DialogShell):
@@ -55,14 +64,12 @@ class ItemsDialog(DialogShell):
         top.addWidget(self.count_label)
         layout.addLayout(top)
 
-        self.list_widget = QTreeWidget()
+        self.list_widget = _Tree()
         self.list_widget.setObjectName("itemsList")
         self.list_widget.setAccessibleName(title)
         self.list_widget.setRootIsDecorated(False)
         self.list_widget.setUniformRowHeights(True)
         self.list_widget.setHeaderLabels([self._t(f"items_col_{name}") for name in ("name", "detail", "note")])
-        # As tall as its rows, until the dialog reaches the screen's height.
-        self.list_widget.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
         for item in items:
             row = QTreeWidgetItem([item.label, item.detail, item.risk_hint])
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
