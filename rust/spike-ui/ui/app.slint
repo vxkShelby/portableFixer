@@ -142,6 +142,7 @@ component RiskChip inherits Rectangle {
     Text {
         text: (risk == 0 ? "● " : risk == 1 ? "▲ " : risk == 2 ? "■ " : "↻ ") + Tr.s("risk_" + risk);
         color: root.tint; font-size: Theme.fs * 0.9; accessible-role: none;
+        font-family: "Segoe UI Symbol"; // Slint does not fall back to it for these symbols
     }
 }
 
@@ -247,7 +248,7 @@ export component App inherits Window {
                                 accessible-action-default => { root.toggle-action(i); }
                                 accessible-action-expand => { root.toggle-action(i); }
                                 padding-left: 10px; padding-right: 20px; spacing: 10px;
-                                Text { accessible-role: none; text: r.open ? "▾" : "▸"; horizontal-stretch: 0; width: Theme.fs; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; }
+                                Text { accessible-role: none; font-family: "Segoe UI Symbol"; text: r.open ? "▾" : "▸"; horizontal-stretch: 0; width: Theme.fs; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; }
                                 Text { accessible-role: none; text: r.title; font-weight: 600; horizontal-stretch: 1; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                                 Text { accessible-role: none; text: r.count; color: Theme.c.muted; horizontal-stretch: 0; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                             }
