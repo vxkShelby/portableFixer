@@ -353,7 +353,8 @@ mod windows {
             format!("{dir}\\..\\explorer.exe"),
             format!("{dir}\\cmd.exe:x.exe"),
         ] {
-            let result = exec::run_bounded(&[program.clone()], Duration::from_secs(5), &CancelHandle::default());
+            let result =
+                exec::run_bounded(std::slice::from_ref(&program), Duration::from_secs(5), &CancelHandle::default());
             assert!(matches!(&result, Err(exec::RunError::NotStarted(why)) if why.contains("System32")), "{program}");
         }
     }
