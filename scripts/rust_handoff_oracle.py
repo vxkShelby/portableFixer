@@ -104,13 +104,20 @@ def made_up_state(state: Path) -> None:
         write(backups / "undo.ps1", "\ufeffCopy-Item 'C:\\Users\\jnovak\\x'\r\n".encode())
     if rng.random() < 0.5:
         logs = backups / "scanners" / rng.choice(["msert_scan", "KVRT"]) / "logs"
-        found = "Threat in C:\\Users\\jnovak\\a.exe\r\nUser: Jan Novak \U0001f600"
+        found = "Threat in C:\\Users\\jnovak\\a.exe\r\nUser: Jan Novak \u0159" + rng.choice(["", "\U0001f601", "\U0001f600"])
         for name, encoding in (("b.log", "utf-8"), ("A.txt", "utf-8-sig"), ("c.log", "utf-16"), ("\u017elt\u00fd.log", "cp1250")):
             write(logs / name, found.encode(encoding, errors="replace"))
         write(logs / "d.log", b"\xfe\xff" + found.encode("utf-16-be") + b"x")
         write(logs / "e.log", found.encode("utf-16-le") + rng.choice([b"", b"x", b"\0\0", b" Jan Novak"]))
         write(logs / "f.log", found.encode("utf-16-be") + rng.choice([b"", b"x", b"\0\0", b" Jan Novak"]))
         write(logs / "g.log", found.encode() + rng.choice([b"\0", b"\0" * 200]))
+        for name, mark, encoding in (("i.log", b"", "utf-16-le"), ("j.log", b"", "utf-16-be"),
+                                     ("k.log", b"\xff\xfe", "utf-16-le"), ("l.log", b"\xfe\xff", "utf-16-be")):
+            body = found.encode(encoding)
+            middle = rng.choice([b"", b"x", b"\0", b"Jan Novak ", b"\x00\xd8", b"\xd8\x00"])
+            body = body[:20] + middle + body[20:]
+            write(logs / name, mark + rng.choice([body, body, body + b"x", body[1:]]))
+        write(logs / "m.log", b"\xff\xfe" + found.encode("utf-16-be"))
         write(logs / "h.log", bytes(rng.choice(b"\0\0ab\xc5\r\n") for _ in range(rng.randrange(8))))
         write(logs / "sub" / "x.log", b"x")
         write(logs.parent / "kvrt_data" / "base.dat", b"x")

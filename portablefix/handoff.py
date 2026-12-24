@@ -617,23 +617,35 @@ def _unescape_json_text(text: str) -> str:
 
 
 def _decode_scanner_log(data: bytes) -> str | None:
-    """The text of a scanner log, or None when it cannot be told. A scanner
-    may write UTF-16: read as UTF-8 a NUL stands between any two letters, no
-    pattern matches and every name stays readable."""
-    encoding = "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        encoding = "utf-16"
+    """The text of a scanner log, or None unless it is surely UTF-8 or
+    UTF-16: in text decoded wrongly, or in part, no pattern matches and names
+    stay readable."""
+    if data.startswith(codecs.BOM_UTF16_LE):
+        encoding, data = "utf-16-le", data[2:]
+    elif data.startswith(codecs.BOM_UTF16_BE):
+        encoding, data = "utf-16-be", data[2:]
     elif b"\0" in data:
         # No byte order mark: the NULs of Latin letters are the second bytes
         # in little endian, the first ones in big endian.
+        first, second = data[::2].count(0), data[1::2].count(0)
+        if max(first, second) * 4 < len(data) // 2:
+            return None
+        encoding = "utf-16-le" if second > first else "utf-16-be"
+    else:
+        encoding = "utf-8-sig"
+    if encoding != "utf-8-sig":
         first, second = data[::2], data[1::2]
-        nuls = max(first.count(0), second.count(0))
-        # Two ASCII letters in one unit are 8-bit text, whole or in part.
-        mixed = any(32 <= a < 127 and 32 <= b < 127 for a, b in zip(first, second))
-        if nuls * 4 >= len(second) and not mixed:
-            encoding = "utf-16-le" if second.count(0) > first.count(0) else "utf-16-be"
-    text = data.decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    return None if "\0" in text else text
+        # A NUL on the wrong side: shifted by a byte, or the other byte order.
+        # (Also a real U+xx00, as in some emoji: left out rather than guessed.)
+        # Two ASCII letters in one unit: 8-bit text in between.
+        if 0 in (first if encoding == "utf-16-le" else second) or any(
+            32 <= a < 127 and 32 <= b < 127 for a, b in zip(first, second)
+        ):
+            return None
+    try:
+        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return None
 
 
 def _load_report_json(path: Path | None) -> dict | None:

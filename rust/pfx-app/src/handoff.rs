@@ -527,35 +527,39 @@ fn newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// `_decode_scanner_log`: the text of a scanner log, None when it cannot be
-/// told. UTF-16 read as UTF-8 has a NUL between any two letters: no pattern
-/// would match and every name would stay readable.
+/// `_decode_scanner_log`: the text of a scanner log, None unless it is surely
+/// UTF-8 or UTF-16: in text decoded wrongly, or in part, no pattern matches
+/// and names stay readable.
 fn decode_scanner_log(data: &[u8]) -> Option<String> {
-    let utf16 = |data: &[u8], unit: fn([u8; 2]) -> u16| {
-        let (pairs, rest) = data.as_chunks::<2>();
-        let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
-        String::from_utf16_lossy(&units) + if rest.is_empty() { "" } else { "\u{fffd}" }
-    };
-    let text = match data {
-        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        _ => {
+    let (little, data) = match data {
+        [0xff, 0xfe, rest @ ..] => (true, rest),
+        [0xfe, 0xff, rest @ ..] => (false, rest),
+        _ if data.contains(&0) => {
             // No byte order mark: the NULs of Latin letters are the second
             // bytes in little endian, the first ones in big endian.
             let nuls = |at: usize| data.iter().skip(at).step_by(2).filter(|b| **b == 0).count();
             let (first, second) = (nuls(0), nuls(1));
-            let pairs = data.as_chunks::<2>().0;
-            // Two ASCII letters in one unit are 8-bit text, whole or in part.
-            let mixed = pairs.iter().any(|pair| pair.iter().all(|b| (32..127).contains(b)));
-            let most = first.max(second);
-            if most > 0 && most * 4 >= pairs.len() && !mixed {
-                utf16(data, if second > first { u16::from_le_bytes } else { u16::from_be_bytes })
-            } else {
-                String::from_utf8_lossy(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).into_owned()
+            if first.max(second) * 4 < data.len() / 2 {
+                return None;
             }
+            (second > first, data)
+        }
+        _ => {
+            let text = std::str::from_utf8(data).ok()?;
+            return Some(newlines(text.strip_prefix('\u{feff}').unwrap_or(text)));
         }
     };
-    (!text.contains('\0')).then(|| newlines(&text))
+    let (pairs, []) = data.as_chunks::<2>() else { return None };
+    // A NUL on the wrong side: shifted by a byte, or the other byte order.
+    // (Also a real U+xx00, as in some emoji: left out rather than guessed.)
+    // Two ASCII letters in one unit: 8-bit text in between.
+    let wrong = usize::from(!little);
+    if pairs.iter().any(|pair| pair[wrong] == 0 || pair.iter().all(|b| (32..127).contains(b))) {
+        return None;
+    }
+    let unit = if little { u16::from_le_bytes } else { u16::from_be_bytes };
+    let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
+    String::from_utf16(&units).ok().map(|text| newlines(&text))
 }
 
 /// The lines of an audit log (`bytes.splitlines`), parsed; Err: a line that is
