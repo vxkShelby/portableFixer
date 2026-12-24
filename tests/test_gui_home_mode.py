@@ -67,7 +67,7 @@ def test_home_mode_lists_only_safe_actions_and_no_uninstaller(qtbot, tmp_path, n
     assert ModuleCategory.UNINSTALLER not in window._categories_order
     # The winget panel stays; the hand-over form's hardware tests do not.
     assert ModuleCategory.WINGET in window._categories_order
-    assert ModuleCategory.HARDWARE not in window._categories_order
+    assert not window._hw_test_rows
     assert window.risk_filter.isHidden()  # one risk level: nothing to filter
     assert not window.job_button.isVisibleTo(window)
     assert window.home_mode_notice.accessibleName()
