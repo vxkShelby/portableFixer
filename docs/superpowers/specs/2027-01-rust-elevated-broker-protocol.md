@@ -132,7 +132,7 @@ Item ids pass `check_ids`; action ids must exist in the broker's catalog.
 |---|---|
 | G1 exe replaced before `runas` | **not solved** (as today): Authenticode plus the technician. The broker binary is smaller, not safer, if it can be swapped. The client-image check in 2.3 protects the other direction only. |
 | G2 `allow_modified_modules` | not read: the broker reads no settings file |
-| G3 UserModules | not loaded |
+| G3 UserModules | not loaded from a folder a standard user can write; under Program Files as in 1.x (decision D13, `catalog::load_catalog_elevated`) |
 | G4 re-read after check | gone: `--verified` load parses the hashed bytes; scanners.ps1 copied from verified bytes into `%WINDIR%\Temp` (phase 2b `verified_scanners_copy`); undo.ps1 hash recorded when written |
 | G5 `%WINDIR%` from the environment | `GetSystemDirectoryW` / `GetSystemWindowsDirectoryW` only (phases 2a/2b) |
 | G6 `_MEI` in user `%TEMP%` | nothing unpacked: one static exe |
