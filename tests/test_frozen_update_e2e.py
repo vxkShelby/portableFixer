@@ -109,7 +109,8 @@ def _install(work: Path) -> Path:
     shutil.copyfile(V1, install_dir / "App" / "PortableFix.exe")
     # As every real install has: run as administrator (CI is), the swap starts
     # the old exe again after a rollback only when the signed manifest covers it.
-    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "generate_sha256sums.py"), str(install_dir)], check=True, timeout=120)
+    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "generate_sha256sums.py"), str(install_dir)],
+                   env=dict(os.environ, PYTHONIOENCODING="utf-8"), check=True, timeout=120)
     sums = install_dir / "Data" / "SHA256SUMS"
     sums.write_bytes(sign_for_tests(sums.read_bytes()))
     return install_dir

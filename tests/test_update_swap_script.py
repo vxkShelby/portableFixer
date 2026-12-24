@@ -786,6 +786,43 @@ def test_verified_app_cannot_be_replaced_between_the_check_and_the_start(tmp_pat
     assert "relaunched " in log
 
 
+def _test_link(tmp_path: Path, path: Path, fsutil: str = "") -> str:
+    """The script's own Test-Link on path; fsutil: PowerShell put in place of the real one."""
+    start = SWAP_SCRIPT.index("function Test-Link")
+    fn = SWAP_SCRIPT[start : SWAP_SCRIPT.index("# A link above App")]
+    call = "([System.Environment]::SystemDirectory + '\\fsutil.exe')"
+    assert call in fn
+    if fsutil:
+        fn = fn.replace(call, "{ $global:LASTEXITCODE = 0; " + fsutil + " }")
+    script = tmp_path / "test_link.ps1"
+    script.write_text("$ErrorActionPreference = 'SilentlyContinue'\n" + fn + "Test-Link $args[0]\n", encoding="utf-8-sig")
+    return subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(path)],
+        capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW,
+    ).stdout.strip()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions and ACLs")
+def test_test_link_fails_closed_and_knows_onedrive_from_a_link(tmp_path):
+    import _winapi
+
+    real, junction = tmp_path / "real", tmp_path / "junction [x]"
+    real.mkdir()
+    _winapi.CreateJunction(str(real), str(junction))
+    assert _test_link(tmp_path, real) == "False"
+    assert _test_link(tmp_path, junction) == "True"
+    # The reparse attribute without the name-surrogate bit: OneDrive, deduplication.
+    for tag in ("0x9000601a", "0x80000013"):
+        assert _test_link(tmp_path, junction, fsutil=f"'Reparse Tag Value : {tag}'") == "False", tag
+    assert _test_link(tmp_path, junction, fsutil="'no tag'") == "True"
+    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+    subprocess.run([str(icacls), str(junction), "/deny", "*S-1-1-0:(F)", "/L"], check=True, capture_output=True, timeout=30)
+    try:
+        assert _test_link(tmp_path, junction) == "True"
+    finally:
+        os.rmdir(junction)  # allowed by the parent folder
+
+
 def test_verified_swap_does_not_start_an_app_with_a_dll_planted_after_the_check(tmp_path):
     install_dir, _, job = _prepare_verified(tmp_path)
     after_check = "            $sumsOk = Update-Sums\n"

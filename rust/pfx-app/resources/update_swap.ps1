@@ -288,10 +288,19 @@ function Unlock-App {
     foreach ($s in $appLocks) { $s.Dispose() }
     $appLocks.Clear()
 }
-# LinkType, not the reparse attribute: OneDrive and deduplicated files carry
-# that one too.
+# The reparse attribute alone is no link: OneDrive and deduplicated files
+# carry it too. Links have the "name surrogate" bit in their reparse tag. Not
+# LinkType, which is just empty when the entry cannot be read: a tag that
+# cannot be read counts as a link. Throws when there is nothing at $Path.
 function Test-Link([string]$Path) {
-    return (@('Junction', 'SymbolicLink') -contains [string](Get-Item -LiteralPath $Path -Force -ErrorAction Stop).LinkType)
+    if (-not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    try {
+        $out = [string](& ([System.Environment]::SystemDirectory + '\fsutil.exe') reparsepoint query $Path 2>$null)
+        if (($LASTEXITCODE -eq 0) -and ($out -match '0x([0-9a-fA-F]{8})')) {
+            return [bool]([System.Convert]::ToInt64($Matches[1], 16) -band 0x20000000)
+        }
+    } catch { }
+    return $true
 }
 # A link above App\ can be pointed elsewhere whatever is locked below it; a
 # real folder cannot be renamed while a file in it is open. Never a reason to
