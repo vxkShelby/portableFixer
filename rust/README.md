@@ -468,8 +468,7 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   `deny.toml` bans the shell API. A folder redirected to a network drive is not counted.
 - The local address comes from `Find-NetRoute` (the routing table; nothing is
   sent): `clippy.toml` bans the UDP socket Python uses. It shares one PowerShell
-  start with the RAM speed and the disk health, 30 s in all, so when that fails
-  or is over the time, the address is "N/A" too.
+  start with the RAM speed and the disk health, 30 s in all; without an answer it is "N/A".
 - **In an elevated process those three are unknown**: `exec::run` refuses there.
 - `%NAME%` in a service's path is expanded; Python also expands `$NAME`.
 - A snapshot number that is not finite is unknown; Python raises.

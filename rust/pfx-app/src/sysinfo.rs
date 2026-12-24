@@ -352,9 +352,12 @@ pub struct StaticInfo {
 
 /// What `get_static_info` asks PowerShell, and the address this PC would use
 /// to reach the internet: Python asks the routing table with a UDP socket,
-/// which clippy.toml forbids here. Nothing is sent.
-const STATIC_PS: &str =
-    "(Find-NetRoute -RemoteIPAddress 8.8.8.8 -EA SilentlyContinue | Select-Object -First 1).IPAddress; \
+/// which clippy.toml forbids here. Nothing is sent. The modules are loaded by
+/// path: searching for the commands reads every installed module, which took
+/// half a minute on a PC with many (the CI runner).
+const STATIC_PS: &str = "'Microsoft.PowerShell.Utility','CimCmdlets','NetTCPIP','Storage' | \
+    ForEach-Object { Import-Module \"$PSHOME\\Modules\\$_\" -EA SilentlyContinue }; \
+    (Find-NetRoute -RemoteIPAddress 8.8.8.8 -EA SilentlyContinue | Select-Object -First 1).IPAddress; \
     '---PF_SEP---'; \
     (Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1 -ExpandProperty Speed); \
     '---PF_SEP---'; \
@@ -403,6 +406,17 @@ pub fn os_name(product: Option<&str>, build: Option<&str>, display_version: Opti
     }
 }
 
+/// Address, RAM speed and disk health from [`STATIC_PS`]'s output. Of a run
+/// that did not finish only a complete address counts: a disk may be missing.
+fn parse_static(output: &str, finished: bool) -> (String, Option<i64>, Option<String>) {
+    const SEPARATOR: &str = "---PF_SEP---";
+    let (address, rest) = output.split_once(SEPARATOR).unwrap_or_default();
+    let (speed, health) = rest.split_once(SEPARATOR).filter(|_| finished).unwrap_or_default();
+    let (speed, disks) = parse_hardware(speed, health);
+    let address = strip(address);
+    (if address.is_empty() { "N/A" } else { address }.to_owned(), speed, disks)
+}
+
 /// `get_static_info`. Starts PowerShell: call it off the window's thread.
 /// Without PowerShell the address is "N/A" and the last two are None.
 pub fn static_info() -> StaticInfo {
@@ -412,14 +426,14 @@ pub fn static_info() -> StaticInfo {
 
     let limit = Some(STATIC_PS_TIMEOUT);
     let opts = RunOptions { inactivity: limit, hard_cap: limit, ..RunOptions::default() };
-    let output = read_only_plan(STATIC_PS, None).ok().and_then(|plan| {
-        let outcome = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
-        (outcome.exit_code >= 0).then(|| outcome.captured_output.join("\n"))
-    });
-    let mut parts = output.as_deref().unwrap_or_default().split("---PF_SEP---");
-    let mut part = || parts.next().unwrap_or_default();
-    let address = strip(part()).to_owned();
-    let (ram_speed_mhz, disk_health_summary) = parse_hardware(part(), part());
+    let (finished, output) = match read_only_plan(STATIC_PS, None) {
+        Ok(plan) => {
+            let outcome = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
+            (outcome.exit_code >= 0, outcome.captured_output.join("\n"))
+        }
+        Err(_) => (false, String::new()),
+    };
+    let (local_ip, ram_speed_mhz, disk_health_summary) = parse_static(&output, finished);
 
     StaticInfo {
         os_name: os_name(
@@ -429,7 +443,7 @@ pub fn static_info() -> StaticInfo {
         ),
         cpu_name: collapse_whitespace(cpu.as_deref().filter(|name| !name.is_empty()).unwrap_or("Unknown CPU")),
         cpu_cores: win::processor_count().max(1),
-        local_ip: if address.is_empty() { "N/A".into() } else { address },
+        local_ip,
         ram_speed_mhz,
         disk_health_summary,
     }
@@ -459,6 +473,14 @@ mod tests {
         let damaged = bin_folder(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!((found, damaged), (Some(((1 << 33) + 5, 2)), None));
+    }
+
+    #[test]
+    fn an_unfinished_answer_keeps_only_the_address() {
+        let output = "10.0.0.5\n---PF_SEP---\n3200\n---PF_SEP---\nA: Healthy";
+        assert_eq!(parse_static(output, true), ("10.0.0.5".into(), Some(3200), Some("A: Healthy".into())));
+        assert_eq!(parse_static(output, false), ("10.0.0.5".into(), None, None));
+        assert_eq!(parse_static("10.0.", false), ("N/A".into(), None, None));
     }
 
     #[test]
