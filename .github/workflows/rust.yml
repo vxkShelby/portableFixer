@@ -77,6 +77,9 @@ jobs:
           done
           grep -q 'allow(unsafe_code' pfx-core/src/exec.rs && { echo "unsafe allowed in exec.rs"; bad=1; }
           grep -q 'allow(clippy::disallowed' pfx-core/src/win.rs && { echo "spawning allowed in win.rs"; bad=1; }
+          # The one CreateProcessW call sits in win.rs; only exec.rs (the gate) may use it.
+          hits=$(grep -rln --include='*.rs' -e 'start_suspended(' -e 'CreateProcess' pfx-core/src pfx-app/src pfx/src | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
+          if [ -n "$hits" ]; then echo "a process start outside win.rs/exec.rs: $hits"; bad=1; fi
           for f in pfx/src/main.rs pfx-app/src/lib.rs; do
             grep -q '^#!\[forbid(unsafe_code)\]' "$f" || { echo "$f must forbid unsafe_code"; bad=1; }
           done
@@ -183,14 +186,15 @@ jobs:
             $pfx run net_flush_dns --apply $src --state-dir "$st"
             for log in "$st"/Logs/*.jsonl; do python ../scripts/rust_oracle.py check-audit "$log"; done
           else
-            # Elevated (hosted runners are): every command that starts PowerShell must refuse.
+            # Elevated (hosted runners are): every command that starts PowerShell must refuse a
+            # catalog nobody verified. The verified one: pfx-core/tests/safe_live.rs.
             grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
             for cmd in "check tune_sticky_keys_disable" "run tune_sticky_keys_disable" "run net_flush_dns --apply"; do
               if $pfx $cmd $src --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then echo "$cmd ran elevated"; exit 1; fi
               grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
             done
             test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
-            echo "elevated runner: every pfx command that starts PowerShell refused, as it must"
+            echo "elevated runner: every pfx command that starts PowerShell refused --unverified, as it must"
           fi
           # update-verify reads files only; a test-key package is not signed by the release key.
           if ./target/release/pfx.exe update-verify "$RUNNER_TEMP/none.json" "$RUNNER_TEMP/none.sha256" --current 1.0; then
@@ -268,3 +272,38 @@ jobs:
       - name: Keep only dependencies in the build cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo clean --workspace && cargo clean --workspace --release
+
+  # P1.3: every SAFE action for real through both engines on an elevated
+  # runner - Python, Rust (its real gate, a signed copy of the catalog),
+  # Python again. Nothing above SAFE runs; those plans are only compared.
+  safe-live:
+    name: every SAFE action, elevated (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install the pinned toolchain
+        working-directory: rust
+        run: rustup toolchain install && rustc --version
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Build the Rust test first (nothing long between the runs)
+        working-directory: rust
+        run: cargo test --locked -p pfx-core --test safe_live --no-run
+      - name: Python
+        run: |
+          pip install --require-hashes -r requirements-dev.lock
+          python scripts/rust_oracle.py safe-live "$RUNNER_TEMP/safe-python.json"
+      - name: Rust
+        working-directory: rust
+        run: |
+          export PFX_SAFE_ORACLE="$RUNNER_TEMP/safe-python.json" PFX_SAFE_RESULTS="$RUNNER_TEMP/safe-rust.json"
+          cargo test --locked -p pfx-core --test safe_live -- --nocapture
+      - name: Python again, and compare
+        run: python scripts/rust_oracle.py compare-safe "$RUNNER_TEMP/safe-python.json" "$RUNNER_TEMP/safe-rust.json"

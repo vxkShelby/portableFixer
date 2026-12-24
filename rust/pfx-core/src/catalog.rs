@@ -5,7 +5,7 @@
 //! the Rust side does not understand fails CI instead of drifting silently.
 
 use crate::integrity::{self, Hashes, ALL_MODULES};
-use crate::model::{ActionDef, ModuleDef, RiskLevel, CATEGORIES};
+use crate::model::{ActionDef, ModuleDef, Provenance, RiskLevel, CATEGORIES};
 use crate::ops;
 use crate::value::{parse_yaml, Value};
 use std::collections::{HashMap, HashSet};
@@ -217,6 +217,7 @@ fn load_action(path: &str, raw: &Value) -> R<ActionDef> {
         check_command,
         cleanup_command: c.command("cleanup_command")?,
         has_undo,
+        provenance: Provenance::default(),
     })
 }
 
@@ -267,6 +268,8 @@ pub struct LoadPolicy {
     /// (base dir, signed manifest): S6 - each actions.yaml is read once and
     /// the bytes that match the manifest are the bytes parsed.
     pub verified: Option<(PathBuf, Hashes)>,
+    /// What the loaded actions carry; only this crate can claim more than "unverified".
+    pub(crate) provenance: Provenance,
 }
 
 /// `load_all_modules`: (modules, one error line per module not loaded).
@@ -306,6 +309,9 @@ pub fn load_all_modules(
         let result = read_verified(&path, policy).and_then(|text| {
             let mut module = load_module(&shown, &text)?;
             module.custom = custom;
+            for action in &mut module.actions {
+                action.provenance = policy.provenance;
+            }
             if let Some(first) = seen_modules.get(&module.module_id) {
                 return Err(format!("module_id '{}' already used by {first}", module.module_id));
             }
@@ -366,6 +372,42 @@ pub fn load_catalog(app_dir: &Path, verified: bool, keys: &[[u8; 32]]) -> (Vec<M
         blocked: integrity::blocked_module_dirs(app_dir, keys),
         blocked_user: integrity::blocked_user_module_dirs(app_dir, keys),
         verified: Some((app_dir.to_path_buf(), integrity::signed_hashes(app_dir, keys))),
+        provenance: Provenance::SIGNED,
+    };
+    load_all_modules(&app_dir.join("Modules"), Some(&app_dir.join(USER_MODULES_DIR)), &policy)
+}
+
+/// `module_engine.load_catalog` for an elevated process (owner decision D13:
+/// the 1.x rule, not a stricter one). From a folder a standard user can
+/// write: signed files only, `allow_modified` (settings.json) ignored, no
+/// UserModules/. Under Program Files, where only an administrator can write:
+/// UserModules/ loads, and `allow_modified` runs an edited catalog.
+pub fn load_catalog_elevated(app_dir: &Path, allow_modified: bool, keys: &[[u8; 32]]) -> (Vec<ModuleDef>, Vec<String>) {
+    match integrity::protected_install(app_dir) {
+        // The resolved folder: a link in the given path could point elsewhere by the time it is read.
+        Some(resolved) => load_protected(&resolved, allow_modified, keys),
+        None => load_hardened(app_dir, allow_modified, keys),
+    }
+}
+
+fn load_hardened(app_dir: &Path, allow_modified: bool, keys: &[[u8; 32]]) -> (Vec<ModuleDef>, Vec<String>) {
+    let (modules, mut errors) = load_catalog(app_dir, true, keys);
+    if allow_modified {
+        errors.insert(
+            0,
+            "allow_modified_modules in Data/settings.json is ignored: PortableFix runs as administrator from a \
+             folder a standard user can change - start it without administrator rights to run an edited catalog"
+                .into(),
+        );
+    }
+    (modules, errors)
+}
+
+fn load_protected(app_dir: &Path, allow_modified: bool, keys: &[[u8; 32]]) -> (Vec<ModuleDef>, Vec<String>) {
+    let policy = LoadPolicy {
+        blocked: if allow_modified { HashSet::new() } else { integrity::blocked_module_dirs(app_dir, keys) },
+        provenance: Provenance::PROTECTED_INSTALL,
+        ..Default::default()
     };
     load_all_modules(&app_dir.join("Modules"), Some(&app_dir.join(USER_MODULES_DIR)), &policy)
 }
@@ -386,6 +428,60 @@ mod tests {
             .unwrap();
         assert_eq!(m.actions[0].hard_cap_sec, Some(60));
         assert!(m.actions[0].has_undo);
+    }
+
+    /// Owner decision D13: what an elevated process loads, against Python
+    /// (`rust_oracle.py oracle`, "elevated_catalog"), and the folders that count as protected.
+    #[test]
+    fn the_elevated_catalog_rule_matches_python() {
+        let Ok(path) = std::env::var("PFX_ORACLE") else {
+            assert!(
+                std::env::var_os("PFX_REQUIRE_ORACLE").is_none(),
+                "PFX_REQUIRE_ORACLE is set but PFX_ORACLE is not"
+            );
+            eprintln!("SKIPPED: set PFX_ORACLE to the output of `python scripts/rust_oracle.py oracle <file>`");
+            return;
+        };
+        let oracle: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let oracle = &oracle["elevated_catalog"];
+        let key: Vec<u8> = oracle["public_key"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect();
+        let keys = [<[u8; 32]>::try_from(key).unwrap()];
+        let base = std::env::temp_dir().join(format!("pfx-elevated-catalog-{}", std::process::id()));
+        for (n, case) in oracle["cases"].as_array().unwrap().iter().enumerate() {
+            let dir = base.join(n.to_string());
+            for (rel, text) in case["files"].as_object().unwrap() {
+                let file = dir.join(rel);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text.as_str().unwrap()).unwrap();
+            }
+            let protected = case["protected"].as_bool().unwrap();
+            let allow = case["allow_modified"].as_bool().unwrap();
+            let load = if protected { load_protected } else { load_hardened };
+            let (modules, errors) = load(&dir, allow, &keys);
+            let got: Vec<_> = modules.iter().map(|m| serde_json::json!([m.module_id, m.custom])).collect();
+            assert_eq!(serde_json::json!(got), case["modules"], "{}: {errors:?}", case["name"]);
+            assert_eq!(errors.len() as u64, case["errors"].as_u64().unwrap(), "{}: {errors:?}", case["name"]);
+            assert!(modules
+                .iter()
+                .flat_map(|m| &m.actions)
+                .all(|a| { a.provenance.may_run_elevated() && a.provenance.is_signed() != protected }));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+        for pair in oracle["protected_install"].as_array().unwrap() {
+            let dir = pair[0].as_str().unwrap();
+            let got = integrity::protected_install(Path::new(dir)).is_some();
+            assert_eq!(got, pair[1].as_bool().unwrap(), "protected_install {dir}");
+        }
+    }
+
+    #[test]
+    fn only_a_verified_load_may_run_elevated() {
+        let action = module(&format!("{BASE}    command: x\n")).unwrap().actions.remove(0);
+        assert!(!action.provenance.may_run_elevated());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (modules, _) = load_catalog(&root, false, &[]);
+        assert!(!modules.is_empty());
+        assert!(modules.iter().flat_map(|m| &m.actions).all(|a| !a.provenance.may_run_elevated()));
     }
 
     #[test]

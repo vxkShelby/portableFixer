@@ -10,10 +10,10 @@ manifest, and builds the exact PowerShell a run would start.
 
 Phase 2a adds the **executor** (`executor.PlanRun`), undo (`ops:` state
 files, per-item records, undo.ps1), the audit log and redaction, and the
-commands `pfx run`, `pfx check`, `pfx undo`. It is still **not elevated and
-not shipped**: `pfx run --apply` refuses anything above SAFE and refuses in
-an elevated process; `pfx undo` only shows undo.ps1. Only
-`pfx-core/src/exec.rs` may start a process (`clippy.toml` forbids
+commands `pfx run`, `pfx check`, `pfx undo`. It is still **not shipped**:
+`pfx run --apply` refuses anything above SAFE; `pfx undo` only shows
+undo.ps1. Only `pfx-core/src/exec.rs` may start a process, through the one
+`CreateProcessW` call in `win.rs` (`clippy.toml` forbids
 `std::process::Command` everywhere else, CI runs `cargo clippy -D warnings`);
 nothing opens a socket. `unsafe` is denied workspace-wide and allowed only in
 `pfx-core/src/win.rs` (each block with its invariant).
@@ -24,8 +24,13 @@ package; no network, no download, no swap), **target-user detection**
 (`target.rs`), the **%TEMP% self-protection** (`temp.rs`, so `user_temp` /
 `system_temp` may `--apply`), the **verified scanners.ps1 copy** for
 `--verified`, a child that starts **inside** its Job Object, and a
-**Ctrl+C** handler. Still not shipped, still nothing elevated: the broker is
-only designed (`docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`).
+**Ctrl+C** handler.
+
+**Elevated runs** (rewrite plan P1.3): an elevated process runs plans, but
+only from a verified catalog; an action above SAFE needs the risk accepted in
+the plan, in any process. No broker (owner decision D4; its design stays in
+`docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`). See
+"Threat notes", "Execution".
 
 **Hardening** after the security review
 (`research/fable-2026-12/REVIEW_RUST_PHASE1_2A.md`, items M1-M7, L1, L2,
@@ -54,7 +59,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
 | `pfx-core` `audit`, `pyjson` | `audit_log.py`, Python's `json` | audit lines byte-identical to `json.dumps(asdict(entry))` |
 | `pfx-core` `redaction` | `redaction.py` | masking for the client (`redact_text`, `redact_data`) |
-| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `target_user.Win32Api`, `socket.gethostname` | GetSystemDirectoryW, GetSystemWindowsDirectoryW, token elevation, host name, Job Object, resuming the suspended child, Ctrl+C, WTS/LSA/registry calls of target-user detection |
+| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `target_user.Win32Api`, `socket.gethostname` | GetSystemDirectoryW, GetSystemWindowsDirectoryW, token elevation, host name, Job Object, `CreateProcessW` with a handle list, Ctrl+C, WTS/LSA/registry calls of target-user detection |
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
@@ -132,9 +137,8 @@ the state check before and after a real run, the audit entry in
 `<state>/Backups/<run_id>/` after a real one. `--state-dir` defaults to
 `--root` (Python's state dir is the app folder; its %TEMP% fallback is not
 ported). Exit codes: 0 OK, 1 failed or refused, 2 skipped or a finding above
-"ok". An elevated process is refused for every command that starts
-PowerShell (run, DRY-RUN, check), and `--verified` for actions that load
-scanners.ps1 (see Threat notes). `--apply` refusals: risk above SAFE and `restarts_pc`.
+"ok". An elevated process is refused `--unverified` for every command that
+starts PowerShell (run, DRY-RUN, check). `--apply` refusals: risk above SAFE and `restarts_pc`.
 Every run (DRY-RUN too) computes the %TEMP% self-protection like
 `cli._Run.run_action` and refuses when the app folder is the temp root or
 that root is a junction. The target user is `--user` when given, else
@@ -216,6 +220,15 @@ the Windows Python wrote. The differential test is skipped when
   each wrong type, odd JSON, 1000 random edits - read and saved by both with
   the same bytes; the state folder in 15 environments; 108 registry states).
 
+- **every SAFE action, elevated** (CI job `safe-live`, not for a PC of your
+  own: some actions clean caches): `rust_oracle.py safe-live` runs all of
+  them with Python, `safe_live.rs` with Rust through its real gate (a copy of
+  the catalog signed with a test key), and `compare-safe` with Python again.
+  Exit codes, kept lines and check states must agree; where the two Python
+  runs differ (times, counters), every line they share must be there.
+  Actions above SAFE never run in CI: their plans, and the command line
+  `CreateProcessW` gets, are compared as text for every action.
+
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
 symptom table, the suggestions for every phrase, title and synonym of
@@ -239,7 +252,7 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Console, Diagnostics_ToolHelp, JobObjects, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user) - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Console, JobObjects, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user) - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -362,8 +375,9 @@ tests do not exercise at these sizes or inputs):
   for `winget`). Python passes its environment unchanged. The working
   folder is still inherited: `user_restore_from_other_pc` reads the drive
   PortableFix runs from with `Get-Location`.
-- **Inherited handles**: inheritance is cleared on every handle pfx holds
-  before a child starts (std has no stable handle list).
+- **Inherited handles**: the child gets copies of its stdin and its output
+  pipe and nothing else (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Python also
+  passes only the standard handles.
 - **Kill on close**: the Job Object has KILL_ON_JOB_CLOSE, cleared on a
   normal end; if pfx dies mid-run the tree dies with it (Python's child
   runs on).
@@ -383,9 +397,12 @@ tests do not exercise at these sizes or inputs):
   U+FEFF after the BOM). A per-item `prior` with two keys
   differing only in case is dropped (PowerShell refuses such a hashtable
   literal at parse time - tested - so Python's undo.ps1 would fail whole).
-- **Gates in the library**: `exec::run` refuses an elevated process and a
-  plan prepared from an action above SAFE (exit -5); elevation also counts
-  an enabled Administrators group (UAC off, built-in Administrator).
+- **Gates in the library**: `exec::run` refuses (exit -5) an unverified plan
+  in an elevated process, and a plan above the risk its caller accepted;
+  elevation also counts an enabled Administrators group (UAC off, built-in
+  Administrator).
+- **scanners.ps1**: an elevated run of a signed catalog without the verified
+  copy is refused, not run from the app folder.
 - **`pfx verify`** reports a missing `Modules/` and a signed manifest that
   lists no `Modules/*/actions.yaml` (Python's check passes such a tree).
 
@@ -479,31 +496,46 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
   (S6 G5: %SystemRoot%/%WINDIR% can be per-user values), with no fallback;
   the arguments are the plan's, never re-quoted by hand (Rust's std quoting
   = MSVC rules).
-- An elevated process runs **nothing** (phases 2a and 2b): `pfx run` (DRY-RUN and
-  preview included), `pfx check` and the item listing refuse before any
-  PowerShell starts. The gate is in `pfx_core::exec::run` itself (exit -5),
-  so a GUI, a second binary or the broker linking `pfx-core` cannot skip
-  it; the CLI checks first only for its message. The one way past it is
-  `exec::allow_elevated_for_tests`, which exists only with the
-  `elevated-tests` feature that pfx-core's own dev-dependency turns on
-  (hosted CI runners are elevated); no CLI flag or variable reaches it and a
-  CI step checks `pfx` does not. Elevation is read from the token
+- An elevated process runs a plan only when its text comes from a **verified
+  catalog**: parsed from the bytes the signed manifest vouches for, or loaded
+  from under Program Files (owner decision D13: the 1.x rule -
+  `UserModules/` and `allow_modified_modules` still work there and are
+  ignored everywhere else). DRY-RUN previews, the state check and the item
+  listing are code too and pass the same gate. It is in
+  `pfx_core::exec::run` (exit -5), so a GUI or a second binary linking
+  `pfx-core` cannot skip it. `ActionDef` and `ExecutionPlan` carry a
+  `Provenance` that only `catalog.rs` can set; raw text
+  (`build_execution_plan`) has none. An elevated run also starts only
+  System32's PowerShell, never `RunOptions::program`. Provenance guards
+  against a caller's mistake, not against code inside the process: plan
+  fields are public, and the loader trusts the keys it is given (`pfx`
+  passes `release_keys()`).
+- The one way past it is `exec::allow_elevated_for_tests`, which exists only
+  with the `elevated-tests` feature that pfx-core's own dev-dependency turns
+  on (stub plans on elevated CI runners); no CLI flag or variable reaches it
+  and a CI step checks `pfx` does not. Elevation is read from the token
   (`TokenIsElevated`) or an enabled Administrators group; a failed query
-  counts as elevated (refuses). UAC switched off and Administrator
-  Protection were not tested on real machines.
-- SAFE only: `exec::run` also refuses a plan `plan::prepare_plan` built
-  from an action above SAFE (risk is carried in the plan). A caller that
-  builds its own plan from raw text (`build_execution_plan`) supplies the
-  script itself, so that gate cannot cover it - the elevation gate does.
-- The child runs with a sanitized environment (see Deviations), no handle
-  pfx inherited from its own parent (a broker's pipe or token would
-  otherwise reach PowerShell), and in a Job Object with KILL_ON_JOB_CLOSE:
+  counts as elevated. UAC switched off and Administrator Protection were not
+  tested on real machines.
+- Above SAFE: `exec::run` refuses a plan `plan::prepare_plan` built from such
+  an action unless `accept_risk` on that plan covers it (`cli._RISK_RANK`:
+  REQUIRES_REBOOT counts as MODERATE), elevated or not. The caller writes the
+  answer to the audit log. `pfx run` has no way to accept a risk yet and
+  refuses.
+- Left as in 1.x, and more serious once elevated: the user's part of PATH
+  and variables such as `ProgramData` and `TEMP` reach the child (`winget`
+  is on the user's PATH); the working folder is inherited; the items file,
+  the ops state file and undo.ps1 lie in the state folder, on a stick
+  writable by anyone (review M5; the verified-undo record is P1.12).
+- The child runs with a sanitized environment (see Deviations), no handle of
+  pfx but its own stdin and output pipe, and in a Job Object with
+  KILL_ON_JOB_CLOSE:
   if pfx is killed, closed or aborts on a panic, the tree ends with it;
   `--apply` writes an `action_started` audit entry first, so an unfinished
-  change is on record. Residual: the handle sweep walks handle values (no
-  stable handle-list API in std); a process with strict handle checks must
-  not use it - the broker needs a raw `CreateProcessW` with
-  `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+  change is on record. The handle list replaced a sweep that cleared the
+  inherit flag on every handle of the process: when two runs started at the
+  same moment, one took the other's output pipe away (tested:
+  `runs_started_together_keep_their_output`).
 - Child output is bounded in memory and time (see Deviations): a bounded
   channel gives the pipe back-pressure, each byte is scanned for a line end
   once.
@@ -513,9 +545,9 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
   `%WINDIR%\Temp\PortableFix-scanners-<random>.ps1`, which the plan
   dot-sources and pfx deletes after the run (`_verified_scanners_copy`).
   Run non-elevated the copy belongs to the user (same trust as the user's
-  own scripts); the admin-only property Python relies on appears when the
-  broker (elevated) makes it. Without `--verified` the app folder's file is
-  used, as in Python's non-elevated path.
+  own scripts); an elevated pfx makes the admin-only copy Python relies on.
+  Without `--verified`, or under Program Files, the app folder's file is
+  used, as in Python.
 - `--redact` masks every console line derived from command output or
   PFJSON findings (one redaction closure for the shown lines and the
   `Finding` lines); the audit log keeps the full record, as in Python.
@@ -550,8 +582,8 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
 - M6 (a signed `.sha256` reused as SHA256SUMS): fails closed, tested
   (`integrity.rs`).
 - I3 (YAML 1.1 against 1.2): pinned, see Deviations.
-- M3 (`TokenIsElevated`): elevated hosted runner refused, standard user
-  accepted (CI). UAC off, the built-in Administrator and Administrator
+- M3 (`TokenIsElevated`): elevated hosted runner recognised, standard user
+  too (CI). UAC off, the built-in Administrator and Administrator
   Protection were not testable there; the enabled-Administrators-group
   check covers the first two.
 - L2 (search order of a bare `powershell`): moot, there is no bare name.
@@ -561,7 +593,7 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
 - Not tested: `disallowed_methods` inside external macro expansions (needs
   such a crate), regex worst cases in redaction (L8).
 
-## Next (phase 3: the broker)
+## The broker (not planned for 2.0, owner decision D4)
 
 The protocol, threat model and the hardware checks that must come first are
 in `docs/superpowers/specs/2027-01-rust-elevated-broker-protocol.md`. Still

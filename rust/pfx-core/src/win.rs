@@ -10,21 +10,25 @@
 //!   Windows (GetComputerNameExW, ComputerNamePhysicalDnsHostname).
 //! * [`Job`] - a Job Object: the whole process tree ends with one call,
 //!   also children whose parent already exited (`taskkill /T` misses those).
-//! * [`resume_process`] - the child starts suspended and runs only once the
-//!   job holds it, so nothing it starts can escape the job (phase 2b).
+//! * [`start_suspended`] - CreateProcessW: the child gets exactly the three
+//!   handles named (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), whatever else pfx
+//!   holds, and runs only once [`Process::resume`] is called, after the job
+//!   holds it. Called by `exec.rs` only (a CI step checks).
 //! * [`on_ctrl_c`] - SetConsoleCtrlHandler: Ctrl+C cancels the run (phase 2b).
 //! * [`windows_directory`] - GetSystemWindowsDirectoryW (`paths._windows_dir`).
 //! * [`Win32Api`] - the calls of `target_user.Win32Api` (phase 2b).
 //! * [`registry_text`], [`set_registry_text`] - one text value (`install_registry.py`).
-//! * [`stop_handle_inheritance`] - no handle pfx inherited reaches a child.
 #![allow(unsafe_code)]
 
-use std::os::windows::io::AsRawHandle;
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
@@ -33,9 +37,6 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -52,8 +53,11 @@ use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenMutexW, OpenProcessToken, OpenThread,
-    ResumeThread, SYNCHRONIZATION_SYNCHRONIZE, THREAD_SUSPEND_RESUME,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, OpenMutexW, OpenProcessToken, ResumeThread, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -185,10 +189,10 @@ impl Job {
     }
 
     /// False when Windows refused (the caller then falls back to taskkill).
-    pub fn assign(&self, child: &std::process::Child) -> bool {
+    pub fn assign(&self, child: &Process) -> bool {
         // SAFETY: both handles are valid for the duration of the call: the job
         // is owned by self and the process handle by `child`, borrowed here.
-        unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
+        unsafe { AssignProcessToJobObject(self.0, child.process.as_raw_handle()) != 0 }
     }
 
     /// Ends every process in the job with exit code 1 (what `taskkill /F` gives).
@@ -208,36 +212,186 @@ impl Drop for Job {
     }
 }
 
-/// Clears HANDLE_FLAG_INHERIT on every handle of this process (review L1):
-/// std starts children with inheritance on, so whatever pfx itself inherited
-/// from its parent (a broker's pipe, a token) would reach PowerShell. std
-/// makes its own inheritable copies of the child's stdio during spawn,
-/// after this. The standard library has no stable handle list, so the table
-/// is walked by value (multiples of 4) until every counted handle was seen.
-/// shortcut: a process with ProcessStrictHandleCheckPolicy would fault on
-/// an unused value; pfx never sets it - a broker must use a raw CreateProcessW
-/// with PROC_THREAD_ATTRIBUTE_HANDLE_LIST instead.
-pub fn stop_handle_inheritance() {
-    let mut count = 0u32;
-    // SAFETY: the current-process pseudo-handle and a valid out pointer.
-    if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) } == 0 {
-        return;
+/// A process [`start_suspended`] started. Dropping it closes the handles;
+/// the process itself goes on.
+pub struct Process {
+    process: OwnedHandle,
+    thread: OwnedHandle,
+    pid: u32,
+}
+
+impl Process {
+    pub fn id(&self) -> u32 {
+        self.pid
     }
-    let mut seen = 0u32;
-    let mut value = 4usize;
-    while seen < count && value < (1 << 26) {
-        let handle = value as HANDLE;
-        let mut flags = 0u32;
-        // SAFETY: GetHandleInformation only reads the table entry; an unused value just fails.
-        if unsafe { GetHandleInformation(handle, &mut flags) } != 0 {
-            seen += 1;
-            if flags & HANDLE_FLAG_INHERIT != 0 {
-                // SAFETY: as above, for a handle that exists; only the inherit flag changes.
-                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-            }
+
+    /// Lets the process run. False: it is still suspended, and must be killed.
+    pub fn resume(&self) -> bool {
+        // SAFETY: the main thread's handle, owned by self, with full access (from CreateProcessW).
+        unsafe { ResumeThread(self.thread.as_raw_handle()) != u32::MAX }
+    }
+
+    /// The exit code, None while it runs.
+    pub fn try_wait(&self) -> io::Result<Option<u32>> {
+        self.wait_ms(0)
+    }
+
+    pub fn wait(&self) -> io::Result<u32> {
+        self.wait_ms(INFINITE)?.ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+
+    fn wait_ms(&self, ms: u32) -> io::Result<Option<u32>> {
+        // SAFETY: the process handle self owns.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), ms) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(None),
+            _ => return Err(io::Error::last_os_error()),
         }
-        value += 4;
+        let mut code = 0u32;
+        // SAFETY: as above; code is a valid out pointer.
+        match unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(Some(code)),
+        }
     }
+
+    pub fn kill(&self) -> io::Result<()> {
+        // SAFETY: the process handle self owns.
+        match unsafe { TerminateProcess(self.process.as_raw_handle(), 1) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// An inheritable copy of `handle`; None when there is no such handle (a
+/// program without a console has no stdin).
+fn inheritable_copy(handle: BorrowedHandle) -> io::Result<Option<OwnedHandle>> {
+    let raw: HANDLE = handle.as_raw_handle();
+    // INVALID_HANDLE_VALUE is also the pseudo-handle of this process: never copied.
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Ok(None);
+    }
+    let mut copy: HANDLE = std::ptr::null_mut();
+    // SAFETY: raw is open while `handle` is borrowed; copy receives a new handle of this process.
+    let ok = unsafe {
+        DuplicateHandle(GetCurrentProcess(), raw, GetCurrentProcess(), &mut copy, 0, 1, DUPLICATE_SAME_ACCESS)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the handle just created, owned by nothing else.
+    Ok(Some(unsafe { OwnedHandle::from_raw_handle(copy) }))
+}
+
+/// A Unicode environment block: `name=value` strings sorted by name (as
+/// CreateProcessW asks), each NUL-terminated, and one more NUL.
+fn environment_block(env: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
+    let mut env: Vec<_> = env.iter().collect();
+    env.sort_by_cached_key(|(name, _)| name.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in env {
+        let start = block.len();
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        if block[start..].contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+/// CreateProcessW: `program` (an absolute path, so nothing is searched)
+/// with `command_line`, `env` and stdin/stdout/stderr, no console window,
+/// suspended. The child inherits copies of those three handles and no other
+/// handle of this process, also when another thread starts a process at the
+/// same moment (review L1).
+pub(crate) fn start_suspended(
+    program: &str,
+    command_line: &str,
+    env: &[(OsString, OsString)],
+    stdio: [BorrowedHandle; 3],
+) -> io::Result<Process> {
+    let nul_terminated = |s: &str| {
+        let text: Vec<u16> = OsStr::new(s).encode_wide().chain(Some(0)).collect();
+        (text.iter().position(|&u| u == 0) == Some(text.len() - 1)).then_some(text)
+    };
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    if !std::path::Path::new(program).is_absolute() {
+        return Err(invalid());
+    }
+    let program = nul_terminated(program).ok_or_else(invalid)?;
+    let mut command_line = nul_terminated(command_line).ok_or_else(invalid)?;
+    let env = environment_block(env)?;
+
+    let [stdin, stdout, stderr] = stdio.map(inheritable_copy);
+    let stdio = [stdin?, stdout?, stderr?];
+    let raw = |h: &Option<OwnedHandle>| h.as_ref().map_or(std::ptr::null_mut(), |h| h.as_raw_handle());
+    let inherited: Vec<HANDLE> = stdio.iter().map(raw).filter(|h| !h.is_null()).collect();
+
+    let mut size = 0usize;
+    // SAFETY: a size query: a null list, size receives the bytes one attribute needs.
+    unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+    let mut buffer = vec![0u64; size.div_ceil(8)]; // u64: pointer-aligned
+    let attributes = buffer.as_mut_ptr().cast();
+    // SAFETY: attributes points to at least `size` writable, aligned bytes.
+    if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: an initialised list with room for one attribute; `inherited`
+    // (its exact size is passed) stays alive and unmoved until the list is deleted.
+    let mut ok = unsafe {
+        UpdateProcThreadAttribute(
+            attributes,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            inherited.as_ptr().cast(),
+            std::mem::size_of_val(inherited.as_slice()),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    if ok != 0 {
+        let mut startup = STARTUPINFOEXW { lpAttributeList: attributes, ..Default::default() };
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = raw(&stdio[0]);
+        startup.StartupInfo.hStdOutput = raw(&stdio[1]);
+        startup.StartupInfo.hStdError = raw(&stdio[2]);
+        // SAFETY: the texts are NUL-terminated and command_line is writable;
+        // env is a sorted Unicode block with its final NUL
+        // (CREATE_UNICODE_ENVIRONMENT); startup is a STARTUPINFOEXW with its
+        // size in cb (EXTENDED_STARTUPINFO_PRESENT); inheritance is on, as a
+        // handle list requires, and every listed handle is inheritable.
+        ok = unsafe {
+            CreateProcessW(
+                program.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                env.as_ptr().cast(),
+                std::ptr::null(),
+                (&startup as *const STARTUPINFOEXW).cast(),
+                &mut started,
+            )
+        };
+    }
+    let error = io::Error::last_os_error();
+    // SAFETY: the list initialised above, deleted once.
+    unsafe { DeleteProcThreadAttributeList(attributes) };
+    if ok == 0 {
+        return Err(error);
+    }
+    // SAFETY: on success both are new handles that only this function holds.
+    let (process, thread) =
+        unsafe { (OwnedHandle::from_raw_handle(started.hProcess), OwnedHandle::from_raw_handle(started.hThread)) };
+    Ok(Process { process, thread, pid: started.dwProcessId })
 }
 
 /// `paths._windows_dir()` without the environment fallback (the caller adds it).
@@ -246,38 +400,6 @@ pub fn windows_directory() -> Option<String> {
     // SAFETY: as in system_directory: a writable buffer of the length passed.
     let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     (0 < len && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
-}
-
-/// Resumes every thread of a process started with CREATE_SUSPENDED (a new
-/// process has exactly one). False when none could be resumed: the caller
-/// must then kill the process, which would otherwise hang forever.
-pub fn resume_process(pid: u32) -> bool {
-    // SAFETY: a thread snapshot of the whole system; the handle is closed below.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-        return false;
-    }
-    let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
-    let mut resumed = false;
-    // SAFETY: entry is a THREADENTRY32 whose dwSize is set, as both calls require.
-    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
-    while more {
-        if entry.th32OwnerProcessID == pid {
-            // SAFETY: OpenThread returns a handle we own (or null); it is closed right after use.
-            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-            if !thread.is_null() {
-                // SAFETY: thread is the valid handle opened above, with THREAD_SUSPEND_RESUME.
-                resumed |= unsafe { ResumeThread(thread) } != u32::MAX;
-                // SAFETY: closed exactly once.
-                unsafe { CloseHandle(thread) };
-            }
-        }
-        // SAFETY: as for Thread32First.
-        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
-    }
-    // SAFETY: the snapshot handle this function opened.
-    unsafe { CloseHandle(snapshot) };
-    resumed
 }
 
 static CTRL_C: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
@@ -650,35 +772,54 @@ mod tests {
         assert_eq!(HITS.load(Ordering::SeqCst), 2);
     }
 
+    /// An inheritable handle pfx holds must not reach a child that does not
+    /// list it: the pipe's write end would stay open in the child, and the
+    /// reader would never see the end of the pipe.
     #[test]
-    fn inherited_handles_do_not_reach_a_child() {
-        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
-        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
-        let mut copy: HANDLE = std::ptr::null_mut();
-        // SAFETY: an inheritable duplicate of a file handle we own, closed below.
-        let ok = unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                file.as_raw_handle() as HANDLE,
-                GetCurrentProcess(),
-                &mut copy,
-                0,
-                1,
-                DUPLICATE_SAME_ACCESS,
-            )
+    fn only_the_listed_handles_reach_the_child() {
+        use std::io::Read;
+        use std::os::windows::io::AsHandle;
+        let ping = format!(r"{}\PING.EXE", system_directory().unwrap());
+        let env: Vec<_> = std::env::vars_os().collect();
+        let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL").unwrap();
+        let ended = |listed: bool| {
+            let (mut reader, writer) = std::io::pipe().unwrap();
+            let held = inheritable_copy(writer.as_handle()).unwrap().unwrap();
+            let stdout = if listed { writer.as_handle() } else { nul.as_handle() };
+            let line = "ping -n 60 127.0.0.1";
+            let child = start_suspended(&ping, line, &env, [nul.as_handle(), stdout, nul.as_handle()]).unwrap();
+            assert!(child.resume());
+            drop((held, writer));
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(reader.read_to_end(&mut Vec::new()).is_ok()));
+            let ended = rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+            assert_eq!(child.try_wait().unwrap(), None, "the child is still there");
+            child.kill().unwrap();
+            assert_eq!(child.wait().unwrap(), 1);
+            ended
         };
-        assert_ne!(ok, 0);
-        let inherit = |h: HANDLE| {
-            let mut flags = 0u32;
-            // SAFETY: h is a valid handle of this process.
-            assert_ne!(unsafe { GetHandleInformation(h, &mut flags) }, 0);
-            flags & HANDLE_FLAG_INHERIT != 0
+        assert!(ended(false), "a handle that was not listed reached the child");
+        assert!(!ended(true), "the listed pipe did not reach the child");
+    }
+
+    #[test]
+    fn a_relative_program_or_a_nul_is_refused() {
+        use std::os::windows::io::AsHandle;
+        let nul = std::fs::File::open(r"\\.\NUL").unwrap();
+        let start = |program: &str, line: &str, env: &[(OsString, OsString)]| {
+            start_suspended(program, line, env, [nul.as_handle(); 3]).err().map(|e| e.kind())
         };
-        assert!(inherit(copy));
-        stop_handle_inheritance();
-        assert!(!inherit(copy), "an inheritable handle survived the sweep");
-        // SAFETY: the duplicate made above, closed once.
-        unsafe { CloseHandle(copy) };
+        let cmd = format!(r"{}\cmd.exe", system_directory().unwrap());
+        let refused = Some(io::ErrorKind::InvalidInput);
+        assert_eq!(start("cmd.exe", "cmd", &[]), refused);
+        assert_eq!(start(&cmd, "cmd /c echo a\0b", &[]), refused);
+        assert_eq!(start(&cmd, "cmd", &[("A".into(), "1\0B=2".into())]), refused);
+    }
+
+    #[test]
+    fn the_environment_block_is_sorted_and_ends_with_two_nuls() {
+        let env = [("b", "2"), ("A", "1"), ("=C:", r"C:\x")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        assert_eq!(String::from_utf16(&environment_block(&env).unwrap()).unwrap(), "=C:=C:\\x\0A=1\0b=2\0\0");
     }
 
     #[test]

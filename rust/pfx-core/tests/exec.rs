@@ -27,10 +27,7 @@ fn shell(script: &str) -> (String, Vec<String>) {
 
 fn plan(script: &str) -> (ExecutionPlan, String) {
     let (program, args) = shell(script);
-    (
-        ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), cleanup_args: None, risk: None },
-        program,
-    )
+    (ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() }, program)
 }
 
 fn run_with(script: &str, opts: RunOptions, cancel: &CancelHandle) -> (exec::RunOutcome, Vec<String>, Duration) {
@@ -64,13 +61,7 @@ fn output_pfjson_and_exit_code() {
     let (plan, program) = if cfg!(windows) {
         let args = ["-NoProfile", "-NonInteractive", "-Command", lines].map(String::from).to_vec();
         (
-            ExecutionPlan {
-                mode: "run",
-                display_command: lines.into(),
-                args: Some(args),
-                cleanup_args: None,
-                risk: None,
-            },
+            ExecutionPlan { mode: "run", display_command: lines.into(), args: Some(args), ..Default::default() },
             exec::powershell_executable().expect("System32 PowerShell"),
         )
     } else {
@@ -89,13 +80,7 @@ fn output_pfjson_and_exit_code() {
 
 #[test]
 fn dry_run_runs_nothing() {
-    let plan = ExecutionPlan {
-        mode: "dry_run",
-        display_command: "Remove-Item x".into(),
-        args: None,
-        cleanup_args: None,
-        risk: None,
-    };
+    let plan = ExecutionPlan { mode: "dry_run", display_command: "Remove-Item x".into(), ..Default::default() };
     let mut shown = Vec::new();
     let out = exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!((out.exit_code, shown), (0, vec!["[DRY-RUN] Remove-Item x".to_owned()]));
@@ -114,6 +99,11 @@ fn run_itself_refuses_an_action_above_safe() {
     assert_eq!(out.exit_code, REFUSED_EXIT_CODE);
     assert!(shown[0].starts_with("[PortableFix] Refused: the action is MODERATE"), "{shown:?}");
     assert!(!marker.exists(), "the refused plan ran");
+    // With the risk accepted the same (stub) plan runs.
+    let out = exec::run(&plan.accept_risk(RiskLevel::Moderate), &opts, &CancelHandle::default(), &mut |_| {});
+    assert_eq!(out.exit_code, 0);
+    assert!(marker.exists());
+    let _ = std::fs::remove_file(&marker);
 }
 
 #[test]
@@ -298,13 +288,8 @@ mod windows {
         let exe = exec::powershell_executable().unwrap();
         let script = "$h = @{ Name = 1; name = 2 }; Write-Output reached";
         let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec();
-        let plan = ExecutionPlan {
-            mode: "run",
-            display_command: script.into(),
-            args: Some(args),
-            cleanup_args: None,
-            risk: None,
-        };
+        let plan =
+            ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() };
         let opts = RunOptions { program: Some(exe), ..Default::default() };
         exec::allow_elevated_for_tests();
         let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});

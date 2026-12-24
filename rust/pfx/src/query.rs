@@ -4,8 +4,6 @@
 
 use pfx_app::settings::{load_settings, Settings};
 use pfx_app::state::resolve_writable_base_dir;
-use pfx_core::catalog::load_catalog;
-use pfx_core::integrity::release_keys;
 use pfx_core::model::{ActionDef, ModuleDef};
 use pfx_core::value::Value;
 use pfx_core::{pyjson, symptoms, temp};
@@ -221,13 +219,12 @@ fn suggest(
     (code, Value::Seq(found))
 }
 
-/// The language saved in the settings, for a command line without --language.
-/// With no writable folder there are no settings: the default.
-fn saved_language(root: &Path) -> String {
+/// The saved settings. With no writable folder there are none: the defaults.
+pub fn saved_settings(root: &Path) -> Settings {
     // A mistyped --root must not be created by the search for a writable folder.
     let state_dir =
         root.is_dir().then(|| resolve_writable_base_dir(root, &|name| std::env::var_os(name)).ok()).flatten();
-    state_dir.map_or_else(Settings::default, |(dir, _)| load_settings(&dir)).language
+    state_dir.map_or_else(Settings::default, |(dir, _)| load_settings(&dir))
 }
 
 /// `cli._run_command`; Err is one refusal line with exit code 1.
@@ -245,8 +242,8 @@ fn answer(argv: &[String]) -> Result<Answer, String> {
         let why = "[PortableFix] Refusing to run from the temp folder - copy PortableFix elsewhere first.";
         return Ok((EXIT_FROM_TEMP, vec![], vec![why.into()]));
     }
-    let (modules, errors) = load_catalog(&query.root, !query.unverified, &release_keys());
-    let language = query.language.take().unwrap_or_else(|| saved_language(&query.root));
+    let (modules, errors) = crate::load_modules(&query.root, !query.unverified);
+    let language = query.language.take().unwrap_or_else(|| saved_settings(&query.root).language);
     let mut lines: Vec<String> = errors.iter().map(|e| format!("[PortableFix] Module not loaded: {e}")).collect();
     let (code, field, value) = match &query.symptom {
         Some(complaint) if !query.list_actions => {

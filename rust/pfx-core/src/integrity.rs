@@ -239,6 +239,35 @@ pub fn signed_hashes(base: &Path, keys: &[[u8; 32]]) -> Hashes {
         .unwrap_or_default()
 }
 
+/// `paths.is_protected_install`: the resolved folder when it is under
+/// Program Files (both views, from HKLM - never %ProgramFiles%, which a
+/// standard user can set), else None. Anything unknown is not protected.
+pub fn protected_install(dir: &Path) -> Option<PathBuf> {
+    let resolved = crate::temp::resolve(dir)?;
+    let folded = crate::casefold::casefold(&resolved.to_string_lossy());
+    let under = program_files_dirs().iter().any(|root| {
+        let root = crate::casefold::casefold(root.trim_end_matches('\\'));
+        !root.is_empty() && folded.strip_prefix(&root).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    });
+    under.then_some(resolved)
+}
+
+fn program_files_dirs() -> Vec<String> {
+    #[cfg(windows)]
+    return ["ProgramFilesDir", "ProgramFilesDir (x86)"]
+        .iter()
+        .filter_map(|name| {
+            crate::win::registry_text(
+                crate::win::Hive::LocalMachine,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                name,
+            )?
+        })
+        .collect();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 fn blocked_dirs(base: &Path, folder: &str, dirs: &[&str], keys: &[[u8; 32]]) -> HashSet<String> {
     let mut blocked = HashSet::new();
     for rel in check_integrity(base, dirs, true, keys) {

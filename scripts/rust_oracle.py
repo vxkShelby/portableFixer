@@ -3,6 +3,9 @@
     rust_oracle.py resources              rewrites every generated file under rust/*/resources
     rust_oracle.py oracle <out.json>      catalog, symptoms, plans, phase 2a cases to compare
     rust_oracle.py live <out.json>        runs curated read-only/SAFE plans with Python's executor
+    rust_oracle.py safe-live <out.json>   runs every SAFE action with Python's executor (CI only)
+    rust_oracle.py compare-safe <python.json> <rust.json>
+                                          runs them again and compares both runs with the Rust one between them
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
     rust_oracle.py compare-cli <pfx.exe>  --list-actions / --symptom / --json: main.py and pfx, same bytes and exit code
 
@@ -17,7 +20,9 @@ mode that applies - for `cargo test` (rust/pfx-core/tests/differential.rs) to
 compare string by string. Windows only: the plans contain paths, which
 pathlib joins with the OS separator.
 """
+import collections
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -26,12 +31,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unicodedata
 from pathlib import Path
 from unittest import mock
 
 import yaml
+from nacl.signing import SigningKey
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -47,13 +54,13 @@ except ImportError:
     sys.modules["PySide6.QtCore"] = qtcore
 
 from portablefix import (  # noqa: E402
-    action_service, audit_log, backup_acl, disk_health, executor, ops, paths, pfjson, ps_helpers, report, symptoms, undo,
-    update_swap,
+    action_service, audit_log, backup_acl, disk_health, elevation, executor, ops, paths, pfjson, ps_helpers, report,
+    signing, symptoms, undo, update_swap,
 )
 from portablefix import items as items_mod  # noqa: E402
 from portablefix import target_user  # noqa: E402
 from portablefix.i18n import _STRINGS  # noqa: E402
-from portablefix.module_engine import load_all_modules  # noqa: E402
+from portablefix.module_engine import load_all_modules, load_catalog  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
 
@@ -127,6 +134,8 @@ def plan_json(plan) -> dict:
         "display": plan.display_command,
         "argv": plan.argv[1:] if plan.argv else None,
         "cleanup_argv": plan.cleanup_argv[1:] if plan.cleanup_argv else None,
+        # What CreateProcess gets after the program.
+        "command_line": subprocess.list2cmdline(plan.argv[1:]) if plan.argv else None,
     }
 
 
@@ -483,6 +492,72 @@ def symptom_matching(table) -> dict:
     }
 
 
+TEST_SEED = bytes(range(32))  # tests/signing_keys.py
+
+
+def _module_yaml(module_id: str, action_id: str, command: str = "Write-Output x") -> str:
+    return (f"module_id: {module_id}\ncategory: DIAGNOSTICS\nactions:\n  - id: {action_id}\n    label_sk: A\n"
+            f"    label_en: A\n    risk: SAFE\n    command: {command}\n")
+
+
+def elevated_catalog(tmp: Path) -> dict:
+    """What the shipped app loads as administrator (S6, owner decision D13),
+    from a folder a standard user can write and from Program Files."""
+    shipped = {"Modules/m01_a/actions.yaml": _module_yaml("m01_a", "a"),
+               "Modules/m02_b/actions.yaml": _module_yaml("m02_b", "b"), "Modules/symptoms.yaml": "symptoms: []\n"}
+    own = "UserModules/shop/actions.yaml"
+    user = {own: _module_yaml("shop", "shop_action")}
+    edited = {"Modules/m02_b/actions.yaml": _module_yaml("m02_b", "b", "Write-Output evil")}
+
+    def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
+        lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
+        return {"Data/SHA256SUMS": signing.sign(lines.encode(), seed).decode()}
+
+    signed = shipped | manifest(shipped)
+    trees = {
+        "signed": signed,
+        "user modules": signed | user,
+        "edited module": signed | user | edited,
+        "edited shared file": signed | user | {"Modules/symptoms.yaml": "symptoms: [] # changed\n"},
+        "extra file": signed | {"Modules/m01_a/planted.ps1": "evil"},
+        "signed user module": shipped | user | manifest(shipped | user),
+        "user module reuses an id": signed | {own: _module_yaml("shop", "a")},
+        "user module reuses a module id": signed | {own: _module_yaml("m01_a", "shop_action")},
+        "no manifest": shipped | user,
+        "unsigned manifest": shipped | user | {"Data/SHA256SUMS": manifest(shipped)["Data/SHA256SUMS"].split("ed25519:")[0]},
+        "another key": shipped | user | manifest(shipped, bytes(range(1, 33))),
+    }
+    public_key = bytes(SigningKey(TEST_SEED).verify_key)
+    cases = []
+    for n, (name, files) in enumerate(trees.items()):
+        base = tmp / "elevated" / str(n)
+        for rel, text in files.items():
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_bytes(text.encode())
+        for protected in (False, True):
+            for allow_modified in (False, True):
+                with mock.patch.object(signing, "PUBLIC_KEYS", (public_key,)), \
+                        mock.patch.object(sys, "frozen", True, create=True), \
+                        mock.patch.object(elevation, "is_admin", lambda: True), \
+                        mock.patch.object(paths, "is_protected_install", lambda d, p=protected: p):
+                    modules, errors = load_catalog(base, allow_modified)
+                cases.append({
+                    "name": f"{name}, protected={protected}, allow_modified={allow_modified}", "files": files,
+                    "protected": protected, "allow_modified": allow_modified,
+                    "modules": [[m.module_id, m.custom] for m in modules], "errors": len(errors),
+                })
+    env = os.environ
+    folders = [str(ROOT), str(tmp), "C:\\", str(Path(paths._windows_dir()) / "Temp"), env["ProgramData"] + "\\PortableFix",
+               env["LOCALAPPDATA"] + "\\Programs\\PortableFix"]
+    for root in paths._program_files_dirs():
+        folders += [root, root + "\\", root.upper() + "\\PortableFix", root + "\\No Such\\App", root + "x",
+                    root + "\\..\\PortableFix", root.replace("\\", "/") + "/PortableFix"]
+    return {
+        "public_key": list(public_key), "cases": cases,
+        "protected_install": [[f, paths.is_protected_install(Path(f))] for f in folders],
+    }
+
+
 def oracle(state_dir: Path) -> dict:
     modules, errors = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
@@ -519,6 +594,7 @@ def oracle(state_dir: Path) -> dict:
             "matching": symptom_matching(table),
         },
         "plans": plan_cases(modules, state_dir),
+        "elevated_catalog": elevated_catalog(state_dir),
         "ops_synthetic": synthetic,
         "ps_str": [[s, ops.ps_str(s)] for s in PS_STR_SAMPLES],
         "helpers_for": [[s, ps_helpers.helpers_for(s)] for s in HELPER_SAMPLES],
@@ -558,8 +634,15 @@ LIVE_CASES = [
 def live(state_dir: Path) -> dict:
     modules, _ = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
+    return {
+        "state_dir": str(state_dir), "app_dir": str(paths.get_base_dir()),
+        "cases": run_live(actions, LIVE_CASES, state_dir), "phase2b": phase2b(actions),
+    }
+
+
+def run_live(actions: dict, cases: list, state_dir: Path) -> list[dict]:
     results = []
-    for n, (kind, name) in enumerate(LIVE_CASES):
+    for n, (kind, name) in enumerate(cases):
         run_id = f"L{n}"
         check = None
         if kind == "script":
@@ -579,16 +662,56 @@ def live(state_dir: Path) -> dict:
             timeouts = {"inactivity_timeout_sec": action.inactivity_timeout_sec, "hard_cap_sec": action.hard_cap_sec}
         run = executor.PlanRun(plan, check_plan=check, **timeouts)
         shown: list[str] = []
+        started = time.monotonic()
         code = run.run(shown.append)
+        print(f"{kind} {name}: exit {code}, {time.monotonic() - started:.1f} s", flush=True)
         results.append({
             "kind": kind, "name": name, "run_id": run_id, "exit_code": code, "captured": run.captured_output,
             "shown": shown, "pfjson": json.dumps(run.pfjson), "check_state": run.check_state,
             "skipped": run.skipped_applied,
         })
-    return {
-        "state_dir": str(state_dir), "app_dir": str(paths.get_base_dir()), "cases": results,
-        "phase2b": phase2b(actions),
-    }
+    return results
+
+
+def safe_live(state_dir: Path) -> dict:
+    """Every SAFE action for real (P1.3). Only on a CI runner: some of them
+    clean caches or write reports."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise SystemExit("safe-live runs every SAFE action for real - CI runners only")
+    modules, _ = load_all_modules(ROOT / "Modules")
+    actions = {a.id: a for m in modules for a in m.actions if a.risk.value == "SAFE"}
+    return {"state_dir": str(state_dir), "cases": run_live(actions, [("run", a) for a in actions], state_dir)}
+
+
+def compare_safe(before_path: Path, rust_path: Path) -> int:
+    """Python ran before Rust and runs again now. Where both Python runs
+    agree, Rust must be the same; where they differ (times, sizes, counters)
+    Rust must give one of the two exit codes and states, and every line
+    both Python runs have."""
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
+        after = {c["name"]: c for c in safe_live(Path(state_dir))["cases"]}
+    before = {c["name"]: c for c in json.loads(before_path.read_text(encoding="utf-8"))["cases"]}
+    rust = {c["name"]: c for c in json.loads(rust_path.read_text(encoding="utf-8"))["cases"]}
+    failed, same = 0, 0
+    if not before or before.keys() != rust.keys() or before.keys() != after.keys():
+        print("MISMATCH: not the same actions")
+        failed += 1
+    for name in before.keys() & rust.keys() & after.keys():
+        a, r, b = before[name], rust[name], after[name]
+        problems = [f"{key}: python {a[key]!r} / {b[key]!r}, rust {r[key]!r}"
+                    for key in ("exit_code", "check_state", "skipped") if r[key] not in (a[key], b[key])]
+        lines = [collections.Counter(c["captured"]) for c in (a, r, b)]
+        if a["captured"] == b["captured"]:
+            same += 1
+            if r["captured"] != a["captured"]:
+                problems.append(f"lines: python {a['captured']!r}, rust {r['captured']!r}")
+        elif missing := (lines[0] & lines[2]) - lines[1]:
+            problems.append(f"lines both Python runs have and Rust has not: {list(missing)!r}")
+        if problems:
+            failed += 1
+            print(f"MISMATCH {name}: " + "; ".join(problems)[:3000])
+    print(f"compare-safe: {len(before)} SAFE actions, {same} with the same lines in both Python runs, {failed} mismatch(es)")
+    return 1 if failed else 0
 
 
 _ME, _CLIENT, _OTHER = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002", "S-1-5-21-1-2-3-1003"
@@ -737,7 +860,9 @@ def main(argv: list[str]) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
         return 0
-    if len(argv) != 3 or argv[1] not in ("oracle", "live", "check-audit", "compare-cli"):
+    if len(argv) == 4 and argv[1] == "compare-safe":
+        return compare_safe(Path(argv[2]), Path(argv[3]))
+    if len(argv) != 3 or argv[1] not in ("oracle", "live", "safe-live", "check-audit", "compare-cli"):
         print(__doc__)
         return 2
     out = Path(argv[2])
@@ -751,7 +876,7 @@ def main(argv: list[str]) -> int:
     # A fresh folder for the items files prepare_plan writes: a file left
     # from an earlier run would get the next one a "-2" name.
     with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
-        data = oracle(Path(state_dir)) if argv[1] == "oracle" else live(Path(state_dir))
+        data = {"oracle": oracle, "live": live, "safe-live": safe_live}[argv[1]](Path(state_dir))
     out.write_text(_json_text(data), encoding="utf-8", newline="\n")
     return 0
 
