@@ -106,7 +106,7 @@ def _update_status_message(install_dir, language: str) -> str | None:
     key = updater.update_status_message_key(status, restored)
     if key is None:
         return None
-    return i18n.translate(key, language).format(log_dir=updater.update_log_dir() or "%TEMP%\\PortableFixUpdate")
+    return i18n.translate(key, language).format(log_dir=updater.latest_log_dir() or "%TEMP%\\PortableFixUpdate")
 
 
 def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardButton.Ok):
