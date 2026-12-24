@@ -112,7 +112,8 @@ def test_saved_presets_past_the_limit_fold_behind_a_button(make_window):
     window.show()
     custom = [b for key, b in window._preset_buttons.items() if key.startswith("custom:")]
     more = window._more_presets_button
-    assert [b.isHidden() for b in custom[VISIBLE_CUSTOM_PRESETS:]] == [True] * (len(custom) - VISIBLE_CUSTOM_PRESETS)
+    # A preset and its menu button share a holder; that is what folds away.
+    assert [b.parentWidget().isHidden() for b in custom[VISIBLE_CUSTOM_PRESETS:]] == [True] * (len(custom) - VISIBLE_CUSTOM_PRESETS)
     assert more.text() == f"More presets ({len(custom) - VISIBLE_CUSTOM_PRESETS})"
     more.click()
     assert all(b.isVisibleTo(window) for b in custom)
@@ -163,14 +164,13 @@ def test_command_boxes_follow_the_text_size(qtbot, make_window, monkeypatch, tex
     assert undo.height() >= 2 * undo.fontMetrics().lineSpacing()
 
 
-def test_the_folded_console_keeps_its_toolbar_whole(qtbot, make_window, text_scale):
+def test_the_run_bar_keeps_its_buttons_whole_at_a_large_text_size(qtbot, make_window, text_scale):
     text_scale(2.0)
     window = make_window()
     window.show()
-    assert window._console_collapsed
-    button = window.console_collapse_button
-    qtbot.waitUntil(lambda: window._console_panel.height() >= button.sizeHint().height(), timeout=5_000)
-    assert button.height() >= button.sizeHint().height()
+    assert window._console_collapsed and window._console_panel.isHidden()
+    for button in (window.console_collapse_button, window.run_button, window.global_select_button):
+        qtbot.waitUntil(lambda b=button: b.height() >= b.sizeHint().height(), timeout=5_000)
 
 
 def test_form_fields_follow_the_text_size(qtbot, make_window, text_scale):
@@ -222,3 +222,24 @@ def test_every_small_button_is_at_least_24_px(qtbot, tmp_path):
                         small.add((button.objectName(), button.text(), button.width(), button.height()))
     assert seen > 100
     assert small == set()
+
+
+def test_every_navigation_entry_fits_a_1093x614_window(qtbot, tmp_path, real_fonts):
+    """SHELL.md step 1 / C20: 1366 x 768 at 125 % leaves 1093 x 614. In
+    Preview mode with no notice the whole navigation shows without scrolling."""
+    window = _real_window(qtbot, tmp_path, is_admin=True)
+    window.resize(1093, 614)
+    window.show()
+    qtbot.waitExposed(window)
+    assert (window.width(), window.height()) == (1093, 614)  # the minimum size allows it
+    assert not window._notice_rows.isVisibleTo(window)
+    nav = window.category_list
+    entries = [row for row, category in enumerate(window._categories_order) if category is not None]
+    assert len(entries) >= 11  # twelve once the Reports page lands
+    assert nav.verticalScrollBar().maximum() == 0
+    for row in entries:
+        rect = nav.visualItemRect(nav.item(row))
+        assert rect.height() >= 24 and 0 <= rect.top() and rect.bottom() <= nav.viewport().height()
+    # The run bar is on screen too, with Run in it.
+    assert window.run_button.isVisibleTo(window)
+    assert window.run_bar.geometry().bottom() <= window.centralWidget().height()

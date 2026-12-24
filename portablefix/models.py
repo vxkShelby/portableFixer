@@ -19,7 +19,9 @@ class ModuleCategory(str, Enum):
     WINGET = "WINGET"
     UNINSTALLER = "UNINSTALLER"
     DASHBOARD = "DASHBOARD"
-    HARDWARE = "HARDWARE"
+    # Pages of the window that no module belongs to.
+    ALL = "ALL"
+    JOB = "JOB"
 
 
 @dataclass

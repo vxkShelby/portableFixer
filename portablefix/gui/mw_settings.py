@@ -45,14 +45,14 @@ class SettingsMixin:
         sysinfo panel, the Job dialog and the dashboard. The actions only
         forward to the existing widgets and handlers; their state is
         re-read from them each time the menu opens."""
-        button = QToolButton()
-        button.setObjectName("selectionBtn")
-        button.setText("⚙")
-        button.setToolTip(self._t("settings_button_tooltip"))
-        button.setAccessibleName(self._t("settings_button_tooltip"))
+        button = self._make_icon_button("Settings", "⚙", self._t("settings_button_tooltip"))
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_button = button
         menu = QMenu(button)
+        # C9: here only while a newer PortableFix is known (_refresh_update_indicator).
+        self.update_menu_action = menu.addAction("")
+        self.update_menu_action.triggered.connect(lambda _checked=False: self._on_update_button_clicked())
+        self.update_menu_action.setVisible(False)
         target_language = "English" if self.settings.language == "sk" else "Slovenčina"
         menu.addAction(self._t("language_switch_tooltip").format(language=target_language)).triggered.connect(
             lambda _checked=False: self._on_toggle_language())
@@ -74,9 +74,13 @@ class SettingsMixin:
         home.setCheckable(True)
         home.setToolTip(self._t("home_mode_toggle_tip"))
         home.triggered.connect(lambda checked: self._set_home_mode(checked))
+        # Quiet mode (G33) is switched here; the "This PC" panel shows its effect.
         quiet = menu.addAction(self._t("quiet_mode_toggle"))
         quiet.setCheckable(True)
-        quiet.toggled.connect(lambda checked: self.quiet_mode_checkbox.setChecked(checked))
+        quiet.setToolTip(self._t("quiet_mode_tooltip"))
+        quiet.setChecked(self.settings.quiet_mode)
+        quiet.toggled.connect(self._on_quiet_mode_toggled)
+        self.quiet_mode_action = quiet
         winget_auto = menu.addAction(self._t("settings_menu_winget_auto"))
         winget_auto.setCheckable(True)
         winget_auto.toggled.connect(lambda checked: self.winget_auto_check_checkbox.setChecked(checked))
@@ -95,8 +99,15 @@ class SettingsMixin:
             lambda _checked=False: self._export_visits_log())
         menu.addAction(self._t("settings_menu_purge")).triggered.connect(
             lambda _checked=False: self._purge_client_data())
+        menu.addSeparator()
         menu.addAction(self._t("settings_menu_help")).triggered.connect(
             lambda _checked=False: self._show_first_run_hint())
+        menu.addAction(f"{self._t('shortcuts_title')}\tF1").triggered.connect(
+            lambda _checked=False: self._show_shortcuts_help())
+        menu.addAction(self._t("export_diagnostics_button")).triggered.connect(
+            lambda _checked=False: self._on_export_diagnostics_clicked())
+        menu.addAction(self._t("report_bug_button")).triggered.connect(
+            lambda _checked=False: self._on_report_bug_clicked())
         menu.addAction(self._t("settings_menu_about")).triggered.connect(
             lambda _checked=False: self._show_about())
 
@@ -104,7 +115,7 @@ class SettingsMixin:
             # setChecked on an unchanged value emits nothing, so this
             # cannot re-trigger the handlers it mirrors.
             home.setChecked(self.settings.home_mode)
-            quiet.setChecked(self.quiet_mode_checkbox.isChecked())
+            quiet.setChecked(self.settings.quiet_mode)
             winget_auto.setChecked(self.winget_auto_check_checkbox.isChecked())
             redact.setChecked(self.settings.redact_for_client)
             for value, action in theme_actions.items():
@@ -178,6 +189,10 @@ class SettingsMixin:
         button = self._preset_buttons.get(preset_key)
         if button is not None:
             button.setChecked(True)
+        # What "exactly this preset" means for the question a later preset
+        # asks before it replaces a selection made by hand (D1).
+        self._lit_preset_selection = frozenset(
+            aid for aid, cb in self._action_checkboxes.items() if cb.isChecked())
         # Jump the sidebar to the category holding the first action the
         # preset just selected - without this, applying a preset checked
         # the right boxes correctly but left whichever category the sidebar
@@ -197,12 +212,44 @@ class SettingsMixin:
         # A distinct objectName/checkable state from selectionBtn on purpose -
         # selectionBtn is shared by many one-shot action buttons elsewhere in
         # this file, and those must stay plain (non-toggling) buttons.
-        button = self._make_selection_button(text, lambda: self._apply_preset(preset_key))
+        button = self._make_selection_button(text, lambda: self._on_preset_clicked(preset_key))
         button.setObjectName("presetBtn")
         button.setCheckable(True)
         self._preset_button_group.addButton(button)
         self._preset_buttons[preset_key] = button
         return button
+
+    def _preset_name(self, preset_key: str) -> str:
+        if preset_key.startswith(CUSTOM_PRESET_PREFIX):
+            return preset_key[len(CUSTOM_PRESET_PREFIX):]
+        return self._t(f"preset_{preset_key}")
+
+    def _preset_button_text(self, preset_key: str) -> str:
+        """The name and how many of its actions this view lists."""
+        count = sum(aid in self._listed_ids for aid in self._preset_action_ids(preset_key))
+        return f"{self._preset_name(preset_key)} · {count}"
+
+    def _on_preset_clicked(self, preset_key: str) -> None:
+        """A click on a preset, on the Overview or in the Selection menu.
+        D1: a preset replaces the selection and asks first when that would
+        lose ticks made by hand; then the run bar says what it did."""
+        name = self._preset_name(preset_key)
+        if not self._confirm_replace_selection(name):
+            # The click has lit the button already; nothing matches a preset now.
+            self._clear_lit_preset()
+            return
+        self._apply_preset(preset_key)
+        self._say_selection(self._t("shell_did_preset").format(name=name, count=len(self._lit_preset_selection)))
+
+    def _clear_lit_preset(self) -> None:
+        self._lit_preset_selection = None
+        # An exclusive QButtonGroup refuses to drop to zero checked buttons
+        # through setChecked(False) on the checked one - lift exclusivity for
+        # the moment it takes.
+        self._preset_button_group.setExclusive(False)
+        for button in self._preset_button_group.buttons():
+            button.setChecked(False)
+        self._preset_button_group.setExclusive(True)
 
     def _job_info(self) -> dict:
         return {
@@ -221,6 +268,18 @@ class SettingsMixin:
         self.job_button.setProperty("set", bool(client or self.settings.technician_name))
         self.job_button.style().unpolish(self.job_button)
         self.job_button.style().polish(self.job_button)
+        # The same facts on the Job page (absent in Home mode).
+        summary = getattr(self, "job_summary_label", None)
+        if summary is not None:
+            job = self._job_info()
+            filled = any(job.values())
+            summary.setText(
+                " · ".join(
+                    f"{self._t(f'shell_job_{field}')}: {job[field]}"
+                    for field in ("client", "technician", "note") if job[field]
+                ) if filled else self._t("shell_job_empty")
+            )
+            self.job_edit_button.setText(self._t("shell_job_edit" if filled else "shell_job_fill"))
 
     def _set_job(self, technician: str, client: str, note: str) -> None:
         technician = technician.strip()[:MAX_TECHNICIAN_NAME_LENGTH]
@@ -250,6 +309,7 @@ class SettingsMixin:
         self.setStyleSheet(sheet)
         if self._console_window is not None:
             self._console_window.setStyleSheet(sheet)
+        self._refresh_icons()
         # G21: lines already printed take the new theme's colours too.
         self._refill_console(self.console.toPlainText())
 
@@ -412,26 +472,40 @@ class SettingsMixin:
         while layout.count() > self._builtin_preset_items:
             widget = layout.takeAt(self._builtin_preset_items).widget()
             if widget is not None and widget is not self.save_preset_button:
-                key = next((k for k, b in self._preset_buttons.items() if b is widget), None)
-                if key is not None:
-                    del self._preset_buttons[key]
-                self._preset_button_group.removeButton(widget)
                 widget.deleteLater()
+        for key in [k for k in self._preset_buttons if k.startswith(CUSTOM_PRESET_PREFIX)]:
+            self._preset_button_group.removeButton(self._preset_buttons.pop(key))
         overflow = []
         for index, (name, action_ids) in enumerate(self.settings.custom_presets.items()):
-            button = self._make_preset_button(name, CUSTOM_PRESET_PREFIX + name)
+            key = CUSTOM_PRESET_PREFIX + name
+            # The preset and, joined to it, the button for its menu (Delete):
+            # a right-click alone was found by nobody and has no keyboard way.
+            holder = QWidget()
+            pair = QHBoxLayout(holder)
+            pair.setContentsMargins(0, 0, 0, 0)
+            pair.setSpacing(0)
+            button = self._make_preset_button(self._preset_button_text(key), key)
             button.setProperty("custom", True)
             button.setToolTip(self._tn("preset_custom_tooltip", len(action_ids), "action"))
             button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             button.customContextMenuRequested.connect(
                 lambda pos, b=button, n=name: self._show_custom_preset_menu(b, n, pos)
             )
-            layout.addWidget(button)
+            pair.addWidget(button)
+            menu_button = self._make_icon_button(
+                "ChevronDown", "▾", self._t("shell_preset_menu").format(name=name))
+            menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(menu_button)
+            menu.addAction(self._t("preset_delete").format(name=name)).triggered.connect(
+                lambda _checked=False, n=name: self._delete_custom_preset(n))
+            menu_button.setMenu(menu)
+            pair.addWidget(menu_button)
+            layout.addWidget(holder)
             if index >= VISIBLE_CUSTOM_PRESETS:
-                button.setVisible(False)
-                overflow.append(button)
-        # The buttons stay buttons (checked state, right-click to delete);
-        # only the rows they would take from the action list are folded away.
+                holder.setVisible(False)
+                overflow.append(holder)
+        # The buttons stay buttons (checked state, their menu); only the rows
+        # they would take from the page are folded away.
         self._more_presets_button = None
         if overflow:
             more = self._make_selection_button(
@@ -440,8 +514,8 @@ class SettingsMixin:
             more.setCheckable(True)
 
             def show_overflow(shown: bool) -> None:
-                for button in overflow:
-                    button.setVisible(shown)
+                for holder in overflow:
+                    holder.setVisible(shown)
                 more.setText(self._t("presets_less") if shown else self._t("presets_more").format(count=len(overflow)))
             more.toggled.connect(show_overflow)
             layout.addWidget(more)
@@ -519,6 +593,8 @@ class SettingsMixin:
             self._t("mode_switch_a11y").format(mode=self._t("mode_preview" if dry_run else "mode_live"))
         )
         self.live_mode_banner.setVisible(not dry_run)
+        if self._console_window is not None:
+            self._console_window.setWindowTitle(self._console_window_title())
 
     def _apply_run_button_dry_run_tint(self) -> None:
         """The Run button's look and label: amber while it would change the
@@ -533,10 +609,20 @@ class SettingsMixin:
             self.run_button.setText(self._t("run_selected_preview" if dry_run else "run_selected"))
         self.run_button.setProperty("dryrun", "true" if dry_run else "false")
         tip = self._t("run_dry_run_tooltip") if dry_run else self._t("run_selected")
+        blocked = self._batch_start_blocked()
+        if count and blocked:
+            # Disabled with the reason, not a button that silently does nothing.
+            tip = self._t("shell_run_blocked")
         self.run_button.setToolTip(f"{tip} (F5)")
-        self.run_button.setEnabled(bool(count) and not self._batch_start_blocked())
-        self.run_button.style().unpolish(self.run_button)
-        self.run_button.style().polish(self.run_button)
+        # What it would start, for a screen reader: the selection, or why not now.
+        self.run_button.setAccessibleDescription(tip if count and blocked else self.selection_summary_button.text())
+        self.run_button.setEnabled(bool(count) and not blocked)
+        # Live mode is said next to the button that acts on it too.
+        self.live_tag.setVisible(not dry_run)
+        self.run_bar.setProperty("live", "false" if dry_run else "true")
+        for widget in (self.run_button, self.run_bar):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
     def _language_toggle_busy(self) -> bool:
         # A panel's restore point, winget scan/update or uninstall (G01)
@@ -581,18 +667,22 @@ class SettingsMixin:
         # restore both so a language switch doesn't strand them at the top.
         # By what the row shows, not its index: a Home/Tech switch changes
         # which rows exist.
-        row = self.category_list.currentRow()
-        saved_category = self._categories_order[row] if 0 <= row < len(self._categories_order) else None
+        saved_category = self._current_category()
+        saved_before_search = self._page_before_search
         saved_risk = self.risk_filter.currentData()
+        saved_selected_only = self._selected_only
         saved_focused_action_id = next(
             (aid for aid, cb in self._action_checkboxes.items() if cb.hasFocus()), None
         )
         # The rebuild makes every widget fresh: carry the technician's work over.
         saved_checked = [aid for aid, cb in self._action_checkboxes.items() if cb.isChecked()]
+        saved_note = self._selection_note
+        saved_lit = self._lit_preset_selection
         saved_console = self.console.toPlainText()
         saved_search = self.search_box.text()
         saved_symptom = self.symptom_box.text()
         help_card_open = not self.first_run_banner.isHidden()
+        saved_pc_open = self.sysinfo_toggle_button.isChecked()
         if self._console_window is not None:
             self._console_window.close()  # hands the console back before the old UI goes
         old_central = self.centralWidget()
@@ -605,21 +695,33 @@ class SettingsMixin:
         ):
             rows.clear()
         self._build_ui()
+        self._set_sysinfo_open(saved_pc_open)
+        self._bulk_selecting = True
         for action_id in saved_checked:
             checkbox = self._action_checkboxes.get(action_id)
             if checkbox is not None:
                 checkbox.setChecked(True)
+        self._bulk_selecting = False
+        self._selection_note = saved_note
+        self._lit_preset_selection = saved_lit
         if saved_console:
             self._refill_console(saved_console)
-        self.search_box.setText(saved_search)
         self.symptom_box.setText(saved_symptom)
         self.first_run_banner.setVisible(help_card_open)
         self._refresh_dashboard()
         if old_central is not None:
             old_central.deleteLater()
-        if saved_category in self._categories_order:
-            self.category_list.setCurrentRow(self._categories_order.index(saved_category))
+        # The page first, then what narrows it: going to a page resets the
+        # risk filter, and a search moves to "All actions" by itself.
+        if saved_search:
+            self._goto(saved_before_search or saved_category)
+            self.search_box.setText(saved_search)
+        else:
+            self._goto(saved_category)
         self.risk_filter.setCurrentIndex(max(self.risk_filter.findData(saved_risk), 0))
+        if saved_selected_only:
+            self._show_selected_only(True)
+        self._update_status_bar()
         if saved_focused_action_id is not None:
             checkbox = self._action_checkboxes.get(saved_focused_action_id)
             if checkbox is not None:

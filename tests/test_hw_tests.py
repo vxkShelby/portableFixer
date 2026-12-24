@@ -338,7 +338,7 @@ def test_fail_and_close_on_external_tests(qtbot, monkeypatch):
 
 def test_hardware_page_result_lands_in_the_hand_over_form(make_window):
     window = make_window(language="en", run_id="run_hw_page")
-    assert window.category_list.item(window.category_list.count() - 1).text() == "Hardware tests"
+    assert window.category_list.item(window.category_list.count() - 1).text() == "Job and hand-over"
     assert set(window._hw_test_rows) == set(hw_tests.TESTS)
     button, result = window._hw_test_rows["keyboard"]
     button.click()
