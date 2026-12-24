@@ -1,79 +1,155 @@
 """The checklist a per-item action (research G05) asks with before a batch:
 which of the listed items the action should work on. Nothing is checked
-beforehand - an item is changed only when the technician picked it."""
+beforehand - an item is changed only when the technician picked it.
+
+Three outcomes, each with its own button (redesign PAGES.md B5): use the
+ticked items, skip this action, cancel the whole batch."""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
+    QLineEdit,
     QPushButton,
-    QVBoxLayout,
+    QTreeWidget,
+    QTreeWidgetItem,
 )
 
+from .. import i18n
 from ..items import Item
+from .confirm_dialog import LARGE, DialogShell
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 
 
-class ItemsDialog(QDialog):
-    def __init__(self, title: str, intro: str, items: list[Item], texts: dict, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.resize(760, 480)
-        layout = QVBoxLayout(self)
+class ItemsDialog(DialogShell):
+    """`texts` holds the caller's words for "select_all" and "select_none".
+    `step` is (n, m) when several per-item actions are asked one after
+    another."""
+
+    def __init__(
+        self, title: str, intro: str, items: list[Item], texts: dict, *, language: str = "sk",
+        step: tuple[int, int] | None = None, parent=None,
+    ):
+        if step:
+            title += i18n.translate("items_step", language).format(n=step[0], m=step[1])
+        super().__init__(title, language=language, width=LARGE, parent=parent)
+        self._t = lambda key: i18n.translate(key, language)
+        self._skipped = False
+        layout = self.body
         intro_label = QLabel(intro)
         intro_label.setWordWrap(True)
         layout.addWidget(intro_label)
-        self.list_widget = QListWidget()
+
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(self._t("items_search"))
+        self.search.setAccessibleName(self._t("items_search"))
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        top.addWidget(self.search, 1)
+        self.count_label = QLabel()
+        top.addWidget(self.count_label)
+        layout.addLayout(top)
+
+        self.list_widget = QTreeWidget()
         self.list_widget.setObjectName("itemsList")
         self.list_widget.setAccessibleName(title)
+        self.list_widget.setRootIsDecorated(False)
+        self.list_widget.setUniformRowHeights(True)
+        self.list_widget.setHeaderLabels([self._t(f"items_col_{name}") for name in ("name", "detail", "note")])
+        # As tall as its rows, until the dialog reaches the screen's height.
+        self.list_widget.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
         for item in items:
-            text = item.label
-            if item.risk_hint:
-                text += f"  [{item.risk_hint}]"
-            if item.detail:
-                text += f"\n    {item.detail}"
-            row = QListWidgetItem(text)
+            row = QTreeWidgetItem([item.label, item.detail, item.risk_hint])
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            row.setCheckState(Qt.CheckState.Unchecked)
-            row.setData(_ID_ROLE, item.id)
-            row.setToolTip(f"{item.id}\n{item.detail}" if item.detail else item.id)
-            self.list_widget.addItem(row)
+            row.setCheckState(0, Qt.CheckState.Unchecked)
+            row.setData(0, _ID_ROLE, item.id)
+            # A long detail is cut by its column: the whole of it is here
+            # and in the line under the list.
+            for column in range(3):
+                row.setToolTip(column, f"{item.id}\n{item.detail}" if item.detail else item.id)
+            self.list_widget.addTopLevelItem(row)
+        for column in (0, 2):
+            self.list_widget.resizeColumnToContents(column)
+        self.list_widget.itemChanged.connect(self._update)
+        self.list_widget.currentItemChanged.connect(self._show_details)
         layout.addWidget(self.list_widget, 1)
+        self.empty_label = QLabel()
+        self.empty_label.setObjectName("emptyState")
+        self.empty_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.empty_label.setWordWrap(True)
+        self.empty_label.hide()
+        layout.addWidget(self.empty_label)
+        # Id and full detail of the focused row; item text may come from
+        # the client's registry, so plain text only.
+        self.details_label = QLabel()
+        self.details_label.setObjectName("mono")
+        self.details_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.details_label.setWordWrap(True)
+        self.details_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.details_label)
+
         select_row = QHBoxLayout()
         for key, state in (("select_all", Qt.CheckState.Checked), ("select_none", Qt.CheckState.Unchecked)):
             button = QPushButton(texts[key])
             button.setObjectName("selectionBtn")
+            button.setAutoDefault(False)
             button.clicked.connect(lambda _checked=False, s=state: self._set_all(s))
             select_row.addWidget(button)
         select_row.addStretch(1)
         layout.addLayout(select_row)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        # Qt's standard buttons stay English in the Slovak UI.
-        for button_kind, key in ((QDialogButtonBox.StandardButton.Ok, "ok"), (QDialogButtonBox.StandardButton.Cancel, "cancel")):
-            if key in texts:
-                buttons.button(button_kind).setText(texts[key])
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+
+        # "Cancel the batch" is the default and the Esc answer, as Cancel was.
+        self.add_buttons("", self._t("items_cancel_batch"))
+        self.skip_button = self.add_secondary(self._t("items_skip"))
+        self.skip_button.clicked.connect(self._skip)
+        self._update()
+
+    def _rows(self) -> list[QTreeWidgetItem]:
+        return [self.list_widget.topLevelItem(i) for i in range(self.list_widget.topLevelItemCount())]
 
     def _set_all(self, state) -> None:
-        for index in range(self.list_widget.count()):
-            self.list_widget.item(index).setCheckState(state)
+        """Ticks or clears the rows the search shows."""
+        for row in self._rows():
+            if not row.isHidden():
+                row.setCheckState(0, state)
+
+    def _filter(self, text: str) -> None:
+        needle = text.strip().casefold()
+        shown = 0
+        for row in self._rows():
+            hidden = bool(needle) and not any(needle in row.text(column).casefold() for column in range(3))
+            row.setHidden(hidden)
+            shown += not hidden
+        self.empty_label.setText(self._t("items_filtered_none").format(text=text.strip()))
+        self.empty_label.setVisible(not shown and bool(needle))
+
+    def _show_details(self, row, _previous=None) -> None:
+        self.details_label.setText("" if row is None else "\n".join(
+            part for part in (row.data(0, _ID_ROLE), row.text(1)) if part
+        ))
+
+    def _update(self, *_args) -> None:
+        count = len(self.chosen_ids())
+        self.count_label.setText(self._t("items_count").format(count=count, total=self.list_widget.topLevelItemCount()))
+        self.confirm_button.setText(self._t("items_use").format(count=count))
+        self.set_reason("" if count else self._t("items_reason_none"))
+
+    def _skip(self) -> None:
+        self._skipped = True
+        # Not through accept(): that is "use the ticked items".
+        self.done(QDialog.DialogCode.Accepted)
 
     def chosen_ids(self) -> list[str]:
-        return [
-            self.list_widget.item(i).data(_ID_ROLE)
-            for i in range(self.list_widget.count())
-            if self.list_widget.item(i).checkState() == Qt.CheckState.Checked
-        ]
+        """Every ticked id, also of rows the search hides right now."""
+        return [row.data(0, _ID_ROLE) for row in self._rows() if row.checkState(0) == Qt.CheckState.Checked]
 
     def ask(self) -> list[str] | None:
-        """The checked ids ([] = none), or None when the batch was cancelled."""
+        """The checked ids, [] when the action is skipped, or None when the
+        batch was cancelled."""
         if self.exec() != QDialog.DialogCode.Accepted:
             return None
-        return self.chosen_ids()
+        return [] if self._skipped else self.chosen_ids()

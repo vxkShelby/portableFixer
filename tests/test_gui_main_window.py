@@ -8307,7 +8307,8 @@ def test_items_dialog_starts_with_nothing_checked(qtbot):
                          {"select_all": "all", "select_none": "none"})
     qtbot.addWidget(dialog)
     assert dialog.chosen_ids() == []
-    assert dialog.list_widget.item(0).text() == "A  [MODERATE]\n    d"
+    row = dialog.list_widget.topLevelItem(0)
+    assert [row.text(column) for column in range(3)] == ["A", "d", "MODERATE"]
     dialog._set_all(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.CheckState.Checked)
     assert dialog.chosen_ids() == ["a", "b"]
 
@@ -9109,18 +9110,63 @@ def test_cpu_cores_follow_the_language_and_slovak_plural(qtbot, tmp_path):
         assert window._sysinfo_labels["cpu_name"].text() == f"CPU ({text})"
 
 
-def test_items_dialog_buttons_use_the_given_texts(qtbot):
-    from PySide6.QtWidgets import QDialogButtonBox
+def test_items_dialog_names_its_three_outcomes(qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
 
+    from portablefix import i18n
     from portablefix.gui.items_dialog import ItemsDialog
     from portablefix.items import Item
 
-    dialog = ItemsDialog("t", "intro", [Item("a", "A")],
-                         {"select_all": "all", "select_none": "none", "ok": "Dobre", "cancel": "Zrusit"})
-    qtbot.addWidget(dialog)
-    box = dialog.findChild(QDialogButtonBox)
-    assert box.button(QDialogButtonBox.StandardButton.Ok).text() == "Dobre"
-    assert box.button(QDialogButtonBox.StandardButton.Cancel).text() == "Zrusit"
+    def answer(press):
+        dialog = ItemsDialog(
+            "Pick", "intro", [Item("a", "Alpha", "x.exe /s"), Item("b", "Beta", "", "system")],
+            {"select_all": "all", "select_none": "none"}, language="en", step=(2, 3),
+        )
+        qtbot.addWidget(dialog)
+
+        def run(self):
+            press(self)
+            return self.result()
+
+        monkeypatch.setattr(ItemsDialog, "exec", run)
+        return dialog, dialog.ask()
+
+    def t(key, **values):
+        return i18n.translate(key, "en").format(**values)
+
+    def use_one(dialog):
+        assert dialog.windowTitle() == "Pick (step 2 of 3)"
+        # Nothing ticked: "use" is off and says why; Cancel the batch is the default.
+        assert not dialog.confirm_button.isEnabled() and dialog.reason_label.text() == t("items_reason_none")
+        assert dialog.cancel_button.isDefault() and dialog.cancel_button.text() == t("items_cancel_batch")
+        dialog.accept()
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        dialog.list_widget.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
+        assert dialog.confirm_button.text() == t("items_use", count=1)
+        assert dialog.count_label.text() == t("items_count", count=1, total=2)
+        # The search hides rows; a hidden ticked row still counts and "all" ticks only what is shown.
+        dialog.search.setText("alpha")
+        assert [dialog.list_widget.topLevelItem(i).isHidden() for i in range(2)] == [False, True]
+        dialog.list_widget.setCurrentItem(dialog.list_widget.topLevelItem(0))
+        assert dialog.details_label.text() == "a\nx.exe /s"
+        dialog.search.setText("zzz")
+        assert dialog.empty_label.text() == t("items_filtered_none", text="zzz") and not dialog.empty_label.isHidden()
+        dialog._set_all(Qt.CheckState.Checked)
+        assert dialog.chosen_ids() == ["b"]
+        dialog.confirm_button.click()
+
+    assert answer(use_one)[1] == ["b"]
+
+    def skip(dialog):
+        dialog.list_widget.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+        assert dialog.skip_button.text() == t("items_skip")
+        dialog.skip_button.click()
+
+    # Skip is "no items", whatever is ticked; cancel and Esc are "no batch".
+    assert answer(skip)[1] == []
+    assert answer(lambda dialog: dialog.cancel_button.click())[1] is None
+    assert answer(lambda dialog: dialog.reject())[1] is None
 
 
 def test_batch_review_shows_an_estimate_only_from_history(qtbot, tmp_path, monkeypatch):
