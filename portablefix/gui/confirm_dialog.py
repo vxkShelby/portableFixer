@@ -7,7 +7,7 @@ restore point. The batch review (batch_review) is the same shell."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QGuiApplication, QTextOption
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QListWidget, QPlainTextEdit, QPushButton,
+    QCheckBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -29,6 +29,19 @@ def facts(language: str, restore_point: str, undo: str, restart: str, estimate: 
     none = i18n.translate("facts_none", language)
     slots = (("facts_restore_point", restore_point), ("facts_undo", undo), ("facts_restart", restart))
     return [f"{i18n.translate(key, language)}: {value or none}" for key, value in slots] + ([estimate] if estimate else [])
+
+
+class _CheckLabel(QLabel):
+    """The wrapped text of a tick; a click on it is a click on the tick."""
+
+    def __init__(self, text: str, box: QCheckBox):
+        super().__init__(text)
+        self._box = box
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._box.click()
 
 
 class DialogShell(QDialog):
@@ -122,6 +135,20 @@ class DialogShell(QDialog):
         self.body.addWidget(label)
         return label
 
+    def add_check(self, text: str) -> QCheckBox:
+        """A tick whose text wraps. A QCheckBox draws its text on one line,
+        and a long one would make the body wider than the dialog."""
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        box = QCheckBox()
+        box.setAccessibleName(text)
+        label = _CheckLabel(text, box)
+        layout.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(label, 1)
+        self.body.addWidget(row)
+        return box
+
     def add_command(self, text: str) -> QPlainTextEdit:
         """A read-only monospace box for a command, shown whole."""
         box = QPlainTextEdit(text)
@@ -143,6 +170,9 @@ class DialogShell(QDialog):
         self.confirm_button = self.buttons.addButton(confirm_text, QDialogButtonBox.ButtonRole.AcceptRole)
         self.confirm_button.setObjectName("runButton")
         self.confirm_button.setProperty("dryrun", "false" if danger else "true")
+        # The button box polished it on creation, before it had its name.
+        self.confirm_button.style().unpolish(self.confirm_button)
+        self.confirm_button.style().polish(self.confirm_button)
         self.cancel_button = self.buttons.addButton(
             cancel_text or i18n.translate("dialog_cancel", self.language), QDialogButtonBox.ButtonRole.RejectRole
         )
@@ -243,9 +273,8 @@ class ConfirmDialog(DialogShell):
 
         self.ack_checkbox: QCheckBox | None = None
         if acknowledge:
-            self.ack_checkbox = QCheckBox(acknowledge)
+            self.ack_checkbox = self.add_check(acknowledge)
             self.ack_checkbox.toggled.connect(self._update_confirm)
-            self.body.addWidget(self.ack_checkbox)
         self.add_buttons(confirm_text, cancel_text, danger=danger or live)
         self._update_confirm()
 
