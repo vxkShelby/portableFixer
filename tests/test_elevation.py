@@ -162,11 +162,12 @@ def test_must_verify_elevated_only_for_a_frozen_elevated_unprotected_install(tmp
 
 
 def test_harden_environment_changes_only_an_elevated_process(monkeypatch):
-    monkeypatch.setattr(elevation.os, "environ", {"PATH": "user"})
-    monkeypatch.setattr(elevation.paths, "elevated_environment", lambda path: {"PATH": "safe, was " + path})
+    user = {"PATH": "user", "cor_profiler_path": "x", "COMPlus_Version": "x", "__Compat_Layer": "x", "TEMP": "kept"}
+    monkeypatch.setattr(elevation.os, "environ", dict(user))
+    monkeypatch.setattr(elevation.paths, "elevated_environment", lambda: {"PATH": "safe"})
     monkeypatch.setattr(elevation, "is_admin", lambda: False)
     elevation.harden_environment()
-    assert elevation.os.environ == {"PATH": "user"}
+    assert elevation.os.environ == user
     monkeypatch.setattr(elevation, "is_admin", lambda: True)
     elevation.harden_environment()
-    assert elevation.os.environ == {"PATH": "safe, was user"}
+    assert elevation.os.environ == {"PATH": "safe", "TEMP": "kept"}

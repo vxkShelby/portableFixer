@@ -18,9 +18,12 @@ def is_admin() -> bool:
 def harden_environment() -> None:
     """Called once at start-up: every process an elevated PortableFix starts
     inherits this environment, so none of them finds a program or PowerShell
-    module in a folder a standard user can write (a planted winget.exe)."""
+    module in a folder a standard user can write (a planted winget.exe), or
+    loads code a user's variable names (a .NET profiler)."""
     if is_admin():
-        os.environ.update(paths.elevated_environment(os.environ.get("PATH", "")))
+        for name in [name for name in os.environ if paths.loads_code(name)]:
+            del os.environ[name]
+        os.environ.update(paths.elevated_environment())
 
 
 def elevation_blockers(base_dir: Path, should_stop: Callable[[], bool] | None = None) -> list[str]:

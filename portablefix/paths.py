@@ -332,32 +332,38 @@ def admin_only(path: str) -> bool:
         kernel32.LocalFree(descriptor)
 
 
-def _admin_only_path_entry(entry: str) -> bool:
-    # The text is compared first, so a dead network drive on PATH is never touched.
-    text = os.path.normpath(entry).casefold()
-    if not any(text.startswith(root.rstrip("\\").casefold() + "\\") for root in _program_files_dirs()):
-        return False
-    return is_protected_install(Path(entry)) and admin_only(os.path.realpath(entry))
+# Variables that make powershell.exe (.NET Framework) or Windows load other code
+# into a child. The same list as dropped_variable() in rust/pfx-core/src/exec.rs;
+# PSModulePath is replaced below instead.
+_CODE_LOADING_PREFIXES = ("COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_")
+_CODE_LOADING_NAMES = ("__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH")
 
 
-def elevated_environment(path: str) -> dict[str, str]:
+def loads_code(name: str) -> bool:
+    upper = name.upper()
+    return upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
+
+
+def elevated_environment() -> dict[str, str]:
     """The variables an elevated process must not take from the user's own
     environment, because they decide which program or module a bare name
-    starts. PATH: the Windows folders, then those Program Files entries of
-    `path` only administrators can write. {} off Windows."""
+    starts. PATH is the Windows folders only: winget, the one other program
+    the catalog needs, is started by full path. {} off Windows."""
     system32, windows = _system32_dir(), _windows_dir()
     if os.name != "nt" or not system32 or not windows:
         return {}
     powershell_dir = os.path.join(system32, "WindowsPowerShell", "v1.0")
-    entries = [system32, windows, os.path.join(system32, "Wbem"), powershell_dir, os.path.join(system32, "OpenSSH")]
-    entries += [entry for entry in (e.strip().strip('"') for e in path.split(os.pathsep)) if _admin_only_path_entry(entry)]
     # Not Documents\WindowsPowerShell\Modules, which PowerShell searches first:
     # a module there can replace any cmdlet. Windows' own folder leads, since
     # 5.1 puts Documents back when the value equals the machine-wide default.
     modules = [os.path.join(powershell_dir, "Modules")]
     modules += [os.path.join(root, "WindowsPowerShell", "Modules") for root in _program_files_dirs()[:1]]
     return {
-        "PATH": os.pathsep.join(entries), "PSModulePath": os.pathsep.join(modules),
+        "PATH": os.pathsep.join(
+            [system32, windows, os.path.join(system32, "Wbem"), powershell_dir, os.path.join(system32, "OpenSSH")]
+        ),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+        "PSModulePath": os.pathsep.join(modules),
         "SystemRoot": windows, "windir": windows, "ComSpec": os.path.join(system32, "cmd.exe"),
     }
 

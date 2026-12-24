@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -498,24 +499,28 @@ def test_admin_only_reads_the_acl(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PATH")
-def test_elevated_environment_drops_user_writable_path_and_module_entries(tmp_path, monkeypatch):
-    program_files = tmp_path / "PF"
-    good, open_folder, user = program_files / "Good", program_files / "Open", tmp_path / "user"
-    for folder in (good, open_folder, user):
-        folder.mkdir(parents=True)
-    monkeypatch.setattr(paths, "_program_files_dirs", lambda: [str(program_files)])
-    monkeypatch.setattr(paths, "admin_only", lambda path: os.path.basename(path) == "Good")
-    env = paths.elevated_environment(os.pathsep.join([str(user), str(open_folder), f'"{good}"', ".", "", str(program_files) + "\\..\\user"]))
-    entries = env["PATH"].split(os.pathsep)
-    system32 = paths._system32_dir()
-    assert entries[0] == system32 and entries[-1] == str(good)
-    assert not {str(user), str(open_folder), "."} & set(entries) and len(entries) == 6
+def test_elevated_environment_names_only_folders_administrators_control():
+    env = paths.elevated_environment()
+    assert env["PATH"].split(os.pathsep)[0] == paths._system32_dir()
+    for folder in (env["PATH"] + os.pathsep + env["PSModulePath"]).split(os.pathsep):
+        assert paths.admin_only(folder) or not os.path.exists(folder), folder
     # What Windows PowerShell 5.1 makes of it: no Documents folder put back.
     out = subprocess.run(
-        paths.powershell_argv("-Command", "$env:PSModulePath; (Get-Command Get-Acl).Module.Path"), env={**os.environ, **env},
+        paths.powershell_argv("-Command", "$env:PSModulePath"), env={**os.environ, **env},
         capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
-    ).stdout.splitlines()
-    assert env["PSModulePath"].split(os.pathsep)[0] in out[0] and "Documents" not in out[0]
+    ).stdout.strip()
+    assert out == env["PSModulePath"]
+
+
+def test_rust_and_python_drop_the_same_variables():
+    source = (Path(__file__).resolve().parent.parent / "rust/pfx-core/src/exec.rs").read_text(encoding="utf-8")
+    body = source.split("fn dropped_variable(", 1)[1].split("\n}", 1)[0]
+    # Python replaces PSModulePath instead of dropping it.
+    assert set(re.findall(r'"([A-Z_]+)"', body)) - {"PSMODULEPATH"} == {
+        *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES,
+    }
+    if os.name == "nt":
+        assert f'"{paths.elevated_environment()["PATHEXT"]}"' in source
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PATH")
@@ -532,4 +537,4 @@ def test_a_planted_tool_and_module_do_not_run_in_a_hardened_child(tmp_path):
                               creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
 
     assert run(dirty) == "found 2"
-    assert run({**dirty, **paths.elevated_environment(dirty["PATH"])}) == "found 0"
+    assert run({**dirty, **paths.elevated_environment()}) == "found 0"
