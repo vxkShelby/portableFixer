@@ -1,0 +1,34 @@
+{
+  "run_id": "20260810T080000-00000002",
+  "hostname": "DIELNA-PC01",
+  "generated_at": "2026-08-10T08:00:03.123456+00:00",
+  "os": "Windows-11-10.0.26100-SP0",
+  "snapshot_before": {
+    "free_gb": 100.0,
+    "total_gb": 476.0
+  },
+  "snapshot_after": {
+    "free_gb": 101.5,
+    "total_gb": 476.0
+  },
+  "actions": [
+    {
+      "timestamp": "2026-08-10T08:00:02.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_disk_report",
+      "label": "Stav disku (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 0,
+      "dry_run": true,
+      "output": "[DRY-RUN] Write-Output 'Disk: ACME SSD 512GB, s\u00e9riov\u00e9 \u010d\u00edslo: ACME-0000-0001';\nWrite-Output 'Profil: C:\\Users\\zakaznik\\Documents, IP 192.0.2.10, <b>\u017elt\u00fd k\u00f4\u0148</b> & \"\u00favodzovky\"';\nWrite-Output 'PFJSON:{\"findings\": [{\"id\": \"disk.wear\", \"severity\": \"attention\", \"area\": \"disk\", \"msg_sk\": \"Disk je opotrebovan\u00fd na 81 %.\", \"msg_en\": \"The disk is 81 % worn.\", \"fix\": [\"fx_service_note\"]}, {\"id\": \"security.defender\", \"severity\": \"ok\", \"area\": \"security\", \"msg_sk\": \"Ochrana je zapnut\u00e1.\", \"msg_en\": \"Protection is on.\", \"fix\": []}]}';\nWrite-Output 'PFJSON:{\"metrics\": [{\"kind\": \"disk\", \"device\": \"00112233aabbccdd\", \"name\": \"ACME SSD 512GB\", \"wear_pct\": 81, \"power_on_hours\": 12345, \"temperature_c\": 38.5}]}'"
+    }
+  ],
+  "requires_restart": [],
+  "previous_comparison": {
+    "previous_run_id": "20260803T080000-00000001",
+    "previous_generated_at": "2026-08-03T08:00:09.123456+00:00",
+    "free_gb_delta": 0.0,
+    "previous_action_count": 6,
+    "action_count": 1
+  }
+}

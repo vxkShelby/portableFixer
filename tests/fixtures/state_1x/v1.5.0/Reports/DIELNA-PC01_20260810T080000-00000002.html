@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PortableFix report 20260810T080000-00000002</title>
+<style>
+* { box-sizing: border-box; }
+body { font-family: 'Segoe UI', sans-serif; background: #1a1b26; color: #c0caf5;
+       margin: 0; padding: 32px; font-size: 14px; }
+.wrap { max-width: 900px; margin: 0 auto; }
+h1 { color: #7aa2f7; font-size: 22px; margin: 0 0 4px 0; }
+.meta { color: #7982a9; margin-bottom: 20px; line-height: 1.6; }
+.chips { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+.chip { background: #24283b; border-radius: 8px; padding: 10px 18px; text-align: center; }
+.chip .num { font-size: 20px; font-weight: bold; display: block; }
+.chip.ok .num { color: #9ece6a; }
+.chip.fail .num { color: #f7768e; }
+.chip.dry .num { color: #e0af68; }
+.chip .lbl { font-size: 11px; color: #7982a9; text-transform: uppercase; }
+.card { background: #24283b; border-radius: 8px; padding: 12px 16px; margin-bottom: 8px; }
+.card.fail { border-left: 3px solid #f7768e; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.status { font-weight: bold; font-size: 12px; border-radius: 8px; padding: 1px 9px; color: #1a1b26; }
+.status.ok { background: #9ece6a; }
+.status.fail { background: #f7768e; }
+.label { font-weight: 600; flex: 1; }
+.badge { font-size: 10px; font-weight: bold; border-radius: 7px; padding: 1px 8px; color: #1a1b26; }
+.mod { color: #7982a9; font-size: 12px; }
+.ts { color: #7982a9; font-size: 11px; }
+.dry-tag { color: #e0af68; font-size: 11px; font-weight: bold; }
+details { margin-top: 8px; }
+summary { color: #7aa2f7; cursor: pointer; font-size: 12px; }
+pre { background: #16161e; border-radius: 6px; padding: 10px; overflow-x: auto;
+      font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: #a9b1d6;
+      white-space: pre-wrap; word-break: break-word; }
+h2 { color: #bb9af7; font-size: 16px; margin-top: 28px; }
+ul { color: #c0caf5; }
+</style></head>
+<body><div class="wrap">
+<h1>PortableFix &mdash; DIELNA-PC01</h1>
+<div class="meta">Run 20260810T080000-00000002 &middot; Windows-11-10.0.26100-SP0<br>
+Generated: 2026-08-10T08:00:03.123456+00:00<br>
+Free space: 100.0 GB &rarr; 101.5 GB (+1.5 GB)</div>
+<div class="chips">
+<div class="chip"><span class="num">1</span><span class="lbl">Actions</span></div>
+<div class="chip ok"><span class="num">1</span><span class="lbl">OK</span></div>
+<div class="chip fail"><span class="num">0</span><span class="lbl">Failed</span></div>
+<div class="chip dry"><span class="num">1</span><span class="lbl">Dry-run</span></div>
+</div>
+<h2>Since last visit</h2><div class="meta">Previous run 20260803T080000-00000001 (2026-08-03T08:00:09.123456+00:00)<br>Free space change since then: 0.0 GB<br>Actions run then vs. now: 6 &rarr; 1</div>
+<div class="card ok"><div class="row"><span class="status ok">OK</span><span class="label">Stav disku (vzorka)</span><span class="dry-tag">DRY-RUN</span><span class="badge" style="background:#9ece6a">SAFE</span><span class="mod">m01_fixture_basic</span><span class="ts">2026-08-10T08:00:02.123456+00:00</span></div><details><summary>Output</summary><pre>[DRY-RUN] Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001&#x27;;
+Write-Output &#x27;Profil: C:\Users\zakaznik\Documents, IP 192.0.2.10, &lt;b&gt;žltý kôň&lt;/b&gt; &amp; &quot;úvodzovky&quot;&#x27;;
+Write-Output &#x27;PFJSON:{&quot;findings&quot;: [{&quot;id&quot;: &quot;disk.wear&quot;, &quot;severity&quot;: &quot;attention&quot;, &quot;area&quot;: &quot;disk&quot;, &quot;msg_sk&quot;: &quot;Disk je opotrebovaný na 81 %.&quot;, &quot;msg_en&quot;: &quot;The disk is 81 % worn.&quot;, &quot;fix&quot;: [&quot;fx_service_note&quot;]}, {&quot;id&quot;: &quot;security.defender&quot;, &quot;severity&quot;: &quot;ok&quot;, &quot;area&quot;: &quot;security&quot;, &quot;msg_sk&quot;: &quot;Ochrana je zapnutá.&quot;, &quot;msg_en&quot;: &quot;Protection is on.&quot;, &quot;fix&quot;: []}]}&#x27;;
+Write-Output &#x27;PFJSON:{&quot;metrics&quot;: [{&quot;kind&quot;: &quot;disk&quot;, &quot;device&quot;: &quot;00112233aabbccdd&quot;, &quot;name&quot;: &quot;ACME SSD 512GB&quot;, &quot;wear_pct&quot;: 81, &quot;power_on_hours&quot;: 12345, &quot;temperature_c&quot;: 38.5}]}&#x27;</pre></details></div>
+
+</div></body></html>

@@ -1,0 +1,103 @@
+{
+  "language": "de",
+  "dry_run": false,
+  "winget_ignored_ids": [
+    "Acme.Editor"
+  ],
+  "winget_updated_unknown": {
+    "Acme.Player": "2.0"
+  },
+  "winget_auto_check_minutes": -5,
+  "custom_presets": {
+    "p0": [
+      "a"
+    ],
+    "p1": [
+      "a"
+    ],
+    "p2": [
+      "a"
+    ],
+    "p3": [
+      "a"
+    ],
+    "p4": [
+      "a"
+    ],
+    "p5": [
+      "a"
+    ],
+    "p6": [
+      "a"
+    ],
+    "p7": [
+      "a"
+    ],
+    "p8": [
+      "a"
+    ],
+    "p9": [
+      "a"
+    ],
+    "p10": [
+      "a"
+    ],
+    "p11": [
+      "a"
+    ],
+    "p12": [
+      "a"
+    ],
+    "p13": [
+      "a"
+    ],
+    "p14": [
+      "a"
+    ],
+    "p15": [
+      "a"
+    ],
+    "p16": [
+      "a"
+    ],
+    "p17": [
+      "a"
+    ],
+    "p18": [
+      "a"
+    ],
+    "p19": [
+      "a"
+    ],
+    "p20": [
+      "a"
+    ],
+    "p21": [
+      "a"
+    ],
+    "p22": [
+      "a"
+    ],
+    "p23": [
+      "a"
+    ],
+    "p24": [
+      "a"
+    ],
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn": [
+      "a"
+    ]
+  },
+  "technician_name": "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "quiet_mode": true,
+  "redact_for_client": true,
+  "branding_company": "Vzorov\u00fd servis s.r.o.",
+  "branding_company_id": "I\u010cO 00000000",
+  "branding_contact": "servis@example.com",
+  "branding_logo": "bm90IGFuIGltYWdl",
+  "sysinfo_collapsed": true,
+  "first_run_seen": true,
+  "home_mode": false,
+  "theme": "dark",
+  "last_host": "DIELNA-PC01"
+}

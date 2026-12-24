@@ -1,0 +1,488 @@
+{
+  "schema_version": 1,
+  "generator": "PortableFix",
+  "app_version": "1.23.0",
+  "run_id": "20261102T090001-00000002",
+  "language": "sk",
+  "hostname": "DIELNA-PC01",
+  "generated_at": "2026-11-02T09:00:35.123456+00:00",
+  "os": "Windows-11-10.0.26100-SP0",
+  "snapshot_before": {
+    "taken_at": "2026-11-02T09:00:33.123456+00:00",
+    "free_gb": 102.0,
+    "total_gb": 476.0,
+    "temp_user_mb": null,
+    "temp_user_files": null,
+    "temp_user_complete": null,
+    "temp_windows_mb": null,
+    "temp_windows_files": null,
+    "temp_windows_complete": null,
+    "recycle_bin_mb": 5.0,
+    "recycle_bin_items": 3,
+    "startup_entries": 4,
+    "mem_available_mb": 8192,
+    "mem_total_mb": 16384,
+    "autostart": [
+      "Run (user): Acme Updater"
+    ],
+    "snapshot_ms": 0.0
+  },
+  "snapshot_after": {
+    "taken_at": "2026-11-02T09:00:34.123456+00:00",
+    "free_gb": 102.5,
+    "total_gb": 476.0,
+    "temp_user_mb": null,
+    "temp_user_files": null,
+    "temp_user_complete": null,
+    "temp_windows_mb": null,
+    "temp_windows_files": null,
+    "temp_windows_complete": null,
+    "recycle_bin_mb": 5.0,
+    "recycle_bin_items": 3,
+    "startup_entries": 4,
+    "mem_available_mb": 8192,
+    "mem_total_mb": 16384,
+    "autostart": [
+      "Run (user): Acme Updater"
+    ],
+    "checks": {
+      "fx_ops_user": "APPLIED",
+      "fx_ops_machine": "APPLIED"
+    },
+    "snapshot_ms": 0.0
+  },
+  "actions": [
+    {
+      "timestamp": "2026-11-02T09:00:04.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_disk_report",
+      "label": "Stav disku (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001\nProfil: C:\\Users\\zakaznik\\Documents, IP 192.0.2.10, <b>žltý kôň</b> & \"úvodzovky\"",
+      "command": "Write-Output 'Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001';\nWrite-Output 'Profil: C:\\Users\\zakaznik\\Documents, IP 192.0.2.10, <b>žltý kôň</b> & \"úvodzovky\"';\nWrite-Output 'PFJSON:{\"findings\": [{\"id\": \"disk.wear\", \"severity\": \"attention\", \"area\": \"disk\", \"msg_sk\": \"Disk je opotrebovaný na 81 %.\", \"msg_en\": \"The disk is 81 % worn.\", \"fix\": [\"fx_service_note\"]}, {\"id\": \"security.defender\", \"severity\": \"ok\", \"area\": \"security\", \"msg_sk\": \"Ochrana je zapnutá.\", \"msg_en\": \"Protection is on.\", \"fix\": []}]}';\nWrite-Output 'PFJSON:{\"metrics\": [{\"kind\": \"disk\", \"device\": \"00112233aabbccdd\", \"name\": \"ACME SSD 512GB\", \"wear_pct\": 81, \"power_on_hours\": 12345, \"temperature_c\": 38.5}]}'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [
+        {
+          "id": "disk.wear",
+          "severity": "attention",
+          "area": "disk",
+          "msg_sk": "Disk je opotrebovaný na 81 %.",
+          "msg_en": "The disk is 81 % worn.",
+          "fix": [
+            "fx_service_note"
+          ]
+        },
+        {
+          "id": "security.defender",
+          "severity": "ok",
+          "area": "security",
+          "msg_sk": "Ochrana je zapnutá.",
+          "msg_en": "Protection is on.",
+          "fix": []
+        }
+      ],
+      "metrics": [
+        {
+          "kind": "disk",
+          "device": "00112233aabbccdd",
+          "name": "ACME SSD 512GB",
+          "wear_pct": 81,
+          "power_on_hours": 12345,
+          "temperature_c": 38.5
+        }
+      ],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:05.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_failing",
+      "label": "Zlyhá (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 7,
+      "dry_run": false,
+      "output": "Prístup odmietnutý.",
+      "command": "Write-Output 'Prístup odmietnutý.'; exit 7",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:08.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_service_note",
+      "label": "Zmena s návratom (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "changed",
+      "command": "Write-Output 'changed'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:10.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_irreversible",
+      "label": "Zmena bez návratu (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "cleaned",
+      "command": "Write-Output 'cleaned'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:12.123456+00:00",
+      "module_id": "m02_fixture_state",
+      "action_id": "fx_ops_user",
+      "label": "Nastavenia používateľa (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "HKCU = registry hive of PC\\technik (S-1-5-21-1000-2000-3000-1001) - the user PortableFix runs as.\nHKCU\\Software\\PortableFixFixture\\Existing: 0 (DWord) -> 1 (DWord)\nHKCU\\Software\\PortableFixFixture\\New\\Deep\\Created: absent -> 'it's new' (String) (created key HKCU\\Software\\PortableFixFixture\\New)\nHKCU\\Software\\PortableFixFixture\\Removed: 'pôvodná ’hodnota’' (String) -> absent\nHKCU\\Software\\Classes\\PortableFixFixture\\(default): absent -> '' (String) (created key HKCU\\Software\\Classes\\PortableFixFixture)\nPrevious state saved to C:\\Users\\Public\\PortableFix\\Backups\\20261102T090001-00000002\\state\\fx_ops_user.json - undo.ps1 restores exactly this state.",
+      "command": "if (-not $__pfOpsState) { Write-Output 'No state file was given, so the previous values could not be recorded for undo. Nothing was changed.'; exit 1 }; $pfOps = @(@{ t = 'reg_set'; d = 'HKCU\\Software\\PortableFixFixture'; p = 'Registry::HKEY_CURRENT_USER\\Software\\PortableFixFixture'; n = 'Existing'; vn = 'Existing'; anc = @(@{ p = 'Registry::HKEY_CURRENT_USER\\Software'; d = 'HKCU\\Software' }); k = 'DWord'; v = ([int32]'1') }, @{ t = 'reg_set'; d = 'HKCU\\Software\\PortableFixFixture\\New\\Deep'; p = 'Registry::HKEY_CURRENT_USER\\Software\\PortableFixFixture\\New\\Deep'; n = 'Created'; vn = 'Created'; anc = @(@{ p = 'Registry::HKEY_CURRENT_USER\\Software\\PortableFixFixture\\New'; d = 'HKCU\\Software\\PortableFixFixture\\New' },@{ p = 'Registry::HKEY_CURRENT_USER\\Software\\PortableFixFixture'; d = 'HKCU\\Software\\PortableFixFixture' },@{ p = 'Registry::HKEY_CURRENT_USER\\Software'; d = 'HKCU\\Software' }); k = 'String'; v = 'it''s new' }, @{ t = 'reg_delete'; d = 'HKCU\\Software\\PortableFixFixture'; p = 'Registry::HKEY_CURRENT_USER\\Software\\PortableFixFixture'; n = 'Removed'; vn = 'Removed'; anc = @(@{ p = 'Registry::HKEY_CURRENT_USER\\Software'; d = 'HKCU\\Software' }) }, @{ t = 'reg_set'; d = 'HKCU\\Software\\Classes\\PortableFixFixture'; p = 'Registry::HKEY_CURRENT_USER\\Software\\Classes\\PortableFixFixture'; n = '(default)'; vn = ''; anc = @(@{ p = 'Registry::HKEY_CURRENT_USER\\Software\\Classes'; d = 'HKCU\\Software\\Classes' },@{ p = 'Registry::HKEY_CURRENT_USER\\Software'; d = 'HKCU\\Software' }); k = 'String'; v = '' }); $ErrorActionPreference = 'Stop'; $pfKinds = @('String', 'ExpandString', 'MultiString', 'Binary', 'DWord', 'QWord'); $pfStartNames = @{ 0 = 'boot'; 1 = 'system'; 2 = 'automatic'; 3 = 'manual'; 4 = 'disabled' }; function pfShow($k, $v) { if ($k -eq 'DWord') { return ([string][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$v), 0) + ' (DWord)') }; if ($k -eq 'QWord') { return ([string][BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$v), 0) + ' (QWord)') }; if ($k -eq 'Binary') { return ('hex:' + ((@($v) | ForEach-Object { '{0:x2}' -f [int]$_ }) -join ',') + ' (Binary)') }; if ($k -eq 'MultiString') { return ((ConvertTo-Json -Compress -InputObject @(@($v) | ForEach-Object { [string]$_ })) + ' (MultiString)') }; return (\"'\" + [string]$v + \"' (\" + $k + ')') }; function pfStart($st, $dl) { if ($null -eq $st) { return 'not installed' }; $s = $pfStartNames[[int]$st]; if (-not $s) { $s = 'start ' + [string]$st }; if (([int]$st -eq 2) -and $dl) { $s = 'automatic (delayed)' }; return $s }; function pfErr($r) { '(' + [string]$r.FullyQualifiedErrorId + ', HRESULT 0x' + ('{0:X8}' -f $r.Exception.HResult) + '): ' + $r.Exception.Message }; function pfCap($o, $i) { $e = [ordered]@{ i = $i; op = $o.t }; if ($o.t -eq 'reg_set' -or $o.t -eq 'reg_delete') { $e.key = $o.d; $e.name = $o.n; $e.existed = $false; $e.kind = $null; $e.value = $null; $e.missing_from = $null; if (Test-Path -LiteralPath $o.p) { $key = Get-Item -LiteralPath $o.p; if (@($key.GetValueNames()) -contains $o.vn) { $kind = [string]$key.GetValueKind($o.vn); if ($pfKinds -notcontains $kind) { throw ('value ' + $o.d + '\\' + $o.n + ' has registry type ' + $kind + ', which could not be restored exactly') }; $val = $key.GetValue($o.vn, $null, 'DoNotExpandEnvironmentNames'); if ($kind -eq 'Binary') { $val = @(@($val) | ForEach-Object { [int]$_ }) } elseif ($kind -eq 'MultiString') { $val = @(@($val) | ForEach-Object { [string]$_ }) }; $e.existed = $true; $e.kind = $kind; $e.value = $val } } else { $mf = $o.d; foreach ($a in @($o.anc)) { if (Test-Path -LiteralPath $a.p) { break }; $mf = $a.d }; $e.missing_from = $mf } } elseif ($o.t -eq 'service_start_type') { $e.name = $o.n; $e.existed = $false; $e.start = $null; $e.delayed = $false; if (Test-Path -LiteralPath $o.p) { $sk = Get-Item -LiteralPath $o.p; $names = @($sk.GetValueNames()); if ($names -contains 'Start') { $e.existed = $true; $e.start = [int]$sk.GetValue('Start'); $e.delayed = [bool](($names -contains 'DelayedAutostart') -and ([int]$sk.GetValue('DelayedAutostart') -eq 1)) } } } else { $e.path = $o.d; $e.existed = $false; $e.enabled = $null; $t = $null; try { $t = Get-ScheduledTask -TaskPath $o.tp -TaskName $o.tn -EA Stop } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw } }; if ($t) { $e.existed = $true; $e.enabled = ([string]$t.State -ne 'Disabled') } }; return $e }; function pfPlan($o, $e) { if ($o.t -eq 'reg_set') { $new = pfShow $o.k $o.v; $old = 'absent'; if ($e.existed) { $old = pfShow $e.kind $e.value }; if ($old -eq $new) { return $null }; return @($old, $new) } elseif ($o.t -eq 'reg_delete') { if (-not $e.existed) { return $null }; return @((pfShow $e.kind $e.value), 'absent') } elseif ($o.t -eq 'service_start_type') { if (-not $e.existed) { return $null }; $old = pfStart $e.start $e.delayed; $new = pfStart $o.st $o.dl; if ($old -eq $new) { return $null }; return @($old, $new) } else { if (-not $e.existed) { return $null }; $old = $(if ($e.enabled) { 'enabled' } else { 'disabled' }); $new = $(if ($o.en) { 'enabled' } else { 'disabled' }); if ($old -eq $new) { return $null }; return @($old, $new) } }; function pfWhat($o) { if ($o.t -eq 'service_start_type') { return ('Service ' + $o.n + ' start type') }; if ($o.t -eq 'task_state') { return ('Task ' + $o.d) }; return ($o.d + '\\' + $o.n) }; function pfSkip($o, $e) { if (($o.t -eq 'service_start_type') -and (-not $e.existed)) { return ('Service ' + $o.n + ' is not installed - skipped.') }; if (($o.t -eq 'task_state') -and (-not $e.existed)) { return ('Task ' + $o.d + ' does not exist - skipped.') }; if (($o.t -eq 'reg_delete') -and (-not $e.existed)) { return ($o.d + '\\' + $o.n + ' does not exist - nothing to delete.') }; return ((pfWhat $o) + ' is already ' + $(if ($o.t -eq 'reg_set') { pfShow $o.k $o.v } elseif ($o.t -eq 'service_start_type') { pfStart $o.st $o.dl } elseif ($o.en) { 'enabled' } else { 'disabled' }) + ' - unchanged.') }; function pfApply($o, $e) { if ($o.t -eq 'reg_set') { if (-not (Test-Path -LiteralPath $o.p)) { New-Item -Path $o.p -Force | Out-Null }; New-ItemProperty -LiteralPath $o.p -Name $o.n -Value $o.v -PropertyType $o.k -Force | Out-Null } elseif ($o.t -eq 'reg_delete') { Remove-ItemProperty -LiteralPath $o.p -Name $o.n } elseif ($o.t -eq 'service_start_type') { $null = & sc.exe config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) { throw ('sc.exe config ' + $o.n + ' failed with exit code ' + $LASTEXITCODE) }; $after = pfCap $o 0; if (-not ((pfStart $after.start $after.delayed) -eq (pfStart $o.st $o.dl))) { throw ('the start type of ' + $o.n + ' is ' + (pfStart $after.start $after.delayed) + ' after sc.exe config') } } elseif ($o.en) { Enable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } else { Disable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } }; $pfWho = $null; try { $pfId = [Security.Principal.WindowsIdentity]::GetCurrent(); $pfWho = @([string]$pfId.Name, [string]$pfId.User.Value) } catch { }; if (-not ($pfWho -and $pfWho[1])) { Write-Output 'Could not identify the user PortableFix runs as - HKCU values could not be tied to a user. Nothing was changed.'; exit 1 } else { Write-Output ('HKCU = registry hive of ' + $pfWho[0] + ' (' + $pfWho[1] + ') - the user PortableFix runs as.') }; $pfEntries = New-Object System.Collections.ArrayList; try { for ($i = 0; $i -lt $pfOps.Count; $i++) { [void]$pfEntries.Add((pfCap $pfOps[$i] $i)) } } catch { Write-Output ('Could not read the current state ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }; try { Remove-TypeData -TypeName System.Array -EA SilentlyContinue; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($__pfOpsState)); $pfJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{ version = 1; action = 'fx_ops_user'; user = $pfWho[0]; sid = $pfWho[1]; entries = @($pfEntries) }); [IO.File]::WriteAllText($__pfOpsState, $pfJson, (New-Object Text.UTF8Encoding($false))) } catch { Write-Output ('Could not save the previous state to ' + $__pfOpsState + ' ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }; for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $null; $pl = $null; try { $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) { pfApply $o $e } } catch { Write-Output ('FAILED: ' + (pfWhat $o) + ' ' + (pfErr $_)); Write-Output ('The previous state is saved in ' + $__pfOpsState + ' - undo.ps1 restores what was changed so far.'); exit 1 }; if ($null -eq $pl) { Write-Output (pfSkip $o $e); continue }; $created = ''; if (($o.t -eq 'reg_set') -and $e.missing_from) { $created = ' (created key ' + $e.missing_from + ')' }; Write-Output ((pfWhat $o) + ': ' + $pl[0] + ' -> ' + $pl[1] + $created) }; Write-Output ('Previous state saved to ' + $__pfOpsState + ' - undo.ps1 restores exactly this state.')",
+      "duration_sec": 0.5,
+      "category": "REPAIR",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:14.123456+00:00",
+      "module_id": "m02_fixture_state",
+      "action_id": "fx_ops_machine",
+      "label": "Nastavenia počítača (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "HKLM\\SOFTWARE\\PortableFixFixture\\Bytes: hex:ff,00 (Binary) -> hex:01,02,03 (Binary)\nHKLM\\SOFTWARE\\PortableFixFixture\\List: [\"a\",\"b\"] (MultiString) -> [\"c\"] (MultiString)\nHKLM\\SOFTWARE\\PortableFixFixture\\Expand: '%TEMP%\\old' (ExpandString) -> '%TEMP%\\new' (ExpandString)\nHKLM\\SOFTWARE\\PortableFixFixture\\Big: 1099511627776 (QWord) -> absent\nService PFFixtureSvc start type: automatic (delayed) -> disabled\nTask \\PortableFixFixture\\Task: enabled -> disabled\nPrevious state saved to C:\\Users\\Public\\PortableFix\\Backups\\20261102T090001-00000002\\state\\fx_ops_machine.json - undo.ps1 restores exactly this state.",
+      "command": "if (-not $__pfOpsState) { Write-Output 'No state file was given, so the previous values could not be recorded for undo. Nothing was changed.'; exit 1 }; $pfOps = @(@{ t = 'reg_set'; d = 'HKLM\\SOFTWARE\\PortableFixFixture'; p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\PortableFixFixture'; n = 'Bytes'; vn = 'Bytes'; anc = @(@{ p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE'; d = 'HKLM\\SOFTWARE' }); k = 'Binary'; v = ([byte[]]@(1,2,3)) }, @{ t = 'reg_set'; d = 'HKLM\\SOFTWARE\\PortableFixFixture'; p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\PortableFixFixture'; n = 'List'; vn = 'List'; anc = @(@{ p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE'; d = 'HKLM\\SOFTWARE' }); k = 'MultiString'; v = ([string[]]@('c')) }, @{ t = 'reg_set'; d = 'HKLM\\SOFTWARE\\PortableFixFixture'; p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\PortableFixFixture'; n = 'Expand'; vn = 'Expand'; anc = @(@{ p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE'; d = 'HKLM\\SOFTWARE' }); k = 'ExpandString'; v = '%TEMP%\\new' }, @{ t = 'reg_delete'; d = 'HKLM\\SOFTWARE\\PortableFixFixture'; p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\PortableFixFixture'; n = 'Big'; vn = 'Big'; anc = @(@{ p = 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE'; d = 'HKLM\\SOFTWARE' }) }, @{ t = 'service_start_type'; n = 'PFFixtureSvc'; p = 'Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\PFFixtureSvc'; st = 4; dl = $false; sc = 'disabled' }, @{ t = 'task_state'; d = '\\PortableFixFixture\\Task'; tp = '\\PortableFixFixture\\'; tn = 'Task'; en = $false }); $ErrorActionPreference = 'Stop'; $pfKinds = @('String', 'ExpandString', 'MultiString', 'Binary', 'DWord', 'QWord'); $pfStartNames = @{ 0 = 'boot'; 1 = 'system'; 2 = 'automatic'; 3 = 'manual'; 4 = 'disabled' }; function pfShow($k, $v) { if ($k -eq 'DWord') { return ([string][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$v), 0) + ' (DWord)') }; if ($k -eq 'QWord') { return ([string][BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$v), 0) + ' (QWord)') }; if ($k -eq 'Binary') { return ('hex:' + ((@($v) | ForEach-Object { '{0:x2}' -f [int]$_ }) -join ',') + ' (Binary)') }; if ($k -eq 'MultiString') { return ((ConvertTo-Json -Compress -InputObject @(@($v) | ForEach-Object { [string]$_ })) + ' (MultiString)') }; return (\"'\" + [string]$v + \"' (\" + $k + ')') }; function pfStart($st, $dl) { if ($null -eq $st) { return 'not installed' }; $s = $pfStartNames[[int]$st]; if (-not $s) { $s = 'start ' + [string]$st }; if (([int]$st -eq 2) -and $dl) { $s = 'automatic (delayed)' }; return $s }; function pfErr($r) { '(' + [string]$r.FullyQualifiedErrorId + ', HRESULT 0x' + ('{0:X8}' -f $r.Exception.HResult) + '): ' + $r.Exception.Message }; function pfCap($o, $i) { $e = [ordered]@{ i = $i; op = $o.t }; if ($o.t -eq 'reg_set' -or $o.t -eq 'reg_delete') { $e.key = $o.d; $e.name = $o.n; $e.existed = $false; $e.kind = $null; $e.value = $null; $e.missing_from = $null; if (Test-Path -LiteralPath $o.p) { $key = Get-Item -LiteralPath $o.p; if (@($key.GetValueNames()) -contains $o.vn) { $kind = [string]$key.GetValueKind($o.vn); if ($pfKinds -notcontains $kind) { throw ('value ' + $o.d + '\\' + $o.n + ' has registry type ' + $kind + ', which could not be restored exactly') }; $val = $key.GetValue($o.vn, $null, 'DoNotExpandEnvironmentNames'); if ($kind -eq 'Binary') { $val = @(@($val) | ForEach-Object { [int]$_ }) } elseif ($kind -eq 'MultiString') { $val = @(@($val) | ForEach-Object { [string]$_ }) }; $e.existed = $true; $e.kind = $kind; $e.value = $val } } else { $mf = $o.d; foreach ($a in @($o.anc)) { if (Test-Path -LiteralPath $a.p) { break }; $mf = $a.d }; $e.missing_from = $mf } } elseif ($o.t -eq 'service_start_type') { $e.name = $o.n; $e.existed = $false; $e.start = $null; $e.delayed = $false; if (Test-Path -LiteralPath $o.p) { $sk = Get-Item -LiteralPath $o.p; $names = @($sk.GetValueNames()); if ($names -contains 'Start') { $e.existed = $true; $e.start = [int]$sk.GetValue('Start'); $e.delayed = [bool](($names -contains 'DelayedAutostart') -and ([int]$sk.GetValue('DelayedAutostart') -eq 1)) } } } else { $e.path = $o.d; $e.existed = $false; $e.enabled = $null; $t = $null; try { $t = Get-ScheduledTask -TaskPath $o.tp -TaskName $o.tn -EA Stop } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw } }; if ($t) { $e.existed = $true; $e.enabled = ([string]$t.State -ne 'Disabled') } }; return $e }; function pfPlan($o, $e) { if ($o.t -eq 'reg_set') { $new = pfShow $o.k $o.v; $old = 'absent'; if ($e.existed) { $old = pfShow $e.kind $e.value }; if ($old -eq $new) { return $null }; return @($old, $new) } elseif ($o.t -eq 'reg_delete') { if (-not $e.existed) { return $null }; return @((pfShow $e.kind $e.value), 'absent') } elseif ($o.t -eq 'service_start_type') { if (-not $e.existed) { return $null }; $old = pfStart $e.start $e.delayed; $new = pfStart $o.st $o.dl; if ($old -eq $new) { return $null }; return @($old, $new) } else { if (-not $e.existed) { return $null }; $old = $(if ($e.enabled) { 'enabled' } else { 'disabled' }); $new = $(if ($o.en) { 'enabled' } else { 'disabled' }); if ($old -eq $new) { return $null }; return @($old, $new) } }; function pfWhat($o) { if ($o.t -eq 'service_start_type') { return ('Service ' + $o.n + ' start type') }; if ($o.t -eq 'task_state') { return ('Task ' + $o.d) }; return ($o.d + '\\' + $o.n) }; function pfSkip($o, $e) { if (($o.t -eq 'service_start_type') -and (-not $e.existed)) { return ('Service ' + $o.n + ' is not installed - skipped.') }; if (($o.t -eq 'task_state') -and (-not $e.existed)) { return ('Task ' + $o.d + ' does not exist - skipped.') }; if (($o.t -eq 'reg_delete') -and (-not $e.existed)) { return ($o.d + '\\' + $o.n + ' does not exist - nothing to delete.') }; return ((pfWhat $o) + ' is already ' + $(if ($o.t -eq 'reg_set') { pfShow $o.k $o.v } elseif ($o.t -eq 'service_start_type') { pfStart $o.st $o.dl } elseif ($o.en) { 'enabled' } else { 'disabled' }) + ' - unchanged.') }; function pfApply($o, $e) { if ($o.t -eq 'reg_set') { if (-not (Test-Path -LiteralPath $o.p)) { New-Item -Path $o.p -Force | Out-Null }; New-ItemProperty -LiteralPath $o.p -Name $o.n -Value $o.v -PropertyType $o.k -Force | Out-Null } elseif ($o.t -eq 'reg_delete') { Remove-ItemProperty -LiteralPath $o.p -Name $o.n } elseif ($o.t -eq 'service_start_type') { $null = & sc.exe config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) { throw ('sc.exe config ' + $o.n + ' failed with exit code ' + $LASTEXITCODE) }; $after = pfCap $o 0; if (-not ((pfStart $after.start $after.delayed) -eq (pfStart $o.st $o.dl))) { throw ('the start type of ' + $o.n + ' is ' + (pfStart $after.start $after.delayed) + ' after sc.exe config') } } elseif ($o.en) { Enable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } else { Disable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } }; $pfEntries = New-Object System.Collections.ArrayList; try { for ($i = 0; $i -lt $pfOps.Count; $i++) { [void]$pfEntries.Add((pfCap $pfOps[$i] $i)) } } catch { Write-Output ('Could not read the current state ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }; try { Remove-TypeData -TypeName System.Array -EA SilentlyContinue; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($__pfOpsState)); $pfJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{ version = 1; action = 'fx_ops_machine'; user = $null; sid = $null; entries = @($pfEntries) }); [IO.File]::WriteAllText($__pfOpsState, $pfJson, (New-Object Text.UTF8Encoding($false))) } catch { Write-Output ('Could not save the previous state to ' + $__pfOpsState + ' ' + (pfErr $_) + '. Nothing was changed.'); exit 1 }; for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $null; $pl = $null; try { $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) { pfApply $o $e } } catch { Write-Output ('FAILED: ' + (pfWhat $o) + ' ' + (pfErr $_)); Write-Output ('The previous state is saved in ' + $__pfOpsState + ' - undo.ps1 restores what was changed so far.'); exit 1 }; if ($null -eq $pl) { Write-Output (pfSkip $o $e); continue }; $created = ''; if (($o.t -eq 'reg_set') -and $e.missing_from) { $created = ' (created key ' + $e.missing_from + ')' }; Write-Output ((pfWhat $o) + ': ' + $pl[0] + ' -> ' + $pl[1] + $created) }; Write-Output ('Previous state saved to ' + $__pfOpsState + ' - undo.ps1 restores exactly this state.')",
+      "duration_sec": 0.5,
+      "category": "REPAIR",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:19.123456+00:00",
+      "module_id": "m02_fixture_state",
+      "action_id": "fx_wipe",
+      "label": "Nevratné zmazanie (vzorka)",
+      "risk": "DESTRUCTIVE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "wiped",
+      "command": "Write-Output 'wiped'",
+      "duration_sec": 0.5,
+      "category": "REPAIR",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:21.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_needs_restart",
+      "label": "Zmena s reštartom (vzorka)",
+      "risk": "REQUIRES_REBOOT",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "done, restart to apply",
+      "command": "Write-Output 'done, restart to apply'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T09:00:23.123456+00:00",
+      "module_id": "m02_fixture_state",
+      "action_id": "fx_restart_first",
+      "label": "Reštart pred ďalšou akciou (vzorka)",
+      "risk": "REQUIRES_REBOOT",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "pending restart",
+      "command": "Write-Output 'pending restart'",
+      "duration_sec": 0.5,
+      "category": "REPAIR",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    }
+  ],
+  "requires_restart": [
+    "fx_needs_restart",
+    "fx_restart_first"
+  ],
+  "previous_comparison": {
+    "previous_run_id": "20261102T080001-00000001",
+    "previous_generated_at": "2026-11-02T08:00:09.123456+00:00",
+    "free_gb_delta": 2.0,
+    "previous_action_count": 4,
+    "action_count": 9
+  },
+  "module_summary": [
+    {
+      "module_id": "m01_fixture_basic",
+      "category": "DIAGNOSTICS",
+      "total": 5,
+      "ok": 4,
+      "failed": 1,
+      "dry_run": 0
+    },
+    {
+      "module_id": "m02_fixture_state",
+      "category": "REPAIR",
+      "total": 4,
+      "ok": 4,
+      "failed": 0,
+      "dry_run": 0
+    }
+  ],
+  "job": {
+    "technician": "Ján Vzorový",
+    "client": "Eva Ukážková",
+    "note": "Pomalý štart, <b>zákazka 0001</b>"
+  },
+  "events": [
+    {
+      "timestamp": "2026-11-02T09:00:02.123456+00:00",
+      "kind": "preflight",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "Pre-flight: no blockers, no warnings.",
+      "subject": "",
+      "subject_label": "",
+      "subjects": [],
+      "risk": "",
+      "warning_text": "",
+      "decision": "",
+      "restore_point_sequence": null
+    },
+    {
+      "timestamp": "2026-11-02T09:00:07.123456+00:00",
+      "kind": "restore_point",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "System Restore Point created (#42).",
+      "subject": "m01_fixture_basic/fx_service_note",
+      "subject_label": "Zmena s návratom (vzorka)",
+      "subjects": [],
+      "risk": "",
+      "warning_text": "",
+      "decision": "",
+      "restore_point_sequence": 42
+    },
+    {
+      "timestamp": "2026-11-02T09:00:17.123456+00:00",
+      "kind": "hive_backup",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "Registry hive backup saved: C:\\Users\\Public\\PortableFix\\Backups\\20261102T090001-00000002\\hives-20261102-090016 (SOFTWARE.hiv, SYSTEM.hiv).",
+      "subject": "m02_fixture_state/fx_wipe",
+      "subject_label": "Nevratné zmazanie (vzorka)",
+      "subjects": [],
+      "risk": "",
+      "warning_text": "",
+      "decision": "",
+      "restore_point_sequence": null
+    },
+    {
+      "timestamp": "2026-11-02T09:00:25.123456+00:00",
+      "kind": "restart_pending",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "Headless run stopped for a restart after fx_restart_first; not run: fx_check_later, fx_items_later.",
+      "subject": "",
+      "subject_label": "",
+      "subjects": [],
+      "risk": "",
+      "warning_text": "",
+      "decision": "",
+      "restore_point_sequence": null,
+      "action_labels": []
+    }
+  ],
+  "restore_points": [
+    {
+      "timestamp": "2026-11-02T09:00:07.123456+00:00",
+      "created": true,
+      "detail": "System Restore Point created (#42).",
+      "decision": null,
+      "sequence": 42,
+      "subject": "m01_fixture_basic/fx_service_note",
+      "subject_label": "Zmena s návratom (vzorka)",
+      "subjects": [],
+      "panel": false
+    }
+  ],
+  "elevated": true,
+  "target_user": {
+    "status": "same",
+    "user": "PC\\technik",
+    "sid": "S-1-5-21-1000-2000-3000-1001"
+  },
+  "storage_fallback": false,
+  "client_summary": {
+    "found": [
+      {
+        "id": "disk.wear",
+        "severity": "attention",
+        "area": "disk",
+        "message": "Disk je opotrebovaný na 81 %."
+      }
+    ],
+    "fixed": [
+      {
+        "action_id": "fx_service_note",
+        "label": "Zmena s návratom (vzorka)"
+      },
+      {
+        "action_id": "fx_irreversible",
+        "label": "Zmena bez návratu (vzorka)"
+      },
+      {
+        "action_id": "fx_ops_user",
+        "label": "Nastavenia používateľa (vzorka)"
+      },
+      {
+        "action_id": "fx_ops_machine",
+        "label": "Nastavenia počítača (vzorka)"
+      },
+      {
+        "action_id": "fx_wipe",
+        "label": "Nevratné zmazanie (vzorka)"
+      },
+      {
+        "action_id": "fx_needs_restart",
+        "label": "Zmena s reštartom (vzorka)"
+      },
+      {
+        "action_id": "fx_restart_first",
+        "label": "Reštart pred ďalšou akciou (vzorka)"
+      }
+    ],
+    "recommended": []
+  },
+  "health_areas": {
+    "disk": "attention",
+    "crashes": "unknown",
+    "security": "ok",
+    "updates": "unknown",
+    "battery": "unknown",
+    "boot": "unknown",
+    "hardware": "unknown"
+  },
+  "intake": {
+    "problem": "Notebook sa nezapne",
+    "condition": "Škrabanec na veku",
+    "condition_flags": [
+      "scratches"
+    ],
+    "accessories": "nabíjačka",
+    "backup": "waiver",
+    "password_handling": "given_by_client",
+    "timestamp": "2026-11-02T09:00:29.123456+00:00",
+    "condition_labels": [
+      "škrabance"
+    ],
+    "backup_label": "Klient zálohu odmieta a riziko straty dát berie na seba",
+    "password_handling_label": "Zadal ho klient"
+  },
+  "outtake": {
+    "timestamp": "2026-11-02T09:00:32.123456+00:00",
+    "checks": [
+      {
+        "key": "wifi",
+        "label": "Wi-Fi",
+        "result": "pass",
+        "result_label": "V poriadku"
+      },
+      {
+        "key": "camera",
+        "label": "Kamera",
+        "result": "na",
+        "result_label": "N/A"
+      }
+    ],
+    "handed_to": "Eva Ukážková",
+    "handed_at": "2026-01-01 12:00"
+  },
+  "work_time": {
+    "batch_seconds": 10,
+    "batch_count": 1,
+    "timer_seconds": 1,
+    "timer_running": false
+  },
+  "branding": {
+    "company": "Vzorový servis s.r.o.",
+    "company_id": "IČO 00000000",
+    "contact": "servis@example.com",
+    "logo_mime": "image/png",
+    "logo": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  },
+  "new_autostart": {
+    "previous_run_id": "20261102T080001-00000001",
+    "entries": []
+  }
+}

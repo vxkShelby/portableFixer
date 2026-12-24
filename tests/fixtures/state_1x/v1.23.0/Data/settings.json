@@ -1,0 +1,28 @@
+{
+  "language": "sk",
+  "dry_run": false,
+  "winget_ignored_ids": [
+    "Acme.Editor"
+  ],
+  "winget_updated_unknown": {
+    "Acme.Player": "2.0"
+  },
+  "winget_auto_check_minutes": 60,
+  "custom_presets": {
+    "Moja sada": [
+      "fx_disk_report",
+      "fx_service_note"
+    ]
+  },
+  "technician_name": "J\u00e1n Vzorov\u00fd",
+  "quiet_mode": true,
+  "redact_for_client": true,
+  "branding_company": "Vzorov\u00fd servis s.r.o.",
+  "branding_company_id": "I\u010cO 00000000",
+  "branding_contact": "servis@example.com",
+  "branding_logo": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "allow_modified_modules": false,
+  "sysinfo_collapsed": true,
+  "first_run_seen": true,
+  "theme": "dark"
+}
