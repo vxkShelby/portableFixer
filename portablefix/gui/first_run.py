@@ -3,9 +3,10 @@ technician's name, how PortableFix keeps the PC safe. main.py runs it once,
 before the main window is built, so the window starts in the chosen
 language and view without a rebuild."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWizard, QWizardPage,
+    QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWidget, QWizard, QWizardPage,
 )
 
 from . import style
@@ -25,12 +26,15 @@ def build(settings: Settings) -> QWizard:
     sheet = style.stylesheet()
     wizard.setStyleSheet(sheet)
     if sheet:
-        # The two rule lines are sunken frames, drawn from the palette's
-        # light and dark: white on the dark theme. Not in High Contrast.
-        palette = wizard.palette()
-        for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Midlight, QPalette.ColorRole.Dark, QPalette.ColorRole.Mid):
-            palette.setColor(role, QColor(style.PALETTES[style.active_theme()]["line_strong"]))
-        wizard.setPalette(palette)
+        # The two rule lines are painted from the palette's mid and light:
+        # white on the dark theme. QWizard gives its inner widget a palette
+        # of its own, so the wizard's is not inherited. Not in High Contrast.
+        line = QColor(style.PALETTES[style.active_theme()]["line_strong"])
+        for holder in wizard.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            palette = holder.palette()
+            for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Mid):
+                palette.setColor(role, line)
+            holder.setPalette(palette)
     pages, bodies = [], []
     for _ in _STEPS:
         page = QWizardPage(wizard)
