@@ -69,6 +69,12 @@ def test_the_acknowledgement_tick_gates_confirm_and_the_reason_line_says_why(qtb
     dialog.show()
     reason = i18n.translate("confirm_reason_tick", "en")
     assert not dialog.ack_checkbox.isChecked() and not dialog.confirm_button.isEnabled()
+    # The tick's words are a wrapping label next to it; a click on them ticks it.
+    assert dialog.ack_checkbox.accessibleName() == i18n.translate("confirm_ack_irreversible", "en")
+    words = next(w for w in dialog.findChildren(QLabel) if w.text() == dialog.ack_checkbox.accessibleName())
+    qtbot.mouseClick(words, Qt.MouseButton.LeftButton)
+    assert dialog.ack_checkbox.isChecked()
+    dialog.ack_checkbox.setChecked(False)
     assert dialog.reason_label.isVisible() and dialog.reason_label.text() == reason
     assert dialog.confirm_button.accessibleDescription() == reason
     # Not even a programmatic accept gets past an unticked box.
