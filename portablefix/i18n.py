@@ -1151,6 +1151,18 @@ _STRINGS = {
         "update_blocked_now": "Reštart počká, kým neskončí: {tasks}. Stiahnuť môžete už teraz.",
         # --- end of package B ---
         "winget_unavailable_unsafe": "winget sa nespustil – súbory Inštalátora aplikácií (App Installer) sa dajú zmeniť aj bez oprávnení správcu, takže podvrhnutý súbor by bežal ako správca. Preinštalujte ho z Microsoft Store alebo obnovte oprávnenia priečinka a kliknite na Obnoviť.",
+        # --- redesign package R (report) ---
+        "report_title": "Servisný protokol",
+        "report_device": "Zariadenie",
+        "report_preview_banner": "Iba náhľad – na tomto počítači sa nič nezmenilo.",
+        "report_state_heading": "Stav počítača",
+        "report_not_recorded": "Nezaznamenané",
+        "report_sign_technician": "Podpis technika",
+        "report_sign_client": "Podpis klienta",
+        "report_tech_heading": "Technický záznam",
+        "report_run_facts": "Údaje o behu",
+        "report_actions_counts": "spolu {total}: hotové {ok}, zlyhané {failed}, náhľad {dry}",
+        # --- end of package R ---
     },
     "en": {
         "app_title": "PortableFix",
@@ -2304,6 +2316,18 @@ _STRINGS = {
         "update_blocked_now": "The restart waits until this finishes: {tasks}. You can download now.",
         # --- end of package B ---
         "winget_unavailable_unsafe": "winget was not started - the App Installer files can be changed without administrator rights, so a planted file would run as administrator. Reinstall it from the Microsoft Store or restore the permissions of the folder, then click Refresh.",
+        # --- redesign package R (report) ---
+        "report_title": "Service report",
+        "report_device": "Device",
+        "report_preview_banner": "Preview only - nothing on this PC was changed.",
+        "report_state_heading": "State of the PC",
+        "report_not_recorded": "Not recorded",
+        "report_sign_technician": "Technician's signature",
+        "report_sign_client": "Client's signature",
+        "report_tech_heading": "Technical record",
+        "report_run_facts": "Run facts",
+        "report_actions_counts": "{total} in total: {ok} done, {failed} failed, {dry} preview",
+        # --- end of package R ---
     },
 }
 

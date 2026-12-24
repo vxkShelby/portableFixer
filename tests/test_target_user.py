@@ -328,8 +328,9 @@ def test_report_shows_the_target_user_in_the_job_section(tmp_path):
     data = report.build_report_data(tmp_path, "run1", [], "sk", {}, {}, job={"technician": "Jano"})
     assert data["target_user"] == {"status": "different", "user": "PC\\klient", "sid": CLIENT}
     page = report.render_report_html(data)
-    job = page.split('<div class="job">', 1)[1].split("</div>", 1)[0]
-    assert "Jano" in job
+    assert "<dt>Technik</dt><dd>Jano</dd>" in page
+    # A run fact of the technical record.
+    job = page.split('<h3 id="pf-h-run">', 1)[1].split("</div>", 1)[0]
     assert "Profil používateľa: <strong>PC\\klient</strong>" in job
     assert CLIENT in job
     assert "prihlásený klient, PortableFix bežal pod iným účtom" in job
@@ -340,7 +341,7 @@ def test_report_shows_the_target_user_without_job_details(tmp_path):
     _write_log(tmp_path, make_entry("m13_debloat", "x", "cmd", 0, "", False, "run1", **same.audit_fields()))
     data = report.build_report_data(tmp_path, "run1", [], "en", {}, {})
     page = report.render_report_html(data)
-    assert '<div class="job">User profile: <strong>PC\\technik</strong>' in page
+    assert 'User profile: <strong>PC\\technik</strong>' in page.split('<h3 id="pf-h-run">', 1)[1]
     assert "different account" not in page
 
 
@@ -356,7 +357,7 @@ def test_report_without_recorded_target_adds_nothing(tmp_path):
     _write_log(tmp_path, make_entry("m01", "b", "cmd", 0, "", False, "run1", **TargetUser().audit_fields()))
     data = report.build_report_data(tmp_path, "run1", [], "en", {}, {})
     assert data["target_user"] == {}
-    assert 'class="job"' not in report.render_report_html(data)
+    assert "User profile" not in report.render_report_html(data)
 
 
 def test_report_uses_the_newest_recorded_target(tmp_path):
