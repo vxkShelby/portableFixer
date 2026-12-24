@@ -2894,6 +2894,7 @@ def test_batch_summary_shows_before_after_metrics(qtbot, tmp_path):
 
 
 def test_batch_summary_lists_failed_first_with_a_hint_and_can_rerun_them(qtbot, tmp_path):
+    from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QLabel, QPushButton
 
     from portablefix.executor import TIMEOUT_EXIT_CODE
@@ -2912,7 +2913,10 @@ def test_batch_summary_lists_failed_first_with_a_hint_and_can_rerun_them(qtbot, 
         "[FAILED] Firewall status", window._t("failure_hint_timeout"), "[OK] Temp cleanup",
     ]
     buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
-    assert window._t("open_report_folder") in buttons
+    # One primary, Close, and the rare ones behind "More" (rule R2).
+    assert window._t("open_report_folder") in [a.text() for a in dialog.findChildren(QAction)]
+    assert [b.text() for b in dialog.findChildren(QPushButton) if b.objectName() == "runButton"] == [window._t("open_report")]
+    assert window._t("purge_close") in buttons
 
     buttons[window._t("rerun_failed")].click()
 
@@ -4009,7 +4013,9 @@ def test_batch_summary_handoff_button_saves_client_package(qtbot, tmp_path, monk
     import socket
     import zipfile
 
-    from PySide6.QtWidgets import QFileDialog
+    from PySide6.QtWidgets import QDialog
+
+    from portablefix.gui.mw_reports import PackageDialog
 
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_handoff")
@@ -4024,11 +4030,12 @@ def test_batch_summary_handoff_button_saves_client_package(qtbot, tmp_path, monk
     offered = []
     dest = tmp_path / "out" / "package.zip"
 
-    def _fake_save(parent, title, default, filters):
-        offered.append(default)
-        return str(dest), filters
+    def _fake_package_dialog(dialog):
+        offered.append(dialog.path_edit.text())
+        dialog.path_edit.setText(str(dest))
+        return QDialog.DialogCode.Accepted
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_save)
+    monkeypatch.setattr(PackageDialog, "exec", _fake_package_dialog)
     buttons[0].click()
 
     expected_name = f"PortableFix_{socket.gethostname()}_run_handoff.zip"
@@ -8577,7 +8584,7 @@ def test_arrow_keys_on_the_mode_switch_never_turn_on_live_mode(qtbot, tmp_path):
 
 
 def test_batch_summary_copy_button_puts_the_results_on_the_clipboard(qtbot, tmp_path):
-    from PySide6.QtWidgets import QPushButton
+    from PySide6.QtGui import QAction
 
     _write_module(tmp_path, "m01_diagnostics", "DIAGNOSTICS", "a1")
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en", dry_run=True), is_admin=True, run_id="run_copy")
@@ -8587,8 +8594,9 @@ def test_batch_summary_copy_button_puts_the_results_on_the_clipboard(qtbot, tmp_
 
     window.run_selected_actions()
     qtbot.waitUntil(lambda: window._summary_dialog is not None, timeout=15000)
-    copy_button = next(b for b in window._summary_dialog.findChildren(QPushButton) if b.text() == "Copy summary")
-    copy_button.click()
+    # In the dialog's "More" menu since the redesign.
+    copy_button = next(a for a in window._summary_dialog.findChildren(QAction) if a.text() == "Copy summary")
+    copy_button.trigger()
 
     copied = QApplication.clipboard().text()
     assert copied.splitlines()[0] == "OK: 1    FAILED: 0"

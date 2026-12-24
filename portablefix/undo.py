@@ -79,6 +79,32 @@ def read_run_script(base_dir: Path, run_id: str) -> tuple[str, str | None] | Non
     return text, sha256 if sha256 == _recorded_sha256(run_id) else None
 
 
+def script_outline(text: str) -> tuple[list[str], list[str]] | None:
+    """What an undo.ps1 written by create_undo_script does, for the undo
+    view: the code of its steps in the order they run (newest change first)
+    and its "NOT reversible" lines. None when the text has neither - then
+    only the script itself can be shown. Read-only: nothing is run."""
+    lines = text.splitlines()
+    steps: list[str] = []
+    irreversible: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if re.fullmatch(r"# undo step \d+ of \d+", line) and lines[index + 1:index + 2] == ["& { try {"]:
+            index += 2
+            body = []
+            while index < len(lines) and not lines[index].startswith("} catch { $script:__pfUndoFailed++; "):
+                body.append(lines[index])
+                index += 1
+            steps.append("\n".join(body).strip())
+        elif line.startswith("# NOT reversible"):
+            while lines[index + 1:index + 2] and lines[index + 1].startswith("#   - "):
+                index += 1
+                irreversible.append(lines[index][6:])
+        index += 1
+    return (steps, irreversible) if steps or irreversible else None
+
+
 def saved_steps_verified(base_dir: Path, run_id: str, steps: list[str]) -> bool:
     """True when `steps` (newest first), read back from the resume file, are
     those of the run's verified undo.ps1. That file lies in the same folder,

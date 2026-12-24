@@ -15,9 +15,10 @@ import zipfile
 
 import pytest
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QLabel, QMessageBox, QPushButton
 
 from portablefix import handoff
+from portablefix.gui.mw_reports import PackageDialog
 
 RUN_ID = "20260924T100000-abcd"
 REPORT_COMMANDS = {os.path.basename(spec.argv[0]).lower() for spec in handoff.DIAGNOSTIC_REPORTS}
@@ -109,9 +110,17 @@ def test_diagnostics_checkboxes_are_off_by_default_and_off_runs_no_report(tmp_pa
     window = _window(make_window)
     assert window._history_handoff_diag_checkbox.objectName() == "handoffDiagnostics"
     assert not window._history_handoff_diag_checkbox.isChecked()
+    # The results dialog asks through the package dialog: the tick is off
+    # every time one opens, and no longer sits between the buttons.
     window._show_batch_summary(tmp_path / "report.html")
-    [summary_box] = window._summary_dialog.findChildren(QCheckBox, "handoffDiagnostics")
-    assert not summary_box.isChecked()
+    assert window._summary_dialog.findChildren(QCheckBox, "handoffDiagnostics") == []
+    package_dialog = PackageDialog(tmp_path / "x.zip", language="en", redact=False)
+    assert not package_dialog.diagnostics_checkbox.isChecked()
+    assert package_dialog.diagnostics_checkbox.objectName() == "handoffDiagnostics"
+    assert window._t("package_not_redacted") in [label.text() for label in package_dialog.findChildren(QLabel)]
+    assert package_dialog.confirm_button.isEnabled()
+    package_dialog.path_edit.setText(" ")
+    assert not package_dialog.confirm_button.isEnabled() and not package_dialog.reason_label.isHidden()
 
     _history_handoff_button(window).click()
 
@@ -140,13 +149,18 @@ def test_history_checkbox_collects_diagnostics_in_worker_with_dry_run_note(qtbot
     assert not window._handoff_folder_button.isHidden()
 
 
-def test_summary_dialog_checkbox_collects_diagnostics(qtbot, tmp_path, fake_reports, make_window):
+def test_package_dialog_tick_collects_diagnostics(qtbot, tmp_path, fake_reports, make_window, monkeypatch):
     window = _window(make_window)
     window._show_batch_summary(tmp_path / "report.html")
     dialog = window._summary_dialog
-    [checkbox] = dialog.findChildren(QCheckBox, "handoffDiagnostics")
-    checkbox.setChecked(True)
     [button] = [b for b in dialog.findChildren(QPushButton) if b.text() == "Save client package"]
+
+    def answer(package_dialog):
+        assert package_dialog.path_edit.text() == str(_package(tmp_path))
+        package_dialog.diagnostics_checkbox.setChecked(True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(PackageDialog, "exec", answer)
 
     button.click()
 

@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QApplication, QDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
 )
 
 from portablefix.audit_log import audit_log_path
@@ -198,6 +198,13 @@ def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, 
     dialog = window._undo_dialog
     script = dialog.findChild(QPlainTextEdit)
     assert script.isReadOnly() and "Undo-One" in script.toPlainText() and "Gone for good" in script.toPlainText()
+    # "What it does": the steps and what cannot be reverted, without reading PowerShell.
+    outline = dialog.findChild(QListWidget)
+    lines = [outline.item(i).text().strip() for i in range(outline.count())]
+    assert lines == [
+        window._t("undo_view_reverted").format(count=1), "1. Undo-One",
+        window._t("undo_view_not_reverted").format(count=1), "Gone for good",
+    ]
     path = tmp_path / "Backups" / "run_with" / "undo.ps1"
     command = dialog.findChild(QLineEdit).text()
     assert str(path) in command and hashlib.sha256(path.read_bytes()).hexdigest() in command
@@ -215,6 +222,9 @@ def test_a_script_changed_since_the_run_is_shown_without_a_command(make_window, 
     window._show_undo_dialog("run_with")
     dialog = window._undo_dialog
     assert "Planted" in dialog.findChild(QPlainTextEdit).toPlainText()
+    # No outline of a file that may have been changed: only the script itself.
+    outline = dialog.findChild(QListWidget)
+    assert [outline.item(i).text() for i in range(outline.count())] == [window._t("undo_view_no_outline")]
     assert window._t("undo_dialog_unverified") in [label.text() for label in dialog.findChildren(QLabel)]
     assert dialog.findChild(QLineEdit) is None
     assert window._t("undo_dialog_copy") not in [b.text() for b in dialog.findChildren(QPushButton)]

@@ -1,4 +1,5 @@
-"""Report refresh, batch summary and the technician hand-off package."""
+"""Report refresh, batch results, the undo view, the client package and the
+deletion of old client data."""
 
 import dataclasses
 import os
@@ -10,26 +11,82 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QSystemTrayIcon,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 from pathlib import Path
 
-from . import style
-from .. import handoff, intake, preflight, report, retention, snapshot, undo
+from . import confirm_dialog
+from .. import handoff, i18n, intake, preflight, report, retention, snapshot, undo
+from ..models import RiskLevel
 from .batch_review import build_review, live_run_lines
-from .mw_common import _elapsed_text, _thread_running
+from .confirm_dialog import LARGE, MEDIUM, WARNING, DialogShell
+from .mw_common import _elapsed_text, _thread_running, fit_lines
+
+
+class PackageDialog(DialogShell):
+    """Where the client package of a run is saved and whether Windows'
+    diagnostic reports go into it. That tick is off every time and never
+    remembered: the reports hold personal data, so each package is a fresh
+    choice (DECISIONS C24)."""
+
+    def __init__(self, default_path: Path, *, language: str, redact: bool, parent=None):
+        super().__init__(i18n.translate("handoff_button", language), language=language, width=MEDIUM, parent=parent)
+        self.add_text(self._t("package_intro"))
+        path_label = QLabel(self._t("package_save_to"))
+        self.body.addWidget(path_label)
+        row = QHBoxLayout()
+        self.path_edit = QLineEdit(str(default_path))
+        self.path_edit.setAccessibleName(path_label.text())
+        row.addWidget(self.path_edit, 1)
+        browse = QPushButton(self._t("package_browse"))
+        browse.setObjectName("selectionBtn")
+        browse.setAutoDefault(False)
+        browse.clicked.connect(lambda _checked=False: self._browse())
+        row.addWidget(browse)
+        self.body.addLayout(row)
+        self.diagnostics_checkbox = QCheckBox(self._t("handoff_include_diagnostics"))
+        self.diagnostics_checkbox.setObjectName("handoffDiagnostics")
+        self.diagnostics_checkbox.setAccessibleDescription(self._t("handoff_include_diagnostics_tip"))
+        self.body.addWidget(self.diagnostics_checkbox)
+        # Said in the dialog, not in a tooltip: it is a privacy choice.
+        self.add_text(self._t("handoff_include_diagnostics_tip"), "selectionScope")
+        # Whether this copy is masked, at the moment it is saved (P3).
+        self.add_text(self._t("package_redacted" if redact else "package_not_redacted"))
+        self.body.addStretch(1)
+        self.add_buttons(self._t("package_save"))
+        self.path_edit.textChanged.connect(lambda _text: self._check())
+        self._check()
+
+    def _t(self, key: str) -> str:
+        return i18n.translate(key, self.language)
+
+    def _check(self) -> None:
+        self.set_reason("" if self.path_edit.text().strip() else self._t("package_reason_path"))
+
+    def _browse(self) -> None:
+        dest, _ = QFileDialog.getSaveFileName(self, self.windowTitle(), self.path_edit.text(), "Zip (*.zip)")
+        if dest:
+            self.path_edit.setText(dest)
+
+    def destination(self) -> Path:
+        return Path(self.path_edit.text().strip())
 
 
 class ReportsMixin:
@@ -162,22 +219,98 @@ class ReportsMixin:
         return lines
 
     def _show_batch_summary(self, html_path: Path) -> None:
-        dialog = QDialog(self)
+        t = self._t
+        dialog = DialogShell(t("batch_results_title"), language=self.settings.language, width=LARGE, parent=self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(self._t("batch_results_title"))
-        dialog.setStyleSheet(style.stylesheet())
-        dialog.setMinimumWidth(420)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(8)
+        layout = dialog.body
+
+        def section(text: str) -> QLabel:
+            label = QLabel(text)
+            label.setObjectName("sectionHeading")
+            layout.addWidget(label)
+            return label
 
         ok_count = sum(1 for _, code in self._batch_results if code == 0)
         fail_count = len(self._batch_results) - ok_count
-        header = QLabel(
-            f"{self._t('status_ok')}: {ok_count}    {self._t('status_failed')}: {fail_count}"
-        )
+        # One sentence instead of two counts: a preview's "OK" changed nothing.
+        if self._batch_dry_run:
+            sentence = t("results_preview_sentence").format(count=len(self._batch_results))
+        else:
+            sentence = t("results_applied_sentence").format(ok=ok_count, failed=fail_count)
+        header = QLabel(sentence)
         header.setObjectName("summaryHeader")
+        header.setWordWrap(True)
         layout.addWidget(header)
+        if self._batch_dry_run:
+            note = QLabel(t("dry_run_batch_note"))
+            note.setObjectName("summaryDryRunNote")
+            layout.addWidget(note)
+
+        # Plain text of what the dialog shows, for "Copy summary" (item 15) -
+        # pasted into a ticket or a chat with the client.
+        copy_lines = [f"{t('status_ok')}: {ok_count}    {t('status_failed')}: {fail_count}"]
+        if self._batch_dry_run:
+            copy_lines.append(t("dry_run_batch_note"))
+        live_lines = self._live_run_lines() if self._batch_dry_run else []
+        if live_lines:
+            live_lines.insert(0, t("live_run_asks_title"))
+        copy_lines += live_lines
+
+        def add_rows(target: QVBoxLayout, ok: bool) -> None:
+            for action_id, exit_code in self._batch_results:
+                if (exit_code == 0) != ok:
+                    continue
+                _, action = self._find_action(action_id)
+                status = t("status_ok") if ok else t("status_failed")
+                row_text = f"[{status}] {action.label(self.settings.language)}"
+                if action_id in self._action_durations:
+                    row_text += f" ({_elapsed_text(self._action_durations[action_id])})"
+                copy_lines.append(row_text)
+                row_label = QLabel(row_text)
+                row_label.setObjectName("summaryRow")
+                row_label.setProperty("ok", "true" if ok else "false")
+                row_label.setWordWrap(True)
+                target.addWidget(row_label)
+                if not ok:
+                    hint = t(self._failure_hints.get(action_id, "failure_hint_generic"))
+                    copy_lines.append("    " + hint)
+                    hint_label = QLabel(hint)
+                    hint_label.setObjectName("summaryHint")
+                    hint_label.setWordWrap(True)
+                    target.addWidget(hint_label)
+
+        # Failed first: that is what the technician has to act on.
+        failed_ids = [aid for aid, code in self._batch_results if code != 0]
+        if failed_ids:
+            section(t("results_section_failed").format(count=fail_count))
+            add_rows(layout, False)
+            rerun_row = QHBoxLayout()
+            rerun_row.addStretch(1)
+            rerun_row.addWidget(self._make_selection_button(
+                t("rerun_failed"), lambda: self._select_failed_again(failed_ids, dialog)
+            ))
+            layout.addLayout(rerun_row)
+        if ok_count:
+            done_row = QHBoxLayout()
+            done_heading = QLabel(t("results_section_done").format(count=ok_count))
+            done_heading.setObjectName("sectionHeading")
+            done_row.addWidget(done_heading, 1)
+            done_toggle = QPushButton(t("results_show_done"))
+            done_toggle.setObjectName("selectionBtn")
+            done_toggle.setCheckable(True)
+            done_toggle.setAccessibleName(f"{t('results_show_done')}: {done_heading.text()}")
+            done_row.addWidget(done_toggle)
+            layout.addLayout(done_row)
+            done_box = QWidget()
+            done_layout = QVBoxLayout(done_box)
+            done_layout.setContentsMargins(0, 0, 0, 0)
+            done_layout.setSpacing(4)
+            add_rows(done_layout, True)
+            layout.addWidget(done_box)
+            # Folded while something failed: the failures must not scroll away.
+            done_toggle.setChecked(not failed_ids)
+            done_box.setVisible(not failed_ids)
+            done_toggle.toggled.connect(done_box.setVisible)
 
         # Before -> after metrics, same rows (snapshot.compare_snapshots) as
         # the report's "Before / after" table; only metrics known both times.
@@ -185,141 +318,66 @@ class ReportsMixin:
             metrics = self._build_snapshot_metrics_widget()
             if metrics is not None:
                 layout.addWidget(metrics)
-
-        if self._batch_dry_run:
-            note = QLabel(self._t("dry_run_batch_note"))
-            note.setObjectName("summaryDryRunNote")
-            layout.addWidget(note)
-        live_lines = self._live_run_lines() if self._batch_dry_run else []
         if live_lines:
-            live_lines.insert(0, self._t("live_run_asks_title"))
             live_label = QLabel("\n".join(live_lines))
             live_label.setObjectName("summaryLiveRunAsks")
             live_label.setTextFormat(Qt.TextFormat.PlainText)
             live_label.setWordWrap(True)
             layout.addWidget(live_label)
 
-        rows_container = QWidget()
-        rows_layout = QVBoxLayout(rows_container)
-        rows_layout.setContentsMargins(0, 0, 0, 0)
-        rows_layout.setSpacing(4)
-        # Plain text of what the dialog shows, for the Copy button (item 15) -
-        # pasted into a ticket or a chat with the client.
-        copy_lines = [header.text()]
-        if self._batch_dry_run:
-            copy_lines.append(self._t("dry_run_batch_note"))
-        copy_lines += live_lines
-        # Failed first: that is what the technician has to act on (stable
-        # sort keeps the run order inside each group).
-        for action_id, exit_code in sorted(self._batch_results, key=lambda result: result[1] == 0):
-            _, action = self._find_action(action_id)
-            status = self._t("status_ok") if exit_code == 0 else self._t("status_failed")
-            row_text = f"[{status}] {action.label(self.settings.language)}"
-            if action_id in self._action_durations:
-                row_text += f" ({_elapsed_text(self._action_durations[action_id])})"
-            copy_lines.append(row_text)
-            row_label = QLabel(row_text)
-            row_label.setObjectName("summaryRow")
-            row_label.setProperty("ok", "true" if exit_code == 0 else "false")
-            rows_layout.addWidget(row_label)
-            if exit_code != 0:
-                hint = self._t(self._failure_hints.get(action_id, "failure_hint_generic"))
-                copy_lines.append("    " + hint)
-                hint_label = QLabel(hint)
-                hint_label.setObjectName("summaryHint")
-                hint_label.setWordWrap(True)
-                rows_layout.addWidget(hint_label)
-        rows_layout.addStretch(1)
-
-        rows_scroll = QScrollArea()
-        rows_scroll.setAccessibleName(dialog.windowTitle())
-        rows_scroll.setWidgetResizable(True)
-        rows_scroll.setMaximumHeight(320)
-        rows_scroll.setWidget(rows_container)
-        layout.addWidget(rows_scroll)
-
         # Fixes of the problems still open - not the ones this batch just ran.
         succeeded = {aid for aid, code in self._batch_results if code == 0}
         recommended_ids = [aid for aid in self._recommended_ids() if aid not in succeeded]
         if recommended_ids:
-            rec_header = QLabel(self._t("recommended_fixes_title"))
-            rec_header.setObjectName("summaryHeader")
-            layout.addWidget(rec_header)
-
+            section(t("recommended_fixes_title"))
             rec_checkboxes: dict[str, QCheckBox] = {}
-            rec_container = QWidget()
-            rec_layout = QVBoxLayout(rec_container)
-            rec_layout.setContentsMargins(0, 0, 0, 0)
-            rec_layout.setSpacing(4)
             for action_id in recommended_ids:
                 _, rec_action = self._find_action(action_id)
                 cb = QCheckBox(rec_action.label(self.settings.language))
                 cb.setChecked(True)
                 rec_checkboxes[action_id] = cb
-                rec_layout.addWidget(cb)
-            rec_layout.addStretch(1)
-
-            rec_scroll = QScrollArea()
-            rec_scroll.setAccessibleName(rec_header.text())
-            rec_scroll.setWidgetResizable(True)
-            rec_scroll.setMaximumHeight(160)
-            rec_scroll.setWidget(rec_container)
-            layout.addWidget(rec_scroll)
-
+                layout.addWidget(cb)
             rec_button_row = QHBoxLayout()
             rec_button_row.addStretch(1)
-            apply_rec_button = QPushButton(self._t("recommended_fixes_apply_button"))
-            apply_rec_button.setObjectName("runButton")
-            apply_rec_button.clicked.connect(
+            # A plain button: the dialog has one primary, "Open report".
+            rec_button_row.addWidget(self._make_selection_button(
+                t("recommended_fixes_apply_button"),
                 lambda: self._apply_recommended_selection(
                     [aid for aid, cb in rec_checkboxes.items() if cb.isChecked()], dialog
-                )
-            )
-            rec_button_row.addWidget(apply_rec_button)
+                ),
+            ))
             layout.addLayout(rec_button_row)
 
         if self.settings.redact_for_client:
-            tech_note = QLabel(self._t("report_technician_copy_note").format(run_id=self.run_id))
-            tech_note.setWordWrap(True)
-            layout.addWidget(tech_note)
+            dialog.add_text(t("report_technician_copy_note").format(run_id=self.run_id))
+        layout.addStretch(1)
 
-        button_row = QHBoxLayout()
-        button_row.addStretch(1)
-        open_button = QPushButton(self._t("open_report"))
-        open_button.setObjectName("runButton")
-        open_button.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path)))
-        )
-        button_row.addWidget(open_button)
-        folder_button = self._make_selection_button(
-            self._t("open_report_folder"),
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path.parent))),
-        )
-        button_row.addWidget(folder_button)
-        failed_ids = [aid for aid, code in self._batch_results if code != 0]
-        if failed_ids:
-            button_row.addWidget(self._make_selection_button(
-                self._t("rerun_failed"), lambda: self._select_failed_again(failed_ids, dialog)
-            ))
+        # Footer (rule R2): one primary, Close, two secondary, the rest in "More".
+        dialog.add_buttons(t("open_report"), t("purge_close"))
+        open_button = dialog.confirm_button
+        # "Open report" opens the report and leaves the results where they are.
+        dialog.buttons.accepted.disconnect()
+        open_button.clicked.connect(lambda _checked=False: QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path))))
         if self._undo_steps and self._undo_script_path is not None:
-            button_row.addWidget(self._make_selection_button(
-                self._t("open_undo_script"), lambda: self._show_undo_dialog(self.run_id)
-            ))
-        diag_checkbox = self._make_handoff_diagnostics_checkbox()
-        button_row.addWidget(diag_checkbox)
-        handoff_button = self._make_selection_button(
-            self._t("handoff_button"),
-            lambda: self._save_handoff_package(self.run_id, dialog, diag_checkbox.isChecked()),
+            dialog.add_secondary(t("open_undo_script")).clicked.connect(
+                lambda _checked=False: self._show_undo_dialog(self.run_id)
+            )
+        dialog.add_secondary(t("handoff_button")).clicked.connect(
+            lambda _checked=False: self._open_package_dialog(self.run_id, dialog)
         )
-        button_row.addWidget(handoff_button)
+        more_button = dialog.add_secondary(t("tool_more"))
+        more_menu = QMenu(more_button)
+        more_menu.addAction(t("open_report_folder")).triggered.connect(
+            lambda _checked=False: QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path.parent)))
+        )
+        copy_action = more_menu.addAction(t("summary_copy"))
 
         def copy_summary() -> None:
             QApplication.clipboard().setText("\n".join(copy_lines))
-            copy_button.setText(self._t("summary_copied"))
+            copy_action.setText(t("summary_copied"))
 
-        copy_button = self._make_selection_button(self._t("summary_copy"), copy_summary)
-        button_row.addWidget(copy_button)
-        layout.addLayout(button_row)
+        copy_action.triggered.connect(lambda _checked=False: copy_summary())
+        more_button.setMenu(more_menu)
 
         open_button.setDefault(True)
         dialog.show()
@@ -346,44 +404,86 @@ class ReportsMixin:
         if self._undo_dialog is not None:
             self._undo_dialog.close()
             self._undo_dialog.deleteLater()
-        dialog = QDialog(self)
-        dialog.setWindowTitle(self._t("undo_dialog_title").format(run_id=run_id))
-        dialog.setStyleSheet(style.stylesheet())
-        dialog.resize(760, 480)
-        layout = QVBoxLayout(dialog)
-        intro = QLabel(self._t("undo_dialog_intro"))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        t = self._t
+        dialog = DialogShell(
+            t("undo_dialog_title").format(run_id=run_id), language=self.settings.language, width=LARGE, parent=self,
+        )
+        # An outline is offered only for a script known to be the one this
+        # app wrote: a changed file could hide a command outside its steps.
+        outline = undo.script_outline(text) if sha256 else None
+        intro_text = t("undo_view_you_run_it")
+        if outline is not None:
+            steps, irreversible = outline
+            intro_text = t("undo_view_summary").format(
+                steps=len(steps), pc=socket.gethostname(), irreversible=len(irreversible),
+            ) + "\n" + intro_text
+        dialog.add_text(intro_text)
+        if not sha256:
+            # The state that matters most: said as a notice, not by a missing field.
+            notice = dialog.add_text(t("undo_dialog_unverified"), "dialogNotice")
+            notice.setProperty("kind", WARNING)
+
+        tabs = QTabWidget()
+        what = QListWidget()
+        what.setAccessibleName(t("undo_view_tab_what"))
+        what.setWordWrap(True)
+        if outline is None:
+            what.addItem(t("undo_view_no_outline"))
+        else:
+            what.addItem(t("undo_view_reverted").format(count=len(steps)))
+            # Item text is plain text; one line per step, as the script runs them.
+            what.addItems([f"  {number}. {' '.join(step.split())[:200]}" for number, step in enumerate(steps, 1)])
+            if irreversible:
+                what.addItem(t("undo_view_not_reverted").format(count=len(irreversible)))
+                what.addItems([f"  {line}" for line in irreversible])
+        tabs.addTab(what, t("undo_view_tab_what"))
         script_view = QPlainTextEdit(text)
         script_view.setReadOnly(True)
         script_view.setTabChangesFocus(True)
         script_view.setAccessibleName(dialog.windowTitle())
-        script_view.setAccessibleDescription(intro.text())
-        layout.addWidget(script_view, 1)
-        command_label = QLabel(self._t("undo_dialog_command" if sha256 else "undo_dialog_unverified"))
-        command_label.setWordWrap(True)
-        layout.addWidget(command_label)
-        button_row = QHBoxLayout()
-        button_row.addStretch(1)
+        script_view.setAccessibleDescription(intro_text if sha256 else f"{intro_text} {t('undo_dialog_unverified')}")
+        fit_lines(script_view, 14)
+        tabs.addTab(script_view, t("undo_view_tab_script"))
+        if outline is None:
+            tabs.setCurrentWidget(script_view)
+        dialog.body.addWidget(tabs, 1)
+
         if sha256:
+            how = QLabel(t("undo_view_how"))
+            how.setObjectName("sectionHeading")
+            dialog.body.addWidget(how)
+            dialog.add_text("1. " + t("undo_view_step_open"))
+            command_label = dialog.add_text("2. " + t("undo_dialog_command"))
+            command_row = QHBoxLayout()
             command = QLineEdit(undo.run_command(path.absolute(), sha256))
             command.setCursorPosition(0)
             command.setReadOnly(True)
             command.setAccessibleName(command_label.text())
-            layout.addWidget(command)
-            button_row.addWidget(self._make_selection_button(
-                self._t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
+            command_row.addWidget(command, 1)
+            command_row.addWidget(self._make_selection_button(
+                t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
             ))
-        else:
-            script_view.setAccessibleDescription(f"{intro.text()} {command_label.text()}")
-        button_row.addWidget(self._make_selection_button(
-            self._t("open_report_folder"), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
-        ))
-        layout.addLayout(button_row)
+            dialog.body.addLayout(command_row)
+            dialog.add_text("3. " + t("undo_view_step_read"))
+        dialog.add_secondary(t("open_report_folder")).clicked.connect(
+            lambda _checked=False: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        )
+        close_button = dialog.buttons.addButton(t("purge_close"), QDialogButtonBox.ButtonRole.RejectRole)
+        close_button.setDefault(True)
         self._undo_dialog = dialog
         dialog.show()
 
     def _select_failed_again(self, action_ids: list[str], dialog: QDialog) -> None:
+        """Replaces the selection with the failed actions of the batch that
+        just ran (DECISIONS D1) - and asks first when the technician has
+        ticked something else since, so hand-made work is not lost silently."""
+        ticked = [aid for aid, checkbox in self._action_checkboxes.items() if checkbox.isChecked()]
+        batch_ids = {aid for aid, _code in self._batch_results}
+        if ticked and not set(ticked) <= batch_ids and not confirm_dialog.ask(
+            dialog, self._t("rerun_failed"), self._t("rerun_failed_replace").format(count=len(ticked)),
+            self._t("rerun_failed_replace_confirm"), language=self.settings.language,
+        ):
+            return
         # Ticked directly, not through "select all": that sweep skips
         # actions that opt out of it, and a failed one must stay re-runnable.
         self._apply_selection(list(self._action_checkboxes), "none")
@@ -391,6 +491,7 @@ class ReportsMixin:
             checkbox = self._action_checkboxes.get(action_id)
             if checkbox is not None:
                 checkbox.setChecked(True)
+        self.statusBar().showMessage(self._t("rerun_failed_done").format(count=len(action_ids)), 15000)
         dialog.close()
 
     def _apply_recommended_selection(self, action_ids: list[str], dialog: QDialog | None) -> None:
@@ -398,9 +499,10 @@ class ReportsMixin:
             if dialog is not None:
                 dialog.close()
             return
-        self._apply_selection(list(self._action_checkboxes), "none")
+        # Added to what is ticked, never instead of it (DECISIONS D1).
         self._apply_selection(action_ids, "all")
         self._reveal_actions(action_ids)
+        self.statusBar().showMessage(self._t("recommended_fixes_added").format(count=len(action_ids)), 15000)
         if dialog is not None:
             dialog.close()
 
@@ -414,10 +516,33 @@ class ReportsMixin:
         checkbox.setAccessibleDescription(self._t("handoff_include_diagnostics_tip"))
         return checkbox
 
+    def _open_package_dialog(self, run_id: str, parent: QWidget | None = None) -> Path | None:
+        """The client package of one run: where to save it and whether
+        Windows diagnostics go in. With diagnostics the zip is built by a
+        worker thread and this returns None at once (see _on_handoff_result)."""
+        hostname = socket.gethostname()
+        default_path = self.state_dir / "Reports" / handoff.default_package_name(
+            hostname, run_id, redact=self.settings.redact_for_client,
+        )
+        dialog = PackageDialog(
+            default_path, language=self.settings.language, redact=self.settings.redact_for_client, parent=parent or self,
+        )
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            dest, include_diagnostics = dialog.destination(), dialog.diagnostics_checkbox.isChecked()
+        finally:
+            dialog.deleteLater()
+        if include_diagnostics and _thread_running(self._handoff_runner):
+            QMessageBox.information(parent or self, self._t("handoff_button"), self._t("handoff_diag_busy"))
+            return None
+        return self._write_handoff_package(hostname, run_id, dest, parent, include_diagnostics)
+
     def _save_handoff_package(
         self, run_id: str, parent: QWidget | None = None, include_diagnostics: bool = False
     ) -> Path | None:
-        """Ask where to save the client handoff zip of one run and write it.
+        """Ask where to save the client handoff zip of one run and write it
+        (the history rows; the results dialog asks through the package dialog).
 
         With diagnostics the zip is built by a worker thread and this returns
         None at once - the result arrives in _on_handoff_result."""
@@ -431,12 +556,17 @@ class ReportsMixin:
         )
         if not dest:
             return None
+        return self._write_handoff_package(hostname, run_id, Path(dest), parent, include_diagnostics)
+
+    def _write_handoff_package(
+        self, hostname: str, run_id: str, dest: Path, parent: QWidget | None, include_diagnostics: bool,
+    ) -> Path | None:
         if include_diagnostics:
-            self._start_handoff_with_diagnostics(hostname, run_id, Path(dest), parent)
+            self._start_handoff_with_diagnostics(hostname, run_id, dest, parent)
             return None
         try:
             saved = handoff.build_handoff_zip(
-                self.state_dir, hostname, run_id, Path(dest), redact=self.settings.redact_for_client,
+                self.state_dir, hostname, run_id, dest, redact=self.settings.redact_for_client,
             )
         except ValueError:
             QMessageBox.warning(parent or self, self._t("app_title"), self._t("handoff_no_files"))
@@ -515,27 +645,21 @@ class ReportsMixin:
         button.setVisible(False)
 
     def _purge_client_data(self) -> None:
-        """Settings menu (review S8/P1): list the client data on the stick -
-        older than N days and/or of this PC (retention.py) - and delete it
-        after a confirmation. The window's own run is never listed."""
-        title = self._t("purge_title")
+        """Reports page / settings (review S8/P1): list the client data on
+        the stick - older than N days and/or of this PC (retention.py) - as a
+        checklist, and delete the ticked items after the review gate. The
+        window's own run is never listed."""
+        t = self._t
+        title = t("purge_title")
         pc = socket.gethostname()
         stick_root = Path(Path(self.assets_dir).anchor or self.assets_dir)
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
-        dialog.setStyleSheet(style.stylesheet())
-        dialog.setMinimumWidth(640)
-        layout = QVBoxLayout(dialog)
-        intro = QLabel(self._t("purge_intro"))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        dialog = DialogShell(title, language=self.settings.language, width=LARGE, parent=self)
+        dialog.add_text(t("purge_intro"))
         if retention.bitlocker_unprotected(self.state_dir):
-            warning = QLabel(self._t("purge_bitlocker_warning"))
-            warning.setObjectName("summaryHint")
-            warning.setWordWrap(True)
-            layout.addWidget(warning)
+            warning = dialog.add_text(t("purge_bitlocker_warning"), "dialogNotice")
+            warning.setProperty("kind", WARNING)
         filters = QHBoxLayout()
-        older_label = QLabel(self._t("purge_older_label"))
+        older_label = QLabel(t("purge_older_label"))
         filters.addWidget(older_label)
         days = QSpinBox()
         days.setAccessibleName(older_label.text())
@@ -544,54 +668,98 @@ class ReportsMixin:
         # G16: rescan once the number is typed, not on every keystroke.
         days.setKeyboardTracking(False)
         filters.addWidget(days)
-        this_pc = QCheckBox(self._t("purge_this_pc").format(pc=pc))
+        this_pc = QCheckBox(t("purge_this_pc").format(pc=pc))
         filters.addWidget(this_pc)
         filters.addStretch(1)
-        layout.addLayout(filters)
-        listing = QPlainTextEdit()
-        listing.setReadOnly(True)
+        dialog.body.addLayout(filters)
+        listing = QTreeWidget()
         listing.setAccessibleName(title)
-        layout.addWidget(listing)
+        listing.setRootIsDecorated(False)
+        listing.setUniformRowHeights(True)
+        listing.setHeaderLabels([t("purge_col_date"), t("purge_col_pc"), t("purge_col_what"), t("tool_col_size")])
+        dialog.body.addWidget(listing, 1)
         summary = QLabel()
-        layout.addWidget(summary)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        delete_button = QPushButton(self._t("purge_delete_button"))
-        close_button = QPushButton(self._t("purge_close"))
-        buttons.addWidget(delete_button)
-        buttons.addWidget(close_button)
-        layout.addLayout(buttons)
+        summary.setWordWrap(True)
+        dialog.body.addWidget(summary)
+        # What the deletion did stays here: the console is behind this dialog.
+        result = QLabel()
+        result.setObjectName("summaryHeader")
+        result.setTextFormat(Qt.TextFormat.PlainText)
+        result.setWordWrap(True)
+        result.setVisible(False)
+        dialog.body.addWidget(result)
+        # Not red: this button only opens the gate, which is.
+        dialog.add_buttons(t("purge_delete_button"), t("purge_close"))
+        dialog.buttons.accepted.disconnect()
+        delete_button = dialog.confirm_button
         found: list[retention.Artefact] = []
 
-        def total() -> str:
-            return retention.format_size(sum(a.size for a in found))
+        def chosen() -> list[retention.Artefact]:
+            return [
+                found[index] for index in range(listing.topLevelItemCount())
+                if listing.topLevelItem(index).checkState(0) == Qt.CheckState.Checked
+            ]
+
+        def size_of(items: list) -> str:
+            return retention.format_size(sum(a.size for a in items))
+
+        def refresh_summary() -> None:
+            items = chosen()
+            if not found:
+                summary.setText(t("purge_nothing").format(days=days.value()))
+            else:
+                summary.setText(t("purge_ticked").format(ticked=len(items), count=len(found), size=size_of(items)))
+            delete_button.setText(t("purge_delete_count").format(count=len(items)) if items else t("purge_delete_button"))
+            dialog.set_reason("" if items else t("purge_reason_none"))
 
         def refresh() -> None:
             found[:] = retention.find_artefacts(
                 self.state_dir, stick_root, older_than_days=days.value(),
                 pc=pc if this_pc.isChecked() else None, keep_run_id=self.run_id,
             )
-            listing.setPlainText("\n".join(map(retention.describe, found)))
-            summary.setText(self._t("purge_summary").format(count=len(found), size=total()))
-            delete_button.setEnabled(bool(found))
+            listing.blockSignals(True)
+            listing.clear()
+            for artefact in found:
+                item = QTreeWidgetItem([
+                    artefact.when.astimezone().strftime("%Y-%m-%d %H:%M"), artefact.hostname or "?",
+                    str(artefact.path), retention.format_size(artefact.size),
+                ])
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(0, Qt.CheckState.Checked)
+                listing.addTopLevelItem(item)
+            listing.blockSignals(False)
+            refresh_summary()
 
         def delete() -> None:
-            answer = QMessageBox.question(
-                dialog, title, self._t("purge_confirm").format(count=len(found), size=total()),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+            items = chosen()
+            if not items:
                 return
-            deleted, failed = retention.purge(list(found))
+            lines = [retention.describe(a) for a in items]
+            listed = self._panel_confirm_list(lines)
+            question = t("purge_confirm").format(count=len(items), size=size_of(items)) + "\n\n" + listed
+            # The gate of an irreversible deletion (P1): the same rows, the
+            # badge, and a tick before the red button works.
+            if not confirm_dialog.ask(
+                dialog, title, question, t("purge_confirm_button").format(count=len(items), size=size_of(items)),
+                language=self.settings.language, risk=RiskLevel.DESTRUCTIVE.value, listed=listed, lines=lines,
+                facts=confirm_dialog.facts(self.settings.language, "", "", ""),
+                acknowledge=t("purge_ack"), danger=True,
+            ):
+                return
+            deleted, failed = retention.purge(items)
             for path, error in failed:
                 self._append_console(f"{path}: {error}")
-            self._append_console(self._t("purge_done").format(deleted=len(deleted), failed=len(failed)))
+            done = t("purge_done").format(deleted=len(deleted), failed=len(failed))
+            self._append_console(done)
+            result.setText("\n".join([done] + [f"{path}: {error}" for path, error in failed]))
+            result.setVisible(True)
+            # What could not be deleted is found again and stays listed.
             refresh()
 
         days.valueChanged.connect(lambda _value: refresh())
         this_pc.toggled.connect(lambda _checked: refresh())
-        delete_button.clicked.connect(delete)
-        close_button.clicked.connect(dialog.reject)
+        listing.itemChanged.connect(lambda _item, _column: refresh_summary())
+        delete_button.clicked.connect(lambda _checked=False: delete())
         refresh()
         dialog.exec()
         dialog.deleteLater()  # G16: one dialog per opening piled up until exit
