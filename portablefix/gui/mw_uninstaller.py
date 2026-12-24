@@ -19,8 +19,8 @@ from . import style
 from .. import backup_acl, panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
-from .mw_common import _ignore_deleted
-from .tool_page import ToolPage, set_plain_tooltip
+from .mw_common import _ignore_deleted, set_plain_tooltip
+from .tool_page import ToolPage
 
 
 def _days_since(install_date: str | None) -> int | None:

@@ -85,6 +85,7 @@ class DialogShell(QDialog):
         footer_layout.setContentsMargins(16, 10, 16, 10)
         self.reason_label = QLabel()
         self.reason_label.setObjectName("dialogReason")
+        self.reason_label.setTextFormat(Qt.TextFormat.PlainText)
         self.reason_label.setWordWrap(True)
         self.reason_label.hide()
         footer_layout.addWidget(self.reason_label)

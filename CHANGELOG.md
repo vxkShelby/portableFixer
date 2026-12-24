@@ -66,6 +66,8 @@ this repository.
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- Program names, folders, package ids and command output with HTML in them are
+  shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
