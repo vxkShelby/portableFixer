@@ -114,15 +114,134 @@ def test_forms_have_no_password_input(tmp_path, make_window):
     assert dialog.accessories_edit in line_edits and dialog.handed_to_edit in line_edits
 
 
-def test_untouched_forms_log_nothing_and_cancel_logs_nothing(tmp_path, make_window):
+def test_untouched_forms_log_nothing_and_cancel_logs_nothing(tmp_path, make_window, monkeypatch):
     window = make_window()
     window._open_forms_dialog()
     window._forms_dialog.accept()
     window._open_forms_dialog()
     _fill_forms(window._forms_dialog)
+    monkeypatch.setattr(job_forms.FormsDialog, "ask_unsaved", lambda self: job_forms.DISCARD)
     window._forms_dialog.reject()
     assert _system_events(tmp_path, intake.INTAKE_EVENT) == []
     assert _system_events(tmp_path, intake.OUTTAKE_EVENT) == []
+
+
+def test_closing_a_changed_form_asks_and_an_untouched_one_closes_at_once(qtbot, monkeypatch):
+    answers, saved = [], []
+    monkeypatch.setattr(job_forms.FormsDialog, "ask_unsaved", lambda self: answers.pop(0))
+
+    def form():
+        dialog = job_forms.FormsDialog("en", None, None)
+        qtbot.addWidget(dialog)
+        dialog.accepted.connect(lambda: saved.append(dialog.intake_form().problem))
+        dialog.show()
+        return dialog
+
+    # Untouched: no question (the empty answer list would raise).
+    dialog = form()
+    assert not dialog.has_changes()
+    dialog.reject()
+    assert not dialog.isVisible()
+
+    dialog = form()
+    dialog.problem_edit.setPlainText("Slow start")
+    assert dialog.has_changes()
+    answers[:] = [job_forms.KEEP_EDITING, job_forms.DISCARD]
+    dialog.reject()
+    assert dialog.isVisible() and dialog.problem_edit.toPlainText() == "Slow start"
+    dialog.reject()
+    assert not dialog.isVisible() and saved == []
+
+    dialog = form()
+    dialog.problem_edit.setPlainText("Slow start")
+    answers[:] = [job_forms.SAVE]
+    dialog.reject()
+    assert not dialog.isVisible() and saved == ["Slow start"]
+    assert dialog.confirm_button.text() == "Save" and dialog.cancel_button.text() == "Close"
+    assert "at once" in dialog.reason_label.text()
+
+
+def test_the_unsaved_question_keeps_editing_by_default(qtbot, monkeypatch):
+    from portablefix.gui.confirm_dialog import ConfirmDialog
+
+    def press(name):
+        def run(dialog):
+            assert dialog.cancel_button.isDefault() and dialog.cancel_button.text() == "Keep editing"
+            buttons = {b.text(): b for b in dialog.findChildren(job_forms.QPushButton)}
+            if name:
+                buttons[name].click()
+            else:
+                dialog.reject()
+            return dialog.result()
+        return run
+
+    forms = job_forms.FormsDialog("en", None, None)
+    qtbot.addWidget(forms)
+    for name, expected in (("", job_forms.KEEP_EDITING), ("Keep editing", job_forms.KEEP_EDITING),
+                           ("Discard changes", job_forms.DISCARD), ("Save", job_forms.SAVE)):
+        monkeypatch.setattr(ConfirmDialog, "exec", press(name))
+        assert forms.ask_unsaved() == expected
+
+
+def test_hand_over_checks_are_four_way_rows_with_a_count(qtbot):
+    from PySide6.QtWidgets import QRadioButton
+
+    forms = job_forms.FormsDialog("en", None, intake.OuttakeForm(checks={"wifi": "pass", "usb": "fail"}))
+    qtbot.addWidget(forms)
+    total = len(intake.OUTTAKE_CHECKS)
+    assert forms.checked_label.text() == f"2 of {total} checked"
+    choice = forms.check_combos["sound"]
+    radios = choice.findChildren(QRadioButton)
+    assert [r.text() for r in radios if r.isChecked()] == ["—"] and choice.currentData() == ""
+    # Each button says which check it belongs to; the dash is spoken in words.
+    names = {r.accessibleName() for r in radios}
+    label = choice.accessibleName()
+    assert names == {f"{label} - Pass", f"{label} - Fail", f"{label} - N/A", f"{label} - not filled in"}
+    next(r for r in radios if r.text() == "N/A").click()
+    assert choice.currentData() == "na" and forms.checked_label.text() == f"3 of {total} checked"
+    assert forms.outtake_form().checks == {"wifi": "pass", "usb": "fail", "sound": "na"}
+    choice.setCurrentIndex(0)
+    assert forms.checked_label.text() == f"2 of {total} checked"
+
+
+def test_a_hardware_test_from_the_form_is_saved_at_once_when_asked_to(qtbot):
+    at_once = []
+    forms = job_forms.FormsDialog("en", None, None, save_check=lambda key, outcome: at_once.append((key, outcome)))
+    qtbot.addWidget(forms)
+    forms.test_buttons["keyboard"].click()
+    forms.hw_dialog.pass_button.click()
+    assert at_once == [("keyboard", "pass")] and forms.check_combos["keyboard"].currentData() == "pass"
+    # Already on record: closing does not ask about it.
+    assert not forms.has_changes()
+    forms.test_buttons["keyboard"].click()
+    forms.hw_dialog.reject()
+    assert at_once == [("keyboard", "pass")]
+
+
+def test_job_tab_edits_client_and_note_and_shows_settings_read_only(qtbot):
+    opened, toggles = [], []
+    job = job_forms.JobFields(
+        client="Mrs. Kovacova", note="", technician="J. Novak", redacted=True,
+        load_timer_entries=lambda: [], log_timer_toggle=toggles.append, open_settings=lambda: opened.append(1),
+    )
+    forms = job_forms.FormsDialog("en", None, None, job=job)
+    qtbot.addWidget(forms)
+    assert forms.windowTitle() == "Job - Mrs. Kovacova"
+    assert [forms.tabs.tabText(i) for i in range(3)] == ["Job", "Intake", "Hand-over"]
+    texts = [label.text() for label in forms.findChildren(job_forms.QLabel)]
+    assert "J. Novak" in texts and "names and addresses are masked" in texts
+    links = [b for b in forms.findChildren(job_forms.QPushButton) if b.text() == "Change in Settings…"]
+    assert len(links) == 2 and len({b.accessibleName() for b in links}) == 2
+    links[0].click()
+    assert opened == [1]
+    forms.client_edit.setText("Mr. Novak")
+    forms.note_edit.setPlainText("Called first")
+    assert forms.has_changes() and forms.job_values() == ("Mr. Novak", "Called first")
+    # The timer acts at once and is not an unsaved change.
+    forms.accept()
+    forms.work_timer.toggle()
+    assert toggles == [intake.TIMER_START] and not forms.has_changes()
+    assert job_forms.FormsDialog("en", None, None, job=job_forms.JobFields()).windowTitle() == "Job"
 
 
 def test_clearing_a_saved_form_removes_it_from_the_report(tmp_path, make_window):
