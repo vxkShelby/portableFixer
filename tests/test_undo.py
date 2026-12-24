@@ -230,6 +230,39 @@ def test_run_command_runs_only_the_reviewed_bytes_and_keeps_the_failure_count(tm
     assert failed.returncode == 1 and "LATER RAN" in failed.stdout and "1 failure(s)" in failed.stdout, failed
 
 
+def test_undo_ps1_run_directly_ignores_the_windows_own_path_and_modules(tmp_path):
+    import os
+    import subprocess
+
+    import pytest
+
+    from portablefix.paths import powershell_executable
+
+    if os.name != "nt":
+        pytest.skip("Windows PATH")
+    planted = tmp_path / "Modules" / "Planted"
+    planted.mkdir(parents=True)
+    (planted / "Planted.psm1").write_text("function Get-PfPlanted { 'PLANTED' }", encoding="ascii")
+    (tmp_path / "pfplanted.cmd").write_text("@echo PLANTED\n", encoding="ascii")
+    step = (
+        "'planted ' + @(Get-Command pfplanted.cmd, Get-PfPlanted -EA SilentlyContinue).Count; "
+        # What catalog undo commands need is still found: programs and script modules.
+        "'windows ' + @(Get-Command reg.exe, sc.exe, netsh.exe, bcdedit.exe, robocopy.exe, powercfg.exe, reagentc.exe, "
+        "Enable-ScheduledTask, Set-NetFirewallProfile, Set-MpPreference, Get-FileHash -EA SilentlyContinue).Count"
+    )
+    path = create_undo_script(tmp_path, "run_p", steps=[step], verified=False)
+    assert create_undo_script(tmp_path, "run_n").read_text(encoding="utf-8-sig").count("$env:PATH") == 0
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "PSModulePath": str(tmp_path / "Modules")}
+
+    def run(*args):
+        return subprocess.run([powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", *args], env=env,
+                              capture_output=True, text=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+
+    assert "planted 2" in run("-Command", step)
+    out = run("-File", str(path))
+    assert "planted 0" in out and "windows 11" in out and "without a failure" in out, out
+
+
 def test_only_an_unchanged_recorded_script_is_verified(tmp_path):
     path = create_undo_script(tmp_path, "run_v", steps=["Undo-One"])
     assert read_run_script(tmp_path, "run_v")[1]

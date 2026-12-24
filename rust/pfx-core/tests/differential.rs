@@ -7,6 +7,7 @@
 //! so it cannot be skipped by accident there.
 
 use pfx_core::catalog::{load_all_modules, LoadPolicy};
+use pfx_core::exec::child_environment;
 use pfx_core::fold_table::FOLDS;
 use pfx_core::model::ActionDef;
 use pfx_core::ops::{self, ps_str};
@@ -66,12 +67,12 @@ fn check(mismatches: &mut Vec<String>, what: &str, want: &Json, got: &Json) {
 
 fn plan_json(plan: &ExecutionPlan) -> Json {
     // What CreateProcess gets, without the program (this machine's path).
-    let command_line = plan.args.as_ref().map(|args| pfx_core::exec::command_line("p", args).split_off("\"p\" ".len()));
+    let command_line = plan.args().map(|args| pfx_core::exec::command_line("p", args).split_off("\"p\" ".len()));
     json!({
         "mode": plan.mode,
         "display": plan.display_command,
-        "argv": plan.args,
-        "cleanup_argv": plan.cleanup_args,
+        "argv": plan.args(),
+        "cleanup_argv": plan.cleanup_args(),
         "command_line": command_line,
     })
 }
@@ -228,6 +229,24 @@ fn rust_matches_python_engine() {
     for pair in oracle["helpers_for"].as_array().unwrap() {
         let input = pair[0].as_str().unwrap();
         check(&mut mismatches, &format!("helpers_for({input:?})"), &pair[1], &json!(helpers_for(input)));
+    }
+
+    // What a child of an elevated process gets, made from an environment of the oracle's names.
+    if cfg!(windows) {
+        let want = &oracle["elevated_environment"];
+        let names = want["dropped"].as_array().unwrap();
+        let current = names.iter().map(|pair| (pair[0].as_str().unwrap().into(), "x".into()));
+        let (system32, windows) = (want["system32"].as_str().unwrap(), want["windows"].as_str().unwrap());
+        let env = child_environment(current, system32, windows, want["program_files"].as_str(), true);
+        let mut got: HashMap<String, String> =
+            env.into_iter().map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap())).collect();
+        for pair in names {
+            let name = pair[0].as_str().unwrap();
+            check(&mut mismatches, &format!("dropped {name}"), &pair[1], &json!(got.remove(name).is_none()));
+        }
+        // Windows ignores the case of a name.
+        let got: HashMap<String, String> = got.into_iter().map(|(k, v)| (k.to_uppercase(), v)).collect();
+        check(&mut mismatches, "elevated environment", &want["values"], &json!(got));
     }
 
     println!(

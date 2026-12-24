@@ -566,6 +566,7 @@ def test_rust_and_python_drop_the_same_variables():
     assert set(re.findall(r'"([A-Z_]+)"', body)) - {"PSMODULEPATH"} == {
         *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES,
     }
+    assert "!name.is_ascii()" in body and paths.loads_code("COR_PROF\u0131LER")
     if os.name == "nt":
         assert f'"{paths.elevated_environment()["PATHEXT"]}"' in source
 

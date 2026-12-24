@@ -107,7 +107,7 @@ def test_every_catalog_script_fits_one_command_line_with_everything_a_run_adds()
     for _, a, field, script in _scripts(MODULES):
         plan = build_execution_plan(
             script, dry_run=False, temp_protect=long_path, ops_state=long_path, target_user=user,
-            items_file=long_path, variables=variables, cleanup_command=a.cleanup_command if field == "command" else None,
+            items_file=long_path, item_ids=["x"], variables=variables, cleanup_command=a.cleanup_command if field == "command" else None,
         )
         for argv in filter(None, (plan.argv, plan.cleanup_argv)):
             # What subprocess passes to CreateProcess, quotes escaped.
