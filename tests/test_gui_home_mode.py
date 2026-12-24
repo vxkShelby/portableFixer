@@ -122,6 +122,43 @@ def test_wizard_applies_its_choices_and_sets_first_run_seen(qtbot):
     assert (settings.first_run_seen, settings.language, settings.home_mode) == (True, "en", True)
 
 
+def test_wizard_counts_its_steps_asks_the_name_and_carries_the_safety_points(qtbot):
+    from PySide6.QtWidgets import QLabel
+
+    from portablefix import i18n
+
+    settings = Settings(language="en", technician_name="Old Name")
+    wizard = first_run.build(settings)
+    qtbot.addWidget(wizard)
+    pages = [wizard.page(page_id) for page_id in wizard.pageIds()]
+    assert [page.subTitle() for page in pages] == ["Step 1 of 3", "Step 2 of 3", "Step 3 of 3"]
+    texts = [label.text() for label in pages[0].findChildren(QLabel)]
+    # D6: there is no language button at the top right any more.
+    assert any("Settings" in text and "Ctrl+L" in text for text in texts) and not any("top right" in text for text in texts)
+    last = " ".join(label.text() for label in pages[2].findChildren(QLabel))
+    for key in ("first_run_point_mode", "first_run_point_risk", "first_run_point_undo"):
+        assert i18n.translate(key, "en") in last
+
+    # The name belongs to the technician view; Home hides nothing but disables it.
+    assert wizard.name_edit.text() == "Old Name" and wizard.name_edit.isEnabled()
+    wizard.name_edit.setText("  Jana Nova  ")
+    first_run.apply(wizard, settings, accepted=True)
+    assert settings.technician_name == "Jana Nova"
+    wizard.name_edit.setText("")
+    first_run.apply(wizard, settings, accepted=True)
+    assert settings.technician_name == "Jana Nova"  # empty never erases
+    wizard.mode_home.setChecked(True)
+    assert not wizard.name_edit.isEnabled()
+    wizard.name_edit.setText("Someone Else")
+    first_run.apply(wizard, settings, accepted=True)
+    assert settings.technician_name == "Jana Nova" and settings.home_mode
+    # A skipped wizard changes nothing.
+    other = Settings(language="en")
+    wizard.mode_tech.setChecked(True)
+    first_run.apply(wizard, other, accepted=False)
+    assert other.technician_name == "" and other.first_run_seen
+
+
 def test_wizard_runs_once_and_a_skip_changes_nothing_else(monkeypatch):
     shown = []
 

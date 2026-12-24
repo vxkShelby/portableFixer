@@ -935,6 +935,9 @@ _STRINGS = {
         "job_copies_masked": "mená a adresy sa maskujú",
         "job_copies_plain": "bez maskovania",
         "job_change_in_settings": "Zmeniť v Nastaveniach…",
+        "wizard_step": "Krok {n} z {m}",
+        "wizard_language_body_settings": "Vyberte jazyk aplikácie. Kedykoľvek ho zmeníte v Nastaveniach (⚙) alebo skratkou Ctrl+L.",
+        "wizard_name_label": "Vaše meno do reportov (nepovinné):",
         # --- end of package C ---
     },
     "en": {
@@ -1873,6 +1876,9 @@ _STRINGS = {
         "job_copies_masked": "names and addresses are masked",
         "job_copies_plain": "not masked",
         "job_change_in_settings": "Change in Settings…",
+        "wizard_step": "Step {n} of {m}",
+        "wizard_language_body_settings": "Choose the app language. You can change it at any time in Settings (⚙) or with Ctrl+L.",
+        "wizard_name_label": "Your name for the reports (optional):",
         # --- end of package C ---
     },
 }
