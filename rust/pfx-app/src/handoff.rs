@@ -125,6 +125,16 @@ stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
 reports in the diagnostics/ folder (if included) are not redacted.
 "#;
 
+/// Added when a scanner log could not be read as text, and so not masked.
+const LEFT_OUT_README_NOTE: &str = r#"
+Vynechané súbory / Files left out:
+{files}
+Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+mená. Pôvodné súbory má technik.
+These scanner logs are not readable text, so names in them could not be
+masked. The technician has the originals.
+"#;
+
 /// In a report's argv: the path of the file it writes itself.
 const OUT: &str = "{out}";
 /// Critical and Error events of the last 7 days, by numeric level: the same on
@@ -517,17 +527,35 @@ fn newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// `_decode_scanner_log`: UTF-16 with a byte order mark, else UTF-8.
-fn decode_scanner_log(data: &[u8]) -> String {
-    let unit: fn([u8; 2]) -> u16 = match data {
-        [0xff, 0xfe, ..] => u16::from_le_bytes,
-        [0xfe, 0xff, ..] => u16::from_be_bytes,
-        _ => return newlines(&String::from_utf8_lossy(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))),
+/// `_decode_scanner_log`: the text of a scanner log, None when it cannot be
+/// told. UTF-16 read as UTF-8 has a NUL between any two letters: no pattern
+/// would match and every name would stay readable.
+fn decode_scanner_log(data: &[u8]) -> Option<String> {
+    let utf16 = |data: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (pairs, rest) = data.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
+        String::from_utf16_lossy(&units) + if rest.is_empty() { "" } else { "\u{fffd}" }
     };
-    let (pairs, rest) = data[2..].as_chunks::<2>();
-    let cut = if rest.is_empty() { "" } else { "\u{fffd}" };
-    let units: Vec<u16> = pairs.iter().map(|pair| unit(*pair)).collect();
-    newlines(&(String::from_utf16_lossy(&units) + cut))
+    let text = match data {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => {
+            // No byte order mark: the NULs of Latin letters are the second
+            // bytes in little endian, the first ones in big endian.
+            let nuls = |at: usize| data.iter().skip(at).step_by(2).filter(|b| **b == 0).count();
+            let (first, second) = (nuls(0), nuls(1));
+            let pairs = data.as_chunks::<2>().0;
+            // Two ASCII letters in one unit are 8-bit text, whole or in part.
+            let mixed = pairs.iter().any(|pair| pair.iter().all(|b| (32..127).contains(b)));
+            let most = first.max(second);
+            if most > 0 && most * 4 >= pairs.len() && !mixed {
+                utf16(data, if second > first { u16::from_le_bytes } else { u16::from_be_bytes })
+            } else {
+                String::from_utf8_lossy(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).into_owned()
+            }
+        }
+    };
+    (!text.contains('\0')).then(|| newlines(&text))
 }
 
 /// The lines of an audit log (`bytes.splitlines`), parsed; Err: a line that is
@@ -582,6 +610,7 @@ fn write_redacted_sources(
     sources: &[(String, PathBuf)],
     hostname: &str,
     redact: &Redaction,
+    logs: &ScannerLogs,
 ) -> io::Result<()> {
     let source = |name: &str| sources.iter().find(|(arcname, _)| arcname == name).map(|(_, path)| path);
     let report = source(REPORT_JSON)
@@ -618,8 +647,11 @@ fn write_redacted_sources(
                 package.file(name, path)?;
                 continue;
             }
-            // Scanner logs. A new kind of file is masked too, never copied as it is.
-            _ => masked(&decode_scanner_log(&fs::read(path)?)),
+            // Scanner logs; one that is no text is named in README.txt.
+            _ => match logs.iter().find(|(log, _)| log == name) {
+                Some((_, Some(text))) => masked(text),
+                _ => continue,
+            },
         };
         package.bytes(name, text.as_bytes())?;
     }
@@ -830,6 +862,9 @@ struct Package {
     options: SimpleFileOptions,
 }
 
+/// The scanner logs of a redacted package by name, as [`decode_scanner_log`] reads them.
+type ScannerLogs = Vec<(String, Option<String>)>;
+
 impl Package {
     fn bytes(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
         self.zip.start_file(name, self.options)?;
@@ -944,10 +979,21 @@ fn write_package(
     // The client copy names no computer.
     let shown = if options.redact.is_some() { redaction::PC } else { hostname };
     let readme: Vec<String> = README_TEXT.split("{hostname}").map(|part| part.replace("{run_id}", run_id)).collect();
-    let note = if options.redact.is_some() { REDACTED_README_NOTE } else { "" };
-    package.text(README, &(readme.join(shown) + note))?;
+    let mut readme = readme.join(shown);
+    let mut logs = ScannerLogs::new();
+    if options.redact.is_some() {
+        readme += REDACTED_README_NOTE;
+        for (name, path) in sources.iter().filter(|(name, _)| name.starts_with("scanners/")) {
+            logs.push((name.clone(), decode_scanner_log(&fs::read(path)?)));
+        }
+        let left_out: Vec<_> = logs.iter().filter(|(_, text)| text.is_none()).map(|(n, _)| format!("  {n}")).collect();
+        if !left_out.is_empty() {
+            readme += &LEFT_OUT_README_NOTE.replace("{files}", &left_out.join("\n"));
+        }
+    }
+    package.text(README, &readme)?;
     match &options.redact {
-        Some(redact) => write_redacted_sources(&mut package, sources, hostname, redact)?,
+        Some(redact) => write_redacted_sources(&mut package, sources, hostname, redact, &logs)?,
         None => sources.iter().try_for_each(|(name, path)| package.file(name, path))?,
     }
     if let Some((dir, results)) = diagnostics {

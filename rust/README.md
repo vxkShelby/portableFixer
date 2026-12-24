@@ -238,7 +238,7 @@ the Windows Python wrote. The differential test is skipped when
 
 - `handoff_differential.rs` (`rust_handoff_oracle.py`): the runs of every
   `state_1x` fixture and 200 made-up ones (torn audit lines, damaged or foreign
-  reports, scanner logs in five encodings) packed by both, plain and redacted:
+  reports, scanner logs in seven encodings or damaged) packed by both, plain and redacted:
   same files, same order, same bytes. The report page itself is P1.9's:
   Python's is used, and only for byte-identical redacted data. Also 58 odd
   computer names and run ids, the commands and texts of all nine Windows

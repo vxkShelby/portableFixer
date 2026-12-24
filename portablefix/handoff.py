@@ -151,6 +151,17 @@ stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
 reports in the diagnostics/ folder (if included) are not redacted.
 """
 
+# Added when a scanner log could not be read as text, and so not masked.
+LEFT_OUT_README_NOTE = """\
+
+Vynechané súbory / Files left out:
+{files}
+Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+mená. Pôvodné súbory má technik.
+These scanner logs are not readable text, so names in them could not be
+masked. The technician has the originals.
+"""
+
 
 DIAG_DIR = "diagnostics"
 ARC_DIAG_README = f"{DIAG_DIR}/README.txt"
@@ -605,11 +616,24 @@ def _unescape_json_text(text: str) -> str:
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def _decode_scanner_log(data: bytes) -> str:
-    # A scanner may write UTF-16: read as UTF-8 a NUL stands between any two
-    # letters, no pattern matches and every name stays readable.
-    encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
-    return data.decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+def _decode_scanner_log(data: bytes) -> str | None:
+    """The text of a scanner log, or None when it cannot be told. A scanner
+    may write UTF-16: read as UTF-8 a NUL stands between any two letters, no
+    pattern matches and every name stays readable."""
+    encoding = "utf-8-sig"
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    elif b"\0" in data:
+        # No byte order mark: the NULs of Latin letters are the second bytes
+        # in little endian, the first ones in big endian.
+        first, second = data[::2], data[1::2]
+        nuls = max(first.count(0), second.count(0))
+        # Two ASCII letters in one unit are 8-bit text, whole or in part.
+        mixed = any(32 <= a < 127 and 32 <= b < 127 for a, b in zip(first, second))
+        if nuls * 4 >= len(second) and not mixed:
+            encoding = "utf-16-le" if second.count(0) > first.count(0) else "utf-16-be"
+    text = data.decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return None if "\0" in text else text
 
 
 def _load_report_json(path: Path | None) -> dict | None:
@@ -685,7 +709,8 @@ def _redacted_report_html(redacted_report: dict | None, html_source: Path, keep:
     return text.encode("utf-8")
 
 
-def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str) -> None:
+def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str,
+                            logs: dict[str, str | None]) -> None:
     paths = dict(sources)
     report_data = _load_report_json(paths.get(ARC_REPORT_JSON))
     job = report_data.get("job") if report_data is not None and isinstance(report_data.get("job"), dict) else {}
@@ -710,9 +735,11 @@ def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]]
             _write_bytes(zf, arcname, _redacted_report_html(redacted_report, source, keep, mask, hosts))
         elif arcname == ARC_AUDIT_LOG:
             _write_bytes(zf, arcname, _redacted_audit_log(source, keep, mask, hosts))
-        elif arcname.startswith(ARC_SCANNERS_DIR + "/"):
+        elif arcname in logs:
             # Scanner logs list file paths - user names included.
-            text = _decode_scanner_log(source.read_bytes())
+            text = logs[arcname]
+            if text is None:
+                continue  # Named in README.txt.
             _write_bytes(zf, arcname, redaction.redact_text(text, keep, mask, hosts).encode("utf-8"))
         else:
             zf.write(source, arcname=arcname)
@@ -761,9 +788,14 @@ def build_handoff_zip(
                 readme = README_TEXT.format(hostname=shown, run_id=run_id)
                 if redact:
                     readme += REDACTED_README_NOTE
+                    logs = {arcname: _decode_scanner_log(source.read_bytes()) for arcname, source in sources
+                            if arcname.startswith(ARC_SCANNERS_DIR + "/")}
+                    left_out = [arcname for arcname, text in logs.items() if text is None]
+                    if left_out:
+                        readme += LEFT_OUT_README_NOTE.format(files="\n".join(f"  {name}" for name in left_out))
                 _write_text(zf, ARC_README, readme)
                 if redact:
-                    _write_redacted_sources(zf, sources, hostname)
+                    _write_redacted_sources(zf, sources, hostname, logs)
                 else:
                     for arcname, source in sources:
                         zf.write(source, arcname=arcname)

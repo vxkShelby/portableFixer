@@ -11,8 +11,9 @@ this repository.
 ## Unreleased
 
 - A client package with "Redact for the client" also masks names in scanner logs
-  saved as UTF-16, and is no longer refused when an unfinished audit line holds
-  an emoji.
+  saved as UTF-16. A scanner log that is not readable text is left out, and the
+  package's README names it. Such a package is no longer refused when an
+  unfinished audit line holds an emoji.
 - Security: running as administrator, PortableFix no longer lets a program or
   PowerShell module planted in one of your own folders run with administrator
   rights. The winget actions start only the App Installer package under

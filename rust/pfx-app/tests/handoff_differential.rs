@@ -220,11 +220,18 @@ fn this_pc_gives_the_same_package() {
         assert_eq!(readme(&rust), readme(&python));
         assert_eq!(rust.len(), python.len());
         for (rust, python) in rust.iter().zip(&python) {
-            if rust.0.starts_with("diagnostics/") && rust.0 != "diagnostics/ipconfig.txt" {
+            if rust.0 == "diagnostics/ipconfig.txt" {
+                // The lease moves with the clock.
+                let lines = |data: &[u8]| {
+                    let text = String::from_utf8_lossy(data).into_owned();
+                    text.lines().filter(|l| !l.contains("Lease")).map(str::to_owned).collect::<Vec<_>>()
+                };
+                assert_eq!(lines(&rust.1), lines(&python.1));
+            } else if rust.0.starts_with("diagnostics/") && !rust.0.ends_with("README.txt") {
                 // Written at another moment (uptime, free memory, times): there in both, not empty.
                 assert_eq!(rust.0, python.0);
                 assert!(!rust.1.is_empty());
-            } else {
+            } else if rust.0 != "diagnostics/README.txt" {
                 assert_same_file(rust, python, &case);
             }
         }

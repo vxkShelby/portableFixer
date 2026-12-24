@@ -818,7 +818,7 @@ def test_redacted_audit_log_re_hashes_the_metric_device_ids(tmp_path):
     assert metrics[0]["device"] == device
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be"])
 def test_scanner_logs_are_masked_in_every_encoding(tmp_path, encoding):
     # UTF-16 read as UTF-8 has a NUL between any two letters: no name matched.
     state = tmp_path / "state"
@@ -837,3 +837,20 @@ def test_torn_audit_line_with_an_emoji_does_not_fail_the_redacted_package(tmp_pa
     (state / "Logs" / f"{RUN}.jsonl").write_bytes(b'{"output": "\\ud83d\\ude00 ok \\ud83d')
     files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
     assert files["audit_log.jsonl"].decode("utf-8") == '{"output": "\U0001f600 ok \ufffd\n'
+
+
+@pytest.mark.parametrize("tail", [b" jnovak", b"\0\0"])
+def test_scanner_log_that_is_not_readable_text_is_left_out_of_a_redacted_package(tmp_path, tail):
+    state = tmp_path / "state"
+    _write_run(state)
+    logs = state / "Backups" / RUN / "scanners" / "kvrt_scan" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "scan.log").write_bytes("C:\\Users\\jnovak\\a.exe".encode("utf-16-le") + tail)
+    arcname = "scanners/kvrt_scan/scan.log"
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert arcname not in files
+    readme = files["README.txt"].decode("utf-8-sig")
+    assert "Files left out" in readme and arcname in readme
+    # The technician's own package has it, and says nothing about it.
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "plain.zip"))
+    assert arcname in files and "Files left out" not in files["README.txt"].decode("utf-8-sig")

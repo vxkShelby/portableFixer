@@ -108,6 +108,10 @@ def made_up_state(state: Path) -> None:
         for name, encoding in (("b.log", "utf-8"), ("A.txt", "utf-8-sig"), ("c.log", "utf-16"), ("\u017elt\u00fd.log", "cp1250")):
             write(logs / name, found.encode(encoding, errors="replace"))
         write(logs / "d.log", b"\xfe\xff" + found.encode("utf-16-be") + b"x")
+        write(logs / "e.log", found.encode("utf-16-le") + rng.choice([b"", b"x", b"\0\0", b" Jan Novak"]))
+        write(logs / "f.log", found.encode("utf-16-be") + rng.choice([b"", b"x", b"\0\0", b" Jan Novak"]))
+        write(logs / "g.log", found.encode() + rng.choice([b"\0", b"\0" * 200]))
+        write(logs / "h.log", bytes(rng.choice(b"\0\0ab\xc5\r\n") for _ in range(rng.randrange(8))))
         write(logs / "sub" / "x.log", b"x")
         write(logs.parent / "kvrt_data" / "base.dat", b"x")
         write(logs.parents[1] / "loose.log", b"x")
