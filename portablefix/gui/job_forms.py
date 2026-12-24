@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -190,7 +191,11 @@ class FormsDialog(DialogShell):
 
     def _build_job(self, job: JobFields) -> QWidget:
         page = QWidget()
-        grid = QFormLayout(page)
+        # The tab is as tall as the hand-over tab: the rows stay at the top.
+        column = QVBoxLayout(page)
+        grid = QFormLayout()
+        column.addLayout(grid)
+        column.addStretch(1)
         self.client_edit = QLineEdit(job.client)
         self.client_edit.setObjectName("searchBox")
         self.client_edit.setMaxLength(120)

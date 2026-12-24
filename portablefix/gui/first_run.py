@@ -3,6 +3,7 @@ technician's name, how PortableFix keeps the PC safe. main.py runs it once,
 before the main window is built, so the window starts in the chosen
 language and view without a rebuild."""
 
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWizard, QWizardPage,
 )
@@ -21,7 +22,15 @@ def build(settings: Settings) -> QWizard:
     wizard.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
     wizard.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)
     style.set_theme(settings.theme)
-    wizard.setStyleSheet(style.stylesheet())
+    sheet = style.stylesheet()
+    wizard.setStyleSheet(sheet)
+    if sheet:
+        # The two rule lines are sunken frames, drawn from the palette's
+        # light and dark: white on the dark theme. Not in High Contrast.
+        palette = wizard.palette()
+        for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Midlight, QPalette.ColorRole.Dark, QPalette.ColorRole.Mid):
+            palette.setColor(role, QColor(style.PALETTES[style.active_theme()]["line_strong"]))
+        wizard.setPalette(palette)
     pages, bodies = [], []
     for _ in _STEPS:
         page = QWizardPage(wizard)

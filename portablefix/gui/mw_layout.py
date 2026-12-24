@@ -521,7 +521,10 @@ class LayoutMixin:
         widest_label = int(widest_label * style.text_scale())
         panel.setFixedWidth(min(max(widest_label + 64 + 24 + 28, 190), 300))
         column.addWidget(self.category_list, 1)
-        self.category_list.installEventFilter(self)  # _fit_navigation on resize
+        # _fit_navigation on resize. The viewport, not the list: the list's
+        # own resize event comes before its viewport has the new height.
+        self._nav_viewport = self.category_list.viewport()
+        self._nav_viewport.installEventFilter(self)
         return panel
 
     def _fit_navigation(self) -> None:

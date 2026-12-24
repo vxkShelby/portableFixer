@@ -681,6 +681,9 @@ QCalendarWidget QToolButton#qt_calendar_prevmonth {
 QCalendarWidget QToolButton#qt_calendar_nextmonth {
     qproperty-icon: url(pfimg:$theme-right.png);
 }
+QCalendarWidget QToolButton#qt_calendar_monthbutton {
+    padding-right: 16px;
+}
 QCalendarWidget QToolButton::menu-indicator {
     image: url(pfimg:$theme-down.png);
     subcontrol-position: right center;
@@ -1011,13 +1014,6 @@ QToolTip {
 }
 QMessageBox QLabel {
     color: $text;
-}
-/* The two rules of the first-run wizard are sunken lines: white on dark.
-   4 is QFrame.HLine; Qt versions differ in which spelling they match. */
-QWizard QFrame[frameShape="4"], QWizard QFrame[frameShape="HLine"] {
-    border: none;
-    background-color: $line_strong;
-    max-height: 1px;
 }
 """
 

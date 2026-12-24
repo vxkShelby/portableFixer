@@ -256,6 +256,7 @@ def test_every_navigation_entry_fits_1093x614_with_two_notices(qtbot, tmp_path, 
     window.resize(1093, 614)
     window.show()
     qtbot.waitExposed(window)
+    # All at once, as one layout pass: the list shrinks in a single step.
     window.internal_error.emit()
     window.update_banner_label.setText("Downloading the update…")
     window.update_banner.setVisible(True)

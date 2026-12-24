@@ -551,7 +551,7 @@ class MainWindow(
             # Back to the page the search was started from (_on_search_changed).
             self.search_box.clear()
             return True
-        if watched is getattr(self, "category_list", None) and event.type() == QEvent.Type.Resize:
+        if watched is getattr(self, "_nav_viewport", None) and event.type() == QEvent.Type.Resize:
             self._fit_navigation()
         return super().eventFilter(watched, event)
 
