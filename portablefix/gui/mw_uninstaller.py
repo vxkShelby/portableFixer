@@ -1,16 +1,15 @@
-"""The uninstaller card."""
+"""The uninstaller page."""
+
+from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
-    QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +20,18 @@ from .. import backup_acl, panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
 from .mw_common import _ignore_deleted
+from .tool_page import ToolPage
+
+
+def _days_since(install_date: str | None) -> int | None:
+    """Days since an Add/Remove Programs InstallDate (yyyymmdd; some
+    installers write yyyy-mm-dd). None when it is missing or not a date."""
+    for pattern in ("%Y%m%d", "%Y-%m-%d"):
+        try:
+            return (datetime.now() - datetime.strptime((install_date or "").strip(), pattern)).days
+        except ValueError:
+            continue
+    return None
 
 
 def _plain_box(parent, icon, title: str, text: str, buttons=QMessageBox.Ok, default=QMessageBox.NoButton) -> int:
@@ -52,18 +63,6 @@ class UninstallerPanelMixin:
                 f"background:{color}; color:{text_color}; border-radius:14px; font-weight:bold; font-size:9pt;"
             )
         return avatar
-
-    def _uninstaller_row_label(self, program: "uninstaller.InstalledProgram") -> str:
-        parts = [program.name]
-        if program.version:
-            parts.append(f"v{program.version}")
-        if program.estimated_size_kb:
-            parts.append(f"{program.estimated_size_kb / 1024:.1f} MB")
-        if program.install_date:
-            parts.append(program.install_date)
-        if uninstaller.is_user_hive_entry(program):
-            parts.append(f"[{self._t('uninstaller_user_entry_marker')}]")
-        return "  |  ".join(parts)
 
     def _msi_log_dir(self) -> Path:
         # msiexec's verbose log (/l*v) per product, next to the audit log -
@@ -101,132 +100,132 @@ class UninstallerPanelMixin:
         return lines
 
     def _build_uninstaller_card(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("actionCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(14, 10, 14, 10)
-        card_layout.setSpacing(8)
-        heading = QLabel(self._t("category_uninstaller"))
-        heading.setObjectName("cardHeading")
-        card_layout.addWidget(heading)
+        t = self._t
+        page = ToolPage(
+            t("category_uninstaller"),
+            [t("tool_col_name"), t("tool_col_version"), t("tool_col_size"), t("tool_col_installed"), t("tool_col_note")],
+            language=self.settings.language, search_text=t("uninstaller_search_placeholder"),
+            log_name=t("a11y_uninstaller_console"),
+        )
+        page.empty_text = t("uninstaller_no_programs")
+        console = page.console
+        uninstall_button = page.primary_button
+        select_all_btn = page.select_shown_button
+        select_none_btn = page.clear_button
+        note_column = 4
 
-        search_box = QLineEdit()
-        search_box.setObjectName("searchBox")
-        search_box.setPlaceholderText(self._t("uninstaller_search_placeholder"))
-        search_box.setAccessibleName(self._t("uninstaller_search_placeholder").rstrip(".…"))
-        card_layout.addWidget(search_box)
+        show_combo = QComboBox()
+        show_combo.setAccessibleName(t("uninstaller_show_name"))
+        for mode in ("all", "large", "recent", "user"):
+            show_combo.addItem(t(f"uninstaller_show_{mode}"), mode)
+        page.add_tool(show_combo)
+        refresh_button = self._make_selection_button(t("tool_refresh"), lambda: load_programs())
+        page.add_tool(refresh_button)
 
-        list_status_label = QLabel("")
-        list_status_label.setObjectName("selectionScope")
-        list_status_label.setVisible(False)
-        card_layout.addWidget(list_status_label)
-
-        programs = uninstaller.list_installed_programs(uninstaller.reg_paths_for(self.target_user))
         app_dir = str(paths.get_base_dir())
         # All keyed by uninstall_plan.program_key, not the name: two entries
         # can share a DisplayName (C2-9).
         # key -> PROTECTED_* code (research G01): shown, never uninstallable.
         protected: dict[str, str] = {}
-        row_checkboxes: dict[str, QCheckBox] = {}
-        row_widgets: dict[str, QWidget] = {}
         program_by_key: dict[str, uninstaller.InstalledProgram] = {}
+        busy = {"run": False}
 
-        list_container = QWidget()
-        list_layout = QVBoxLayout(list_container)
-        list_layout.setContentsMargins(0, 0, 0, 0)
-        list_layout.setSpacing(2)
-        for program in programs:
-            key = uninstall_plan.program_key(program)
-            row_widget = QWidget()
-            row = QHBoxLayout(row_widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(8)
-            row.addWidget(self._make_avatar(program.name))
-            checkbox = QCheckBox(self._uninstaller_row_label(program))
-            tooltip = program.install_location or ""
-            if program.publisher:
-                tooltip = f"{program.publisher}\n{tooltip}" if tooltip else program.publisher
-            reason = panel_safety.protected_reason(program, app_dir)
-            if reason is not None:
-                protected[key] = reason
-                checkbox.setText(f"{checkbox.text()}  [{self._t('uninstaller_protected_marker')}]")
-                checkbox.setEnabled(False)
-                reason_text = self._t(f"uninstaller_protected_{reason}")
-                tooltip = f"{reason_text}\n{tooltip}" if tooltip else reason_text
-            checkbox.setToolTip(tooltip)
-            # Publisher, location or why it is protected: the tooltip text
-            # is invisible to a screen reader unless it is also the description.
-            checkbox.setAccessibleDescription(tooltip)
-            row.addWidget(checkbox, 1)
-            row_checkboxes[key] = checkbox
-            row_widgets[key] = row_widget
-            program_by_key[key] = program
-            list_layout.addWidget(row_widget)
-        list_layout.addStretch(1)
+        def note_text(program, key: str) -> str:
+            notes = []
+            if key in protected:
+                notes.append(t("uninstaller_protected_marker"))
+            if uninstaller.is_user_hive_entry(program):
+                notes.append(t("uninstaller_user_entry_marker"))
+            return ", ".join(notes)
 
-        list_scroll = QScrollArea()
-        list_scroll.setAccessibleName(heading.text())
-        list_scroll.setWidgetResizable(True)
-        list_scroll.setMaximumHeight(320)
-        list_scroll.setWidget(list_container)
-        card_layout.addWidget(list_scroll)
+        def facts_text(program, key: str) -> str:
+            # Why it is protected, publisher, location: in the details strip,
+            # and as the row's tooltip.
+            lines = [t(f"uninstaller_protected_{protected[key]}")] if key in protected else []
+            lines += [line for line in (program.publisher, program.install_location) if line]
+            return "\n".join(lines)
 
-        def apply_search(text: str) -> None:
-            needle = text.strip().lower()
-            visible_count = 0
-            for key, row_widget in row_widgets.items():
-                is_match = not needle or needle in program_by_key[key].name.lower()
-                row_widget.setHidden(not is_match)
-                if is_match:
-                    visible_count += 1
-            if not row_widgets:
-                # No installed programs at all (registry gave nothing back) -
-                # an empty scroll area with no explanation looks broken.
-                list_status_label.setText(self._t("uninstaller_no_programs"))
-                list_status_label.setVisible(True)
-            elif needle and visible_count == 0:
-                list_status_label.setText(self._t("search_no_matches").format(query=text.strip()))
-                list_status_label.setVisible(True)
+        def load_programs() -> None:
+            page.clear_rows()
+            protected.clear()
+            program_by_key.clear()
+            for program in uninstaller.list_installed_programs(uninstaller.reg_paths_for(self.target_user)):
+                key = uninstall_plan.program_key(program)
+                reason = panel_safety.protected_reason(program, app_dir)
+                if reason is not None:
+                    protected[key] = reason
+                program_by_key[key] = program
+                size_kb = program.estimated_size_kb or 0
+                page.add_row(
+                    key,
+                    [
+                        program.name, program.version or "", f"{size_kb / 1024:.1f} MB" if size_kb else "",
+                        program.install_date or "", note_text(program, key),
+                    ],
+                    sort_values={2: size_kb}, checkable=reason is None, tooltip=facts_text(program, key),
+                )
+            page.status_label.setText(
+                t("uninstaller_status").format(count=len(program_by_key), time=datetime.now().strftime("%H:%M"))
+            )
+            page.apply_filter()
+
+        def row_shown(key: str) -> bool:
+            program = program_by_key[key]
+            mode = show_combo.currentData()
+            if mode == "large":
+                return (program.estimated_size_kb or 0) > 100 * 1024
+            if mode == "recent":
+                age = _days_since(program.install_date)
+                return age is not None and age <= 30
+            if mode == "user":
+                return uninstaller.is_user_hive_entry(program)
+            return True
+
+        page.row_filter = row_shown
+        show_combo.currentIndexChanged.connect(lambda _index: page.apply_filter())
+
+        def refresh_selection() -> None:
+            keys = [key for key in page.checked_keys() if key in program_by_key]
+            size_kb = sum(program_by_key[key].estimated_size_kb or 0 for key in keys)
+            if size_kb:
+                page.count_label.setText(t("tool_selected_size").format(count=len(keys), size=f"{size_kb / 1024:.1f} MB"))
             else:
-                list_status_label.setVisible(False)
+                page.count_label.setText(t("tool_selected").format(count=len(keys)))
+            # The button names the mode: a preview uninstalls nothing.
+            primary = "uninstaller_primary_preview" if self.settings.dry_run else "uninstaller_primary_live"
+            uninstall_button.setText(t(primary).format(count=len(keys)) if keys else t("uninstaller_uninstall_button"))
+            uninstall_button.setEnabled(bool(keys) and not busy["run"])
 
-        search_box.textChanged.connect(apply_search)
-        apply_search("")
+        def show_details(key) -> None:
+            program = program_by_key.get(key)
+            if program is None:
+                page.set_details("")
+                return
+            lines = [program.name]
+            if key not in protected:
+                lines = [self._uninstall_queue_line(program, uninstaller.program_plan(program, self._msi_log_dir()))]
+            page.set_details("\n".join(lines + [facts_text(program, key)]).strip())
 
-        select_row = QHBoxLayout()
-        select_all_btn = self._make_selection_button(
-            self._t("select_all"),
-            lambda: [
-                cb.setChecked(True) for key, cb in row_checkboxes.items()
-                if not row_widgets[key].isHidden() and key not in protected
-            ],
-        )
-        select_row.addWidget(select_all_btn)
-        select_none_btn = self._make_selection_button(
-            self._t("select_none"), lambda: [cb.setChecked(False) for cb in row_checkboxes.values()]
-        )
-        select_row.addWidget(select_none_btn)
-        select_row.addStretch(1)
-        card_layout.addLayout(select_row)
-
-        console = QPlainTextEdit()
-        console.setObjectName("console")
-        console.setAccessibleName(self._t("a11y_uninstaller_console"))
-        console.setReadOnly(True)
-        console.setMaximumHeight(140)
-        console.setVisible(False)
-        card_layout.addWidget(console)
+        page.checked_changed.connect(refresh_selection)
+        page.current_changed.connect(show_details)
+        # The mode can change while another page is shown.
+        page.shown.connect(refresh_selection)
+        self._uninstaller_refresh_mode = refresh_selection
+        load_programs()
 
         cleanup_container = QWidget()
         cleanup_layout = QVBoxLayout(cleanup_container)
         cleanup_layout.setContentsMargins(0, 0, 0, 0)
         cleanup_layout.setSpacing(2)
         cleanup_container.setVisible(False)
-        card_layout.addWidget(cleanup_container)
+        page.layout().addWidget(cleanup_container)
 
-        uninstall_button = QPushButton(self._t("uninstaller_uninstall_button"))
-        uninstall_button.setObjectName("runButton")
-        card_layout.addWidget(uninstall_button)
+        def set_controls_enabled(enabled: bool) -> None:
+            busy["run"] = not enabled
+            select_all_btn.setEnabled(enabled)
+            select_none_btn.setEnabled(enabled)
+            refresh_button.setEnabled(enabled)
+            refresh_selection()
 
         def show_orphan_cleanup() -> None:
             while cleanup_layout.count():
@@ -238,8 +237,9 @@ class UninstallerPanelMixin:
                 cleanup_container.setVisible(False)
                 return
             heading = QLabel(self._t("uninstaller_leftovers_heading"))
-            heading.setObjectName("cardHeading")
+            heading.setObjectName("sectionHeading")
             cleanup_layout.addWidget(heading)
+            cleanup_layout.addWidget(QLabel(self._t("uninstaller_leftovers_count").format(count=len(orphans))))
             # InstalledProgram is a plain (unhashable) dataclass - using it as
             # the key raised TypeError. Where the entry lives is its identity.
             orphan_checkboxes: dict[tuple[int, str], QCheckBox] = {}
@@ -289,7 +289,10 @@ class UninstallerPanelMixin:
                 if not confirm_dialog.ask(
                     self, self._t("uninstaller_leftovers_heading"), warning_text,
                     self._t("confirm_delete_entries").format(count=len(chosen)),
-                    language=self.settings.language, risk=risk, listed=listed, lines=lines,
+                    language=self.settings.language, risk=risk, listed=listed, lines=lines, live=True,
+                    facts=confirm_dialog.facts(
+                        self.settings.language, self._t("facts_rp_first"), self._t("facts_undo_backup"), "",
+                    ),
                 ):
                     for orphan in chosen:
                         self._log_system_event(
@@ -373,7 +376,7 @@ class UninstallerPanelMixin:
             cleanup_container.setVisible(True)
 
         def start_uninstall() -> None:
-            selected = [program_by_key[key] for key, cb in row_checkboxes.items() if cb.isChecked()]
+            selected = [program_by_key[key] for key in page.checked_keys() if key in program_by_key]
             if not selected:
                 return
             risk = RiskLevel.DESTRUCTIVE.value
@@ -425,6 +428,8 @@ class UninstallerPanelMixin:
                         f"[DRY-RUN] {command}" if command else "[DRY-RUN] No uninstall command found for this program.",
                         True, risk,
                     )
+                # In the page as well: the log may be folded.
+                page.set_result(self._t("uninstaller_dry_run_notice"))
                 # Same next step as a real run: the leftover scan only reads
                 # the registry, and cleaning honours DRY-RUN as well.
                 show_orphan_cleanup()
@@ -444,7 +449,12 @@ class UninstallerPanelMixin:
             if not confirm_dialog.ask(
                 self, self._t("uninstaller_confirm_title"), warning_text,
                 self._t("confirm_uninstall").format(count=len(selected)),
-                language=self.settings.language, risk=risk, listed=listed, lines=lines,
+                language=self.settings.language, risk=risk, listed=listed, lines=lines, live=True,
+                facts=confirm_dialog.facts(
+                    self.settings.language, self._t("facts_rp_first"), "", self._t("facts_restart_maybe"),
+                ),
+                # P1: an uninstall cannot be undone - one tick before Confirm works.
+                acknowledge=self._t("confirm_ack_irreversible"),
             ):
                 # Logged like a declined catalog action (_dispatch_action).
                 for program in selected:
@@ -457,7 +467,8 @@ class UninstallerPanelMixin:
             # K2: an entry from the client's hive may be planted by any of
             # their processes and runs elevated - one dialog per entry with
             # the exact command, default No, silent queue included.
-            for program in [p for p in selected if uninstaller.is_user_hive_entry(p) and plans[key_of(p)].command]:
+            user_entries = [p for p in selected if uninstaller.is_user_hive_entry(p) and plans[key_of(p)].command]
+            for index, program in enumerate(user_entries, 1):
                 entry_text = self._t("uninstaller_user_entry_confirm").format(
                     name=program.name, user=self.target_user.target_user or self.target_user.target_sid or "?",
                     command=plans[key_of(program)].command,
@@ -465,8 +476,12 @@ class UninstallerPanelMixin:
                     user=self.target_user.target_user or self.target_user.target_sid or "?",
                 )
                 if not confirm_dialog.ask(
-                    self, self._t("uninstaller_confirm_title"), entry_text, self._t("confirm_run_command"),
-                    language=self.settings.language, risk=risk,
+                    self,
+                    self._t("uninstaller_entry_title").format(
+                        title=self._t("uninstaller_confirm_title"), index=index, total=len(user_entries),
+                    ),
+                    entry_text, self._t("confirm_run_command"),
+                    language=self.settings.language, risk=risk, command=plans[key_of(program)].command, live=True,
                 ):
                     selected.remove(program)
                     self._log_system_event(
@@ -486,11 +501,6 @@ class UninstallerPanelMixin:
             ):
                 return
 
-            def set_controls_enabled(enabled: bool) -> None:
-                uninstall_button.setEnabled(enabled)
-                select_all_btn.setEnabled(enabled)
-                select_none_btn.setEnabled(enabled)
-
             def after_restore_point(proceed: bool) -> None:
                 if not proceed:
                     set_controls_enabled(True)
@@ -509,9 +519,11 @@ class UninstallerPanelMixin:
             risk = RiskLevel.DESTRUCTIVE.value
             # Still installed after msiexec 1618 - the row stays for a retry.
             keep_rows: set[str] = set()
-            uninstall_button.setEnabled(False)
-            select_all_btn.setEnabled(False)
-            select_none_btn.setEnabled(False)
+            counts = {"ok": 0, "failed": 0}
+            set_controls_enabled(False)
+            page.set_result("")
+            for program in selected:
+                page.set_text(uninstall_plan.program_key(program), note_column, self._t("tool_state_waiting"))
             console.setVisible(True)
             self._show_console()
             console.appendPlainText(self._t("uninstaller_running"))
@@ -548,26 +560,27 @@ class UninstallerPanelMixin:
                     keep_rows.add(key)
                 status = self._t("status_ok") if ok else self._t("status_failed")
                 console.appendPlainText(f"[{status}] {name}")
+                counts["ok" if ok else "failed"] += 1
+                state = self._t("tool_state_done" if ok else "tool_state_failed")
                 # msiexec's 1605/1641/3010/1618 etc. in the technician's
                 # language; the English text for the audit stays in the output.
                 if outcome and outcome != uninstall_plan.OUTCOME_OK:
                     console.appendPlainText(self._t(f"uninstaller_outcome_{outcome}"))
+                    state += ": " + self._t(f"uninstaller_outcome_{outcome}")
+                # The row says how it ended; a failed one stays, so marked.
+                page.set_text(key, note_column, state)
                 if output:
                     console.appendPlainText(output)
 
             def on_all_finished() -> None:
-                uninstall_button.setEnabled(True)
-                select_all_btn.setEnabled(True)
-                select_none_btn.setEnabled(True)
                 for program in selected:
                     key = uninstall_plan.program_key(program)
                     if key in keep_rows:
                         continue
-                    row_checkboxes.pop(key, None)
-                    row_widget = row_widgets.pop(key, None)
-                    if row_widget is not None:
-                        row_widget.setParent(None)
-                        row_widget.deleteLater()
+                    program_by_key.pop(key, None)
+                    page.remove_row(key)
+                set_controls_enabled(True)
+                page.set_result(self._t("uninstaller_result").format(ok=counts["ok"], failed=counts["failed"]))
                 show_orphan_cleanup()
 
             runner.program_finished.connect(_ignore_deleted(on_program_finished))
@@ -575,4 +588,6 @@ class UninstallerPanelMixin:
             runner.start()
 
         uninstall_button.clicked.connect(lambda _checked=False: start_uninstall())
-        return card
+        refresh_selection()
+        page.select_first()
+        return page

@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QToolButton, QWidget
+from PySide6.QtWidgets import QPlainTextEdit, QPushButton, QScrollArea, QToolButton, QWidget
 
 from portablefix import winget_updates
 from portablefix.gui import style
@@ -146,9 +146,9 @@ def test_the_banner_is_hidden_for_an_administrator(make_window):
     assert not window.readonly_banner.isVisible()
 
 
-def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, monkeypatch, text_scale):
-    package = winget_updates.OutdatedPackage("App", "A.App", "1", "2", "winget")
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [package])
+def test_command_boxes_follow_the_text_size(qtbot, make_window, monkeypatch, text_scale):
+    # The winget rows' progress bars are gone: the elapsed seconds are text in the list's State column.
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     text_scale(2.0)
     window = make_window(actions_yaml=(
         "module_id: m01_diagnostics\n"
@@ -161,18 +161,6 @@ def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, 
     command, undo = window._action_detail_panels["one"].findChildren(QPlainTextEdit)
     assert command.height() >= 3 * command.fontMetrics().lineSpacing()
     assert undo.height() >= 2 * undo.fontMetrics().lineSpacing()
-
-    window.category_list.setCurrentRow(0)
-    bars = []
-
-    def row_bars():
-        bars[:] = [b for b in window.findChildren(QProgressBar) if b is not window.progress_bar]
-        return bool(bars)
-    qtbot.waitUntil(row_bars, timeout=10_000)
-    bars[0].setTextVisible(True)
-    bars[0].setVisible(True)
-    qtbot.wait(20)
-    assert bars[0].height() >= bars[0].fontMetrics().height()
 
 
 def test_the_folded_console_keeps_its_toolbar_whole(qtbot, make_window, text_scale):
