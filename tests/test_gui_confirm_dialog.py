@@ -116,6 +116,8 @@ def test_the_footer_stays_on_screen_with_200_rows_and_the_list_can_be_refilled(q
     dialog.show()
     available = dialog.screen().availableGeometry()
     assert dialog.height() <= available.height() and confirm_dialog.MEDIUM <= dialog.width() <= 1040
+    # As tall as the screen lets it be, and the list scrolls the rest.
+    assert dialog.height() == dialog.maximumHeight() and dialog.items_view.verticalScrollBar().maximum() > 0
     assert dialog.items_view.count() == 200
     for widget in (dialog.confirm_button, dialog.cancel_button, dialog.ack_checkbox, dialog.reason_label):
         assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
@@ -142,7 +144,10 @@ def test_a_command_of_thousands_of_characters_is_shown_whole_and_the_footer_stay
     assert boxes[0].wordWrapMode() == QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
     assert boxes[0].accessibleName() and boxes[0].focusPolicy() & Qt.FocusPolicy.TabFocus
     # Wrapped inside the box, never wider than it: no part is off to the right.
-    assert not boxes[0].horizontalScrollBar().isVisible() and boxes[0].verticalScrollBar().maximum() > 0
+    block = boxes[0].document().findBlock(boxes[0].toPlainText().index("--end-marker"))
+    lines = [block.layout().lineAt(n) for n in range(block.layout().lineCount())]
+    assert len(lines) > 10 and max(line.naturalTextWidth() for line in lines) <= boxes[0].viewport().width()
+    assert boxes[0].verticalScrollBar().maximum() > 0
     assert not any("--end-marker" in label.text() for label in dialog.findChildren(QLabel))
     available = dialog.screen().availableGeometry()
     assert dialog.height() <= available.height() and dialog.width() <= min(1040, available.width())
