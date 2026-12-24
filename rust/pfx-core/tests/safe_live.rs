@@ -132,7 +132,10 @@ fn every_safe_action_runs_elevated() {
             "skipped": out.skipped_applied,
         }));
     }
-    assert_eq!(cases.len(), actions.len(), "a SAFE action is missing");
+    // compare-safe asks again for single actions.
+    if oracle["only"] != json!(true) {
+        assert_eq!(cases.len(), actions.len(), "a SAFE action is missing");
+    }
     std::fs::write(results, json!({ "cases": cases }).to_string()).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }

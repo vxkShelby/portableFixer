@@ -683,51 +683,88 @@ def safe_live(state_dir: Path, only: list[str] | None = None) -> dict:
     return {"state_dir": str(state_dir), "cases": run_live(actions, [("run", a) for a in actions], state_dir)}
 
 
-# Lines that differ between any two runs, whichever engine: DISM prints its
-# progress when it likes, and a DNS cache entry expires while the test runs.
+def _rust_safe_live(names: list[str]) -> dict:
+    """The same actions with Rust, now (the test rust-safe-live.yml built)."""
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as folder:
+        ask, results = Path(folder) / "ask.json", Path(folder) / "rust.json"
+        ask.write_text(json.dumps({"only": True, "cases": [{"name": n} for n in names]}), encoding="utf-8")
+        subprocess.run(
+            ["cargo", "test", "-q", "--locked", "-p", "pfx-core", "--test", "safe_live", "every_safe_action"],
+            cwd=ROOT / "rust", check=True, stdout=subprocess.DEVNULL,
+            env={**os.environ, "PFX_SAFE_ORACLE": str(ask), "PFX_SAFE_RESULTS": str(results)},
+        )
+        return {c["name"]: c for c in json.loads(results.read_text(encoding="utf-8"))["cases"]}
+
+
+# DISM prints its progress when it likes: two Python runs differ as much.
 _PROGRESS = re.compile(r"\[[= ]*\d+\.\d%[= ]*\]")
-_DNS_FIXED = "--- First 40 entries ---"
+# This action lists the running programs without a signature. While Rust runs
+# these are also cargo and the test itself: a higher count and wider columns.
+_LISTS_THE_TEST = "sec_process_signature_audit"
+_COUNT = re.compile(r"Processes with a non-Valid Authenticode signature \(\d+ of \d+ checked\):")
 
 
-def _missing_lines(name: str, before: list, rust: list, after: list) -> collections.Counter:
-    """What both Python runs printed and Rust did not. Spaces do not count:
-    Format-Table pads every row to its longest cell, and the process list
-    holds the test program itself."""
-    def lines(captured):
-        kept = (" ".join(line.split()) for line in captured if not _PROGRESS.fullmatch(line.strip()))
-        return collections.Counter(k for k in kept if name != "net_dns_cache_report" or k == _DNS_FIXED)
-    return (lines(before) & lines(after)) - lines(rust)
+def _safe_problems(name: str, before: dict, rust: dict, after: dict) -> tuple[list[str], list[str]]:
+    """Rust against the Python runs before and after it: wrong exit code or
+    state, wrong lines."""
+    codes = [f"{key}: python {before[key]!r} / {after[key]!r}, rust {rust[key]!r}"
+             for key in ("exit_code", "check_state", "skipped") if rust[key] not in (before[key], after[key])]
+    own = name == _LISTS_THE_TEST
+
+    def lines(case):
+        kept = [line for line in case["captured"] if not _PROGRESS.fullmatch(line.strip())]
+        return [" ".join(line.split()) for line in kept if not _COUNT.fullmatch(line)] if own else kept
+    a, r, b = lines(before), lines(rust), lines(after)
+    if a == b and not own:
+        return codes, [] if r == a else [f"lines: python {a!r}, rust {r!r}"]
+    missing = (collections.Counter(a) & collections.Counter(b)) - collections.Counter(r)
+    return codes, [f"lines both Python runs have and Rust has not: {list(missing)!r}; rust {r!r}"] if missing else []
 
 
 def compare_safe(before_path: Path, rust_path: Path) -> int:
     """Where Rust differs from the Python run before it, Python runs the
     action again: if both Python runs agree, Rust is wrong; if they differ
     (times, sizes, counters), Rust must give one of the two exit codes and
-    states, and every line both Python runs have (see _missing_lines)."""
+    states, and every line both Python runs have.
+
+    The three runs are up to an hour apart, and a service or a cache changes
+    meanwhile. So wrong lines (never a wrong exit code or state) are asked for
+    again at once: Python, Rust, Python, up to three times. What the engine
+    does wrong comes back every time; what the machine did does not.
+    shortcut: a fault that shows only now and then passes as "gone when asked
+    again", read those lines of the log if one is suspected."""
     before = {c["name"]: c for c in json.loads(before_path.read_text(encoding="utf-8"))["cases"]}
     rust = {c["name"]: c for c in json.loads(rust_path.read_text(encoding="utf-8"))["cases"]}
     if not before or before.keys() != rust.keys():
         print("MISMATCH: not the same actions")
         return 1
+
+    def python(names):
+        with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
+            return {c["name"]: c for c in safe_live(Path(state_dir), names)["cases"]}
+
     keys = ("exit_code", "check_state", "skipped", "captured")
     differ = [n for n in before if any(before[n][k] != rust[n][k] for k in keys)]
     print(f"{len(before)} SAFE actions, {len(before) - len(differ)} the same; again with Python: {', '.join(differ)}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
-        after = {c["name"]: c for c in safe_live(Path(state_dir), differ)["cases"]}
-    failed = 0
+    after = python(differ) if differ else {}
+    failed = again = 0
     for name in differ:
-        a, r, b = before[name], rust[name], after[name]
-        problems = [f"{key}: python {a[key]!r} / {b[key]!r}, rust {r[key]!r}"
-                    for key in ("exit_code", "check_state", "skipped") if r[key] not in (a[key], b[key])]
-        if a["captured"] == b["captured"]:
-            if r["captured"] != a["captured"]:
-                problems.append(f"lines: python {a['captured']!r}, rust {r['captured']!r}")
-        elif missing := _missing_lines(name, a["captured"], r["captured"], b["captured"]):
-            problems.append(f"lines both Python runs have and Rust has not: {list(missing)!r}; Rust: {r['captured']!r}")
-        if problems:
+        codes, text = _safe_problems(name, before[name], rust[name], after[name])
+        if text and not codes:
+            again += 1
+            print(f"AGAIN {name}: {text[0][:3000]}", flush=True)
+            last = python([name])[name]
+            for n in range(1, 4):
+                first, ours, last = last, _rust_safe_live([name])[name], python([name])[name]
+                codes, text = _safe_problems(name, first, ours, last)
+                if codes or not text:
+                    break
+            if not codes and not text:
+                print(f"gone when asked again ({n}): {name}")
+        if codes or text:
             failed += 1
-            print(f"MISMATCH {name}: " + "; ".join(problems)[:3000])
-    print(f"compare-safe: {len(before)} SAFE actions, {failed} mismatch(es)")
+            print(f"MISMATCH {name}: " + "; ".join(codes + text)[:3000])
+    print(f"compare-safe: {len(before)} SAFE actions, {failed} mismatch(es), {again} asked again")
     return 1 if failed else 0
 
 
