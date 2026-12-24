@@ -1,27 +1,31 @@
-"""Differential oracle for the settings, the state-folder search and the
-Apps & Features version of the Rust port (phase 1, rust/pfx-app). Not
-shipped; runs the real Python code and writes every result to JSON:
+"""Differential oracle for the settings, the state-folder search, the
+Apps & Features version, the restore point and the registry backup of the
+Rust port (phase 1, rust/pfx-app). Not shipped; runs the real Python code and writes every result to JSON:
 
     python scripts/rust_state_oracle.py OUT.json TREES_DIR     # Windows
 
 TREES_DIR receives the folders of the "state_dirs" cases, which the Rust test
-searches again. The registry is a fake; nothing outside TREES_DIR is written.
+searches again. The registry and the restore point are fakes; nothing outside TREES_DIR is
+written.
 """
 import base64
 import json
 import os
 import random
 import shutil
+import subprocess
 import sys
 import tempfile
 import winreg
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from portablefix import install_registry, paths, settings  # noqa: E402
+from portablefix import hive_backup, install_registry, paths, restore_point, settings  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -187,6 +191,185 @@ def registry_cases() -> list[dict]:
     return cases
 
 
+DESCRIPTIONS = ["PortableFix run_1", "", "O'Brien's PC", 'a "quoted" $1 `t', "D\u2019Arcy", "two\r\nlines\t", "\u017dlt\u00fd k\u00f4\u0148 \U0001f600",
+                "{} %s \\", "\x7f"]
+
+
+def restore_command_cases() -> list[dict]:
+    return [{"description": text, "command": restore_point.build_restore_point_command(text)} for text in DESCRIPTIONS]
+
+
+def recorded_lookup(description: str) -> str:
+    """What the last part of the command prints in Windows PowerShell. It only
+    reads, and the list of restore points it reads is made up here."""
+    command = restore_point.build_restore_point_command(description)
+    points = "".join(
+        f"[pscustomobject]@{{ SequenceNumber = [uint32]{number}; CreationTime = '20260924101530.123456-000'; Description = {text} }}; "
+        for number, text in [(41, "$desc"), (4294967295, "$desc"), (7, "$desc"), (4294967295, "'another'")])
+    script = (f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; $desc = {restore_point.ps_str(description)}; "
+              f"function Get-ComputerRestorePoint {{ {points}}}; " + command[command.index("try { $rp = "):])
+    output = paths.run_powershell(script, 120).stdout
+    point = restore_point.parse_restore_point_output(output)
+    assert point["sequence_number"] == 4294967295 and point["description"] == description, output
+    return output
+
+
+def restore_output_cases() -> list[dict]:
+    """Left out, because Rust differs: a sequence number beyond 64 bits, a lone surrogate."""
+    mark = restore_point.RESULT_MARKER
+    good = mark + '{"sequence":123,"created":"c","description":"PortableFix r1"}'
+    outputs = [recorded_lookup(text) for text in DESCRIPTIONS if text]
+    outputs += ["", "WARNING: something\n", mark, f"noise\r\n{good}\r\n", f" \x1f{good}\u3000\n", f"x{good}", f"noise\x0b{good}",
+                f"noise\u2028{good}", f"{good}\n{mark}[]", f"{mark}[]\n{good}", f"\ufeff{good}", good + "x"]
+    for value in ["{not json", "[1, 2]", "7", "null", "{}", '{"created":"x"}', '{"sequence":NaN}', '{"sequence":-1}',
+                  '{"sequence":1,"sequence":2}', '{"sequence":1,"created":"\t"}',
+                  f'{{"sequence":{2**63 - 1}}}', f'{{"sequence":{-2**63}}}']:
+        outputs.append(mark + value)
+    for value in ['"12"', "true", "false", "null", "1.0", "1e3", "[]", "{}", "0"]:
+        outputs.append(f'{mark}{{"sequence":{value}}}')
+    for value in ["null", "false", "true", "0", "5", "0.0", "1.5", "NaN", '""', "[]", "{}", '[1, "a\'b", null]', '{"a": true}']:
+        outputs.append(f'{mark}{{"sequence":1,"created":{value},"description":{value}}}')
+    return [{"stdout": text, "point": restore_point.parse_restore_point_output(text)} for text in outputs]
+
+
+class FakeThrottle:
+    """winreg with one value. state: None = access denied, () = absent, (data, type)."""
+
+    HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY = "HKLM", 1, 2, 0x100
+
+    def __init__(self, state):
+        self.state, self.writes = state, []
+
+    def OpenKey(self, *args):
+        return mock.MagicMock()
+
+    def QueryValueEx(self, key, name):
+        if self.state is None:
+            raise PermissionError(name)
+        if not self.state:
+            raise FileNotFoundError(name)
+        return self.state
+
+    def SetValueEx(self, key, name, reserved, reg_type, data):
+        self.writes.append((data, reg_type))
+
+    def DeleteValue(self, key, name):
+        self.writes.append(())
+        if not self.state:
+            raise FileNotFoundError(name)
+
+
+def restore_run_cases() -> list[dict]:
+    marker = (restore_point.RESULT_MARKER + '{"sequence":42,"created":"c","description":"d"}\n').encode()
+    default, lifted = (b"\xa0\x05\0\0", 4), (b"\0\0\0\0", 4)
+    registry = [(default, default), (default, lifted), (default, ()), (default, None), ((), ()), ((), lifted), ((), None),
+                (None, lifted), (None, None), (lifted, lifted), ((b"6\0", 1), (b"6\0", 3))]
+    # (exit code or how it ended, stdout, stderr, cancelled)
+    ends = [(0, marker, b"", False), (0, b"noise\n", b"ignored", False), (0, b"\xff\xfe" + marker, b"", False), (0, marker, b"", True),
+            (1, marker, b"Access is denied.\r\n", False), (1, b"", b" \x1f\xc5\xbd \xff\xc5 \xe2\x82x\n", False), (1, b"", b"", False),
+            (4294967295, b"", b"x", False), (1, b"", b"x", True), ("timeout", b"", b"", False), ("timeout", b"", b"", True),
+            ("boom \u017e", b"", b"", False)]
+    encode = lambda state: None if state is None else [[state[1], b64(state[0])]] if state else []  # noqa: E731
+    cases = []
+    for before, after in registry:
+        for end, stdout, stderr, cancelled in ends:
+            fake, started = FakeThrottle(before), []
+
+            def popen(argv, end=end, fake=fake, after=after, started=started, output=(stdout, stderr), **kwargs):
+                started.append(argv[1:])
+
+                def communicate(timeout):
+                    fake.state = after
+                    started.append(timeout)
+                    if end == "timeout":
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    if isinstance(end, str):
+                        raise OSError(end)
+                    return output
+
+                return SimpleNamespace(communicate=communicate, returncode=end)
+
+            canceller = SimpleNamespace(cancelled=cancelled, attach=lambda process: None, detach=lambda: None)
+            with (mock.patch.object(restore_point, "_winreg", fake), mock.patch.object(subprocess, "Popen", popen),
+                  mock.patch.object(restore_point, "kill_process_tree", lambda process: None)):
+                result = restore_point.create_restore_point("d", canceller)
+            info = dict(result.info)
+            cases.append({
+                "before": encode(before), "after": encode(after), "end": end, "stdout": b64(stdout), "stderr": b64(stderr),
+                "cancel": cancelled, "args": started[0], "timeout": started[1], "success": result[0], "detail": result[1],
+                "cancelled": info.pop("cancelled", False), "point": info, "writes": [encode(state) for state in fake.writes],
+            })
+    return cases
+
+
+def hive_dir_cases(trees: Path) -> list[dict]:
+    """Rust looks for a free name among the folders made here."""
+    cases = []
+    for seconds in (0, 951782399, 1790244000, 1798761599):
+        now = datetime.fromtimestamp(seconds, timezone.utc)
+        for existing in range(4):
+            run_id = f"run{seconds}-{existing}"
+            for _ in range(existing):
+                hive_backup.backup_dir(trees, run_id, now).mkdir(parents=True)
+            found = hive_backup.backup_dir(trees, run_id, now)
+            cases.append({"base": str(trees), "run_id": run_id, "seconds": seconds, "dir": str(found),
+                          "text": hive_backup.command_text(found)})
+    return cases
+
+
+def hive_size_cases() -> list[dict]:
+    cases = []
+    for sizes in ({"SOFTWARE": 300, "SYSTEM": 40}, {"SOFTWARE": 0, "SYSTEM": 0}, {"SYSTEM": 40}, {"SOFTWARE": 300}, {}):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root, "System32", "config")
+            config.mkdir(parents=True)
+            for hive, size in sizes.items():
+                (config / hive).write_bytes(bytes(size))
+            with mock.patch.dict(os.environ, {"SystemRoot": root}):
+                cases.append({"sizes": sizes, "total": hive_backup.estimate_bytes()})
+    return cases
+
+
+def hive_run_cases(trees: Path) -> list[dict]:
+    """Each end: [exit code or how it ended, whether reg.exe left a file]."""
+    ends = [[0, True], [0, False], [1, False], [1, True], [4294967295, False], ["timeout", True], ["timeout", False], ["boom", False]]
+    dest = trees / "hives" / "new"
+    cases = []
+    for blocked, before in ((False, []), (False, ["keep.txt"]), (False, ["SOFTWARE.hiv", "SYSTEM.hiv"]), (True, [])):
+        for first in ends:
+            for second in ends if first == [0, True] else [[0, True]]:
+                shutil.rmtree(dest.parent, ignore_errors=True)
+                if blocked:
+                    dest.parent.write_text("x", encoding="utf-8")
+                elif before:
+                    dest.mkdir(parents=True)
+                for name in before:
+                    (dest / name).write_text("x", encoding="utf-8")
+                calls, left = [], [first, second]
+
+                def run(argv, calls=calls, left=left, **kwargs):
+                    calls.append([argv, kwargs["timeout"]])
+                    end, leaves_file = left.pop(0)
+                    if leaves_file:
+                        Path(argv[3]).write_bytes(b"regf")
+                    if end == "timeout":
+                        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                    if isinstance(end, str):
+                        raise OSError(end)
+                    return SimpleNamespace(returncode=end)
+
+                result = hive_backup.save_hives(dest, run=run)
+                cases.append({
+                    "dest": str(dest), "blocked": blocked, "before": before, "ends": [first, second], "calls": calls,
+                    "success": result.success, "detail": result.detail, "files": [str(file) for file in result.files],
+                    "after": sorted(file.name for file in dest.iterdir()) if dest.is_dir() else None,
+                })
+                if blocked:
+                    dest.parent.unlink()
+    shutil.rmtree(dest.parent, ignore_errors=True)
+    return cases
+
+
 def main() -> None:
     out, trees = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -197,6 +380,12 @@ def main() -> None:
         "hosts": host_cases(),
         "state_dirs": state_dir_cases(trees),
         "registry": registry_cases(),
+        "restore_commands": restore_command_cases(),
+        "restore_outputs": restore_output_cases(),
+        "restore_runs": restore_run_cases(),
+        "hive_dirs": hive_dir_cases(trees),
+        "hive_sizes": hive_size_cases(),
+        "hive_runs": hive_run_cases(trees),
     }
     out.write_text(json.dumps(result), encoding="utf-8")
     print({name: len(cases) for name, cases in result.items()})

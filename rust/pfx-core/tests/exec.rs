@@ -298,6 +298,66 @@ mod windows {
         assert!(out.captured_output.iter().any(|l| l.contains("Duplicate keys")), "{:?}", out.captured_output);
     }
 
+    fn tool(name: &str, args: &[&str]) -> Vec<String> {
+        let dir = pfx_core::win::system_directory().unwrap();
+        std::iter::once(format!("{dir}\\{name}")).chain(args.iter().map(|a| a.to_string())).collect()
+    }
+
+    #[test]
+    fn a_bounded_run_keeps_stdout_and_stderr_apart() {
+        let argv = tool("cmd.exe", &["/d", "/c", "echo", "out&", "echo", "err>&2&", "exit", "3"]);
+        let out = exec::run_bounded(&argv, Duration::from_secs(30), &CancelHandle::default()).unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+        assert_eq!((out.exit_code, text(&out.stdout), text(&out.stderr)), (3, "out".into(), "err".into()));
+        assert!(!out.cancelled);
+    }
+
+    /// The child echoes only when it could not be ended: a marker file shows
+    /// whether anything of the tree went on after the timeout or the cancel.
+    #[test]
+    fn a_bounded_run_ends_the_whole_tree_on_timeout_and_cancel() {
+        for cancelled in [false, true] {
+            let marker = std::env::temp_dir().join(format!("pfx-bounded-{cancelled}-{}.txt", std::process::id()));
+            let inner = format!("ping -n 6 127.0.0.1 >nul& echo alive> {}", marker.display());
+            let mut argv = tool("cmd.exe", &["/d", "/c", "start", "/b", "cmd", "/d", "/c"]);
+            argv.push(inner);
+            argv.extend(["&", "ping", "-n", "60", "127.0.0.1"].map(String::from));
+            let cancel = CancelHandle::default();
+            let canceller = cancel.clone();
+            if cancelled {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    canceller.cancel();
+                });
+            }
+            let started = Instant::now();
+            let result = exec::run_bounded(&argv, Duration::from_secs(if cancelled { 60 } else { 1 }), &cancel);
+            assert!(started.elapsed() < Duration::from_secs(5), "{result:?}");
+            match result {
+                Ok(out) => assert!(cancelled && out.cancelled && out.exit_code != 0, "{out:?}"),
+                Err(e) => assert!(!cancelled && matches!(e, exec::RunError::TimedOut), "{e:?}"),
+            }
+            std::thread::sleep(Duration::from_secs(8));
+            assert!(!marker.exists(), "a grandchild outlived the run (cancelled: {cancelled})");
+        }
+    }
+
+    #[test]
+    fn a_bounded_run_starts_only_windows_tools() {
+        let dir = pfx_core::win::system_directory().unwrap();
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        for program in [
+            "cmd.exe".to_owned(),
+            exe,
+            format!("{dir}\\spool\\drivers\\color\\x.exe"),
+            format!("{dir}\\..\\explorer.exe"),
+            format!("{dir}\\cmd.exe:x.exe"),
+        ] {
+            let result = exec::run_bounded(&[program.clone()], Duration::from_secs(5), &CancelHandle::default());
+            assert!(matches!(&result, Err(exec::RunError::NotStarted(why)) if why.contains("System32")), "{program}");
+        }
+    }
+
     #[test]
     fn powershell_is_found_in_system32() {
         let exe = exec::powershell_executable().unwrap().to_lowercase();

@@ -854,6 +854,8 @@ def compare_cli(pfx: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    # Commands and their output hold characters a cp1252 console cannot print.
+    sys.stdout.reconfigure(errors="backslashreplace")
     if argv[1:] == ["resources"]:
         for name, text in resources().items():
             path = ROOT / "rust" / name

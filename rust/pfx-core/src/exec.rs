@@ -44,7 +44,7 @@ use crate::value::Value;
 use std::ffi::OsString;
 use std::io::{PipeWriter, Read};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT_EXIT_CODE: i64 = -2;
@@ -248,7 +248,7 @@ impl Killer {
                     .map(|d| crate::plan::win_join(&d, &["taskkill.exe"]))
                     .unwrap_or_else(|| r"C:\Windows\System32\taskkill.exe".into());
                 let args = ["/F", "/T", "/PID", &child.id().to_string()].map(String::from);
-                if let Ok(taskkill) = start(&taskkill, &args, None) {
+                if let Ok(taskkill) = start(&taskkill, &args, Output::Nowhere) {
                     let _ = if taskkill.resume() { taskkill.wait().map(drop) } else { taskkill.kill() };
                 }
             }
@@ -289,35 +289,45 @@ use crate::win::Process as Child;
 #[cfg(not(windows))]
 use std::process::Child;
 
+/// Where a child's stdout and stderr go.
+enum Output {
+    Nowhere,
+    /// Both into one pipe; stdin is pfx's own.
+    Joined(PipeWriter),
+    /// stdout, stderr.
+    Separate(PipeWriter, PipeWriter),
+}
+
 /// Starts `program`, on Windows suspended ([`Killer::attach`] resumes it).
-/// stdout and stderr go to `output` and stdin is pfx's own; without
-/// `output` all three are empty. Our copy of the pipe's write end closes
-/// here, or EOF would never come.
+/// stdin is empty except for [`Output::Joined`]. Our copies of the pipes'
+/// write ends close here, or EOF would never come.
 #[cfg(windows)]
-fn start(program: &str, args: &[String], output: Option<PipeWriter>) -> std::io::Result<Child> {
+fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
     use std::os::windows::io::AsHandle;
     let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) else {
         return Err(std::io::ErrorKind::NotFound.into());
     };
     let env = child_environment(std::env::vars_os(), &system32, &windows);
     let line = command_line(program, args);
-    if let Some(output) = output {
-        let stdin = std::io::stdin();
-        let stdio = [stdin.as_handle(), output.as_handle(), output.as_handle()];
-        return crate::win::start_suspended(program, &line, &env, stdio);
-    }
+    let stdin = std::io::stdin();
     let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
-    crate::win::start_suspended(program, &line, &env, [nul.as_handle(); 3])
+    let stdio = match &output {
+        Output::Nowhere => [nul.as_handle(); 3],
+        Output::Joined(both) => [stdin.as_handle(), both.as_handle(), both.as_handle()],
+        Output::Separate(out, err) => [nul.as_handle(), out.as_handle(), err.as_handle()],
+    };
+    crate::win::start_suspended(program, &line, &env, stdio)
 }
 
 #[cfg(not(windows))]
-fn start(program: &str, args: &[String], output: Option<PipeWriter>) -> std::io::Result<Child> {
+fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(args);
     match output {
-        Some(output) => cmd.stdout(output.try_clone()?).stderr(output),
-        None => cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
+        Output::Joined(both) => cmd.stdout(both.try_clone()?).stderr(both),
+        Output::Separate(out, err) => cmd.stdin(Stdio::null()).stdout(out).stderr(err),
+        Output::Nowhere => cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
     };
     cmd.spawn()
 }
@@ -478,7 +488,7 @@ fn run_process(
 ) -> ProcessResult {
     let not_started = ProcessResult { end: End::NotStarted, pipe_held: false };
     let Ok((mut reader, writer)) = std::io::pipe() else { return not_started };
-    let Ok(mut child) = start(program, args, Some(writer)) else { return not_started };
+    let Ok(mut child) = start(program, args, Output::Joined(writer)) else { return not_started };
     let Some(killer) = Killer::attach(&mut child) else { return ProcessResult { end: End::Failed, pipe_held: false } };
     let (tx, rx) = mpsc::sync_channel(QUEUED_CHUNKS);
     // shortcut: a reader blocked on a pipe an orphan holds stays behind as a
@@ -571,13 +581,126 @@ fn run_process(
     }
 }
 
+/// How a [`run_bounded`] process ended.
+#[derive(Debug, Clone, Default)]
+pub struct Finished {
+    pub exit_code: i64,
+    /// At most [`MAX_CAPTURED_BYTES`] of each; the rest is read and dropped.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// Cancel was asked for (the process may still have ended by itself).
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum RunError {
+    /// The time was over and the whole process tree was ended.
+    TimedOut,
+    NotStarted(String),
+}
+
+pub type RunResult = Result<Finished, RunError>;
+
+/// [`run_bounded`] starts Windows' own tools only: PowerShell, or a file
+/// directly in System32 (some of its subfolders are writable by a user).
+fn is_system_tool(program: &str) -> bool {
+    #[cfg(windows)]
+    return powershell_executable().is_some_and(|p| p.eq_ignore_ascii_case(program))
+        || crate::win::system_directory().is_some_and(|dir| {
+            let path = std::path::Path::new(program);
+            path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                crate::plan::win_join(&dir, &[name]).eq_ignore_ascii_case(program) && !name.contains(':')
+            })
+        });
+    #[cfg(not(windows))]
+    std::path::Path::new(program).is_absolute()
+}
+
+/// `paths.run_bounded(capture_output=True)`: a system tool the app itself
+/// starts (the restore point, `reg save`), stdin empty, stdout and stderr
+/// apart. A timeout or a Cancel ends the whole tree.
+///
+/// Not behind [`refusal`]: these commands need administrator rights and have
+/// no catalog. `argv` must be text built into the program - never anything
+/// from the catalog, which belongs in [`run`].
+pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) -> RunResult {
+    let not_started = |e: std::io::Error| RunError::NotStarted(e.to_string());
+    let Some((program, args)) = argv.split_first().filter(|(program, _)| is_system_tool(program)) else {
+        return Err(RunError::NotStarted(format!("{:?} is not a Windows tool in System32", argv.first())));
+    };
+    let (stdout, out_writer) = std::io::pipe().map_err(not_started)?;
+    let (stderr, err_writer) = std::io::pipe().map_err(not_started)?;
+    let mut child = start(program, args, Output::Separate(out_writer, err_writer)).map_err(not_started)?;
+    let Some(killer) = Killer::attach(&mut child) else {
+        return Err(RunError::NotStarted("the process could not be resumed".into()));
+    };
+    let (stdout, stderr) = (Captured::read(stdout), Captured::read(stderr));
+    let started = Instant::now();
+    let mut killed = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break exit_code(status),
+            Ok(None) => {}
+            Err(_) => {
+                killer.kill(&mut child);
+                break -1;
+            }
+        }
+        if !killed && cancel.count() > 0 {
+            killer.kill(&mut child);
+            killed = true;
+        }
+        if started.elapsed() > timeout {
+            killer.kill(&mut child);
+            return Err(RunError::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // One PIPE_DRAIN for both: a grandchild may hold them open.
+    let until = Instant::now() + PIPE_DRAIN;
+    let (stdout, stderr) = (stdout.take(until), stderr.take(until));
+    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.count() > 0 })
+}
+
+/// A pipe read on its own thread, as the output arrives.
+struct Captured {
+    data: Arc<Mutex<Vec<u8>>>,
+    /// Disconnects at EOF.
+    ended: mpsc::Receiver<()>,
+}
+
+impl Captured {
+    fn read(mut pipe: std::io::PipeReader) -> Captured {
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let (open, ended) = mpsc::channel::<()>();
+        let kept = data.clone();
+        // shortcut: as in run_process, a pipe an orphan holds keeps this thread until the orphan ends.
+        std::thread::spawn(move || {
+            let _open = open;
+            let mut buf = vec![0u8; READ_CHUNK_SIZE];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                let mut kept = kept.lock().expect("no panic while held");
+                let room = MAX_CAPTURED_BYTES - kept.len();
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+        });
+        Captured { data, ended }
+    }
+
+    /// What came until EOF, or until `until` when a grandchild holds the pipe.
+    fn take(self, until: Instant) -> Vec<u8> {
+        let _ = self.ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.data.lock().expect("no panic while held"))
+    }
+}
+
 /// `PlanRun._cleanup`: the cleanup_command after a kill, at most
 /// [`CLEANUP_TIMEOUT`], ended early by a further Cancel.
 fn cleanup(plan: &ExecutionPlan, program: &str, cancel: &CancelHandle, say: &mut dyn FnMut(&str)) {
     let Some(args) = plan.cleanup_args.as_ref() else { return };
     say(&format!("[PortableFix] Cleaning up after termination (at most {} s)...", CLEANUP_TIMEOUT.as_secs()));
     let cancels_before = cancel.count();
-    let Ok(mut child) = start(program, args, None) else {
+    let Ok(mut child) = start(program, args, Output::Nowhere) else {
         say("[PortableFix] Cleanup after termination did not finish.");
         return;
     };
@@ -754,7 +877,7 @@ mod tests {
         let ping = |n: &str| {
             let system32 = crate::win::system_directory().unwrap();
             let args = ["-n", n, "127.0.0.1"].map(String::from);
-            let mut child = start(&format!("{system32}\\PING.EXE"), &args, None).expect("ping starts");
+            let mut child = start(&format!("{system32}\\PING.EXE"), &args, Output::Nowhere).expect("ping starts");
             let killer = Killer::attach(&mut child).expect("resumed");
             (child, killer)
         };
