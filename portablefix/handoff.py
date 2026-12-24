@@ -26,6 +26,7 @@ diagnostics/ are not PortableFix's text to rewrite (binary .nfo/.evtx, raw
 console code page), so the README says both plainly.
 """
 
+import codecs
 import json
 import os
 import re
@@ -588,7 +589,7 @@ def _write_bytes(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
 _HTML_PLACEHOLDERS = {
     p: p.replace("<", "&lt;").replace(">", "&gt;")
     for p in (redaction.USER, redaction.IP, redaction.MAC, redaction.SERIAL, redaction.KEY, redaction.SSID,
-              redaction.DOMAIN, redaction.EMAIL, redaction.SID)
+              redaction.DOMAIN, redaction.EMAIL, redaction.SID, redaction.KEY_ID, redaction.PC, redaction.DUID)
 }
 
 
@@ -598,7 +599,17 @@ _JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 def _unescape_json_text(text: str) -> str:
     # A torn audit line or unparsable report.json is redacted as text, where
     # "Jiří" would leave the \uXXXX tail of a name readable.
-    return _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    # The two halves of an escaped emoji become one character; half a pair
+    # cannot be written as UTF-8 and would fail the whole package.
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _decode_scanner_log(data: bytes) -> str:
+    # A scanner may write UTF-16: read as UTF-8 a NUL stands between any two
+    # letters, no pattern matches and every name stays readable.
+    encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    return data.decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _load_report_json(path: Path | None) -> dict | None:
@@ -701,7 +712,7 @@ def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]]
             _write_bytes(zf, arcname, _redacted_audit_log(source, keep, mask, hosts))
         elif arcname.startswith(ARC_SCANNERS_DIR + "/"):
             # Scanner logs list file paths - user names included.
-            text = source.read_text(encoding="utf-8-sig", errors="replace")
+            text = _decode_scanner_log(source.read_bytes())
             _write_bytes(zf, arcname, redaction.redact_text(text, keep, mask, hosts).encode("utf-8"))
         else:
             zf.write(source, arcname=arcname)

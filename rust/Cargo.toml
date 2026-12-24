@@ -18,6 +18,9 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 sha2 = { version = "0.11", default-features = false }
 # Phase 2: redaction.py's patterns need look-behind and back-references.
 fancy-regex = { version = "0.22", default-features = false, features = ["std", "unicode"] }
+# Hand-over package: deflate only. flate2 is named to choose miniz_oxide (zip's own choice, zlib-rs, has the Zlib licence).
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # Phase 2: Job Objects, GetSystemDirectoryW, token elevation, computer name.
 # Phase 2b: Console (Ctrl+C),
 # RemoteDesktop + Authorization + Registry (target-user detection, as target_user.py does).

@@ -816,3 +816,24 @@ def test_redacted_audit_log_re_hashes_the_metric_device_ids(tmp_path):
     metrics = [{"device": "0123456789abcdef"}]
     report.rehash_device_ids(metrics, "R1")
     assert metrics[0]["device"] == device
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_scanner_logs_are_masked_in_every_encoding(tmp_path, encoding):
+    # UTF-16 read as UTF-8 has a NUL between any two letters: no name matched.
+    state = tmp_path / "state"
+    _write_run(state)
+    logs = state / "Backups" / RUN / "scanners" / "kvrt_scan" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "scan.log").write_bytes("Threat in C:\\Users\\jnovak\\a.exe\r\n".encode(encoding))
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert files["scanners/kvrt_scan/scan.log"] == b"Threat in C:\\Users\\<user>\\a.exe\n"
+
+
+def test_torn_audit_line_with_an_emoji_does_not_fail_the_redacted_package(tmp_path):
+    # Half of an escaped surrogate pair cannot be encoded as UTF-8.
+    state = tmp_path / "state"
+    _write_run(state)
+    (state / "Logs" / f"{RUN}.jsonl").write_bytes(b'{"output": "\\ud83d\\ude00 ok \\ud83d')
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert files["audit_log.jsonl"].decode("utf-8") == '{"output": "\U0001f600 ok \ufffd\n'

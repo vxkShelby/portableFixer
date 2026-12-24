@@ -25,6 +25,8 @@
 //! * [`registry_values`], [`registry_subkeys`], [`disk_space`], [`local_drives`],
 //!   [`physical_memory`], [`processor_count`] - the read-only probes of
 //!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
+//! * [`local_time`], [`create_private_dir`] - `handoff.py`: the time in the
+//!   package, and `tempfile.mkdtemp`'s folder that no other account can open.
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
@@ -35,16 +37,19 @@ use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, IsValidSid, LookupAccountNameW, LookupAccountSidW,
-    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
-    TOKEN_USER,
+    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_ELEVATION,
+    TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -64,7 +69,7 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_PROCESS_INFOW,
 };
 use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetLocalTime, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
     GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
@@ -578,6 +583,51 @@ pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Ve
         Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
         Err(_) => None,
     }
+}
+
+/// The local time now: year, month, day, hour, minute, second.
+pub fn local_time() -> [u16; 6] {
+    let mut now = SYSTEMTIME::default();
+    // SAFETY: now is a writable SYSTEMTIME; the call cannot fail.
+    unsafe { GetLocalTime(&mut now) };
+    [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond]
+}
+
+/// Creates a folder that only its owner, administrators and the system can
+/// open - the descriptor Python gives a folder of mode 0o700, which is what
+/// `tempfile.mkdtemp` makes. An existing folder is an error.
+pub fn create_private_dir(path: &std::path::Path) -> io::Result<()> {
+    let sddl: Vec<u16> = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)".encode_utf16().chain(Some(0)).collect();
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    if path[..path.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: sddl is NUL-terminated; descriptor receives memory freed below.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: path is NUL-terminated; attributes and its descriptor are valid during the call.
+    let created = match unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    // SAFETY: LocalAlloc'ed by the conversion, freed once.
+    unsafe { LocalFree(descriptor) };
+    created
 }
 
 /// GetSystemPowerStatus: ACLineStatus, BatteryFlag, BatteryLifePercent.

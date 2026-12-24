@@ -175,6 +175,9 @@ impl CancelHandle {
     pub fn cancel(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
+    pub fn is_cancelled(&self) -> bool {
+        self.count() > 0
+    }
     fn count(&self) -> u32 {
         self.0.load(Ordering::SeqCst)
     }
