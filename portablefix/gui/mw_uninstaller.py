@@ -113,6 +113,8 @@ class UninstallerPanelMixin:
             language=self.settings.language, search_text=t("uninstaller_search_placeholder"),
             log_name=t("a11y_uninstaller_console"),
         )
+        # The window's page header carries the name.
+        page.title_label.setVisible(False)
         page.empty_text = t("uninstaller_no_programs")
         console = page.console
         uninstall_button = page.primary_button
