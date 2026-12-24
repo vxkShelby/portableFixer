@@ -16,7 +16,7 @@ from portablefix.audit_log import audit_log_path
 from portablefix.gui import main_window as mw
 from portablefix import i18n
 from portablefix.gui import confirm_dialog
-from portablefix.gui.confirm_dialog import ConfirmDialog, ask
+from portablefix.gui.confirm_dialog import ConfirmDialog, ask, choose
 from portablefix.undo import create_undo_script
 
 _TEXT = "Really uninstall (3)?\n\n• <b>A</b>\n… and 2 more\n\nCannot be undone."
@@ -309,3 +309,21 @@ def test_an_internal_error_leaves_one_open_log_button(make_window):
     QApplication.processEvents()
     buttons = [b for b in window.findChildren(QPushButton) if b.text() == window._t("open_log")]
     assert len(buttons) == 1
+
+
+def test_choose_has_a_third_answer_and_keeps_cancel_the_default(monkeypatch):
+    seen = []
+
+    def run(dialog):
+        seen.append(dialog.cancel_button.isDefault() and not dialog.confirm_button.isDefault())
+        # exec is not running here: the clicked button only sets the result.
+        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == clicks.pop(0))
+        button.click()
+        return dialog.result()
+
+    monkeypatch.setattr(ConfirmDialog, "exec", run)
+    clicks = ["Check again", "Continue anyway", "Cancel"]
+    answers = [choose(None, "Running", "Word is running.", "Continue anyway", "Check again", language="en") for _ in range(3)]
+    assert answers == [confirm_dialog.SECONDARY, confirm_dialog.CONFIRM, confirm_dialog.CANCEL]
+    assert seen == [True, True, True]
+

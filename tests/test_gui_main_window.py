@@ -2176,7 +2176,7 @@ def test_a_newer_version_is_a_dot_on_the_gear_and_a_line_on_the_overview(qtbot, 
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_update2")
     qtbot.addWidget(window)
     window.show()
-    assert not window.update_line.isVisible() and not window.update_menu_action.isVisible()
+    assert not window.update_line.isVisible()
 
     info = UpdateInfo(version="9.9.9", package_url="https://x", sha256_url=None, notes="")
     window._on_update_check_finished(info)
@@ -2185,7 +2185,10 @@ def test_a_newer_version_is_a_dot_on_the_gear_and_a_line_on_the_overview(qtbot, 
     assert window.update_banner.isVisible() is False
     assert "9.9.9" in window.update_banner_label.text()
     assert window.update_line.isVisible() and "9.9.9" in window.update_line_label.text()
-    assert window.update_menu_action.isVisible() and "9.9.9" in window.update_menu_action.text()
+    window.settings_button.click()
+    assert "update_details" in window._settings_dialog.buttons_by_action
+    assert any("9.9.9" in label.text() for label in window._settings_dialog.findChildren(QLabel))
+    window._settings_dialog.reject()
     assert "9.9.9" in window.settings_button.accessibleName()
 
     # Downloading (or failed, or waiting for the restart) is a notice row.
@@ -6311,7 +6314,7 @@ def test_quiet_mode_starts_nothing_network_related_at_window_creation(qtbot, tmp
     assert window._hw_sensor_timer.isActive()
     # The saved winget auto-check interval is kept but its timer never runs.
     assert not [t for t in window.findChildren(QTimer) if t.isActive() and t.interval() == 15 * 60_000]
-    assert window.quiet_mode_action.isChecked()
+    assert window.settings.quiet_mode
     assert window._sysinfo_labels["ping"].text() == translate("quiet_mode_value", "en")
     assert window._sysinfo_labels["vpn"].text() == translate("quiet_mode_value", "en")
     assert window._quiet_status_label.text() == translate("quiet_mode_status_on", "en")
@@ -6334,7 +6337,7 @@ def test_default_mode_still_polls_and_checks_for_updates_at_start(qtbot, tmp_pat
     assert sorted(set(_names(log))) == ["ping", "update", "vpn", "winget"]
     assert window._ping_timer.isActive() and window._ping_timer.interval() == 4000
     assert window._vpn_timer.isActive() and window._vpn_timer.interval() == 60_000
-    assert not window.quiet_mode_action.isChecked()
+    assert not window.settings.quiet_mode
     assert window._quiet_status_label.text() == translate("quiet_mode_status_off", "en")
     assert window.check_network_button.isHidden()
     assert window.check_updates_button.isHidden()
@@ -6367,7 +6370,7 @@ def test_quiet_mode_toggle_stops_and_restarts_network_timers_and_persists(qtbot,
             runner.vpn_status_ready.emit("")
     log.clear()
 
-    window.quiet_mode_action.setChecked(True)
+    window._on_quiet_mode_toggled(True)
     assert window.settings.quiet_mode is True
     assert load_settings(base_dir).quiet_mode is True
     assert not window._ping_timer.isActive()
@@ -6376,7 +6379,7 @@ def test_quiet_mode_toggle_stops_and_restarts_network_timers_and_persists(qtbot,
     assert window.settings.winget_auto_check_minutes == 15
     assert log == []
 
-    window.quiet_mode_action.setChecked(False)
+    window._on_quiet_mode_toggled(False)
     assert load_settings(base_dir).quiet_mode is False
     assert window._ping_timer.isActive()
     assert window._vpn_timer.isActive()
@@ -6395,15 +6398,15 @@ def test_leaving_quiet_mode_runs_the_skipped_winget_scan_once(qtbot, tmp_path, m
     qtbot.addWidget(window)
     assert log == []
 
-    window.quiet_mode_action.setChecked(False)
+    window._on_quiet_mode_toggled(False)
     # The update check skipped at start runs too: loud mode has no button.
     assert sorted(_names(log)) == ["ping", "update", "vpn", "winget"]
     window._winget_scan_runner = None
     log.clear()
 
     # Only once: another quiet on/off round doesn't repeat it.
-    window.quiet_mode_action.setChecked(True)
-    window.quiet_mode_action.setChecked(False)
+    window._on_quiet_mode_toggled(True)
+    window._on_quiet_mode_toggled(False)
     assert "update" not in _names(log)
 
 
@@ -6420,7 +6423,7 @@ def test_leaving_quiet_mode_after_a_manual_update_check_does_not_repeat_it(qtbot
     log[0][1].check_finished.emit(None)
     log.clear()
 
-    window.quiet_mode_action.setChecked(False)
+    window._on_quiet_mode_toggled(False)
     assert "update" not in _names(log)
     window._winget_scan_runner = None
 
@@ -6544,7 +6547,7 @@ def test_minimized_window_pauses_all_polling_and_resumes_on_restore(qtbot, tmp_p
     assert sorted(_names(log)) == ["ping", "vpn"]
 
     # Restoring a quiet-mode window brings back only the local polling.
-    window.quiet_mode_action.setChecked(True)
+    window._on_quiet_mode_toggled(True)
     window.setWindowState(Qt.WindowState.WindowMinimized)
     window.setWindowState(Qt.WindowState.WindowNoState)
     assert window._sysinfo_timer.isActive() and window._hw_sensor_timer.isActive()
@@ -6563,7 +6566,7 @@ def test_quiet_mode_survives_a_language_toggle(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(window)
     _toggle_language(qtbot, window)
     assert log == []
-    assert window.quiet_mode_action.isChecked()
+    assert window.settings.quiet_mode
     assert window._sysinfo_labels["ping"].text() == translate("quiet_mode_value", "sk")
     assert window._quiet_status_label.text() == translate("quiet_mode_status_on", "sk")
     assert not window._ping_timer.isActive()
@@ -9121,11 +9124,12 @@ def test_stylesheet_uses_three_radii_and_a_9pt_font_floor():
 
 # --- batch 4: settings menu, About, internal-error notice, review estimate ----
 
-def _menu_action_named(window, text):
-    return next(a for a in window._settings_menu.actions() if a.text() == text)
+def _settings_dialog(window):
+    window.settings_button.click()
+    return window._settings_dialog
 
 
-def test_settings_menu_opens_the_reports_folder_and_shows_about(qtbot, tmp_path, monkeypatch):
+def test_settings_dialog_opens_the_reports_folder_and_says_version_and_integrity(qtbot, tmp_path, monkeypatch):
     from portablefix.gui import main_window as mw
     from portablefix.version import APP_VERSION
 
@@ -9134,19 +9138,23 @@ def test_settings_menu_opens_the_reports_folder_and_shows_about(qtbot, tmp_path,
     qtbot.addWidget(window)
     opened = []
     monkeypatch.setattr(mw.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
-    _menu_action_named(window, "Open Reports folder").trigger()
+    dialog = _settings_dialog(window)
+    dialog.buttons_by_action["open_data_folder"].click()
     assert Path(opened[0]) == base_dir / "Reports" and (base_dir / "Reports").is_dir()
+    dialog.buttons_by_action["open_logs"].click()
+    assert Path(opened[1]) == base_dir / "Logs"
+    dialog.reject()
 
     shown = []
-    monkeypatch.setattr(mw.QMessageBox, "information", lambda parent, title, text: shown.append(text))
     # The background check has not reported yet / found changes / found none.
-    _menu_action_named(window, "About…").trigger()
-    window.integrity_mismatches = ["Vendor/x.dll"]
-    _menu_action_named(window, "About…").trigger()
-    window.integrity_mismatches = []
-    _menu_action_named(window, "About…").trigger()
-    assert all(f"PortableFix v{APP_VERSION}" in text and str(base_dir / "Logs") in text for text in shown)
-    assert "still being checked" in shown[0] and "changed files: 1" in shown[1] and "File integrity: OK" in shown[2]
+    for mismatches in (None, ["Vendor/x.dll"], []):
+        window.integrity_mismatches = mismatches
+        dialog = _settings_dialog(window)
+        assert ("show_integrity" in dialog.buttons_by_action) is bool(mismatches)
+        shown.append("\n".join(label.text() for label in dialog.findChildren(QLabel)))
+        dialog.reject()
+    assert all(f"Version {APP_VERSION}" in text and str(base_dir) in text for text in shown)
+    assert "still being checked" in shown[0] and "changed files: 1" in shown[1] and "Application files: OK" in shown[2]
 
 
 def test_internal_error_signal_shows_a_notice_until_dismissed(qtbot, tmp_path):

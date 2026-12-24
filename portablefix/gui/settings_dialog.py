@@ -11,8 +11,9 @@ values: language, theme, home_mode, technician_name, branding (dict),
 redact_for_client, quiet_mode, winget_auto_check, version, update_status,
 data_dir, data_size, integrity_mismatches (None while checking), read_only,
 busy_reason (why language and view cannot change now).
-actions: check_updates, open_data_folder, open_reports_page, show_guide,
-open_logs, report_problem, export_diagnostics, show_integrity."""
+actions: check_updates, update_details, open_data_folder, open_reports_page,
+export_visits, purge_data, show_guide, open_logs, report_problem,
+export_diagnostics, show_integrity."""
 
 from collections.abc import Callable
 
@@ -199,16 +200,24 @@ class SettingsDialog(DialogShell):
     def _build_updates(self, layout) -> None:
         status = self._values.get("update_status", "")
         self._text(layout, " · ".join(part for part in (f"PortableFix {self._values.get('version', '')}".strip(), status) if part))
-        self._action_row(layout, [("check_updates", self._t("settings_check_now"))])
+        self._action_row(layout, [
+            ("check_updates", self._t("settings_check_now")), ("update_details", self._t("shell_update_details")),
+        ])
         self.quiet_checkbox = self._switch(layout, "quiet_mode", self._t("quiet_mode_toggle"), self._t("quiet_mode_tooltip"))
         self.winget_checkbox = self._switch(layout, "winget_auto_check", self._t("settings_menu_winget_auto"), "")
 
     def _build_data(self, layout) -> None:
         self._text(layout, self._t("settings_data_line").format(
-            path=self._values.get("data_dir", ""), size=self._values.get("data_size", "") or "?",
-        ))
-        # One home for export and deletion: next to the list of what they touch (C3).
-        self._text(layout, self._t("settings_data_pointer"), "summaryHint")
+            path=self._values.get("data_dir", ""), size=self._values.get("data_size", ""),
+        ).removesuffix(" · "))
+        if "export_visits" in self._actions or "purge_data" in self._actions:
+            # shortcut: here while no page lists what they touch, drop the handlers once the Reports page has them.
+            self._action_row(layout, [
+                ("export_visits", self._t("settings_menu_visits")), ("purge_data", self._t("settings_menu_purge")),
+            ])
+        else:
+            # One home for export and deletion: next to the list of what they touch (C3).
+            self._text(layout, self._t("settings_data_pointer"), "summaryHint")
         entries = [("open_data_folder", self._t("settings_menu_reports"))]
         if not self._pending["home_mode"]:
             entries.append(("open_reports_page", self._t("settings_open_reports_page")))
