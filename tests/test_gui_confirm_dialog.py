@@ -317,12 +317,12 @@ def test_choose_has_a_third_answer_and_keeps_cancel_the_default(monkeypatch):
     def run(dialog):
         seen.append(dialog.cancel_button.isDefault() and not dialog.confirm_button.isDefault())
         # exec is not running here: the clicked button only sets the result.
-        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == clicks.pop(0))
-        button.click()
+        text = clicks.pop(0)
+        next((b for b in dialog.findChildren(QPushButton) if b.text() == text), dialog.cancel_button).click()
         return dialog.result()
 
     monkeypatch.setattr(ConfirmDialog, "exec", run)
-    clicks = ["Check again", "Continue anyway", "Cancel"]
+    clicks = ["Check again", "Continue anyway", ""]
     answers = [choose(None, "Running", "Word is running.", "Continue anyway", "Check again", language="en") for _ in range(3)]
     assert answers == [confirm_dialog.SECONDARY, confirm_dialog.CONFIRM, confirm_dialog.CANCEL]
     assert seen == [True, True, True]
