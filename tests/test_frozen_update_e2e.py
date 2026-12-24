@@ -213,8 +213,6 @@ def test_frozen_app_rolls_back_a_failed_swap_and_the_old_version_relaunches(work
     assert (install_dir / "Modules" / "m00_probe" / "actions.yaml").read_bytes() == b"old-module"
     assert (install_dir / "Vendor" / "probe.txt").read_bytes() == b"old-vendor"
     assert (install_dir / "PortableFix.cmd").read_bytes() == b"@echo off\r\nold-launcher\r\n"
-    for parked in ("App.failed", "Modules.failed", "Vendor.failed", "_update_stage"):
-        assert not (install_dir / parked).exists(), parked
 
     relaunched = _read_json(install_dir / "Data" / "relaunched.json", 60)
     print(f"relaunched: {relaunched!a}")
@@ -224,3 +222,10 @@ def test_frozen_app_rolls_back_a_failed_swap_and_the_old_version_relaunches(work
     assert relaunched["meipass"] != launch["meipass"]
     assert "--post-update" in relaunched["argv"]
     assert os.path.samefile(relaunched["cwd"], install_dir)
+
+    # The swap cleans up last, after the status and the relaunch.
+    parked = [install_dir / name for name in ("App.failed", "Modules.failed", "Vendor.failed", "_update_stage")]
+    deadline = time.monotonic() + 60
+    while (left := [p.name for p in parked if p.exists()]) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert not left, _logs(launch)

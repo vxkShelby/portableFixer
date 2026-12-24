@@ -182,6 +182,18 @@ def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
     )
 
 
+def os_version_text() -> str:
+    """The same text as platform.platform(), e.g. "Windows-11-10.0.26200-SP0",
+    without its WMI query, which can crash the whole Python 3.12 process."""
+    v = sys.getwindowsversion()
+    if v.product_type == 1:
+        release = "11" if v.build >= 22000 else "10"
+    else:
+        servers = ((26100, "2025Server"), (20348, "2022Server"), (17763, "2019Server"))
+        release = next((name for build, name in servers if v.build >= build), "2016Server")
+    return f"Windows-{release}-{v.major}.{v.minor}.{v.build}-SP{v.service_pack_major}"
+
+
 def powershell_executable() -> str:
     """Windows PowerShell 5.1 by absolute path when it's where Windows always
     puts it, bare "powershell" (PATH lookup) otherwise. A broken/overwritten

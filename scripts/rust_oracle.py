@@ -82,8 +82,7 @@ def _json_text(data) -> str:
 def report_head() -> str:
     """The report's constant HTML: the <head> lines before <title>, with the
     CSP hash of report.js. Unpacking fails if they ever depend on the language."""
-    # platform.platform() asks WMI: slow, and it can crash Python 3.12 when WMI does not answer in time.
-    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp, mock.patch("platform.platform", return_value=""):
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp:
         [head] = {
             report.render_report_html(report.build_report_data(Path(tmp), "run", [], language, {}, {}))
             .split("<head>", 1)[1].split("<title>", 1)[0]
