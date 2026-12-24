@@ -78,3 +78,12 @@ pub fn resolve_writable_base_dir(base_dir: &Path, env: Env) -> Result<(PathBuf, 
         if tried.is_empty() { "%LOCALAPPDATA%, %TEMP%" } else { &tried }
     ))
 }
+
+/// `str(OSError)` of a Win32 call on `path`.
+pub fn os_error(error: &io::Error, path: &Path) -> String {
+    let text = error.to_string();
+    let Some(code) = error.raw_os_error() else { return format!("{} {text}", path.display()) };
+    let text = text.strip_suffix(&format!(" (os error {code})")).unwrap_or(&text).trim_end_matches(['.', ' ']);
+    let path = pfx_core::temp::strip_verbatim(path.to_owned()).display().to_string();
+    format!("[WinError {code}] {text}: {}", pfx_core::pyjson::repr(&pfx_core::value::Value::Str(path)))
+}

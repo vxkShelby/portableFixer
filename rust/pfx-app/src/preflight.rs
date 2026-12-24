@@ -131,7 +131,7 @@ pub struct Issue {
 }
 
 /// `i18n.translate`.
-fn translate<'a>(key: &'a str, language: &str) -> &'a str {
+pub(crate) fn translate<'a>(key: &'a str, language: &str) -> &'a str {
     static TEXTS: OnceLock<Value> = OnceLock::new();
     let texts = TEXTS.get_or_init(|| {
         pfx_core::pyjson::loads(include_str!("../resources/i18n.json"))

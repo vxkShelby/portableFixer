@@ -25,6 +25,9 @@
 //! * [`registry_values`], [`registry_subkeys`], [`disk_space`], [`local_drives`],
 //!   [`physical_memory`], [`processor_count`] - the read-only probes of
 //!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
+//! * [`local_time`] - `time.localtime` (`visits.py`, `retention.py`).
+//! * [`file_id`] - which file an open handle is (`os.lstat`'s st_dev and st_ino).
+//! * [`hold_mutex`] - `main._try_single_instance_lock`.
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
@@ -35,8 +38,8 @@ use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
@@ -44,7 +47,9 @@ use windows_sys::Win32::Security::{
     TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
     TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -68,12 +73,16 @@ use windows_sys::Win32::System::SystemInformation::{
     GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenMutexW, OpenProcess, OpenProcessToken,
-    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetActiveProcessorCount, GetCurrentProcess,
+    GetCurrentProcessId, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenMutexW, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
+};
+use windows_sys::Win32::System::Time::{
+    FileTimeToSystemTime, GetTimeZoneInformation, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    TIME_ZONE_ID_INVALID,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -109,6 +118,55 @@ pub fn mutex_present(name: &str) -> bool {
     // SAFETY: the handle opened above, closed once.
     unsafe { CloseHandle(handle) };
     true
+}
+
+/// Creates the named mutex and holds it until this process ends; false when
+/// another process has it.
+pub fn hold_mutex(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated and outlives the call; no security attributes, not owned.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    // SAFETY: reads this thread's last error, set by the call above.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if existed && !handle.is_null() {
+        // SAFETY: the handle opened above, closed once.
+        unsafe { CloseHandle(handle) };
+    }
+    !handle.is_null() && !existed
+}
+
+/// Volume serial number and file index of an open file or folder.
+pub fn file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file is an open handle for the whole call; info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.dwVolumeSerialNumber, u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+/// `time.localtime` as Python has it from the C runtime: Unix time to the
+/// local wall clock, also counted in seconds from 1970. None outside the C
+/// runtime's range (1970 to the start of 3001). This year's
+/// summer-time rule applies to every year, as there.
+pub fn local_time(unix: i64) -> Option<i64> {
+    const EPOCH: i64 = 11_644_473_600; // 1601 to 1970
+    if !(0..=0x7_9358_2aff).contains(&unix) {
+        return None;
+    }
+    let ticks = ((unix + EPOCH) * 10_000_000) as u64;
+    let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut local, mut out) = (Default::default(), Default::default(), FILETIME::default());
+    let mut zone = Default::default();
+    // SAFETY: every pointer is to a local of the type the call names; each is read only once it was written.
+    let ok = unsafe {
+        GetTimeZoneInformation(&mut zone) != TIME_ZONE_ID_INVALID
+            && FileTimeToSystemTime(&time, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(&zone, &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut out) != 0
+    };
+    let ticks = u64::from(out.dwHighDateTime) << 32 | u64::from(out.dwLowDateTime);
+    ok.then(|| (ticks / 10_000_000) as i64 - EPOCH)
 }
 
 /// True when this process runs with an elevated (administrator) token.
