@@ -7,7 +7,7 @@ restore point. The batch review (batch_review) is the same shell."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QGuiApplication, QTextOption
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QListWidget, QPlainTextEdit, QPushButton,
+    QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QListWidget, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -97,6 +97,13 @@ class DialogShell(QDialog):
         chrome = super().sizeHint().height() - self._scroll.sizeHint().height()
         return QSize(width, min(chrome + inner + 2, self.maximumHeight()))
 
+    def setVisible(self, visible: bool) -> None:
+        # Qt would open a dialog at no more than 2/3 of the screen's width,
+        # whatever it asks for. A size the user or the caller set stays.
+        if visible and not self.testAttribute(Qt.WidgetAttribute.WA_Resized):
+            self.resize(self.sizeHint())
+        super().setVisible(visible)
+
     def add_text(self, text: str, name: str = "") -> QWidget | None:
         """A line or paragraph of the body, as plain text: it may hold
         registry text a client's process wrote (K2). Text a label could not
@@ -123,6 +130,8 @@ class DialogShell(QDialog):
         box.setTabChangesFocus(True)
         box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         box.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        # Every line is wrapped to the box, so there is nothing to the right.
+        box.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         box.setAccessibleName(self.windowTitle())
         fit_lines(box, min(max(len(text) // 50 + text.count("\n") + 1, 2), 8))
         self.body.addWidget(box)
@@ -156,6 +165,15 @@ class DialogShell(QDialog):
     def accept(self) -> None:
         if self.confirm_button.isEnabled():
             super().accept()
+
+
+class _List(QListWidget):
+    """Asks for the height of its rows (at least three), so the dialog opens
+    as tall as the list needs, up to the screen; then the list scrolls."""
+
+    def sizeHint(self) -> QSize:
+        row = max(self.sizeHintForRow(0), self.fontMetrics().lineSpacing())
+        return QSize(super().sizeHint().width(), row * max(self.count(), 3) + 2 * self.frameWidth())
 
 
 class ConfirmDialog(DialogShell):
@@ -202,12 +220,10 @@ class ConfirmDialog(DialogShell):
 
         self.items_view: QListWidget | None = None
         if listed:
-            self.items_view = QListWidget()
+            self.items_view = _List()
             self.items_view.setAccessibleName(before.strip() or title)
             self.items_view.setWordWrap(True)
             self.items_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            # As tall as its rows, until the dialog reaches the screen's height.
-            self.items_view.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
             self.set_lines(lines or [])
             self.body.addWidget(self.items_view, 1)
         elif command:
