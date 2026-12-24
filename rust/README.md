@@ -48,7 +48,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `plan` | `executor.build_execution_plan`, `action_service.prepare_plan`, `check_plan`, item listing, plain undo step, `target_user.prelude`, `items.prelude`, `backup_acl` | the argv a run would start |
 | `pfx-core` `ps_helpers` | `ps_helpers.py` | only the helpers a script calls, plus their dependencies |
 | `pfx-core` `integrity` | `signing.py`, `sha256sums.py`, `integrity.py` | ed25519 manifest signature, SHA256SUMS, tree check, blocked modules |
-| `pfx-core` `symptoms` | `symptoms.py` (`parse`, `check_catalog`) | `Modules/symptoms.yaml`; the complaint matcher is not ported yet |
+| `pfx-core` `symptoms`, `fold_table` | `symptoms.py` | `Modules/symptoms.yaml` and the complaint matcher (`suggest`, `plan`) |
 | `pfx-core` `exec` | `executor.PlanRun`, `ProcessCanceller`, `paths.powershell_executable`, `run_bounded`, `kill_process_tree` | runs a plan: pipe, watchdog, Cancel, Job Object kill-tree, cleanup command, state check before/after |
 | `pfx-core` `output` | `executor._iter_output_segments`, `_looks_utf16`, `parse_check_state`, `pfjson.py`, `disk_health.parse_verdicts` | UTF-8/UTF-16LE decoding, `\r` progress, PFJSON, findings, metrics, verdicts |
 | `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
@@ -62,7 +62,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify` |
+| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -100,7 +100,15 @@ pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED 
 pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1 + SHA-256, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
+pfx --symptom "<text>" [--json] [--language sk|en] [--root DIR] [--unverified]
 ```
+
+`--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
+(`--json`), same exit codes (0, 1 refused, 2 nothing matched or part of the
+catalog did not load, 5 running from %TEMP%). They run nothing, so they answer
+while the PortableFix window is open and in an elevated process, and are
+refused only while an update is being installed.
 
 `update-verify` takes what the updater downloads, already on disk:
 `<release.json>` is the GitHub "latest release" response (the release
@@ -190,6 +198,9 @@ the Windows Python wrote. The differential test is skipped when
   manifest, plus the release build's refusal of an unverified catalog) and
   `rust_oracle.py check-audit` reads every line Rust wrote back with
   Python's `AuditEntry` and requires the same bytes;
+- `rust_oracle.py compare-cli` runs a table of `--list-actions` / `--symptom`
+  command lines (SK, EN, text, JSON, refused ones, beside a held window or
+  update mutex) through `main.py` and `pfx.exe`: same stdout bytes and exit code;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
   `check_for_update`, `download_update`, `_safe_parts` and `stage_update`
   with urlopen stubbed and test keys on ~330 generated cases: valid, bad
@@ -207,7 +218,9 @@ the Windows Python wrote. The differential test is skipped when
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
-symptom table, and the plan of every action in every mode that applies -
+symptom table, the suggestions for every phrase, title and synonym of
+`symptoms.yaml` (also with a letter missing), error codes and odd input, the
+character tables behind them, and the plan of every action in every mode that applies -
 real run with and without a target user, DRY-RUN (preview or display),
 state check, item listing, plain undo step - plus synthetic `ops:` lists,
 `ps_str` and `helpers_for` edge cases. Rust builds the same from the same
@@ -393,6 +406,19 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
 - A lone surrogate is held as U+10D800..U+10DFFF and saved as the surrogate
   again, so a file that really holds one of those private-use characters
   changes on the next save.
+
+`--list-actions`, `--symptom` (`pfx/src/query.rs`):
+
+- With no writable folder for the settings, the texts are in the default
+  language (Python: exit 1, "internal error").
+- `--export-preset`, `--visits`, `--purge-client-data` and `--out` beside a
+  query are refused (exit 1): pfx cannot do them yet. Values of the options a
+  query ignores (`--accept-risk`, `--older-than`, ...) are not checked, and
+  argparse's shortened options (`--sym`) and `--` are "unrecognized arguments".
+- pfx does not take the single-instance mutex and does not put back a
+  `Modules.old` left by an interrupted update; it reports the missing catalog.
+- Word characters and folding: Python 3.12 has Unicode 15.0, Rust a newer
+  one; characters added since are word characters in Rust only.
 
 ## Threat notes
 

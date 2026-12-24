@@ -23,8 +23,8 @@ use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
@@ -52,8 +52,8 @@ use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcessToken, OpenThread, ResumeThread,
-    THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenMutexW, OpenProcessToken, OpenThread,
+    ResumeThread, SYNCHRONIZATION_SYNCHRONIZE, THREAD_SUSPEND_RESUME,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -73,6 +73,22 @@ pub fn computer_name() -> Option<String> {
     // sets it to the number of units written, excluding the terminating NUL.
     let ok = unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, buf.as_mut_ptr(), &mut size) };
     (ok != 0 && (size as usize) < buf.len()).then(|| String::from_utf16_lossy(&buf[..size as usize]))
+}
+
+/// `update_swap.mutex_present`: some process holds the named mutex. Opened,
+/// never created, so a probe cannot be mistaken for a holder.
+pub fn mutex_present(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated and outlives the call.
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        // An elevated process's mutex can refuse this one: it exists all the same.
+        // SAFETY: reads this thread's last error, set by the call above.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    // SAFETY: the handle opened above, closed once.
+    unsafe { CloseHandle(handle) };
+    true
 }
 
 /// True when this process runs with an elevated (administrator) token.

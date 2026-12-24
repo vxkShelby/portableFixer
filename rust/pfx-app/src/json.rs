@@ -244,60 +244,18 @@ impl Parser<'_> {
 
 /// `json.dumps(value, indent=2)`, with the surrogates [`loads`] kept.
 pub fn dumps_indented(value: &Value) -> String {
-    let mut out = String::new();
-    write_value(&mut out, value, 0);
-    out
-}
-
-fn write_value(out: &mut String, value: &Value, level: usize) {
-    let new_line = |out: &mut String, level: usize| {
-        out.push('\n');
-        out.push_str(&"  ".repeat(level));
-    };
-    match value {
-        Value::Str(s) => write_str(out, s),
-        Value::Seq(items) if !items.is_empty() => {
-            for (n, item) in items.iter().enumerate() {
-                out.push(if n == 0 { '[' } else { ',' });
-                new_line(out, level + 1);
-                write_value(out, item, level + 1);
-            }
-            new_line(out, level);
-            out.push(']');
-        }
-        Value::Map(entries) if !entries.is_empty() => {
-            for (n, (key, item)) in entries.iter().enumerate() {
-                out.push(if n == 0 { '{' } else { ',' });
-                new_line(out, level + 1);
-                write_value(out, key, level + 1);
-                out.push_str(": ");
-                write_value(out, item, level + 1);
-            }
-            new_line(out, level);
-            out.push('}');
-        }
-        scalar_or_empty => out.push_str(&pyjson::dumps(scalar_or_empty, true)),
-    }
-}
-
-fn write_str(out: &mut String, s: &str) {
-    out.push('"');
-    for part in s.split_inclusive(is_kept_surrogate) {
-        let (text, surrogate) = match part.chars().next_back().filter(|c| is_kept_surrogate(*c)) {
-            Some(c) => (&part[..part.len() - c.len_utf8()], Some(c as u32 - SURROGATE_OFFSET)),
-            None => (part, None),
-        };
-        let quoted = pyjson::dumps(&Value::Str(text.to_owned()), true);
-        out.push_str(&quoted[1..quoted.len() - 1]);
-        if let Some(unit) = surrogate {
-            out.push_str(&format!("\\u{unit:04x}"));
-        }
-    }
-    out.push('"');
-}
-
-fn is_kept_surrogate(c: char) -> bool {
-    ('\u{10d800}'..='\u{10dfff}').contains(&c)
+    // The writer escapes U+10D800..U+10DBFF as \udbf6\udc00..\udfff and
+    // U+10DC00..U+10DFFF as \udbf7 and the surrogate itself. Split at escaped
+    // backslashes, so a "\udbf6" that is plain text stays as it is.
+    let text = pyjson::dumps_indented(value);
+    let parts = text.split(r"\\").map(|part| {
+        part.replace(r"\udbf7", "")
+            .replace(r"\udbf6\udc", r"\ud8")
+            .replace(r"\udbf6\udd", r"\ud9")
+            .replace(r"\udbf6\ude", r"\uda")
+            .replace(r"\udbf6\udf", r"\udb")
+    });
+    parts.collect::<Vec<_>>().join(r"\\")
 }
 
 #[cfg(test)]
@@ -315,6 +273,14 @@ mod tests {
         );
         assert_eq!(loads("1180591620717411303424"), Ok(Value::Int(1 << 70)));
         assert_eq!(loads(&"9".repeat(4300)), Ok(Value::Int(i128::MAX)));
+    }
+
+    #[test]
+    fn every_lone_surrogate_is_written_back() {
+        for unit in 0xD800..0xE000 {
+            let text = format!(r#""\u{unit:04x}\\udbf6\\\udbf7 \udfff""#);
+            assert_eq!(dumps_indented(&loads(&text).unwrap()), text);
+        }
     }
 
     #[test]
