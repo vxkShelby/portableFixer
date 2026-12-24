@@ -4337,8 +4337,11 @@ def test_uninstaller_confirmed_run_logs_each_program_as_warned_and_irreversible(
 
     log_path = audit_log_path(tmp_path, "run_uninst_yes")
 
+    # Idle again. Not the primary button: with nothing left ticked it stays disabled.
+    idle = _tool_page(card).select_shown_button
+
     def uninstall_logged() -> bool:
-        return button.isEnabled() and any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path))
+        return idle.isEnabled() and any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path))
 
     qtbot.waitUntil(uninstall_logged, timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
@@ -8103,11 +8106,12 @@ def _g15_msi_program(name, guid):
 def _g15_wait_for_uninstall(qtbot, window, card, log_path, count):
     from portablefix.gui.main_window import _thread_running
 
-    button = _primary_button(card)
+    # Idle again. Not the primary button: with nothing left ticked it stays disabled.
+    idle = _tool_page(card).select_shown_button
 
     def done() -> bool:
         entries = [e for e in _audit_entries(log_path) if e["module_id"] == "_uninstaller"]
-        return button.isEnabled() and len(entries) == count
+        return idle.isEnabled() and len(entries) == count
 
     qtbot.waitUntil(done, timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
