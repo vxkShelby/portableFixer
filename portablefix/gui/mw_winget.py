@@ -62,6 +62,7 @@ class WingetPanelMixin:
         refresh_btn.setObjectName("selectionBtn")
         page.add_tool(refresh_btn)
         more_btn = QToolButton()
+        more_btn.setObjectName("selectionBtn")
         more_btn.setText(t("tool_more"))
         more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more_menu = QMenu(more_btn)

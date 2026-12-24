@@ -34,6 +34,12 @@ def _days_since(install_date: str | None) -> int | None:
     return None
 
 
+def _date_text(install_date: str | None) -> str:
+    """yyyy-mm-dd for the usual yyyymmdd; anything else as it was written."""
+    text = (install_date or "").strip()
+    return f"{text[:4]}-{text[4:6]}-{text[6:]}" if len(text) == 8 and text.isdigit() else text
+
+
 def _plain_box(parent, icon, title: str, text: str, buttons=QMessageBox.Ok, default=QMessageBox.NoButton) -> int:
     """QMessageBox.warning/information, but always plain text: the dialogs
     here carry registry text (names, commands) that a client process could
@@ -160,7 +166,7 @@ class UninstallerPanelMixin:
                     key,
                     [
                         program.name, program.version or "", f"{size_kb / 1024:.1f} MB" if size_kb else "",
-                        program.install_date or "", note_text(program, key),
+                        _date_text(program.install_date), note_text(program, key),
                     ],
                     sort_values={2: size_kb}, checkable=reason is None, tooltip=facts_text(program, key),
                 )

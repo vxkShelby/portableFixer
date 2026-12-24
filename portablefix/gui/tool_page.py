@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -69,7 +70,7 @@ class ToolPage(QFrame):
 
     def __init__(
         self, title: str, columns: list[str], *, language: str, search_text: str = "", search_name: str = "",
-        list_name: str = "", log_name: str = "", framed: bool = True, parent=None,
+        list_name: str = "", log_name: str = "", framed: bool = True, stretch_column: int = 0, parent=None,
     ):
         super().__init__(parent)
         # Not framed: the page sits in a card that already has the heading.
@@ -145,6 +146,12 @@ class ToolPage(QFrame):
         self.tree.setSortingEnabled(True)
         self.tree.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        # One column takes the room that is left (and elides); the others
+        # are as wide as their longest text.
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(stretch_column, QHeaderView.ResizeMode.Stretch)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.currentItemChanged.connect(lambda _now, _before: self._on_current_changed())
         self.tree.itemActivated.connect(lambda item, _column: self.activated.emit(item.data(0, KEY_ROLE)))
@@ -194,9 +201,9 @@ class ToolPage(QFrame):
         self.stop_button.setObjectName("cancelButton")
         self.stop_button.setVisible(False)
         self.action_bar.addWidget(self.stop_button)
-        action_widget = QWidget()
-        action_widget.setLayout(self.action_bar)
-        layout.addWidget(action_widget)
+        self.action_widget = QWidget()
+        self.action_widget.setLayout(self.action_bar)
+        layout.addWidget(self.action_widget)
 
         self.console = _Log(self.log_button)
         self.console.setObjectName("console")

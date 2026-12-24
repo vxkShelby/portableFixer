@@ -31,10 +31,11 @@ def build_runs_page(window) -> ToolPage:
         [t("visits_col_date"), t("visits_col_computer"), t("visits_col_client"), t("visits_col_actions"),
          t("visits_col_failed"), t("runs_col_mode")],
         language=window.settings.language, search_text=t("runs_search"), list_name=t("runs_title"),
+        stretch_column=2,
     )
     # Nothing is ticked here and nothing runs: no selection bar, no log.
     page.set_checkable(False)
-    page.log_button.setVisible(False)
+    page.action_widget.setVisible(False)
     page.tree.sortByColumn(0, Qt.SortOrder.DescendingOrder)
     found: dict[tuple[str, str], visits.Visit] = {}
 
@@ -119,6 +120,7 @@ def build_runs_page(window) -> ToolPage:
     page.add_tool(reload_button)
     if not home:
         more = QToolButton()
+        more.setObjectName("selectionBtn")
         more.setText(t("tool_more"))
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(more)
