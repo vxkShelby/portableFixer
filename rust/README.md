@@ -427,11 +427,12 @@ tests do not exercise at these sizes or inputs):
 - **Child environment**: pfx's own minus the variables that load code or
   change resolution (`COR_*`, `COMPLUS_*`, `DOTNET_*`, `CORECLR_*`,
   `APPDOMAIN_MANAGER_*`, `__COMPAT_LAYER`, `PSExecutionPolicyPreference`,
-  `PSModuleAnalysisCachePath`, `PSModulePath` - without the last PowerShell
-  puts the user's own module folder first, finding M1 in the threat notes);
-  `SystemRoot`, `windir`, `ComSpec`, `PATHEXT` from the
-  system; the System folders ahead of the inherited `PATH` (which stays,
-  for `winget`). Python passes its environment unchanged. The working
+  `PSModuleAnalysisCachePath`, any name that is not ASCII); `SystemRoot`,
+  `windir`, `ComSpec`, `PATHEXT`, `PSModulePath` from the system; `PATH` =
+  the Windows folders, and only when not elevated the inherited `PATH` after
+  them (for `winget`). Elevated this is what `elevation.harden_environment`
+  gives Python's children (compared by `tests/differential.rs`); not
+  elevated Python passes its environment unchanged. The working
   folder is still inherited: `user_restore_from_other_pc` reads the drive
   PortableFix runs from with `Get-Location`.
 - **Inherited handles**: the child gets copies of its stdin and its output
@@ -607,9 +608,9 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   `Provenance` that only `catalog.rs` can set; raw text
   (`build_execution_plan`) has none. An elevated run also starts only
   System32's PowerShell, never `RunOptions::program`. Provenance guards
-  against a caller's mistake, not against code inside the process: plan
-  fields are public, and the loader trusts the keys it is given (`pfx`
-  passes `release_keys()`).
+  against a caller's mistake, not against code inside the process: an
+  `ActionDef`'s command is public, and the loader trusts the keys it is given
+  (`pfx` passes `release_keys()`).
 - `exec::run_bounded` is not behind that gate: the restore point, `reg save`
   and the BitLocker probe need administrator rights and have no catalog. It starts only
   PowerShell or a file directly in System32, and its command text must be
@@ -628,30 +629,28 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   REQUIRES_REBOOT counts as MODERATE), elevated or not. The caller writes the
   answer to the audit log. `pfx run` has no way to accept a risk yet and
   refuses.
-- **Blockers for a shipped elevated build** (security review of P1.3: no
-  critical or high finding, but these must be fixed first):
-  - **M1, module path**: `PSModulePath` is dropped, and PowerShell then
-    builds it with the user's own module folder first. A module planted there
-    can answer for a Windows command as administrator. Fix: set
-    `PSModulePath` explicitly.
-  - **M2, items and ops state files**: the script reads them again from the
-    state folder, which a user (on a stick, anyone) can write. To be fixed
-    before P1.6. undo.ps1 lies there too (P1.12).
-  - **M3, PATH (CWE-426), also in the shipped app**: the inherited PATH
-    follows the System folders, and its user part can be written without
-    administrator rights. Every program the catalog calls by a bare name is
-    in the System folders except `winget` (6 actions:
-    `winget_list_installed`, `winget_export_installed`, `winget_source_list`,
-    `winget_source_reset`, `winget_app_installer_repair`,
-    `runtime_vcredist_install`), so a planted `winget.exe` would run as
-    administrator. Python's executor passes its whole environment; its winget
-    panel is safe (`find_winget_executable`). Fix in both engines: elevated,
-    PATH = the System folders plus the App Installer package folder, after
-    the six actions were tried on Windows 10 and 11.
-  - **L1**: a variable whose name is not ASCII gets past the environment filter.
-  - **L2**: the child inherits the working folder.
-  - **L3**: `provenance` and `args` of a plan are public; they should be
-    `pub(crate)` before a second caller exists.
+- **The former blockers for a shipped elevated build** (security review of
+  P1.3), as they are now:
+  - **M1, module path** (fixed): the child gets `PSModulePath` with the
+    `Modules` folders of Windows and Program Files only.
+  - **M2, items and ops state files** (fixed for a run): the script reads the
+    chosen ids from the state folder, which a user (on a stick, anyone) can
+    write. The SHA-256 of the ids is part of the command; the child reads the
+    file once and stops, before the command or its cleanup, when the bytes
+    differ or cannot be read. The hash is made from the ids in memory, never
+    from the file. The ops state goes the other way: the command prints the
+    hash of what it saved, `undo::undo_outcome` refuses another file (as
+    `ops.undo_step`). undo.ps1 itself lies there too (P1.12, below).
+  - **M3, PATH (CWE-426)** (fixed): an elevated child gets the Windows folders
+    only. The catalog starts winget through `Get-PfWinget`, which returns the
+    App Installer package under Program Files after an ACL check. Not elevated,
+    the inherited PATH still follows the System folders (the winget alias).
+  - **L1** (fixed): a variable whose name is not ASCII is dropped.
+  - **L2** (stays): the child inherits the working folder;
+    `user_restore_from_other_pc` reads the drive PortableFix runs from.
+    PowerShell never starts a bare name from the working folder; `cmd.exe` does.
+  - **L3** (fixed): `provenance`, `args` and `cleanup_args` of a plan are
+    `pub(crate)`; other crates read them through `args()` / `cleanup_args()`.
 - Left as in 1.x: variables such as `ProgramData` and `TEMP` reach the child.
 - The child runs with a sanitized environment (see Deviations), no handle of
   pfx but its own stdin and output pipe, and in a Job Object with
@@ -689,7 +688,9 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   them, so signing or an HMAC is out of scope until the broker keeps state
   under ACL-protected `%ProgramData%`. What is done: state-file values are
   type-checked and quoted (keys, services and tasks come from the catalog
-  only); both files are size-capped and refused when they are a link;
+  only); a state file is compared with the hash its run printed; undo.ps1
+  takes programs and modules from the Windows folders only (its first lines
+  set PATH and PSModulePath, `undo.SAFE_PATHS_PS`); both files are size-capped and refused when they are a link;
   `pfx undo` shows only a file shaped like the one PortableFix writes
   (BOM, UTF-8, this run's header, no control, bare-CR or bidi/format
   characters) and prints its

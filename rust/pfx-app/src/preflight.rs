@@ -11,7 +11,7 @@ use crate::state::Env;
 use pfx_core::exec::{self, CancelHandle, RunError, RunOptions, RunResult};
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::output::{parse_verdicts, DiskVerdict};
-use pfx_core::plan::{build_execution_plan, ExecutionPlan, PlanInputs, POWERSHELL_FLAGS};
+use pfx_core::plan::{prepare_plan, ExecutionPlan, RunContext, POWERSHELL_FLAGS};
 use pfx_core::pystr::strip;
 use pfx_core::value::Value;
 use std::path::Path;
@@ -356,8 +356,16 @@ fn verdict_plan(app_dir: &Path, keys: Option<&[[u8; 32]]>) -> Option<ExecutionPl
     let action = module.actions.iter().find(|a| a.id == VERDICT_ACTION)?;
     // The action's risk and origin go along: exec::run refuses anything
     // above SAFE and, in an elevated process, an unsigned command.
-    let plan = build_execution_plan(&action.command, false, &PlanInputs::default()).ok()?;
-    Some(ExecutionPlan { risk: Some(action.risk), provenance: action.provenance, ..plan })
+    let ctx = RunContext {
+        app_dir: "",
+        state_dir: "",
+        run_id: "",
+        target_user: None,
+        temp_protect: None,
+        item_ids: &[],
+        scanners_lib: None,
+    };
+    prepare_plan(action, false, &ctx).ok()
 }
 
 /// The output of a read-only plan; None when it was refused, did not start,
@@ -745,7 +753,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let plan = verdict_plan(&root, None).expect("m03 has the verdict action");
         assert_eq!(plan.risk, Some(RiskLevel::Safe));
-        assert!(plan.args.unwrap().last().unwrap().contains("VERDICT: disk="));
+        assert!(plan.args().unwrap().last().unwrap().contains("VERDICT: disk="));
         // The checkout has no signed Data/SHA256SUMS.
         assert_eq!(verdict_plan(&root, Some(&pfx_core::integrity::release_keys())), None);
         assert_eq!(verdict_plan(&root.join("rust"), None), None);

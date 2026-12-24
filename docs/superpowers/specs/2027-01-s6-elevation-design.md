@@ -267,3 +267,39 @@ Effort: M. Steps 1 and 5 are S each and give most of the value.
    whether `runtime_tmpdir` must move elevated.
 5. On a refusal in step 1: is "re-copy the stick from the release zip" enough
    guidance, or should the app offer to download and verify a clean copy?
+
+## 8. Decisions (December 2026)
+
+**`UserModules/` when elevated (question 1, D13 of the Rust plan): the 1.x
+rule stays.** Not loaded from a stick or a per-user install, loaded under
+Program Files. Python (`module_engine.load_catalog`) and Rust
+(`catalog::load_catalog_elevated`) already do this and are tested against
+each other.
+
+- "Never when elevated" closes no gap: only an administrator can write
+  `Program Files\PortableFix\UserModules`, and an administrator can replace
+  the exe as well.
+- It would end the documented feature where it matters. Without
+  administrator rights only SAFE actions run (`preflight.py`, `no_admin`), so
+  a Program Files install is the only place where a shop's own repair action
+  can run at all.
+- Cost of keeping it: the rule has two cases, and it rests on the folder's
+  default permissions. An administrator who opens the install folder to
+  standard users removes the protection (for the exe too).
+
+**Elevated update of a stick or a per-user install: the new version is still
+started as administrator.** The swap script keeps the checks of PR #144.
+
+- What remains is a DLL dropped into `App\` in the moment between the last
+  listing and the start. "Restart as administrator" has the same gap, and
+  wider: the files are hashed, then the UAC prompt stays open for seconds,
+  then the exe starts. The app does not restrict its DLL search path either,
+  so the gap stays open while it runs. Removing the smallest of these windows
+  does not change what an attacker on that PC can do.
+- Not restarting leaves the technician with no window after every such
+  update. Starting the app without administrator rights from an elevated
+  script needs a trick through the desktop shell that cannot be tested in CI
+  or on the build PC. A mistake there cannot be repaired by the next update,
+  because the update is run by the old version's script.
+- Cost of keeping it: the gap above stays. A write-protected stick, or
+  updating before "Restart as administrator", avoids it.

@@ -10,10 +10,11 @@ technician picks, not on everything at once:
 
 The selected ids never reach PowerShell by string interpolation into the
 command: they are validated against ITEM_ID_RE, written one per line to a
-per-run file under Backups/<run_id>/items/, and the executor puts two
-assignments in front of the command - the file's path (a quoted literal)
-and `$__pfItems = [string[]]@(...ReadAllLines...)`. The command then treats
-them as data.
+per-run file under Backups/<run_id>/items/, and the executor puts a prelude
+in front of the command that reads the file once, stops when its SHA-256 is
+not the one of the chosen ids (the folder may be writable without
+administrator rights), and sets $__pfItems. The command then treats them as
+data.
 
 Undo is per item: for every item the command reports as changed, with a
 `PFJSON:{"undo": {"id": ..., "prior": {...}}}` line, undo.ps1 gets one step
@@ -24,6 +25,7 @@ An item without such a record was not changed, so it gets no undo line.
 Qt-free on purpose: the loader, the GUI, the CLI and the tests use it.
 """
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -131,20 +133,32 @@ def items_file_path(base_dir: Path, run_id: str, action_id: str) -> Path:
     return candidate
 
 
+def _file_bytes(ids: list[str]) -> bytes:
+    # UTF-8 without BOM, one id per line: an id can hold no line break (ITEM_ID_RE).
+    return "".join(f"{item_id}\n" for item_id in check_ids(ids)).encode("utf-8")
+
+
 def write_items_file(path: Path, ids: list[str]) -> Path:
-    ids = check_ids(ids)
+    data = _file_bytes(ids)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # UTF-8 without BOM, one id per line: ReadAllLines needs no parsing and
-    # an id can hold no line break (ITEM_ID_RE).
-    path.write_text("".join(f"{item_id}\n" for item_id in ids), encoding="utf-8")
+    path.write_bytes(data)
     return path
 
 
-def prelude(path: Path) -> str:
-    """The assignments the executor puts in front of an items action."""
+def prelude(path: Path, ids: list[str]) -> str:
+    """What the executor puts in front of an items action. The SHA-256 is that
+    of `ids`, never of the file, which is read once: the bytes that are checked
+    are the bytes that are used. Any failure ends the run before the command."""
+    sha256 = hashlib.sha256(_file_bytes(ids)).hexdigest()
     return (
         f"{ITEMS_FILE_VARIABLE} = {ps_str(str(path))}; "
-        f"{ITEMS_VARIABLE} = [string[]]@([IO.File]::ReadAllLines({ITEMS_FILE_VARIABLE}) | Where-Object {{ $_ }}); "
+        f"try {{ $__pfItemsRaw = [IO.File]::ReadAllBytes({ITEMS_FILE_VARIABLE}); "
+        # Not SHA256.Create(): that class refuses to run under the Windows FIPS policy.
+        "if (([BitConverter]::ToString((New-Object Security.Cryptography.SHA256CryptoServiceProvider)"
+        f".ComputeHash($__pfItemsRaw)) -replace '-') -ne '{sha256}') {{ throw 'it was changed after it was written' }} }} "
+        f"catch {{ Write-Output ('[PortableFix] The list of chosen items ' + {ITEMS_FILE_VARIABLE} + "
+        "' cannot be used, the action was not run: ' + $_.Exception.Message); exit 1 }; "
+        f"{ITEMS_VARIABLE} = [string[]]@([Text.Encoding]::UTF8.GetString($__pfItemsRaw) -split '\\n' | Where-Object {{ $_ }}); "
     )
 
 

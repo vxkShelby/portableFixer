@@ -360,10 +360,13 @@ def _run_esu(tmp_path, cv=WIN10, rollups=(), hkcu=None, hklm=None, wu_history=No
             entries.append(f"[pscustomobject]@{{ Operation = {op}; ResultCode = {rc}; "
                            f"Date = [DateTime]::UtcNow.AddDays(-{days}); Categories = @({cat_objs}) }}")
         wuh = "@(" + ", ".join(entries) + ")"
-    env_vars = {"SystemRoot": str(windows), "PF_WHO_NAME": who[0] if who else "", "PF_WHO_SID": who[1] if who else "",
+    # Swapped in the text, not set in the process: with $env:SystemRoot
+    # elsewhere .NET may fail to load the assembly behind Write-Output, and
+    # PowerShell ends with exit code 1 and no output at all.
+    assert "$env:SystemRoot" in command
+    command = command.replace("$env:SystemRoot", _ps_quote(str(windows)))
+    env_vars = {"PF_WHO_NAME": who[0] if who else "", "PF_WHO_SID": who[1] if who else "",
                 "PF_CONSOLE_USER": console if console is not None else (who[0] if who else "")}
-    # Set inside the script, not in the child's environment: Windows
-    # PowerShell cannot start with a fake SystemRoot.
     script = "\n".join(
         ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"]
         + [f"$env:{k} = {_ps_quote(v)}" for k, v in env_vars.items()]

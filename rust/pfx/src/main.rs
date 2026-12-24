@@ -287,7 +287,7 @@ fn plan_cmd(args: &Args) -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     if args.script_only {
-        match &built.args {
+        match built.args() {
             Some(a) => out(a.last().expect("script")),
             None => out(&format!("# DRY-RUN: nothing would run. {}", built.display_command)),
         }
@@ -297,9 +297,9 @@ fn plan_cmd(args: &Args) -> Result<(), String> {
         "action": action.id,
         "risk": action.risk,
         "mode": built.mode,
-        "executable": built.args.as_ref().map(|_| POWERSHELL_EXE),
-        "args": built.args,
-        "cleanup_args": built.cleanup_args,
+        "executable": built.args().map(|_| POWERSHELL_EXE),
+        "args": built.args(),
+        "cleanup_args": built.cleanup_args(),
         "display": built.display_command,
         "note": "printed only - pfx plan never executes anything",
     }));
@@ -408,9 +408,7 @@ fn write_items_file(path: &str, ids: &[String]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not prepare the run: {e}"))?;
     }
-    // UTF-8 without BOM, one id per line (`items.write_items_file`).
-    std::fs::write(path, ids.iter().map(|i| format!("{i}\n")).collect::<String>())
-        .map_err(|e| format!("could not prepare the run: {e}"))
+    std::fs::write(path, plan::items_file_text(ids)).map_err(|e| format!("could not prepare the run: {e}"))
 }
 
 /// One action through the same steps as `cli._Run.run_action`.
@@ -619,8 +617,10 @@ fn undo_cmd(args: &Args) -> Result<ExitCode, String> {
         return Err(format!(
             "pfx undo never runs undo.ps1 in phase 2a (it changes the system as an administrator; the broker \
              comes later). Check it is unchanged - (Get-FileHash \"{0}\").Hash must be {hash} - then run it \
-             yourself: powershell -NoProfile -ExecutionPolicy Bypass -File \"{0}\"",
-            path.display()
+             yourself: {1} -NoProfile -ExecutionPolicy Bypass -File \"{0}\"",
+            path.display(),
+            // Never a bare name: the user's PATH may lead it elsewhere.
+            exec::powershell_executable().unwrap_or_else(|| POWERSHELL_EXE.into())
         ));
     }
     Ok(ExitCode::SUCCESS)
