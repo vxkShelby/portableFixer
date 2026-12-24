@@ -4814,7 +4814,7 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     # queued for the window, and until then Refresh stays off.
     qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
     assert not update_btn.isEnabled()
-    after["Fake.Editor"].setChecked(True)
+    rows()["Fake.Editor"].setChecked(True)  # fetched again: the queued rescan result rebuilds the rows
     assert update_btn.isEnabled()
     codes = {e["action_id"]: e["exit_code"] for e in _audit_entries(audit_log_path(tmp_path, "run_winget_mixed"))
              if e["module_id"] == "_winget"}
