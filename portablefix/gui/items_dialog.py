@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -72,8 +73,12 @@ class ItemsDialog(DialogShell):
             for column in range(3):
                 row.setToolTip(column, f"{item.id}\n{item.detail}" if item.detail else item.id)
             self.list_widget.addTopLevelItem(row)
-        for column in (0, 2):
-            self.list_widget.resizeColumnToContents(column)
+        # Name and note as wide as their text, the detail takes the rest.
+        header = self.list_widget.header()
+        header.setStretchLastSection(False)
+        for column, mode in enumerate((QHeaderView.ResizeMode.ResizeToContents, QHeaderView.ResizeMode.Stretch,
+                                       QHeaderView.ResizeMode.ResizeToContents)):
+            header.setSectionResizeMode(column, mode)
         self.list_widget.itemChanged.connect(self._update)
         self.list_widget.currentItemChanged.connect(self._show_details)
         layout.addWidget(self.list_widget, 1)
