@@ -3,6 +3,7 @@ command reads its ids from, the PFJSON records and the per-item undo steps.
 The PowerShell tests run the real powershell.exe: what matters is that an id
 reaches the command as data, byte for byte, never as code."""
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -93,16 +94,40 @@ def test_selected_ids_reach_the_command_as_data_not_code(tmp_path):
     path = items.write_items_file(tmp_path / "ids.txt", ids)
     plan = build_execution_plan(
         "Write-Output ('count=' + $__pfItems.Count); foreach ($i in $__pfItems) { Write-Output ('<' + $i + '>') }",
-        dry_run=False, items_file=path,
+        dry_run=False, items_file=path, item_ids=ids,
     )
     run = PlanRun(plan)
     assert run.run() == 0, run.captured_output
     assert run.captured_output == ["count=4"] + [f"<{i}>" for i in ids]
 
 
+@pytest.mark.parametrize("swapped", [b"two\n", b"one\nthree\n", b"", None])
+def test_a_list_changed_after_it_was_written_stops_the_command_and_its_cleanup(tmp_path, swapped):
+    # The state folder is often a USB stick: the elevated child must not act on
+    # ids nobody chose, nor run on when the file is gone.
+    path = items.write_items_file(tmp_path / "it's $x.txt", ["one"])
+    plan = build_execution_plan("Write-Output ('RAN ' + $__pfItems)", dry_run=False, items_file=path, item_ids=["one"],
+                                cleanup_command="Write-Output ('RAN ' + $__pfItems)")
+    if swapped is None:
+        path.unlink()
+    else:
+        path.write_bytes(swapped)
+    for argv in (plan.argv, plan.cleanup_argv):
+        plan.argv = argv
+        run = PlanRun(plan)
+        assert run.run() == 1
+        assert len(run.captured_output) == 1 and "the action was not run" in run.captured_output[0], run.captured_output
+
+
+def test_an_empty_list_runs_with_no_items(tmp_path):
+    path = items.write_items_file(tmp_path / "ids.txt", [])
+    run = PlanRun(build_execution_plan("Write-Output $__pfItems.Count", dry_run=False, items_file=path, item_ids=[]))
+    assert run.run() == 0 and run.captured_output == ["0"]
+
+
 def test_dry_run_of_a_per_item_action_shows_the_ids_it_would_get(tmp_path):
     path = items.write_items_file(tmp_path / "ids.txt", ["one", "two"])
-    plan = build_execution_plan("Do-It $__pfItems", dry_run=True, items_file=path)
+    plan = build_execution_plan("Do-It $__pfItems", dry_run=True, items_file=path, item_ids=["one", "two"])
     assert plan.display_command == "Do-It $__pfItems  # $__pfItems = one, two"
 
 
@@ -244,7 +269,9 @@ def test_prepare_plan_writes_the_items_file_under_backups(tmp_path):
         _items_action(), dry_run=False, state_dir=tmp_path, run_id="r1", target_user=None, item_ids=["a", "b"],
     )
     assert prepared.items_file == tmp_path / "Backups" / "r1" / "items" / "pick.txt"
-    assert prepared.items_file.read_text(encoding="utf-8") == "a\nb\n"
+    # The same bytes on every system: their hash is part of the command.
+    assert prepared.items_file.read_bytes() == b"a\nb\n"
+    assert hashlib.sha256(b"a\nb\n").hexdigest() in prepared.plan.argv[-1]
     assert "$__pfItemsFile = '" in prepared.plan.argv[-1]
     with pytest.raises(items.ItemsError):
         action_service.prepare_plan(

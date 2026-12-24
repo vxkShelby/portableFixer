@@ -15,6 +15,10 @@ this repository.
   rights. The winget actions start only the App Installer package under
   Program Files, after checking that nobody but administrators can change it,
   and say why when they cannot.
+- Security: an action for chosen items stops, before it changes anything, when
+  the saved list of those items was changed or cannot be read. `undo.ps1` uses
+  programs and PowerShell modules from the Windows folders only, also when you
+  start it yourself.
 - Program names, folders, package ids and command output with HTML in them are
   shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to

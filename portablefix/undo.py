@@ -19,6 +19,13 @@ _MAX_SCRIPT_BYTES = 10 * 1024 * 1024
 # writable without administrator rights and this key is not; unlike the locked
 # %ProgramData%\PortableFix it can still be read without them.
 _HASH_KEY = r"SOFTWARE\PortableFix\UndoScripts"
+# The Windows folders only: PATH and the module path of the window an undo is
+# started from can name folders a standard user can write. No cmdlet in it, and
+# none before it: finding one would already use the old module path.
+SAFE_PATHS_PS = (
+    "$__pfWin = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $__pfWin + '\\WindowsPowerShell\\v1.0\\Modules'; "
+    "$env:PATH = $__pfWin + ';' + [IO.Path]::GetDirectoryName($__pfWin) + ';' + $__pfWin + '\\Wbem;' + $__pfWin + '\\WindowsPowerShell\\v1.0'; "
+)
 
 
 def _record_sha256(run_id: str, sha256: str) -> None:
@@ -103,10 +110,7 @@ def run_command(path: Path, sha256: str) -> str:
     it ends with `exit`. No double quotes, they would not survive the shell."""
     return (
         f"{powershell_executable()} -NoProfile -ExecutionPolicy Bypass -Command {{ "
-        # The Windows folders only: PATH and the module path of the window this is
-        # pasted into can name folders a standard user can write. No cmdlet before it.
-        "$s = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $s + '\\WindowsPowerShell\\v1.0\\Modules'; "
-        "$env:PATH = $s + ';' + [IO.Path]::GetDirectoryName($s) + ';' + $s + '\\Wbem;' + $s + '\\WindowsPowerShell\\v1.0'; "
+        f"{SAFE_PATHS_PS}"
         f"$b = [IO.File]::ReadAllBytes({ps_str(str(path))}); "
         "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; "
         f"if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; "
@@ -185,6 +189,11 @@ def create_undo_script(
             "",
         ])
     if steps:
+        lines.extend([
+            "# Programs and modules from the Windows folders only, also for the rest of this PowerShell window:",
+            SAFE_PATHS_PS.rstrip(),
+            "",
+        ])
         if any(references_backup_dir(step) for step in steps):
             # The steps re-import backups from %ProgramData%\PortableFix as an
             # administrator: refuse to run (exit 1) unless that folder is
