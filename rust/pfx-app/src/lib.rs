@@ -10,4 +10,7 @@ pub mod json;
 pub mod preflight;
 pub mod safety;
 pub mod settings;
+pub mod snapshot;
 pub mod state;
+#[cfg(windows)]
+pub mod sysinfo;

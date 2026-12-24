@@ -529,7 +529,8 @@ def test_no_code_loading_variable_reaches_a_child_also_under_a_look_alike_name()
                             capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
     names = {"".join(chr(int(c)) for c in name.split(".")) for name in result.stdout.split()}
     assert "PF_KEPT" in names, result.stderr
-    assert not [name for name in names if paths.loads_code(name)]
+    # powershell.exe sets this one itself, from -ExecutionPolicy Bypass.
+    assert not [name for name in names - {"PSExecutionPolicyPreference"} if paths.loads_code(name)]
 
 
 def test_rust_and_python_drop_the_same_variables():

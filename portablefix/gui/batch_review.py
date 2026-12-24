@@ -197,6 +197,7 @@ class BatchReviewDialog(QDialog):
         result = review.preflight
         for issue in result.blockers:
             label = QLabel(f"{self._t('review_blocker')}: {issue.text(review.language)}")
+            label.setTextFormat(Qt.TextFormat.PlainText)  # quotes disk names
             label.setObjectName("summaryRow")
             label.setProperty("ok", "false")
             label.setWordWrap(True)
@@ -252,6 +253,7 @@ class BatchReviewDialog(QDialog):
         self.note_labels: list[QLabel] = []
         for note in review.notes:
             label = QLabel(note)
+            label.setTextFormat(Qt.TextFormat.PlainText)  # quotes the picked items
             label.setObjectName("summaryDryRunNote")
             label.setWordWrap(True)
             layout.addWidget(label)

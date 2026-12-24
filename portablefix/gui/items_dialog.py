@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..items import Item
+from .mw_common import plain_tooltip
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -41,7 +42,9 @@ class ItemsDialog(QDialog):
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             row.setCheckState(Qt.CheckState.Unchecked)
             row.setData(_ID_ROLE, item.id)
-            row.setToolTip(f"{item.id}\n{item.detail}" if item.detail else item.id)
+            tooltip = f"{item.id}\n{item.detail}" if item.detail else item.id
+            row.setToolTip(plain_tooltip(tooltip))
+            row.setData(Qt.ItemDataRole.AccessibleDescriptionRole, tooltip)
             self.list_widget.addItem(row)
         layout.addWidget(self.list_widget, 1)
         select_row = QHBoxLayout()

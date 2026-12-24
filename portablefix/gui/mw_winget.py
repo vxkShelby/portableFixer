@@ -1,6 +1,6 @@
 """The winget updates panel."""
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -21,7 +21,7 @@ from .. import uninstaller, winget_updates
 from ..models import RiskLevel
 from . import confirm_dialog, style
 from .flow_layout import FlowLayout
-from .mw_common import _ignore_deleted, _thread_running
+from .mw_common import _ignore_deleted, _thread_running, set_plain_tooltip
 
 
 class WingetPanelMixin:
@@ -59,7 +59,7 @@ class WingetPanelMixin:
             self._winget_status_line.setText(text)
             # winget's own (localized) words on a failed scan - shown as-is,
             # never parsed; cleared by every other status.
-            status_label.setToolTip(detail)
+            set_plain_tooltip(status_label, detail)
             status_label.setProperty("state", state)
             status_label.style().unpolish(status_label)
             status_label.style().polish(status_label)
@@ -247,7 +247,9 @@ class WingetPanelMixin:
                 row_widget = QWidget()
                 row = QHBoxLayout(row_widget)
                 row.setContentsMargins(0, 0, 0, 0)
-                row.addWidget(QLabel(name), 1)
+                name_label = QLabel(name)
+                name_label.setTextFormat(Qt.TextFormat.PlainText)
+                row.addWidget(name_label, 1)
                 unignore_btn = QPushButton(self._t("winget_unignore_button"))
                 unignore_btn.setObjectName("selectionBtn")
                 unignore_btn.setAccessibleName(self._t("a11y_winget_unignore").format(name=name))
@@ -280,7 +282,7 @@ class WingetPanelMixin:
             row.setSpacing(8)
             row.addWidget(self._make_avatar(package.name))
             checkbox = QCheckBox(label)
-            checkbox.setToolTip(package.id)
+            set_plain_tooltip(checkbox, package.id)
             checkbox.stateChanged.connect(lambda _state=0: update_button_state())
             row.addWidget(checkbox, 1)
             progress = QProgressBar()

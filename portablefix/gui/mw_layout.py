@@ -37,6 +37,7 @@ from .mw_common import (
     _RowCheckBox,
     _RowPushButton,
     _UPDATE_PHASE_KEYS,
+    set_plain_tooltip,
 )
 
 
@@ -52,13 +53,14 @@ class LayoutMixin:
         target = self.target_user
         banner = QLabel("")
         banner.setObjectName("targetUserBanner")
+        banner.setTextFormat(Qt.TextFormat.PlainText)
         banner.setWordWrap(True)
         process_user = target.process_user or target.process_sid or "?"
         if target.differs:
             user = target.target_user or target.target_sid or "?"
             key = "target_user_banner_adminprot" if target.admin_protection else "target_user_banner"
             banner.setText(self._t(key).format(user=user, process_user=process_user))
-            banner.setToolTip(self._t(key + "_tooltip").format(
+            set_plain_tooltip(banner, self._t(key + "_tooltip").format(
                 user=user, process_user=process_user, sid=target.target_sid or "?",
             ))
         elif target.status in (target_user.AMBIGUOUS, target_user.NO_USER):
