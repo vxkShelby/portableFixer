@@ -9,13 +9,12 @@ with the pre-flight blockers/warnings, and one confirmation covers the batch.
 
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -164,16 +163,6 @@ def live_run_lines(review: BatchReview) -> list[str]:
     return lines
 
 
-class _Rows(QScrollArea):
-    """Asks for the height of its rows (a plain scroll area asks for a fixed
-    small one), so the dialog opens as tall as the batch needs, up to the
-    screen."""
-
-    def sizeHint(self) -> QSize:
-        inner = self.widget().sizeHint()
-        return QSize(inner.width(), inner.height() + 2 * self.frameWidth())
-
-
 def row_note(item: ReviewItem, language: str) -> str:
     """The part of `warning_text` after "[risk] label": the row shows the
     risk as a badge and the label as its title, so the same words are on
@@ -232,7 +221,7 @@ class BatchReviewDialog(DialogShell):
 
         rows = QWidget()
         rows_layout = QVBoxLayout(rows)
-        rows_layout.setContentsMargins(0, 0, 4, 0)
+        rows_layout.setContentsMargins(0, 0, 0, 0)
         rows_layout.setSpacing(6)
         tier = None
         for item in review.items:
@@ -244,21 +233,18 @@ class BatchReviewDialog(DialogShell):
                 heading.setObjectName("sectionHeading")
                 rows_layout.addWidget(heading)
             rows_layout.addWidget(self._build_row(item))
-        rows_layout.addStretch(1)
-        # The rows give way first when the screen is short; the header and
-        # the notices stay in view. No fixed height (rule R1).
-        scroll = _Rows()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(rows)
+        # No list height and no scroll area of its own (rule R1): a batch
+        # too long for the screen scrolls the dialog's body, footer in place.
         # WP-E: a Narrator user tabbing through must hear what is being
         # confirmed, not only the ticks and the two buttons.
-        scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        scroll.setAccessibleName(self._t("review_items_a11y").format(count=len(review.items)))
-        scroll.setAccessibleDescription("; ".join(
+        rows.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        rows.setAccessibleName(self._t("review_items_a11y").format(count=len(review.items)))
+        rows.setAccessibleDescription("; ".join(
             f"{i18n.risk_text(item.risk.value, review.language)}: {item.label}" for item in review.items
         ))
-        self.items_view = scroll
-        layout.addWidget(scroll, 1)
+        self.items_view = rows
+        layout.addWidget(rows)
+        layout.addStretch(1)
 
         if review.offers_hive_backup:
             # Unticked by default: it costs disk space and time, and the
@@ -268,19 +254,17 @@ class BatchReviewDialog(DialogShell):
                 text = self._t("review_hive_backup_size").format(size=size_mb)
             else:
                 text = self._t("review_hive_backup")
-            self.hive_backup_checkbox = QCheckBox(text)
+            self.hive_backup_checkbox = self.add_check(text)
             self.hive_backup_checkbox.setToolTip(self._t("review_hive_backup_tooltip"))
             self.hive_backup_checkbox.setAccessibleDescription(self._t("review_hive_backup_tooltip"))
-            layout.addWidget(self.hive_backup_checkbox)
             # It is a decision: what it buys is on screen, not in a tooltip.
             self._label(self._t("review_hive_backup_tooltip"), "dialogFacts")
 
         if result.blockers and not result.hard_blocked:
             # An override is possible (research G11) but never by default,
             # and main_window logs it.
-            self.override_checkbox = QCheckBox(self._t("review_override_blockers"))
+            self.override_checkbox = self.add_check(self._t("review_override_blockers"))
             self.override_checkbox.toggled.connect(self._update_confirm_state)
-            layout.addWidget(self.override_checkbox)
 
         # Enter must not confirm a batch by accident - Cancel is the default.
         # Only a focused Confirm takes Enter (autoDefault, G2-7).
