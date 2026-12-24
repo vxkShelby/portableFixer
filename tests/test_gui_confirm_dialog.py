@@ -17,7 +17,7 @@ from reports_page import reports_buttons, reports_page
 from portablefix.gui import main_window as mw
 from portablefix import i18n
 from portablefix.gui import confirm_dialog
-from portablefix.gui.confirm_dialog import ConfirmDialog, ask
+from portablefix.gui.confirm_dialog import ConfirmDialog, ask, choose
 from portablefix.undo import create_undo_script
 
 _TEXT = "Really uninstall (3)?\n\n• <b>A</b>\n… and 2 more\n\nCannot be undone."
@@ -180,6 +180,33 @@ def test_a_body_taller_than_the_screen_scrolls_and_the_footer_does_not(qtbot):
     assert scroll.viewport().rect().contains(dialog.ack_checkbox.mapTo(scroll.viewport(), dialog.ack_checkbox.rect().center()))
 
 
+def test_a_notice_decides_nothing_and_shows_its_output_whole(qtbot):
+    from portablefix.gui.confirm_dialog import NoticeDialog
+
+    output = "\n".join(f"line {n} " + "x" * 300 for n in range(400))
+    dialog = NoticeDialog("Preview: Flush DNS", "Nothing was changed.", language="en", output=output, parent=None)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.confirm_button is None and dialog.cancel_button.text() == i18n.translate("dialog_close", "en")
+    assert dialog.cancel_button.isDefault()
+    assert dialog.output_view.isReadOnly() and dialog.output_view.toPlainText() == output
+    assert dialog.height() <= dialog.screen().availableGeometry().height()
+    assert dialog.rect().contains(dialog.cancel_button.mapTo(dialog, dialog.cancel_button.rect().bottomRight()))
+    dialog.copy_button.click()
+    assert QApplication.clipboard().text() == output and dialog.isVisible()
+    # Enter and accept() close nothing as "yes": there is no yes.
+    dialog.accept()
+    assert dialog.isVisible()
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+    assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Rejected
+
+    plain = NoticeDialog("Restart needed", "Restart the PC to continue.", language="sk", warning=True)
+    qtbot.addWidget(plain)
+    assert plain.output_view is None and plain.cancel_button.text() == i18n.translate("dialog_close", "sk")
+    labels = {w.text(): w for w in plain.findChildren(QLabel)}
+    assert labels["Restart the PC to continue."].property("kind") == "warning"
+
+
 def _history_window(make_window, tmp_path):
     files = {}
     for run_id, day in (("run_with", 1), ("run_without", 2)):
@@ -296,3 +323,21 @@ def test_an_internal_error_leaves_one_open_log_button(make_window):
     QApplication.processEvents()
     buttons = [b for b in window.findChildren(QPushButton) if b.text() == window._t("open_log")]
     assert len(buttons) == 1
+
+
+def test_choose_has_a_third_answer_and_keeps_cancel_the_default(monkeypatch):
+    seen = []
+
+    def run(dialog):
+        seen.append(dialog.cancel_button.isDefault() and not dialog.confirm_button.isDefault())
+        # exec is not running here: the clicked button only sets the result.
+        text = clicks.pop(0)
+        next((b for b in dialog.findChildren(QPushButton) if b.text() == text), dialog.cancel_button).click()
+        return dialog.result()
+
+    monkeypatch.setattr(ConfirmDialog, "exec", run)
+    clicks = ["Check again", "Continue anyway", ""]
+    answers = [choose(None, "Running", "Word is running.", "Continue anyway", "Check again", language="en") for _ in range(3)]
+    assert answers == [confirm_dialog.SECONDARY, confirm_dialog.CONFIRM, confirm_dialog.CANCEL]
+    assert seen == [True, True, True]
+

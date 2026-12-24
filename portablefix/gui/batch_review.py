@@ -13,16 +13,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
-    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from . import style
 from .. import i18n, preflight
+from .confirm_dialog import BLOCKER, INFO, LARGE, WARNING, DialogShell
 from ..models import ActionDef, ModuleDef, RiskLevel
 
 # Most dangerous first - what the technician must read is at the top.
@@ -67,6 +65,9 @@ class BatchReview:
     # Seconds the batch took on earlier runs of the same actions on this PC
     # (history.typical_durations); 0 = no history, nothing is shown.
     estimate_seconds: float = 0.0
+    # Facts shown as notices that are nothing to decide on and never open
+    # the dialog by themselves: whose profile user settings go to (D2).
+    info: tuple[str, ...] = ()
 
     @property
     def restore_point_planned(self) -> bool:
@@ -122,6 +123,7 @@ def warning_text_for(action: ActionDef, language: str) -> str:
 def build_review(
     items: list[tuple[ModuleDef, ActionDef]], result: preflight.PreflightResult, language: str,
     hive_backup_bytes: int | None = None, notes: tuple[str, ...] = (), estimate_seconds: float = 0.0,
+    info: tuple[str, ...] = (),
 ) -> BatchReview:
     review_items = []
     for module, action in items:
@@ -137,7 +139,7 @@ def build_review(
         ))
     # Stable sort: within a tier the batch's own order is kept.
     review_items.sort(key=lambda item: _RISK_ORDER.get(item.risk, 9))
-    return BatchReview(tuple(review_items), result, language, hive_backup_bytes, tuple(notes), estimate_seconds)
+    return BatchReview(tuple(review_items), result, language, hive_backup_bytes, tuple(notes), estimate_seconds, tuple(info))
 
 
 def live_run_lines(review: BatchReview) -> list[str]:
@@ -161,25 +163,35 @@ def live_run_lines(review: BatchReview) -> list[str]:
     return lines
 
 
-class BatchReviewDialog(QDialog):
+def row_note(item: ReviewItem, language: str) -> str:
+    """The part of `warning_text` after "[risk] label": the row shows the
+    risk as a badge and the label as its title, so the same words are on
+    screen once, in the logged order. Any other shape is shown whole."""
+    head = f"[{i18n.risk_text(item.risk.value, language, glyph=False)}] {item.label}\n\n"
+    return item.warning_text[len(head):] if item.warning_text.startswith(head) else item.warning_text
+
+
+class BatchReviewDialog(DialogShell):
     """Drive it in tests through the public widgets: tick
     destructive_checkboxes / override_checkbox, then confirm_button.click()
     or reject(); decision() reads the outcome without exec()."""
 
     def __init__(self, review: BatchReview, parent=None):
-        super().__init__(parent)
+        # Only a live batch is reviewed: the strip says so even when the
+        # dialog covers the main window.
+        super().__init__(
+            i18n.translate("review_title", review.language), language=review.language, width=LARGE, live=True,
+            parent=parent,
+        )
         self.review = review
         self._t = lambda key: i18n.translate(key, review.language)
-        self.setWindowTitle(self._t("review_title"))
-        self.setStyleSheet(style.stylesheet())
-        self.setMinimumWidth(560)
         self.destructive_checkboxes: dict[str, QCheckBox] = {}
         self.override_checkbox: QCheckBox | None = None
         self.hive_backup_checkbox: QCheckBox | None = None
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(8)
+        # action id -> (risk badge, title, note or None): what the audit
+        # log quotes as shown.
+        self.row_labels: dict[str, tuple[QLabel, QLabel, QLabel | None]] = {}
+        layout = self.body
 
         header = QLabel(self._t("review_header").format(count=len(review.items)))
         header.setObjectName("summaryHeader")
@@ -190,72 +202,49 @@ class BatchReviewDialog(QDialog):
         self.estimate_label: QLabel | None = None
         if review.estimate_seconds >= 30:
             minutes = max(1, round(review.estimate_seconds / 60))
-            self.estimate_label = QLabel(self._t("review_estimate").format(minutes=minutes))
-            self.estimate_label.setWordWrap(True)
-            layout.addWidget(self.estimate_label)
+            self.estimate_label = self._label(self._t("review_estimate").format(minutes=minutes), "dialogFacts")
+        # Texts set by _update_confirm_state: unticking the only DESTRUCTIVE
+        # action that needed a restore point means none will be made.
+        self.restore_point_label = self._label("", "dialogFacts")
+        self.facts_label = self._label("", "dialogFacts")
 
         result = review.preflight
-        for issue in result.blockers:
-            label = QLabel(f"{self._t('review_blocker')}: {issue.text(review.language)}")
-            label.setObjectName("summaryRow")
-            label.setProperty("ok", "false")
-            label.setWordWrap(True)
-            layout.addWidget(label)
-        for issue in result.warnings:
-            label = QLabel(f"{self._t('review_warning')}: {issue.text(review.language)}")
-            label.setObjectName("summaryDryRunNote")
-            label.setWordWrap(True)
-            layout.addWidget(label)
-
-        # Text set by _update_confirm_state: unticking the only DESTRUCTIVE
-        # action that needed a restore point means none will be made.
-        self.restore_point_label = QLabel()
-        self.restore_point_label.setWordWrap(True)
-        layout.addWidget(self.restore_point_label)
+        notices = [(BLOCKER, f"{self._t('review_blocker')}: {issue.text(review.language)}") for issue in result.blockers]
+        notices += [(WARNING, f"{self._t('review_warning')}: {issue.text(review.language)}") for issue in result.warnings]
+        notices += [(INFO, text) for text in review.info]
+        for kind, text in notices:
+            self._label(text, "dialogNotice").setProperty("kind", kind)
+        self.note_labels = [self._label(note, "dialogNotice") for note in review.notes]
+        for label in self.note_labels:
+            label.setProperty("kind", INFO)
+        self.setAccessibleDescription(" ".join([header.text()] + [text for _, text in notices]))
 
         rows = QWidget()
         rows_layout = QVBoxLayout(rows)
         rows_layout.setContentsMargins(0, 0, 0, 0)
         rows_layout.setSpacing(6)
+        tier = None
         for item in review.items:
+            if item.risk != tier:
+                # Items are sorted most dangerous first (build_review).
+                tier = item.risk
+                count = sum(1 for other in review.items if other.risk == tier)
+                heading = QLabel(f"{i18n.risk_text(tier.value, review.language, glyph=False)} ({count})")
+                heading.setObjectName("sectionHeading")
+                rows_layout.addWidget(heading)
             rows_layout.addWidget(self._build_row(item))
-        rows_layout.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMaximumHeight(380)
-        scroll.setWidget(rows)
+        # No list height and no scroll area of its own (rule R1): a batch
+        # too long for the screen scrolls the dialog's body, footer in place.
         # WP-E: a Narrator user tabbing through must hear what is being
         # confirmed, not only the ticks and the two buttons.
-        scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        scroll.setAccessibleName(self._t("review_items_a11y").format(count=len(review.items)))
-        scroll.setAccessibleDescription("; ".join(
+        rows.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        rows.setAccessibleName(self._t("review_items_a11y").format(count=len(review.items)))
+        rows.setAccessibleDescription("; ".join(
             f"{i18n.risk_text(item.risk.value, review.language)}: {item.label}" for item in review.items
         ))
-        self.items_view = scroll
-        layout.addWidget(scroll)
-        self.setAccessibleDescription(" ".join(
-            [header.text()]
-            + [f"{self._t('review_blocker')}: {issue.text(review.language)}" for issue in result.blockers]
-            + [f"{self._t('review_warning')}: {issue.text(review.language)}" for issue in result.warnings]
-        ))
-
-        irreversible = [item.label for item in review.items if item.irreversible]
-        if irreversible:
-            label = QLabel(self._t("review_irreversible_list").format(actions=", ".join(irreversible)))
-            label.setWordWrap(True)
-            layout.addWidget(label)
-        reboot = [item.label for item in review.items if item.needs_reboot]
-        if reboot:
-            label = QLabel(self._t("review_reboot_list").format(actions=", ".join(reboot)))
-            label.setWordWrap(True)
-            layout.addWidget(label)
-        self.note_labels: list[QLabel] = []
-        for note in review.notes:
-            label = QLabel(note)
-            label.setObjectName("summaryDryRunNote")
-            label.setWordWrap(True)
-            layout.addWidget(label)
-            self.note_labels.append(label)
+        self.items_view = rows
+        layout.addWidget(rows)
+        layout.addStretch(1)
 
         if review.offers_hive_backup:
             # Unticked by default: it costs disk space and time, and the
@@ -265,38 +254,40 @@ class BatchReviewDialog(QDialog):
                 text = self._t("review_hive_backup_size").format(size=size_mb)
             else:
                 text = self._t("review_hive_backup")
-            self.hive_backup_checkbox = QCheckBox(text)
+            self.hive_backup_checkbox = self.add_check(text)
             self.hive_backup_checkbox.setToolTip(self._t("review_hive_backup_tooltip"))
-            layout.addWidget(self.hive_backup_checkbox)
+            self.hive_backup_checkbox.setAccessibleDescription(self._t("review_hive_backup_tooltip"))
+            # It is a decision: what it buys is on screen, not in a tooltip.
+            self._label(self._t("review_hive_backup_tooltip"), "dialogFacts")
 
         if result.blockers and not result.hard_blocked:
             # An override is possible (research G11) but never by default,
             # and main_window logs it.
-            self.override_checkbox = QCheckBox(self._t("review_override_blockers"))
+            self.override_checkbox = self.add_check(self._t("review_override_blockers"))
             self.override_checkbox.toggled.connect(self._update_confirm_state)
-            layout.addWidget(self.override_checkbox)
 
-        buttons = QDialogButtonBox()
-        self.confirm_button = buttons.addButton(self._t("review_confirm"), QDialogButtonBox.ButtonRole.AcceptRole)
-        self.cancel_button = buttons.addButton(self._t("dialog_cancel"), QDialogButtonBox.ButtonRole.RejectRole)
         # Enter must not confirm a batch by accident - Cancel is the default.
-        # Only a focused Confirm takes Enter (autoDefault, G2-7): without it,
-        # Enter on the focused Confirm clicked Cancel.
-        self.cancel_button.setDefault(True)
-        self.confirm_button.setAutoDefault(True)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        # Only a focused Confirm takes Enter (autoDefault, G2-7).
+        self.add_buttons(self._t("review_confirm"), danger=True)
         self._update_confirm_state()
-        self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _label(self, text: str, name: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName(name)
+        # May name the client's account.
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        self.body.addWidget(label)
+        return label
 
     def _build_row(self, item: ReviewItem) -> QWidget:
+        language = self.review.language
         row = QWidget()
         row_layout = QVBoxLayout(row)
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.setSpacing(2)
         top = QHBoxLayout()
-        badge = QLabel(i18n.risk_text(item.risk.value, self.review.language))
+        badge = QLabel(i18n.risk_text(item.risk.value, language))
         badge.setObjectName("riskBadge")
         badge.setToolTip(item.risk.value)
         badge.setProperty("risk", item.risk.value)
@@ -304,14 +295,27 @@ class BatchReviewDialog(QDialog):
         title = QLabel(item.label)
         title.setWordWrap(True)
         top.addWidget(title, 1)
+        # Each fact next to the action it belongs to.
+        for shown, key, kind in (
+            (item.needs_reboot, "review_marker_restart", "REQUIRES_REBOOT"),
+            (item.irreversible, "review_marker_no_undo", "NOUNDO"),
+        ):
+            if shown:
+                marker = QLabel(self._t(key))
+                marker.setObjectName("riskBadge")
+                marker.setProperty("risk", kind)
+                top.addWidget(marker)
         row_layout.addLayout(top)
+        note = None
         if item.warning_text:
-            # The exact text the audit log will quote for this action.
-            text = QLabel(item.warning_text)
-            text.setObjectName("actionDetailDescription")
-            text.setWordWrap(True)
-            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            row_layout.addWidget(text)
+            # With the badge and the title: the exact text the audit log
+            # will quote for this action (tests/test_gui_batch_review.py).
+            note = QLabel(row_note(item, language))
+            note.setObjectName("actionDetailDescription")
+            note.setWordWrap(True)
+            note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row_layout.addWidget(note)
+        self.row_labels[item.action_id] = (badge, title, note)
         if item.risk == RiskLevel.DESTRUCTIVE:
             # Per action, unticked by default: one batch-wide "OK" must not
             # be enough for something PortableFix cannot undo.
@@ -328,24 +332,39 @@ class BatchReviewDialog(QDialog):
         return checkbox is not None and not checkbox.isChecked()
 
     def _update_confirm_state(self, *_args) -> None:
-        planned = any(item.restore_point and not self._unticked(item) for item in self.review.items)
+        running = [item for item in self.review.items if not self._unticked(item)]
+        planned = any(item.restore_point for item in running)
         if self.hive_backup_checkbox is not None:
             # Offered while at least one DESTRUCTIVE action is still ticked.
-            self.hive_backup_checkbox.setEnabled(any(
-                item.risk == RiskLevel.DESTRUCTIVE and not self._unticked(item) for item in self.review.items
-            ))
+            self.hive_backup_checkbox.setEnabled(any(item.risk == RiskLevel.DESTRUCTIVE for item in running))
         self.restore_point_label.setText(
             self._t("review_restore_point_yes" if planned else "review_restore_point_no")
         )
+        # Counts of what will run; the names are on the rows.
+        self.facts_label.setText("  |  ".join(
+            self._t(key).format(actions=sum(1 for item in running if flag(item)))
+            for key, flag in (
+                ("review_irreversible_list", lambda item: item.irreversible),
+                ("review_reboot_list", lambda item: item.needs_reboot),
+            )
+        ))
+        self.confirm_button.setText(
+            self._t("review_confirm_count").format(run=len(running), total=len(self.review.items))
+        )
         result = self.review.preflight
-        allowed = not result.hard_blocked
-        if result.blockers and allowed:
-            allowed = self.override_checkbox is not None and self.override_checkbox.isChecked()
+        reason = ""
+        if result.hard_blocked:
+            reason = self._t("review_reason_hard_blocked")
+        elif result.blockers and not (self.override_checkbox is not None and self.override_checkbox.isChecked()):
+            reason = self._t("review_reason_override")
         # Something must be left to run: a batch whose only real work is
         # unticked DESTRUCTIVE actions would "confirm" into doing nothing.
-        if allowed and self.destructive_checkboxes and len(self.destructive_checkboxes) == len(self.review.items):
-            allowed = any(cb.isChecked() for cb in self.destructive_checkboxes.values())
-        self.confirm_button.setEnabled(allowed)
+        elif (
+            self.destructive_checkboxes and len(self.destructive_checkboxes) == len(self.review.items)
+            and not any(cb.isChecked() for cb in self.destructive_checkboxes.values())
+        ):
+            reason = self._t("review_reason_nothing_left")
+        self.set_reason(reason)
 
     def decision(self) -> ReviewDecision:
         risky = [item for item in self.review.items if item.warning_text]

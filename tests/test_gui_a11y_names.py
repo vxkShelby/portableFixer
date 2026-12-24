@@ -8,7 +8,7 @@ import socket
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
+    QAbstractButton, QDialog, QLabel, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
 )
 
 from reports_page import reports_buttons, reports_page
@@ -117,12 +117,15 @@ def test_every_first_run_wizard_page_names_its_focusable_widgets(qtbot):
         wizard.next()
 
 
-def test_gear_menu_entries_including_home_mode_and_help_are_named_once(make_window):
+def test_settings_dialog_buttons_including_help_are_named_once(make_window):
     window = make_window(language="en", run_id="run_a11y_menu")
-    texts = [a.text() for a in window._settings_menu.actions() if not a.isSeparator()]
+    window.settings_button.click()
+    dialog = window._settings_dialog
+    texts = [button.text() for button in dialog.buttons_by_action.values()]
     assert all(texts) and len(texts) == len(set(texts))
-    for key in ("home_mode_toggle", "settings_menu_help"):
-        assert i18n.translate(key, "en") in texts
+    assert i18n.translate("settings_menu_help", "en") in texts
+    assert _unnamed(dialog) == []
+    dialog.reject()
 
 
 def _unnamed(root):
@@ -185,8 +188,7 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
         return 0
 
     monkeypatch.setattr(QDialog, "exec", run)
-    purge = i18n.translate("purge_title", "en")
-    next(a for a in reports_page(window).findChild(QMenu).actions() if a.text().startswith(purge)).trigger()
+    window._purge_client_data()
     assert seen == [[]]
     for dialog in dialogs:
         dialog.reject()

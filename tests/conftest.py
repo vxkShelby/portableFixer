@@ -134,12 +134,22 @@ def _no_undo_hashes_in_the_registry(monkeypatch):
     monkeypatch.setattr(undo, "_recorded_sha256", recorded.get)
 
 
-def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", **_options):
-    """confirm_dialog.ask for tests of the panels around it: they answer the
-    static QMessageBox.warning (DESTRUCTIVE) / question they patch.
-    tests/test_gui_confirm_dialog.py drives the real dialog."""
-    box = QMessageBox.warning if risk == "DESTRUCTIVE" else QMessageBox.question
+def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", live=False, danger=False, **_options):
+    """confirm_dialog.ask for tests of the code around it: they answer the
+    static QMessageBox.warning (a red confirm: DESTRUCTIVE, live, danger) /
+    question they patch. tests/test_gui_confirm_dialog.py drives the real dialog."""
+    box = QMessageBox.warning if risk == "DESTRUCTIVE" or (live and not risk) or danger else QMessageBox.question
     return box(parent, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+
+def _choose_through_message_box(parent, title, text, confirm_text, secondary_text, **_options):
+    """confirm_dialog.choose the same way: Retry is the third answer
+    ("Check again"), Ignore the confirm, anything else Cancel."""
+    answer = QMessageBox.warning(
+        parent, title, text, QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
+    )
+    return {QMessageBox.Retry: confirm_dialog.SECONDARY, QMessageBox.Ignore: confirm_dialog.CONFIRM}.get(
+        answer, confirm_dialog.CANCEL)
 
 
 @pytest.fixture(autouse=True)
@@ -169,6 +179,7 @@ def _no_blocking_modal_dialogs(monkeypatch):
     # So is the per-item checklist (G05).
     monkeypatch.setattr(ItemsDialog, "exec", _refuse("ItemsDialog.exec"))
     monkeypatch.setattr(confirm_dialog, "ask", _ask_through_message_box)
+    monkeypatch.setattr(confirm_dialog, "choose", _choose_through_message_box)
     monkeypatch.setattr(confirm_dialog.ConfirmDialog, "exec", _refuse("ConfirmDialog.exec"))
     # The client package dialog; tests that expect it answer PackageDialog.exec.
     monkeypatch.setattr(mw_reports.PackageDialog, "exec", _refuse("PackageDialog.exec"))

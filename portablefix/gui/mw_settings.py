@@ -22,8 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import job_forms, style
+from . import confirm_dialog, job_forms, settings_dialog, style
 from .. import intake, visits
+from ..models import ModuleCategory
 from ..settings import (
     MAX_CUSTOM_PRESETS,
     MAX_PRESET_NAME_LENGTH,
@@ -41,85 +42,85 @@ class SettingsMixin:
     Methods moved verbatim out of MainWindow, which inherits them."""
 
     def _build_settings_button(self) -> QToolButton:
-        """B13: the one place for the settings that were scattered over the
-        sysinfo panel, the Job dialog and the dashboard. The actions only
-        forward to the existing widgets and handlers; their state is
-        re-read from them each time the menu opens."""
+        """C4: the gear opens the Settings dialog, the one home of every
+        switch. A dot beside it marks a known update (C9)."""
         button = self._make_icon_button("Settings", "⚙", self._t("settings_button_tooltip"))
-        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        button.clicked.connect(lambda _checked=False: self._open_settings_dialog())
         self.settings_button = button
-        menu = QMenu(button)
-        # C9: here only while a newer PortableFix is known (_refresh_update_indicator).
-        self.update_menu_action = menu.addAction("")
-        self.update_menu_action.triggered.connect(lambda _checked=False: self._on_update_button_clicked())
-        self.update_menu_action.setVisible(False)
-        target_language = "English" if self.settings.language == "sk" else "Slovenčina"
-        menu.addAction(self._t("language_switch_tooltip").format(language=target_language)).triggered.connect(
-            lambda _checked=False: self._on_toggle_language())
-        # Parent it explicitly and hold a reference: PySide can free the
-        # submenu returned by addMenu(str) once the Python wrapper is collected.
-        theme_menu = QMenu(self._t("settings_menu_theme"), menu)
-        menu.addMenu(theme_menu)
-        self._theme_menu = theme_menu
-        theme_actions = {}
-        for value in style.THEMES:
-            theme_actions[value] = theme_menu.addAction(self._t(f"theme_{value}"))
-            theme_actions[value].setCheckable(True)
-            theme_actions[value].triggered.connect(lambda _checked=False, v=value: self._set_theme(v))
         scheme_changed = getattr(QGuiApplication.styleHints(), "colorSchemeChanged", None)
         if scheme_changed is not None and not getattr(self, "_scheme_hooked", False):
             self._scheme_hooked = True
             scheme_changed.connect(self._on_color_scheme_changed)
-        home = menu.addAction(self._t("home_mode_toggle"))
-        home.setCheckable(True)
-        home.setToolTip(self._t("home_mode_toggle_tip"))
-        home.triggered.connect(lambda checked: self._set_home_mode(checked))
-        # Quiet mode (G33) is switched here; the "This PC" panel shows its effect.
-        quiet = menu.addAction(self._t("quiet_mode_toggle"))
-        quiet.setCheckable(True)
-        quiet.setToolTip(self._t("quiet_mode_tooltip"))
-        quiet.setChecked(self.settings.quiet_mode)
-        quiet.toggled.connect(self._on_quiet_mode_toggled)
-        self.quiet_mode_action = quiet
-        winget_auto = menu.addAction(self._t("settings_menu_winget_auto"))
-        winget_auto.setCheckable(True)
-        winget_auto.toggled.connect(lambda checked: self.winget_auto_check_checkbox.setChecked(checked))
-        menu.addSeparator()
-        redact = menu.addAction(self._t("job_redact_label"))
-        redact.setCheckable(True)
-        redact.toggled.connect(self._set_redact_for_client)
-        menu.addAction(self._t("settings_menu_technician")).triggered.connect(
-            lambda _checked=False: self._open_job_dialog())
-        menu.addAction(self._t("job_branding_button")).triggered.connect(
-            lambda _checked=False: self._open_branding_dialog())
-        # The Reports folder, the visits log and the deletion of old client
-        # data live in the Reports page's "More" menu only (DECISIONS C3).
-        menu.addSeparator()
-        menu.addAction(self._t("settings_menu_help")).triggered.connect(
-            lambda _checked=False: self._show_first_run_hint())
-        menu.addAction(f"{self._t('shortcuts_title')}\tF1").triggered.connect(
-            lambda _checked=False: self._show_shortcuts_help())
-        menu.addAction(self._t("export_diagnostics_button")).triggered.connect(
-            lambda _checked=False: self._on_export_diagnostics_clicked())
-        menu.addAction(self._t("report_bug_button")).triggered.connect(
-            lambda _checked=False: self._on_report_bug_clicked())
-        menu.addAction(self._t("settings_menu_about")).triggered.connect(
-            lambda _checked=False: self._show_about())
-
-        def sync() -> None:
-            # setChecked on an unchanged value emits nothing, so this
-            # cannot re-trigger the handlers it mirrors.
-            home.setChecked(self.settings.home_mode)
-            quiet.setChecked(self.settings.quiet_mode)
-            winget_auto.setChecked(self.winget_auto_check_checkbox.isChecked())
-            redact.setChecked(self.settings.redact_for_client)
-            for value, action in theme_actions.items():
-                action.setChecked(value == self.settings.theme)
-
-        menu.aboutToShow.connect(sync)
-        button.setMenu(menu)
-        self._settings_menu = menu
         return button
+
+    def _open_settings_dialog(self, section: str = "") -> None:
+        """The dialog shows and reports; the handlers that held the gear
+        menu's entries still do the work (and still refuse what they refused)."""
+        version = getattr(self, "_update_version", "")
+        busy = self._batch_active or self._language_toggle_busy()
+        values = {
+            "language": self.settings.language, "theme": self.settings.theme, "home_mode": self.settings.home_mode,
+            "technician_name": self.settings.technician_name,
+            "branding": {
+                "company": self.settings.branding_company, "company_id": self.settings.branding_company_id,
+                "contact": self.settings.branding_contact, "logo": self.settings.branding_logo,
+            },
+            "redact_for_client": self.settings.redact_for_client, "quiet_mode": self.settings.quiet_mode,
+            "winget_auto_check": self.winget_auto_check_checkbox.isChecked(),
+            "version": APP_VERSION,
+            "update_status": self._t("shell_update_line").format(version=version) if version else "",
+            "data_dir": str(self.state_dir), "integrity_mismatches": self.integrity_mismatches,
+            "busy_reason": self._t("language_busy") if busy else "",
+        }
+
+        def leaving(handler):
+            # These show something in the window behind the dialog.
+            return lambda: (self._settings_dialog.reject(), handler())
+
+        actions = {
+            "check_updates": self._on_check_updates_clicked,
+            "open_data_folder": self._open_reports_folder,
+            # Export and deletion live on the Reports page only (C3).
+            "open_reports_page": leaving(lambda: self._goto(ModuleCategory.REPORTS)),
+            "show_guide": leaving(self._show_first_run_hint),
+            "open_logs": lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.state_dir / "Logs"))),
+            "report_problem": self._on_report_bug_clicked,
+            "export_diagnostics": self._on_export_diagnostics_clicked,
+            "show_integrity": lambda: confirm_dialog.NoticeDialog(
+                self._t("settings_show_files"),
+                self._t("settings_integrity_notice").format(count=len(self.integrity_mismatches or [])),
+                language=self.settings.language, output=[str(name) for name in self.integrity_mismatches or []],
+                warning=True, parent=self._settings_dialog,
+            ).open(),
+        }
+        if version:
+            actions["update_details"] = leaving(self._on_update_button_clicked)
+        dialog = settings_dialog.SettingsDialog(self.settings.language, values, actions, parent=self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.changed.connect(self._on_setting_changed)
+        dialog.show_section(section)
+        self._settings_dialog = dialog
+        dialog.open()
+
+    def _on_setting_changed(self, key: str, value) -> None:
+        if key == "language":
+            if value != self.settings.language:
+                self._on_toggle_language()
+        elif key == "home_mode":
+            self._set_home_mode(value)
+        elif key == "theme":
+            self._set_theme(value)
+            self._settings_dialog.setStyleSheet(style.stylesheet())
+        elif key == "technician_name":
+            self._set_job(value, self._job_client, self._job_note)
+        elif key == "branding":
+            self._set_branding(value)
+        elif key == "redact_for_client":
+            self._set_redact_for_client(value)
+        elif key == "quiet_mode":
+            self._on_quiet_mode_toggled(value)
+        elif key == "winget_auto_check":
+            self.winget_auto_check_checkbox.setChecked(value)
 
     def _open_reports_folder(self) -> None:
         folder = self.state_dir / "Reports"
@@ -145,20 +146,6 @@ class SettingsMixin:
             self._show_error(self, self._t("visits_title"), self._t("visits_failed"), exc)
             return
         self._append_console(self._t("visits_saved").format(count=len(rows), path=saved))
-
-    def _about_text(self) -> str:
-        if self.integrity_mismatches is None:
-            integrity = self._t("about_integrity_pending")
-        elif self.integrity_mismatches:
-            integrity = self._t("about_integrity_changed").format(count=len(self.integrity_mismatches))
-        else:
-            integrity = self._t("about_integrity_ok")
-        return self._t("about_text").format(
-            version=APP_VERSION, integrity=integrity, state_dir=self.state_dir, logs_dir=self.state_dir / "Logs",
-        )
-
-    def _show_about(self) -> None:
-        QMessageBox.information(self, self._t("settings_menu_about").rstrip("…"), self._about_text())
 
     def _preset_action_ids(self, preset_key: str) -> list[str]:
         if preset_key.startswith(CUSTOM_PRESET_PREFIX):

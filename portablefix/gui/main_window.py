@@ -583,12 +583,8 @@ class MainWindow(
                         return
 
     def _show_shortcuts_help(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle(self._t("shortcuts_title"))
-        box.setText(self._t("shortcuts_body"))
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # G21: one leaked box per F1
-        box.open()
+        # The list lives in Settings > Help; F1 opens it there.
+        self._open_settings_dialog("help")
 
     def _on_select_all_shortcut(self) -> None:
         # Qt.WindowShortcut fires regardless of which child widget has focus,
@@ -1515,11 +1511,11 @@ class MainWindow(
             # technician is in another window and the run just sits waiting.
             QApplication.alert(self)
             console.appendPlainText(self._t("restore_point_failed_hint"))
-            answer = QMessageBox.warning(
-                self, self._t("app_title"), self._restore_point_failed_text(),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            proceed = confirm_dialog.ask(
+                self, self._t("facts_restore_point"), self._restore_point_failed_text(),
+                self._t("confirm_without_restore_point"), cancel_text=self._t("confirm_stop_change_nothing"),
+                language=self.settings.language, live=True,
             )
-            proceed = answer == QMessageBox.Yes
             # Same record as the batch's answer (research-reporting.md F3).
             self._log_system_event(
                 "restore_point_decision", 0,
@@ -1571,12 +1567,13 @@ class MainWindow(
                 shown = ", ".join(names[:3]) + (" …" if len(names) > 3 else "")
                 lines.append(f"{label}: {shown}")
             text = self._t("panel_running_programs_text").format(programs=self._panel_confirm_list(lines))
-            answer = QMessageBox.warning(
-                self, title, text, QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
+            answer = confirm_dialog.choose(
+                self, title, text, self._t("confirm_continue_anyway"), self._t("confirm_check_again"),
+                language=self.settings.language,
             )
-            if answer == QMessageBox.Retry:
+            if answer == confirm_dialog.SECONDARY:
                 continue
-            if answer == QMessageBox.Ignore:
+            if answer == confirm_dialog.CONFIRM:
                 for _label, subject, _matches in running:
                     self._log_system_event(
                         "running_programs_decision", 0,
@@ -2398,18 +2395,19 @@ class MainWindow(
                 self._t("hive_backup_done").format(path=dest) if success else self._t("hive_backup_failed_console")
             )
         if not success:
-            proceed = QMessageBox.warning(
+            proceed = confirm_dialog.ask(
                 self, self._t("app_title"), self._t("hive_backup_failed_confirm"),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                self._t("confirm_without_backup"), cancel_text=self._t("confirm_skip_irreversible"),
+                language=self.settings.language, live=True,
             )
             self._log_system_event(
                 "hive_backup_decision", 0,
-                "Technician chose to continue without the registry hive backup." if proceed == QMessageBox.Yes
+                "Technician chose to continue without the registry hive backup." if proceed
                 else "Technician declined to continue without the registry hive backup - DESTRUCTIVE actions skipped.",
                 warned=True, warning_text=self._t("hive_backup_failed_confirm"),
-                subject=subject, decision="proceed" if proceed == QMessageBox.Yes else "skip",
+                subject=subject, decision="proceed" if proceed else "skip",
             )
-            if proceed != QMessageBox.Yes:
+            if not proceed:
                 # The backup guarded the DESTRUCTIVE actions only - the rest
                 # of the batch keeps its restore point and runs.
                 self._queue = [
@@ -2435,23 +2433,21 @@ class MainWindow(
             return
         if not success:
             self._append_console(self._t("restore_point_failed_hint"))
-            proceed = QMessageBox.warning(
-                self,
-                self._t("app_title"),
-                self._restore_point_failed_text(),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            proceed = confirm_dialog.ask(
+                self, self._t("facts_restore_point"), self._restore_point_failed_text(),
+                self._t("confirm_without_restore_point"), cancel_text=self._t("confirm_skip_high_risk"),
+                language=self.settings.language, live=True,
             )
             # "Continue without a safety net" is exactly what a later dispute
             # is about - record the answer explicitly (research-reporting.md F3).
             self._log_system_event(
                 "restore_point_decision", 0,
-                "Technician chose to continue without a restore point." if proceed == QMessageBox.Yes
+                "Technician chose to continue without a restore point." if proceed
                 else "Technician declined to continue without a restore point - high-risk actions skipped.",
                 warned=True, warning_text=self._t("restore_point_failed_confirm"),
-                subject=subject, decision="proceed" if proceed == QMessageBox.Yes else "skip",
+                subject=subject, decision="proceed" if proceed else "skip",
             )
-            if proceed != QMessageBox.Yes:
+            if not proceed:
                 self._skip_high_risk_actions_in_queue()
                 self._run_next()
                 return
@@ -2588,7 +2584,7 @@ class MainWindow(
             self._prepare_for_restart(module, action)
             return
         warning_text = ""
-        confirmed = QMessageBox.Yes
+        confirmed = True
         if action.id in self._reviewed_warnings:
             # Confirmed on the batch review screen - quote what was shown there.
             warning_text = self._reviewed_warnings[action.id]
@@ -2597,23 +2593,20 @@ class MainWindow(
             pass
         elif action.risk == RiskLevel.DESTRUCTIVE:
             warning_text = f"[{action.risk.value}] {action.label(self.settings.language)}\n\n{self._t('confirm_destructive_action')}"
-            confirmed = QMessageBox.warning(
-                self,
-                self._t("app_title"),
-                warning_text,
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            # P1: what cannot be undone needs its own tick, also outside the review.
+            confirmed = confirm_dialog.ask(
+                self, action.label(self.settings.language), warning_text, self._t("confirm_run_this_action"),
+                cancel_text=self._t("confirm_skip_it"), language=self.settings.language, risk=action.risk.value,
+                acknowledge="" if action.has_undo else self._t("confirm_ack_irreversible"), live=True,
             )
         elif action.risk != RiskLevel.SAFE:
             warning_text = f"[{action.risk.value}] {action.label(self.settings.language)}\n\n{self._t('confirm_risky_action')}"
-            confirmed = QMessageBox.question(
-                self,
-                self._t("app_title"),
-                warning_text,
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            confirmed = confirm_dialog.ask(
+                self, action.label(self.settings.language), warning_text, self._t("confirm_run_this_action"),
+                cancel_text=self._t("confirm_skip_it"), language=self.settings.language, risk=action.risk.value,
+                acknowledge="" if action.has_undo else self._t("confirm_ack_irreversible"), live=True,
             )
-        if warning_text and confirmed != QMessageBox.Yes:
+        if warning_text and not confirmed:
             # A "No" is as much a part of the record as a "Yes" - without it
             # the log can't show the technician was warned and backed off
             # (research-reporting.md F2).

@@ -4,7 +4,6 @@ PC, warns without BitLocker, deletes only the ticked items, after the review gat
 import socket
 from pathlib import Path
 
-from reports_page import reports_action
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QMessageBox, QSpinBox, QTreeWidget
@@ -54,7 +53,7 @@ def _open(window, monkeypatch, answer, untick_last=False):
         return 0
 
     monkeypatch.setattr(QDialog, "exec", run)
-    reports_action(window, "Purge client data…").trigger()
+    window._purge_client_data()
     return seen
 
 
