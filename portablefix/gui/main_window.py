@@ -1110,6 +1110,7 @@ class MainWindow(
                 self.statusBar().showMessage(message)
                 _announce_to_screen_reader(self, message)
             return
+        self.statusBar().clearMessage()  # "no matches for ..." is about a search that is over
         back, self._page_before_search = self._page_before_search, None
         if back is not None and on_all:
             self._goto(back)

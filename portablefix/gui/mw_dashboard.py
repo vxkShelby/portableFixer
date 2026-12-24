@@ -63,6 +63,20 @@ class DashboardMixin:
         self.first_run_banner = self._build_first_run_banner()
         card_layout.addWidget(self.first_run_banner)
 
+        # C9: a newer PortableFix is the technician's choice between jobs,
+        # not a prompt on a client's PC - one line here and a dot on the gear.
+        self.update_line = QWidget()
+        update_row = QHBoxLayout(self.update_line)
+        update_row.setContentsMargins(0, 0, 0, 0)
+        self.update_line_label = QLabel()
+        self.update_line_label.setObjectName("selectionScope")
+        update_row.addWidget(self.update_line_label, 1)
+        self.update_details_button = self._make_selection_button(
+            self._t("shell_update_details"), lambda: self._on_update_button_clicked())
+        update_row.addWidget(self.update_details_button)
+        self.update_line.setVisible(False)
+        card_layout.addWidget(self.update_line)
+
         top_row = QHBoxLayout()
         top_row.setSpacing(12)
         # Kept on self so batch start/end can lock it together with
@@ -196,20 +210,6 @@ class DashboardMixin:
         )
         winget_row.addWidget(self.winget_open_button)
         card_layout.addLayout(winget_row)
-
-        # C9: a newer PortableFix is the technician's choice between jobs,
-        # not a prompt on a client's PC - one line here and a dot on the gear.
-        self.update_line = QWidget()
-        update_row = QHBoxLayout(self.update_line)
-        update_row.setContentsMargins(0, 0, 0, 0)
-        self.update_line_label = QLabel()
-        self.update_line_label.setObjectName("selectionScope")
-        update_row.addWidget(self.update_line_label, 1)
-        self.update_details_button = self._make_selection_button(
-            self._t("shell_update_details"), lambda: self._on_update_button_clicked())
-        update_row.addWidget(self.update_details_button)
-        self.update_line.setVisible(False)
-        card_layout.addWidget(self.update_line)
 
         card_layout.addStretch(1)
         return card

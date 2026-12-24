@@ -80,7 +80,7 @@ RISK_ORDER = (RiskLevel.SAFE, RiskLevel.MODERATE, RiskLevel.DESTRUCTIVE, RiskLev
 # is not one of them and always shows).
 VISIBLE_NOTICES = 2
 # The widest label a row reserves room for, so risk lines up within a group.
-ROW_LABEL_MAX_WIDTH = 420
+ROW_LABEL_MAX_WIDTH = 320
 
 
 class LayoutMixin:

@@ -3207,7 +3207,7 @@ def _two_action_base_dir(tmp_path):
     return tmp_path
 
 
-def test_custom_preset_save_apply_delete_persists(qtbot, tmp_path):
+def test_custom_preset_save_apply_delete_persists(qtbot, tmp_path, monkeypatch):
     from portablefix.settings import load_settings
 
     base_dir = _two_action_base_dir(tmp_path)
@@ -3224,6 +3224,8 @@ def test_custom_preset_save_apply_delete_persists(qtbot, tmp_path):
 
     window._apply_selection(list(window._action_checkboxes), "none")
     window._action_checkboxes["one"].setChecked(True)
+    # "one" was ticked by hand: the preset asks before it replaces it (D1).
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: QMessageBox.Yes))
     button.click()
     assert window._action_checkboxes["two"].isChecked()
     assert not window._action_checkboxes["one"].isChecked()
@@ -9372,3 +9374,111 @@ def test_restore_point_wait_shows_an_elapsed_seconds_counter(qtbot, tmp_path, mo
     assert f"(limit {restore_point.RESTORE_POINT_TIMEOUT_SEC} s)" in window.statusBar().currentMessage()
     release.set()
     qtbot.waitUntil(lambda: not _thread_running(window._pending_panel_restore_point_runner), timeout=10000)
+
+
+# --- redesign shell: selection rules (DECISIONS D1) and the run bar ---------
+
+def _preset_window(qtbot, tmp_path, run_id):
+    base_dir = _make_base_dir(tmp_path, _TWO_ACTIONS_YAML)
+    settings = Settings(language="en", custom_presets={"Mine": ["temp_cleanup"]})
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=settings, is_admin=True, run_id=run_id)
+    qtbot.addWidget(window)
+    return window
+
+
+def test_a_preset_asks_before_it_replaces_a_selection_made_by_hand(qtbot, tmp_path, monkeypatch):
+    window = _preset_window(qtbot, tmp_path, "run_preset_ask")
+    asked = []
+    answer = [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: asked.append(a[2]) or answer[0]))
+    button = window._preset_buttons["custom:Mine"]
+
+    # Nothing is selected: nothing to lose, no question. The run bar says what happened.
+    button.click()
+    assert asked == [] and _checked_ids(window) == {"temp_cleanup"}
+    assert window.selection_summary_button.text().startswith("Preset Mine: selected 1")
+    # The selection is exactly the lit preset: no question either.
+    button.click()
+    assert asked == []
+
+    # A tick made by hand would be lost: ask, and "No" changes nothing.
+    window._action_checkboxes["firewall_check"].setChecked(True)
+    assert window.selection_summary_button.text().startswith("Selected: 2")
+    button.click()
+    assert len(asked) == 1 and "(2)" in asked[0] and "Mine" in asked[0]
+    assert _checked_ids(window) == {"temp_cleanup", "firewall_check"} and not button.isChecked()
+
+    answer[0] = QMessageBox.Yes
+    button.click()
+    assert _checked_ids(window) == {"temp_cleanup"} and button.isChecked()
+
+
+def test_adding_to_the_selection_keeps_what_was_ticked_and_says_so(qtbot, tmp_path):
+    window = _preset_window(qtbot, tmp_path, "run_add_sel")
+    window._action_checkboxes["firewall_check"].setChecked(True)
+
+    # D1: a health fix, "all recommended" and a symptom add; no question.
+    window._add_to_selection(["temp_cleanup", "not_listed_here"], "Disk")
+
+    assert _checked_ids(window) == {"temp_cleanup", "firewall_check"}
+    assert window.selection_summary_button.text().startswith("Disk: added 1, selected 2")
+    # The note goes with the next change made by hand.
+    window._action_checkboxes["temp_cleanup"].setChecked(False)
+    assert window.selection_summary_button.text().startswith("Selected: 1")
+
+
+def test_navigation_counts_the_ticked_actions_of_each_page(qtbot, tmp_path):
+    window = _two_category_window(qtbot, tmp_path, "run_nav_counts")
+    nav = window.category_list
+    cleanup = window._categories_order.index(ModuleCategory.CLEANUP)
+    everything = window._categories_order.index(ModuleCategory.ALL)
+    assert nav.item(cleanup).text() == "Cleanup"
+
+    window._action_checkboxes["clean_action"].setChecked(True)
+    window._action_checkboxes["diag_action"].setChecked(True)
+
+    assert nav.item(cleanup).text().split() == ["Cleanup", "1"]
+    assert nav.item(cleanup).data(Qt.ItemDataRole.AccessibleTextRole) == "Cleanup, selected 1"
+    assert nav.item(everything).text().split() == ["All", "actions", "2"]
+    assert window.page_info.text() == ""  # the Overview lists no actions
+    window._goto(ModuleCategory.CLEANUP)
+    assert window.page_title.text() == "Cleanup" and window.page_info.text() == "1 action · selected 1"
+
+
+def test_run_bar_after_a_batch_offers_the_summary_the_report_and_the_failed_actions(qtbot, tmp_path, monkeypatch):
+    window = _preset_window(qtbot, tmp_path, "run_bar_done")
+    window.show()
+    shown = []
+    monkeypatch.setattr(window, "_show_batch_summary", shown.append)
+    report = tmp_path / "r.html"
+    window._batch_results = [("temp_cleanup", 0), ("firewall_check", 1)]
+    window._last_report_path = report
+    window._run_done_text = "Done: 1 OK · 1 failed"
+    window._sync_run_bar()
+
+    assert window.run_done_label.isVisible() and window.run_done_label.text() == "Done: 1 OK · 1 failed"
+    assert not window.selection_summary_button.isVisible()
+    assert window.run_button.isVisible() and not window.cancel_button.isVisible()
+    window.run_summary_button.click()
+    assert shown == [report]
+
+    window.run_select_failed_button.click()
+    assert _checked_ids(window) == {"firewall_check"}
+    # A selection again: the bar is back to describing it.
+    assert window.selection_summary_button.isVisible() and not window.run_done_label.isVisible()
+    assert window.selection_summary_button.text().startswith("Failed actions: selected 1")
+
+
+def test_run_and_cancel_never_show_together(qtbot, tmp_path):
+    window = _preset_window(qtbot, tmp_path, "run_bar_busy")
+    window.show()
+    assert window.run_button.isVisible() and not window.cancel_button.isVisible()
+    window._batch_active = True
+    try:
+        window._sync_run_bar()
+        assert window.cancel_button.isVisible() and not window.run_button.isVisible()
+        assert not window.selection_summary_button.isVisible()
+    finally:
+        window._batch_active = False
+    window._sync_run_bar()
+    assert window.run_button.isVisible() and not window.cancel_button.isVisible()

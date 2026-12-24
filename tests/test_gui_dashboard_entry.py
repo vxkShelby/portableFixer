@@ -260,7 +260,7 @@ def test_presets_and_my_presets_share_one_row_and_the_selection_menu(qtbot, tmp_
     assert "Mine" in menus[0].accessibleName()
     # The same presets are in the run bar's Selection menu, reachable from any page.
     window._load_preset_menu.aboutToShow.emit()
-    assert "Mine · 1" in [a.text() for a in window._load_preset_menu.actions()]
+    assert "Mine" in [a.text() for a in window._load_preset_menu.actions()]
 
 
 def test_run_button_names_the_count_and_mode_and_is_neutral_at_zero(qtbot, tmp_path):
