@@ -3,18 +3,17 @@
 from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QScrollArea,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 from pathlib import Path
+import socket
 
 from .. import diagnostics, sysinfo
 from ..version import APP_VERSION
@@ -26,26 +25,27 @@ class SysinfoMixin:
     Methods moved verbatim out of MainWindow, which inherits them."""
 
     def _build_sysinfo_panel(self) -> QWidget:
+        """"This PC": live readings and the tools that go with them, opened
+        from the top bar. Closed it takes no width (S9) and polls nothing."""
         panel = QFrame()
         panel.setObjectName("actionCard")
+        panel.setMinimumWidth(280)
+        panel.setMaximumWidth(360)
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(14, 10, 14, 10)
         panel_layout.setSpacing(4)
         header = QHBoxLayout()
         header.setSpacing(6)
-        title = QLabel(self._t("sysinfo_title"))
+        title = QLabel(self._t("shell_this_pc"))
         title.setObjectName("cardHeading")
         header.addWidget(title)
         header.addStretch(1)
-        self.sysinfo_toggle_button = QToolButton()
-        self.sysinfo_toggle_button.setObjectName("actionDetailToggle")
-        self.sysinfo_toggle_button.setCheckable(True)
-        self.sysinfo_toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        header.addWidget(self.sysinfo_toggle_button)
+        close_button = self._make_icon_button("Cancel", "✕", self._t("sysinfo_collapse"))
+        close_button.clicked.connect(lambda _checked=False: self.sysinfo_toggle_button.setChecked(False))
+        header.addWidget(close_button)
         panel_layout.addLayout(header)
-        # The rows scroll inside the panel so its minimum width is the 280 px
-        # set here, not the longest GPU name or button caption - the old
-        # 460 px floor was a third of the 1501 px minimum window width.
+        # The rows scroll inside the panel so its width is the one set here,
+        # not the longest GPU name or button caption.
         body_scroll = QScrollArea()
         body_scroll.setAccessibleName(title.text())
         body_scroll.setWidgetResizable(True)
@@ -57,30 +57,22 @@ class SysinfoMixin:
         body_scroll.setWidget(body)
         panel_layout.addWidget(body_scroll, 1)
 
-        def apply_collapsed(collapsed: bool) -> None:
-            self.settings.sysinfo_collapsed = collapsed
-            body_scroll.setVisible(not collapsed)
-            title.setVisible(not collapsed)
-            panel.setMinimumWidth(0 if collapsed else 280)
-            panel.setMaximumWidth(60 if collapsed else 640)
-            self.sysinfo_toggle_button.setText("»" if collapsed else "«")
-            tip = self._t("sysinfo_expand") if collapsed else self._t("sysinfo_collapse")
+        def apply_open(is_open: bool, remember: bool = True) -> None:
+            if remember:
+                # The technician's own choice; a default by window width is not one.
+                self.settings.sysinfo_collapsed = not is_open
+            panel.setVisible(is_open)
+            tip = self._t("sysinfo_collapse" if is_open else "sysinfo_expand")
             self.sysinfo_toggle_button.setToolTip(tip)
-            self.sysinfo_toggle_button.setAccessibleName(tip)
-            # A folded panel shows no values, so it polls nothing (G12).
+            self.sysinfo_toggle_button.setAccessibleName(f"{self._t('shell_this_pc')}: {tip}")
+            # A closed panel shows no values, so it polls nothing (G12).
             self._apply_polling_state()
 
-        self.sysinfo_toggle_button.toggled.connect(apply_collapsed)
-        self.sysinfo_toggle_button.setChecked(bool(self.settings.sysinfo_collapsed))
-        apply_collapsed(bool(self.settings.sysinfo_collapsed))
+        self._apply_sysinfo_open = apply_open
+        self.sysinfo_toggle_button.toggled.connect(apply_open)
+        self._set_sysinfo_open(not self.settings.sysinfo_collapsed)
 
         self._sysinfo_labels: dict[str, QLabel] = {}
-
-        self.quiet_mode_checkbox = QCheckBox(self._t("quiet_mode_toggle"))
-        self.quiet_mode_checkbox.setToolTip(self._t("quiet_mode_tooltip"))
-        self.quiet_mode_checkbox.setChecked(self.settings.quiet_mode)
-        self.quiet_mode_checkbox.toggled.connect(self._on_quiet_mode_toggled)
-        layout.addWidget(self.quiet_mode_checkbox)
 
         def add_row(key: str, label_key: str, tooltip: str | None = None, long: bool = False) -> None:
             caption = QLabel(self._t(label_key))
@@ -169,20 +161,19 @@ class SysinfoMixin:
         self.speed_test_result_label.setWordWrap(True)
         layout.addWidget(self.speed_test_result_label)
 
-        export_diag_button = self._make_selection_button(
-            self._t("export_diagnostics_button"), self._on_export_diagnostics_clicked
-        )
-        export_diag_button.setObjectName("panelBtn")
-        layout.addWidget(export_diag_button)
-
-        report_bug_button = self._make_selection_button(
-            self._t("report_bug_button"), self._on_report_bug_clicked
-        )
-        report_bug_button.setObjectName("panelBtn")
-        layout.addWidget(report_bug_button)
+        # Export diagnostics and "Report a problem" are support, not readings
+        # of this PC: they are in the settings (gear), Help.
         layout.addStretch(1)
         self._apply_quiet_mode_ui()
         return panel
+
+    def _set_sysinfo_open(self, is_open: bool) -> None:
+        """Opens or closes "This PC" without recording it as the technician's
+        choice (the first build, a rebuild, the default for a narrow window)."""
+        self.sysinfo_toggle_button.blockSignals(True)
+        self.sysinfo_toggle_button.setChecked(is_open)
+        self.sysinfo_toggle_button.blockSignals(False)
+        self._apply_sysinfo_open(is_open, remember=False)
 
     def _apply_quiet_mode_ui(self) -> None:
         quiet = self.settings.quiet_mode
@@ -233,7 +224,7 @@ class SysinfoMixin:
         timer follows the same rules."""
         if self._closed:
             return
-        visible = not self._window_minimized and not self.settings.sysinfo_collapsed
+        visible = not self._window_minimized and self.sysinfo_toggle_button.isChecked()
         network = visible and not self.settings.quiet_mode
         for timer, tick, active in (
             (self._sysinfo_timer, self._on_sysinfo_tick, visible),
@@ -333,6 +324,9 @@ class SysinfoMixin:
         )
         self._sysinfo_labels["disk_health"].setText(info.disk_health_summary or self._t("sysinfo_na"))
         self._sysinfo_labels["ip"].setText(info.local_ip)
+        # The Overview's header: three facts; the rest is behind "This PC".
+        self._pc_facts = " · ".join((socket.gethostname(), info.os_name, f"{sysinfo.get_ram_usage_gb()[1]} GB RAM"))
+        self._refresh_page_header()
 
     @staticmethod
     def _format_uptime(seconds: float) -> str:
