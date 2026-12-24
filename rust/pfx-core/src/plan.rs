@@ -8,7 +8,7 @@
 //! first (SID, item ids); the target user's SID goes in only when it is a
 //! well-formed SID.
 
-use crate::model::{ActionDef, RiskLevel};
+use crate::model::{ActionDef, Provenance, RiskLevel};
 use crate::ops::{ps_str, STATE_VARIABLE};
 use crate::ps_helpers::helpers_for;
 use crate::resources::ps_text;
@@ -31,7 +31,7 @@ pub const SCANNERS_LIB_VARIABLE: &str = "__pfScannersLib";
 pub const SCANNERS_LIB_REL: &str = "Modules/m24_scanners/scanners.ps1";
 const MAX_ITEMS: usize = 500;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ExecutionPlan {
     /// "run" or "dry_run" (a DRY-RUN without a preview runs nothing).
     pub mode: &'static str,
@@ -42,9 +42,25 @@ pub struct ExecutionPlan {
     pub cleanup_args: Option<Vec<String>>,
     /// The action's risk when this plan applies it ([`prepare_plan`], not a
     /// DRY-RUN); None for read-only plans (check, items, preview) and raw
-    /// scripts. [`crate::exec::run`] refuses a plan above SAFE (review M3).
+    /// scripts. [`crate::exec::run`] refuses a plan above SAFE unless
+    /// [`ExecutionPlan::accept_risk`] covers it (review M3).
     #[serde(skip)]
     pub risk: Option<RiskLevel>,
+    /// See [`ExecutionPlan::accept_risk`].
+    #[serde(skip)]
+    pub accepted_risk: Option<RiskLevel>,
+    /// The action's; an elevated [`crate::exec::run`] refuses an unverified plan.
+    #[serde(skip)]
+    pub provenance: Provenance,
+}
+
+impl ExecutionPlan {
+    /// The risk the person accepted for this run (the review dialog, or
+    /// `--accept-risk`). Call it only with an answer the caller also writes
+    /// to the audit log - never with the action's own risk by default.
+    pub fn accept_risk(self, up_to: RiskLevel) -> ExecutionPlan {
+        ExecutionPlan { accepted_risk: Some(up_to), ..self }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,13 +170,7 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
             let ids = if items.ids.is_empty() { "-".to_owned() } else { items.ids.join(", ") };
             display += &format!("  # {ITEMS_VARIABLE} = {ids}");
         }
-        return Ok(ExecutionPlan {
-            mode: "dry_run",
-            display_command: display,
-            args: None,
-            cleanup_args: None,
-            risk: None,
-        });
+        return Ok(ExecutionPlan { mode: "dry_run", display_command: display, ..Default::default() });
     }
     let mut prefix = String::new();
     if inputs.harden_backups && references_backup_dir(command) {
@@ -192,7 +202,7 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
         display_command: command.to_owned(),
         args: Some(command_args(format!("{prefix}{UTF8_OUTPUT}{command}"))?),
         cleanup_args,
-        risk: None,
+        ..Default::default()
     })
 }
 
@@ -319,6 +329,9 @@ pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, S
 /// writes the items file, [`items_file_path`]).
 pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Result<ExecutionPlan, PlanError> {
     let variables = scanner_variables(action, ctx);
+    // S6 G4: scanners.ps1 of a signed catalog runs elevated only as the verified copy.
+    let reread = !variables.is_empty() && ctx.scanners_lib.is_none() && action.provenance.is_signed();
+    let provenance = if reread { Provenance::default() } else { action.provenance };
     let items = match &action.items_command {
         Some(_) => Some(ItemsFile {
             path: items_file_path(ctx.state_dir, ctx.run_id, &action.id),
@@ -334,7 +347,7 @@ pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Resu
         ..Default::default()
     };
     if let (true, Some(preview)) = (dry_run, &action.preview_command) {
-        return build_execution_plan(preview, false, &base);
+        return Ok(ExecutionPlan { provenance, ..build_execution_plan(preview, false, &base)? });
     }
     let ops_state = (!action.ops.is_empty() && !dry_run).then(|| ops_state_path(ctx.state_dir, ctx.run_id, &action.id));
     let inputs = PlanInputs {
@@ -344,12 +357,26 @@ pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Resu
         ..base
     };
     let plan = build_execution_plan(&action.command, dry_run, &inputs)?;
-    Ok(ExecutionPlan { risk: (!dry_run).then_some(action.risk), ..plan })
+    Ok(ExecutionPlan { risk: (!dry_run).then_some(action.risk), provenance, ..plan })
 }
 
-/// A read-only plan: the "already applied?" check (G09) or the item listing (G05).
-pub fn read_only_plan(script: &str, target_user: Option<&TargetUser>) -> Result<ExecutionPlan, PlanError> {
-    build_execution_plan(script, false, &PlanInputs { target_user, ..Default::default() })
+type ReadOnlyPlan = Option<Result<ExecutionPlan, PlanError>>;
+
+fn read_only_plan(action: &ActionDef, script: Option<&String>, target_user: Option<&TargetUser>) -> ReadOnlyPlan {
+    let inputs = PlanInputs { target_user, ..Default::default() };
+    let plan = build_execution_plan(script?, false, &inputs);
+    Some(plan.map(|plan| ExecutionPlan { provenance: action.provenance, ..plan }))
+}
+
+/// `action_service.check_plan`: the read-only "already applied?" check
+/// (G09); None when the action has none.
+pub fn check_plan(action: &ActionDef, target_user: Option<&TargetUser>) -> ReadOnlyPlan {
+    read_only_plan(action, action.check_command.as_ref(), target_user)
+}
+
+/// The read-only item listing (G05); None when the action has no items.
+pub fn items_plan(action: &ActionDef, target_user: Option<&TargetUser>) -> ReadOnlyPlan {
+    read_only_plan(action, action.items_command.as_ref(), target_user)
 }
 
 /// The undo.ps1 step of a plain `undo_command` after a successful run
@@ -390,8 +417,9 @@ mod tests {
     #[test]
     fn only_a_real_run_carries_the_actions_risk() {
         let yaml = "module_id: m\ncategory: REPAIR\nactions:\n  - id: a\n    label_sk: A\n    label_en: A\n    \
-                    risk: MODERATE\n    command: 'Write-Output 1'\n    preview_command: 'Write-Output p'\n";
-        let action = crate::catalog::load_module("m.yaml", yaml).unwrap().actions.remove(0);
+                    risk: MODERATE\n    command: 'Write-Output 1'\n    preview_command: 'Write-Output p'\n    \
+                    check_command: 'Write-Output APPLIED'\n";
+        let mut action = crate::catalog::load_module("m.yaml", yaml).unwrap().actions.remove(0);
         let ctx = RunContext {
             app_dir: "C:\\A",
             state_dir: "C:\\S",
@@ -403,7 +431,20 @@ mod tests {
         };
         assert_eq!(prepare_plan(&action, false, &ctx).unwrap().risk, Some(RiskLevel::Moderate));
         assert_eq!(prepare_plan(&action, true, &ctx).unwrap().risk, None, "the preview only reads");
-        assert_eq!(read_only_plan("Get-Date", None).unwrap().risk, None);
+        assert_eq!(check_plan(&action, None).unwrap().unwrap().risk, None);
+        assert!(items_plan(&action, None).is_none());
+
+        // Every plan of an action carries where its text came from.
+        action.provenance = Provenance::SIGNED;
+        for plan in [prepare_plan(&action, false, &ctx), prepare_plan(&action, true, &ctx)] {
+            assert!(plan.unwrap().provenance.is_signed());
+        }
+        assert!(check_plan(&action, None).unwrap().unwrap().provenance.is_signed());
+        // ... except one that would read scanners.ps1 from the app folder again (S6 G4).
+        action.command = format!(". ${SCANNERS_LIB_VARIABLE}");
+        assert!(!prepare_plan(&action, false, &ctx).unwrap().provenance.may_run_elevated());
+        let copied = RunContext { scanners_lib: Some("C:\\Windows\\Temp\\x.ps1"), ..ctx };
+        assert!(prepare_plan(&action, false, &copied).unwrap().provenance.is_signed());
     }
 
     #[test]
@@ -447,7 +488,7 @@ mod tests {
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
         assert!(plan.cleanup_args.unwrap()[5].ends_with("UTF8; Remove-PfSafe $x"));
         // Read-only callers never get the ACL step.
-        let ro = read_only_plan("dir $env:ProgramData\\PortableFix", None).unwrap();
+        let ro = build_execution_plan("dir $env:ProgramData\\PortableFix", false, &PlanInputs::default()).unwrap();
         assert!(!ro.args.unwrap()[5].contains("$__pfDir"));
     }
 

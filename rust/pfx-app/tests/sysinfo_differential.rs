@@ -195,8 +195,6 @@ fn this_pc_measures_the_same() {
             }
         }
 
-        // Hosted runners are elevated: the test-only opt-out.
-        pfx_core::exec::allow_elevated_for_tests();
         let info = static_info();
         println!("{info:?}");
         let fields = [

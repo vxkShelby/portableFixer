@@ -5,11 +5,11 @@
 //! The snapshot starts no process and is bounded: a folder walk stops at its
 //! budget and gives a lower bound, the Recycle Bin gets [`Budgets::recycle_bin`].
 
+use crate::preflight::run_built_in;
 use crate::snapshot::round;
 use crate::state::Env;
 use pfx_core::audit::utc_now_iso;
-use pfx_core::exec::{self, CancelHandle, RunOptions};
-use pfx_core::plan::read_only_plan;
+use pfx_core::exec::RunError;
 use pfx_core::pystr::{collapse_whitespace, splitlines, strip};
 use pfx_core::target::Api;
 use pfx_core::value::Value;
@@ -424,16 +424,12 @@ pub fn static_info() -> StaticInfo {
     let windows = |name| read(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", name);
     let cpu = read(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
 
-    let limit = Some(STATIC_PS_TIMEOUT);
-    let opts = RunOptions { inactivity: limit, hard_cap: limit, ..RunOptions::default() };
-    let (finished, output) = match read_only_plan(STATIC_PS, None) {
-        Ok(plan) => {
-            let outcome = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
-            (outcome.exit_code >= 0, outcome.captured_output.join("\n"))
-        }
-        Err(_) => (false, String::new()),
+    let (finished, output) = match run_built_in(STATIC_PS, STATIC_PS_TIMEOUT) {
+        Ok(end) => (end.exit_code >= 0, end.stdout),
+        Err(RunError::TimedOut(stdout)) => (false, stdout),
+        Err(RunError::NotStarted(_)) => (false, Vec::new()),
     };
-    let (local_ip, ram_speed_mhz, disk_health_summary) = parse_static(&output, finished);
+    let (local_ip, ram_speed_mhz, disk_health_summary) = parse_static(&String::from_utf8_lossy(&output), finished);
 
     StaticInfo {
         os_name: os_name(

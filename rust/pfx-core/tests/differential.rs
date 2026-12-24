@@ -65,7 +65,15 @@ fn check(mismatches: &mut Vec<String>, what: &str, want: &Json, got: &Json) {
 }
 
 fn plan_json(plan: &ExecutionPlan) -> Json {
-    json!({ "mode": plan.mode, "display": plan.display_command, "argv": plan.args, "cleanup_argv": plan.cleanup_args })
+    // What CreateProcess gets, without the program (this machine's path).
+    let command_line = plan.args.as_ref().map(|args| pfx_core::exec::command_line("p", args).split_off("\"p\" ".len()));
+    json!({
+        "mode": plan.mode,
+        "display": plan.display_command,
+        "argv": plan.args,
+        "cleanup_argv": plan.cleanup_args,
+        "command_line": command_line,
+    })
 }
 
 /// `suggest` on every query of the oracle: ids, scores and matched words.
@@ -190,8 +198,8 @@ fn rust_matches_python_engine() {
                 };
                 plan::prepare_plan(action, mode == "dry_run", &ctx)
             }
-            "check" => plan::read_only_plan(action.check_command.as_deref().unwrap_or_default(), user),
-            "items" => plan::read_only_plan(action.items_command.as_deref().unwrap_or_default(), user),
+            "check" => plan::check_plan(action, user).expect("a check_command"),
+            "items" => plan::items_plan(action, user).expect("an items_command"),
             "undo" => {
                 let step = plan::undo_step(action.undo_command.as_deref().unwrap_or_default(), user);
                 check(&mut mismatches, &what, &entry["undo"], &json!([step]));
