@@ -1,0 +1,18 @@
+[package]
+name = "pfx-app"
+description = "What the window and the command line share: settings, state folder (Rust port, phase 1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+pfx-core = { path = "../pfx-core" }
+
+[dev-dependencies]
+# Hosted runners are elevated: the live system-information test needs the test-only opt-out.
+pfx-core = { path = "../pfx-core", features = ["elevated-tests"] }
+
+[lints]
+workspace = true

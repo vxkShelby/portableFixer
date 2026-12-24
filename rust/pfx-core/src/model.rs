@@ -80,6 +80,24 @@ pub struct ActionDef {
     pub has_undo: bool,
 }
 
+impl ActionDef {
+    pub fn label(&self, language: &str) -> &str {
+        if language == "en" {
+            &self.label_en
+        } else {
+            &self.label_sk
+        }
+    }
+
+    pub fn description(&self, language: &str) -> &str {
+        if language == "en" {
+            &self.description_en
+        } else {
+            &self.description_sk
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ModuleDef {
     pub module_id: String,

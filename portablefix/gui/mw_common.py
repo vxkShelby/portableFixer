@@ -2,6 +2,7 @@
 
 Re-exported from main_window, which is where tests import them from."""
 
+import html
 import re
 
 from PySide6.QtCore import Qt
@@ -198,6 +199,22 @@ _UPDATE_PHASE_KEYS = {
     "stage": "update_preparing",
     "launch": "update_starting",
 }
+
+
+def plain_tooltip(text: str) -> str:
+    """`text` as a tooltip (or message box text) that is shown as it is. Qt
+    renders one that looks like HTML as HTML (images, links), and these texts
+    come from the registry, files or another program's output (K2)."""
+    if "<" not in text:
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
+
+
+def set_plain_tooltip(widget: QWidget, text: str) -> None:
+    """The tooltip for the eye, the untouched text for a screen reader
+    (which would otherwise read the escaped tooltip)."""
+    widget.setToolTip(plain_tooltip(text))
+    widget.setAccessibleDescription(text)
 
 
 def _ignore_deleted(func):

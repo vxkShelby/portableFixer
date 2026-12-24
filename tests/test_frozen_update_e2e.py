@@ -107,6 +107,12 @@ def _install(work: Path) -> Path:
         path.write_bytes(data)
     (install_dir / "App").mkdir()
     shutil.copyfile(V1, install_dir / "App" / "PortableFix.exe")
+    # As every real install has: run as administrator (CI is), the swap starts
+    # the old exe again after a rollback only when the signed manifest covers it.
+    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "generate_sha256sums.py"), str(install_dir)],
+                   env=dict(os.environ, PYTHONIOENCODING="utf-8"), check=True, timeout=120)
+    sums = install_dir / "Data" / "SHA256SUMS"
+    sums.write_bytes(sign_for_tests(sums.read_bytes()))
     return install_dir
 
 
@@ -180,15 +186,21 @@ def test_frozen_app_updates_itself_and_the_new_version_relaunches(work_dir, star
     assert os.path.samefile(relaunched["cwd"], install_dir)
 
 
-def test_frozen_app_rolls_back_a_failed_swap_and_the_old_version_relaunches(work_dir):
-    # The swap moves the new folders in, finds the staged Vendor\ empty (the probe emptied it after staging),
+@pytest.mark.parametrize("sabotage", ["--sabotage-vendor", "--sabotage-exe"])
+def test_frozen_app_rolls_back_a_failed_swap_and_the_old_version_relaunches(work_dir, sabotage):
+    from portablefix import elevation
+
+    if sabotage == "--sabotage-exe" and not elevation.is_admin():
+        pytest.skip("the swap checks the exe only as administrator")
+    # The swap moves the new folders in, finds the staged Vendor\ empty or, as administrator, the staged exe
+    # changed (the probe did that after staging),
     # puts the old ones back and still relaunches - the OLD exe, through the frozen bootloader.
     zip_path = _release_zip(work_dir)
     install_dir = _install(work_dir)
     old_exe = (install_dir / "App" / "PortableFix.exe").read_bytes()
 
     probe = subprocess.run(
-        [str(install_dir / "App" / "PortableFix.exe"), "--probe-apply", str(zip_path), "--sabotage-vendor"],
+        [str(install_dir / "App" / "PortableFix.exe"), "--probe-apply", str(zip_path), sabotage],
         cwd=str(install_dir), timeout=120,
     )
 

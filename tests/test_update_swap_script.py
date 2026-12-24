@@ -6,6 +6,8 @@ PowerShell: Windows PowerShell 5.1 on the Windows CI runner, pwsh elsewhere
 (PORTABLEFIX_TEST_PWSH or PATH). Nothing is stubbed except where a test says
 so - the job's small MaxWaitSec/RenameTries values keep the retry loops short.
 """
+import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +22,7 @@ import pytest
 from portablefix import update_swap
 from portablefix.update_swap import stage_update, write_swap_job
 from portablefix.update_swap_script import SWAP_SCRIPT
+from portablefix.version import APP_VERSION
 from update_fixtures import make_install, noop_gui_exe, release_files, sums_for, write_release_zip
 
 _FAST_JOB = dict(max_wait_sec=10, rename_tries=2, rename_delay_ms=10, poll_ms=50, sums_tries=2, sums_delay_ms=10)
@@ -703,6 +706,171 @@ def test_swap_rollback_removes_the_parked_new_folders_without_following_links(tm
     _assert_untouched(install_dir)
     for parked in ("App.failed", "Modules.failed", "Vendor.failed", "_update_stage"):
         assert not os.path.lexists(install_dir / parked), parked
+
+
+# --- VerifyApp: administrator on an install a standard user can write -------
+
+
+def _prepare_verified(tmp_path: Path):
+    # The job lists the old files from the install's signed manifest, which
+    # _prepare's install does not have - so the job is written again after it.
+    exe = _relaunch_probe()
+    install_dir, staged, job = _prepare(tmp_path, pids=[4242])
+    (install_dir / "App" / "PortableFix.exe").write_bytes(exe + b"old")
+    (install_dir / "App" / "PortableFix.exe").chmod(0o755)
+    (install_dir / "Data" / "SHA256SUMS").write_bytes(sums_for({"App/PortableFix.exe": exe + b"old"}, version=APP_VERSION))
+    log_dir = job.log_file.parent
+    job = write_swap_job(staged, install_dir, [_stand_in_app(log_dir)], log_dir, verify_app=True, **_FAST_JOB)
+    return install_dir, staged, job
+
+
+def test_verified_swap_installs_and_starts_an_untouched_update(tmp_path):
+    install_dir, _, job = _prepare_verified(tmp_path)
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "App check FAILED" not in _log(job)
+    assert "relaunched " in _log(job)
+    assert not (install_dir / "App.old").exists()
+
+
+@pytest.mark.parametrize("attack", ["exe", "dll"])
+def test_verified_swap_rolls_back_an_app_folder_changed_after_staging(tmp_path, attack):
+    install_dir, staged, job = _prepare_verified(tmp_path)
+    old = (install_dir / "App" / "PortableFix.exe").read_bytes()
+    name = "PortableFix.exe" if attack == "exe" else "version.dll"
+    (staged.stage_root / "App" / name).write_bytes(_relaunch_probe() + b"evil")
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_ROLLED_BACK
+    assert "App check FAILED" in _log(job) and name in _log(job)
+    # The old version matches its own signed manifest, so it is started again.
+    assert (install_dir / "App" / "PortableFix.exe").read_bytes() == old
+    assert "relaunched " in _log(job)
+    assert not (install_dir / "App" / "version.dll").exists()
+
+
+def test_verified_swap_never_starts_an_old_exe_that_was_replaced(tmp_path):
+    # Forcing a rollback must not be a way to get another "old" exe started.
+    install_dir, staged, job = _prepare_verified(tmp_path)
+    (staged.stage_root / "App" / "PortableFix.exe").write_bytes(b"evil")
+    (install_dir / "App" / "PortableFix.exe").write_bytes(_relaunch_probe() + b"evil")
+
+    result = _run(job, tmp_path)
+
+    assert result.returncode == 0
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_ROLLED_BACK
+    assert "relaunched " not in _log(job)
+    assert "relaunch FAILED" in _log(job)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="relies on Windows mandatory file locking")
+def test_verified_app_cannot_be_replaced_between_the_check_and_the_start(tmp_path):
+    install_dir, _, job = _prepare_verified(tmp_path)
+    before_start = "try {\n    if (-not $relaunch)"
+    assert SWAP_SCRIPT.count(before_start) == 1
+    attack = (
+        "try { [IO.File]::WriteAllText($Cfg.AppExe, 'evil'); Log 'ATTACK wrote' } catch { Log 'write refused' }\n"
+        "try { [IO.File]::Move($Cfg.AppExe, $Cfg.AppExe + '.x'); Log 'ATTACK renamed' } catch { Log 'rename refused' }\n"
+        "try { [IO.Directory]::Move($Cfg.AppDir, $Cfg.AppDir + '.x'); Log 'ATTACK moved' } catch { Log 'move refused' }\n"
+    )
+    job.script_path.write_text(SWAP_SCRIPT.replace(before_start, attack + before_start), encoding="utf-8-sig")
+
+    _run(job, tmp_path)
+
+    log = _log(job)
+    assert "ATTACK" not in log, log
+    assert all(f"{what} refused" in log for what in ("write", "rename", "move"))
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "relaunched " in log
+
+
+def _test_link(tmp_path: Path, path: Path, fsutil: str = "") -> str:
+    """The script's own Test-Link on path; fsutil: PowerShell put in place of the real one."""
+    start = SWAP_SCRIPT.index("function Test-Link")
+    fn = SWAP_SCRIPT[start : SWAP_SCRIPT.index("# A link above App")]
+    call = "([System.Environment]::SystemDirectory + '\\fsutil.exe')"
+    assert call in fn
+    if fsutil:
+        fn = fn.replace(call, "{ $global:LASTEXITCODE = 0; " + fsutil + " }")
+    script = tmp_path / "test_link.ps1"
+    script.write_text("$ErrorActionPreference = 'SilentlyContinue'\n" + fn + "Test-Link $args[0]\n", encoding="utf-8-sig")
+    return subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(path)],
+        capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW,
+    ).stdout.strip()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions and ACLs")
+def test_test_link_fails_closed_and_knows_onedrive_from_a_link(tmp_path):
+    import _winapi
+
+    real, junction = tmp_path / "real", tmp_path / "junction [x]"
+    real.mkdir()
+    _winapi.CreateJunction(str(real), str(junction))
+    assert _test_link(tmp_path, real) == "False"
+    assert _test_link(tmp_path, junction) == "True"
+    # The reparse attribute without the name-surrogate bit: OneDrive, deduplication.
+    for tag in ("0x9000601a", "0x80000013"):
+        assert _test_link(tmp_path, junction, fsutil=f"'Reparse Tag Value : {tag}'") == "False", tag
+    assert _test_link(tmp_path, junction, fsutil="'no tag'") == "True"
+    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+    subprocess.run([str(icacls), str(junction), "/deny", "*S-1-1-0:(F)", "/L"], check=True, capture_output=True, timeout=30)
+    try:
+        assert _test_link(tmp_path, junction) == "True"
+    finally:
+        # Best effort: whether the parent folder's rights are enough differs between PCs.
+        with contextlib.suppress(OSError):
+            os.rmdir(junction)
+
+
+def test_verified_swap_does_not_start_an_app_with_a_dll_planted_after_the_check(tmp_path):
+    install_dir, _, job = _prepare_verified(tmp_path)
+    after_check = "            $sumsOk = Update-Sums\n"
+    assert SWAP_SCRIPT.count(after_check) == 1
+    plant = "[IO.File]::WriteAllText($Cfg.AppDir + '/version.dll', 'evil')\n"
+    job.script_path.write_text(SWAP_SCRIPT.replace(after_check, after_check + plant), encoding="utf-8-sig")
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "version.dll is not in the signed file list, not started as administrator" in _log(job)
+    assert "relaunched " not in _log(job)
+
+
+def test_verified_swap_installs_but_does_not_start_an_app_below_a_link(tmp_path):
+    # The link could be pointed elsewhere after the check. A volume mounted
+    # in a folder looks the same, so the update itself is not refused.
+    real = tmp_path / "real"
+    real.mkdir()
+    _symlink_or_skip(tmp_path / "link", real)
+    install_dir, _, job = _prepare_verified(tmp_path / "link")
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "is a link, not started as administrator" in _log(job)
+    assert "relaunched " not in _log(job)
+
+
+@pytest.mark.parametrize("extra", ["", "App/lib/evil.dll"])
+def test_verified_swap_accepts_only_listed_files_in_a_subfolder_of_app(tmp_path, extra):
+    # A later release may ship more than the one exe; this version's script
+    # is the one that has to install it.
+    install_dir, staged, job = _prepare_verified(tmp_path)
+    (staged.stage_root / "App" / "lib").mkdir()
+    (staged.stage_root / "App" / "lib" / "a.dll").write_bytes(b"lib")
+    if extra:
+        (staged.stage_root / extra).write_bytes(b"evil")
+    staged.app_files["App/lib/a.dll"] = hashlib.sha256(b"lib").hexdigest()
+    log_dir = job.log_file.parent
+    job = write_swap_job(staged, install_dir, [_stand_in_app(log_dir)], log_dir, verify_app=True, **_FAST_JOB)
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == (update_swap.UPDATE_STATUS_ROLLED_BACK if extra else update_swap.UPDATE_STATUS_OK)
 
 
 def test_swap_logs_how_many_items_a_stuck_backup_still_holds(tmp_path):

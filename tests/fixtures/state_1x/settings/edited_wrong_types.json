@@ -1,0 +1,37 @@
+{
+  "language": "sk",
+  "dry_run": "false",
+  "winget_ignored_ids": [
+    "Acme.Editor",
+    7,
+    null
+  ],
+  "winget_updated_unknown": {
+    "Acme.Player": 2
+  },
+  "winget_auto_check_minutes": true,
+  "custom_presets": {
+    "ok": [
+      "a",
+      1
+    ],
+    "empty": [],
+    "text": "a",
+    " ": [
+      "a"
+    ]
+  },
+  "technician_name": null,
+  "quiet_mode": "false",
+  "redact_for_client": 1,
+  "branding_company": {},
+  "branding_company_id": "I\u010cO 00000000",
+  "branding_contact": "servis@example.com",
+  "branding_logo": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "sysinfo_collapsed": true,
+  "first_run_seen": true,
+  "home_mode": false,
+  "theme": "DARK",
+  "last_host": 5,
+  "allow_modified_modules": "true"
+}

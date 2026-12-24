@@ -1,0 +1,89 @@
+{
+  "run_id": "20260803T080000-00000001",
+  "hostname": "DIELNA-PC01",
+  "generated_at": "2026-08-03T08:00:09.123456+00:00",
+  "os": "Windows-11-10.0.26100-SP0",
+  "snapshot_before": {
+    "free_gb": 100.0,
+    "total_gb": 476.0
+  },
+  "snapshot_after": {
+    "free_gb": 101.5,
+    "total_gb": 476.0
+  },
+  "actions": [
+    {
+      "timestamp": "2026-08-03T08:00:02.123456+00:00",
+      "module_id": "_system",
+      "action_id": "restore_point",
+      "label": "restore_point",
+      "risk": "UNKNOWN",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "System Restore Point created."
+    },
+    {
+      "timestamp": "2026-08-03T08:00:03.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_disk_report",
+      "label": "Stav disku (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "Disk: ACME SSD 512GB\n\u017elt\u00fd k\u00f4\u0148"
+    },
+    {
+      "timestamp": "2026-08-03T08:00:04.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_failing",
+      "label": "Zlyh\u00e1 (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 7,
+      "dry_run": false,
+      "output": "Pr\u00edstup odmietnut\u00fd."
+    },
+    {
+      "timestamp": "2026-08-03T08:00:05.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_service_note",
+      "label": "Zmena s n\u00e1vratom (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "ok"
+    },
+    {
+      "timestamp": "2026-08-03T08:00:07.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_irreversible",
+      "label": "Zmena bez n\u00e1vratu (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "ok"
+    },
+    {
+      "timestamp": "2026-08-03T08:00:08.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_needs_restart",
+      "label": "Zmena s re\u0161tartom (vzorka)",
+      "risk": "REQUIRES_REBOOT",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "ok"
+    }
+  ],
+  "requires_restart": [
+    {
+      "timestamp": "2026-08-03T08:00:08.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_needs_restart",
+      "label": "Zmena s re\u0161tartom (vzorka)",
+      "risk": "REQUIRES_REBOOT",
+      "exit_code": 0,
+      "dry_run": false,
+      "output": "ok"
+    }
+  ],
+  "previous_comparison": null
+}

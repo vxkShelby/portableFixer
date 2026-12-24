@@ -178,6 +178,8 @@ def test_text_on_its_own_tint_reaches_wcag_aa(theme):
         for base in ("bg", "surface"):
             tinted = _over(palette[fill], palette["tint"], palette[base])
             assert _contrast(palette[token], tinted) >= 4.5, (theme, token, base)
+    # The selected row of a list: accent text on the accent tint over the list's fill.
+    assert _contrast(palette["accent_text"], _over(palette["accent"], palette["tint"], palette["inset"])) >= 4.5, theme
     # Banners: body text on a warn / bad / accent tint.
     for fill in ("warn", "bad", "accent"):
         for base in ("bg", "surface"):
@@ -186,6 +188,20 @@ def test_text_on_its_own_tint_reaches_wcag_aa(theme):
     chunk = _over(palette["accent"], 90, palette["control_hover"])
     assert "rgba($accent_rgb, 90)" in style.STYLE_TEMPLATE
     assert _contrast(palette["text"], chunk) >= 4.5, theme
+
+
+@pytest.mark.parametrize("theme", sorted(style.PALETTES))
+def test_lists_and_dialog_texts_have_their_own_rules(theme):
+    # Without these a list shows Qt's grey header and blue selection, and a
+    # ticked row's box is drawn by the Windows style (black on dark).
+    sheet = style.build_stylesheet(theme)
+    for selector in (
+        "QTreeView::item:selected, QListView::item:selected", "QHeaderView::section", "QTreeView::indicator:checked",
+        "QTreeView:focus, QListView:focus", "QLabel#dialogReason", "QLabel#dialogFacts", "QLabel#dialogNotice",
+        'QLabel#dialogNotice[kind="warning"]', 'QLabel#dialogNotice[kind="blocker"]',
+        "QToolButton#iconBtn::menu-indicator",
+    ):
+        assert selector + " {" in sheet, selector
 
 
 def test_alpha_tokens_pass_through_and_removed_tokens_are_gone():

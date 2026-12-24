@@ -5,7 +5,7 @@ from portablefix.gui import icons
 # The names the redesign uses (research/redesign/SPEC.md, section 5).
 NAMES = {
     "Home", "Diagnostic", "Broom", "Repair", "Shield", "Bug", "Devices", "Package", "Delete", "TVMonitor",
-    "Search", "Settings", "Info", "ChevronDown", "ChevronRight", "Cancel", "Undo", "Refresh",
+    "Search", "Settings", "Info", "ChevronDown", "ChevronRight", "Cancel", "Undo", "Refresh", "Work", "Document",
 }
 
 

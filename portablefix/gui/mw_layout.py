@@ -44,6 +44,7 @@ from .mw_common import (
     _RowPushButton,
     _UPDATE_PHASE_KEYS,
     _WatchedLabel,
+    plain_tooltip,
 )
 
 CATEGORY_I18N_KEYS = {
@@ -72,6 +73,8 @@ CATEGORY_ICONS = {
     ModuleCategory.DRIVER_UPDATES: "Devices",
     ModuleCategory.WINGET: "Package",
     ModuleCategory.UNINSTALLER: "Delete",
+    ModuleCategory.JOB: "Work",
+    ModuleCategory.REPORTS: "Document",
 }
 # Pages that are tools or steps of a job, not lists of catalog actions.
 TOOL_CATEGORIES = (ModuleCategory.WINGET, ModuleCategory.UNINSTALLER)
@@ -168,9 +171,9 @@ class LayoutMixin:
                 user=target.target_user or target.target_sid or "?",
                 process_user=target.process_user or target.process_sid or "?", sid=target.target_sid or "?",
             )
-            chip.setToolTip(f"{sentence}\n{sentence_tip}")
+            chip.setToolTip(plain_tooltip(f"{sentence}\n{sentence_tip}"))
         else:
-            chip.setToolTip(sentence)
+            chip.setToolTip(plain_tooltip(sentence))
         chip.setAccessibleName(f"{text}. {sentence}" if sentence else text)
         return chip
 

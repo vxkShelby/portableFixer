@@ -182,6 +182,32 @@ QFrame#dialogFooter {
     background-color: $surface;
     border-top: 1px solid $line;
 }
+/* Why the dialog's main button is disabled. */
+QLabel#dialogReason {
+    color: $warn;
+    font-size: 9pt;
+}
+QLabel#dialogFacts {
+    color: $muted;
+    font-size: 9pt;
+}
+/* A banner inside a dialog; "kind" says which (info when unset). */
+QLabel#dialogNotice {
+    background-color: rgba($accent_rgb, $tint);
+    border: 1px solid rgba($accent_rgb, 115);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 9pt;
+    color: $text;
+}
+QLabel#dialogNotice[kind="warning"] {
+    background-color: rgba($warn_rgb, $tint);
+    border-color: rgba($warn_rgb, 115);
+}
+QLabel#dialogNotice[kind="blocker"] {
+    background-color: rgba($bad_rgb, $tint);
+    border-color: rgba($bad_rgb, 115);
+}
 
 /* ---- sidebar ---- */
 QListWidget#categoryList {
@@ -193,7 +219,7 @@ QListWidget#categoryList {
     outline: none;
 }
 QListWidget#categoryList::item {
-    padding: 7px 9px;
+    padding: 5px 9px;
     border-radius: 6px;
     border-left: 3px solid transparent;
     color: $text_soft;
@@ -581,6 +607,10 @@ QToolButton#iconBtn {
     min-width: 26px;
     min-height: 26px;
 }
+QToolButton#iconBtn::menu-indicator {
+    image: none;
+    width: 0px;
+}
 QToolButton#iconBtn:hover {
     background-color: $control_hover;
 }
@@ -626,9 +656,31 @@ QToolButton#actionDetailToggle:focus {
 /* ---- inputs ---- */
 /* QSpinBox keeps the style's frame and arrows (a bordered one loses the
    arrows, and the build has no image to draw them with): colours only. */
-QSpinBox {
+QSpinBox, QDateTimeEdit {
     background-color: $inset;
     color: $text;
+}
+/* Selected text, not the Windows highlight colour. */
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDateTimeEdit {
+    selection-background-color: $accent;
+    selection-color: $on_fill;
+}
+/* The calendar a date field opens: its bar and the row of day names take
+   the Windows colours. The two arrows are black images, hence the grey. */
+QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: $control;
+}
+QCalendarWidget QToolButton {
+    color: $text;
+    background-color: transparent;
+}
+QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {
+    background-color: $disabled;
+    border-radius: 4px;
+}
+QCalendarWidget QAbstractItemView {
+    alternate-background-color: $control;
+    border-radius: 0;
 }
 QLineEdit, QComboBox {
     background-color: $inset;
@@ -659,6 +711,48 @@ QPlainTextEdit, QTextEdit, QAbstractItemView {
     background-color: $inset;
     border: 1px solid $line;
     border-radius: 6px;
+    color: $text;
+}
+/* ---- lists and lists with columns (SPEC "Lists that look like tables") ---- */
+QAbstractItemView {
+    selection-background-color: rgba($accent_rgb, $tint);
+    selection-color: $accent_text;
+    outline: none;
+}
+/* One tab stop per list: its border carries the keyboard focus. */
+QTreeView:focus, QListView:focus {
+    border-color: $accent;
+}
+QTreeView::item {
+    min-height: 26px;
+    padding: 1px 6px;
+    border: none;
+    border-bottom: 1px solid $line;
+}
+QListView::item {
+    padding: 3px 6px;
+}
+QTreeView::item:hover, QListView::item:hover {
+    background-color: rgba($overlay_rgb, $veil);
+}
+QTreeView::item:selected, QListView::item:selected {
+    background-color: rgba($accent_rgb, $tint);
+    color: $accent_text;
+}
+QHeaderView {
+    background-color: transparent;
+    border: none;
+}
+QHeaderView::section {
+    background-color: $inset;
+    border: none;
+    border-bottom: 1px solid $line_strong;
+    padding: 5px 6px;
+    font-size: 9pt;
+    font-weight: 600;
+    color: $muted;
+}
+QHeaderView::section:hover {
     color: $text;
 }
 QComboBox QAbstractItemView, QMenu {
@@ -725,7 +819,7 @@ QRadioButton:focus, QCheckBox:focus {
 QCheckBox:disabled, QRadioButton:disabled {
     color: $disabled;
 }
-QCheckBox::indicator, QRadioButton::indicator {
+QCheckBox::indicator, QRadioButton::indicator, QTreeView::indicator {
     width: 14px;
     height: 14px;
     border: 1px solid $control_border;
@@ -735,18 +829,19 @@ QCheckBox::indicator, QRadioButton::indicator {
 QRadioButton::indicator {
     border-radius: 8px;
 }
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTreeView::indicator:hover {
     border-color: $accent;
 }
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QTreeView::indicator:checked {
     background-color: $accent;
     border-color: $accent;
 }
-QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QTreeView::indicator:disabled {
     border-color: $line_strong;
     background: $bg;
 }
-QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled {
+QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled,
+QTreeView::indicator:checked:disabled {
     background-color: $disabled;
     border-color: $disabled;
 }

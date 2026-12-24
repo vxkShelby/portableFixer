@@ -5,7 +5,6 @@ a details strip for the focused row, an action bar and a folded log.
 The uninstaller, the program updates and the Reports page fill it; what a
 row means and what the primary button does stays with each page."""
 
-import html
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -26,28 +25,12 @@ from PySide6.QtWidgets import (
 
 from .. import i18n
 from .flow_layout import FlowLayout
-from .mw_common import fit_lines
+from .mw_common import fit_lines, plain_tooltip, set_plain_tooltip
 
 KEY_ROLE = Qt.ItemDataRole.UserRole
 # What a column sorts by when its text would sort wrongly (sizes, dates).
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 _CHECKABLE = Qt.ItemFlag.ItemIsUserCheckable
-
-
-def plain_tooltip(text: str) -> str:
-    """`text` as a tooltip that is shown as it is. Qt renders a tooltip that
-    looks like HTML as HTML (images, links), and these texts come from the
-    registry, report files on the stick or another program's output (K2)."""
-    if "<" not in text:
-        return text
-    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
-
-
-def set_plain_tooltip(widget: QWidget, text: str) -> None:
-    """The tooltip for the eye, the untouched text for a screen reader
-    (which would otherwise read the escaped tooltip)."""
-    widget.setToolTip(plain_tooltip(text))
-    widget.setAccessibleDescription(text)
 
 
 class _Row(QTreeWidgetItem):
@@ -264,6 +247,7 @@ class ToolPage(QFrame):
             item.setData(column, SORT_ROLE, value)
         if tooltip:
             item.setToolTip(0, plain_tooltip(tooltip))
+            item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, tooltip)
         if checkable:
             item.setFlags(item.flags() | _CHECKABLE)
             item.setCheckState(0, Qt.CheckState.Unchecked)

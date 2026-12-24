@@ -48,10 +48,11 @@ this repository.
   any entry ends the search.
 - Each page has a header with its name, how many actions it has and how many
   are selected, the risk filter (for that page) and one "Select" menu.
-- The Overview shows the health of the PC right under "Analyze", with "Select
+- The Dashboard shows the health of the PC right under "Analyze", with "Select
   all recommended". The category tiles are gone; the navigation has them.
-- "Job and hand-over" is a page: the job, the hardware tests and the runs on
-  this PC. "Winget updates" is now called "Program updates".
+- "Job and hand-over" is a page: the job, the hand-over forms and the hardware
+  tests. The saved runs are on the Reports page. "Winget updates" is now called
+  "Program updates".
 - "This PC" (the system panel) opens from the top bar and takes no width when
   closed. It starts closed on screens narrower than 1440 px.
 - A preset asks before it replaces a selection made by hand. Health fixes and
@@ -59,17 +60,24 @@ this repository.
   bottom bar what it did.
 - Ctrl+A selects the actions of the current page only. On "All actions" it
   needs a search or a risk filter first.
+- The settings button opens one Settings dialog: language, look and view,
+  technician and company, updates and network, data on this stick, help. The
+  settings menu is gone.
 - A newer version of PortableFix is a dot on the settings button and a line
-  on the Overview, not a banner. The language button is gone from the top
+  on the Dashboard, not a banner. The language button is gone from the top
   bar; the language is in the settings and on Ctrl+L.
 - Whose profile the settings go to is on the account chip in the top bar. A
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- Program names, folders, package ids and command output with HTML in them are
+  shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
   so settings start from the defaults in the new one.
+- A damaged `settings.json` with a number of thousands of digits or thousands of
+  nested brackets no longer stops the app from starting; it uses the defaults.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
 - Two starts at the same moment no longer wait 60 seconds for each other
@@ -137,6 +145,10 @@ this repository.
   to action; the Right arrow reaches a row's preview and details.
 - Undo of the High Performance plan switch no longer changes the plan to
   Balanced when the action ran twice or had not switched anything.
+- An update run as administrator on a stick or a per-user install checks
+  `App` against the signed file list once more before it starts the new
+  version, and puts the old one back if a file was changed in between. Its
+  script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
 
 ## 1.25.0 - 2026-12-23
 

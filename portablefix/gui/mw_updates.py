@@ -12,7 +12,7 @@ from . import confirm_dialog
 from .. import elevation, paths, update_swap, updater
 from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
-from .mw_common import _UPDATE_PHASE_KEYS, _thread_running
+from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, plain_tooltip, set_plain_tooltip
 
 
 class UpdatesMixin:
@@ -124,7 +124,7 @@ class UpdatesMixin:
         self._update_phase = phase
         self._update_progress = (0, 0)
         self.update_banner_label.setText(self._t(_UPDATE_PHASE_KEYS[phase]))
-        self.update_banner_label.setToolTip("")
+        set_plain_tooltip(self.update_banner_label, "")
         self.update_button.setEnabled(False)
         self.update_dismiss_button.setEnabled(False)
         self.progress_bar.setFormat("%p%")  # bytes, not an action count
@@ -168,7 +168,7 @@ class UpdatesMixin:
             dest_dir = Path(tempfile.mkdtemp(prefix="PortableFixUpdate_"))
         except OSError as exc:
             self.update_banner_label.setText(self._t("update_download_failed"))
-            self.update_banner_label.setToolTip(str(exc))
+            set_plain_tooltip(self.update_banner_label, str(exc))
             return
         self._discard_update_download()
         self._update_download_dir = dest_dir
@@ -203,7 +203,7 @@ class UpdatesMixin:
             self.update_banner_label.setText(self._t("update_download_failed"))
             # The technician's "why" (HTTP error, hash mismatch) without
             # pushing a raw exception text into the banner itself.
-            self.update_banner_label.setToolTip(error)
+            set_plain_tooltip(self.update_banner_label, error)
             return
         install_dir = paths.get_base_dir()
         if not updater.is_writable(install_dir):
@@ -227,10 +227,12 @@ class UpdatesMixin:
         if staged is None:
             self._end_update_step()
             self.update_banner_label.setText(self._t("update_stage_failed"))
-            self.update_banner_label.setToolTip(error)
+            set_plain_tooltip(self.update_banner_label, error)
             QMessageBox.warning(
                 self, self._t("app_title"),
-                self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL),
+                plain_tooltip(
+                    self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL)
+                ),
             )
             return
         self._staged_update = staged
@@ -318,12 +320,12 @@ class UpdatesMixin:
         log_dir = result.log_dir or updater.update_log_dir() or "%TEMP%\\PortableFixUpdate"
         QMessageBox.warning(
             self, self._t("app_title"),
-            self._t("update_launch_failed_detail").format(
+            plain_tooltip(self._t("update_launch_failed_detail").format(
                 reason=self._t(f"update_reason_{result.reason}"),
                 detail=detail,
                 log_dir=log_dir,
                 url=updater.RELEASES_PAGE_URL,
-            ),
+            )),
         )
 
     def _on_restart_as_admin(self) -> None:
@@ -349,9 +351,9 @@ class UpdatesMixin:
         if blockers:
             QMessageBox.warning(
                 self, self._t("app_title"),
-                self._t("elevation_refused_integrity").format(
+                plain_tooltip(self._t("elevation_refused_integrity").format(
                     files=format_mismatches(blockers, self._t("integrity_more"))
-                ),
+                )),
             )
             return
         if self._long_running_tasks():  # a batch may have started during the check

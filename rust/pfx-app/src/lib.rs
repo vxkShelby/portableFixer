@@ -1,0 +1,16 @@
+//! `pfx-app` - what the window and the command line share: settings, state
+//! folder, pre-flight, batch runner, reports, texts. No `unsafe`, no network,
+//! and processes start only through `pfx_core::exec`.
+#![forbid(unsafe_code)]
+
+pub mod branding;
+#[cfg(windows)]
+pub mod install_registry;
+pub mod json;
+pub mod preflight;
+pub mod safety;
+pub mod settings;
+pub mod snapshot;
+pub mod state;
+#[cfg(windows)]
+pub mod sysinfo;

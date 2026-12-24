@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .. import i18n
 from ..items import Item
 from .confirm_dialog import LARGE, DialogShell
+from .mw_common import plain_tooltip
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -77,8 +78,10 @@ class ItemsDialog(DialogShell):
             row.setData(0, _ID_ROLE, item.id)
             # A long detail is cut by its column: the whole of it is here
             # and in the line under the list.
+            tooltip = f"{item.id}\n{item.detail}" if item.detail else item.id
             for column in range(3):
-                row.setToolTip(column, f"{item.id}\n{item.detail}" if item.detail else item.id)
+                row.setToolTip(column, plain_tooltip(tooltip))
+            row.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, tooltip)
             self.list_widget.addTopLevelItem(row)
         # Name and note as wide as their text, the detail takes the rest.
         header = self.list_widget.header()

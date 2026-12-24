@@ -18,6 +18,7 @@ from portablefix.diagnostics import install_excepthook, install_native_logging, 
 from portablefix.elevation import is_admin
 from portablefix.gui import first_run, style
 from portablefix.gui.main_window import _ORPHANED_RUNNERS, CLOSING_MUTEX_NAME, MainWindow
+from portablefix.gui.mw_common import plain_tooltip
 from portablefix.integrity import IntegrityCheckRunner, check_integrity, format_mismatches
 from portablefix.paths import (
     app_icon_path,
@@ -106,7 +107,7 @@ def _update_status_message(install_dir, language: str) -> str | None:
     key = updater.update_status_message_key(status, restored)
     if key is None:
         return None
-    return i18n.translate(key, language).format(log_dir=updater.update_log_dir() or "%TEMP%\\PortableFixUpdate")
+    return i18n.translate(key, language).format(log_dir=updater.latest_log_dir() or "%TEMP%\\PortableFixUpdate")
 
 
 def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardButton.Ok):
@@ -114,7 +115,7 @@ def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardBu
     stylesheet (review G10). kind: "question", "warning" or "critical". Returns the
     StandardButton value clicked (Esc = No / Ok)."""
     icon = {"question": QMessageBox.Icon.Question, "critical": QMessageBox.Icon.Critical}.get(kind, QMessageBox.Icon.Warning)
-    box = QMessageBox(icon, title, text, buttons)
+    box = QMessageBox(icon, title, plain_tooltip(text), buttons)
     try:
         box.setStyleSheet(style.stylesheet())
     except Exception:
@@ -456,9 +457,11 @@ def main() -> int:
                 QMessageBox.warning(
                     window,
                     i18n.translate("app_title", settings.language),
-                    i18n.translate("integrity_warning", settings.language)
-                    + "\n"
-                    + format_mismatches(mismatches, i18n.translate("integrity_more", settings.language)),
+                    plain_tooltip(
+                        i18n.translate("integrity_warning", settings.language)
+                        + "\n"
+                        + format_mismatches(mismatches, i18n.translate("integrity_more", settings.language))
+                    ),
                 )
 
         # Hashing every shipped file can take a visible moment on slow USB
@@ -470,7 +473,7 @@ def main() -> int:
         # After the integrity runner is started, so reading this modal
         # doesn't also hold up the background check.
         if update_message:
-            QMessageBox.warning(window, i18n.translate("app_title", settings.language), update_message)
+            QMessageBox.warning(window, i18n.translate("app_title", settings.language), plain_tooltip(update_message))
         _start_dev_update(window, args, raw_base_dir)
         if resume is not None:
             window.resume_batch(resume)

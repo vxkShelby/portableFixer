@@ -82,7 +82,8 @@ fn write_str(out: &mut String, s: &str, ensure_ascii: bool) {
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
-            c if ensure_ascii && !c.is_ascii() => {
+            // DEL too: Python keeps only ' '..'~' as they are.
+            c if ensure_ascii && !(' '..='~').contains(&c) => {
                 let mut units = [0u16; 2];
                 for unit in c.encode_utf16(&mut units) {
                     let _ = write!(out, "\\u{unit:04x}");
@@ -94,7 +95,22 @@ fn write_str(out: &mut String, s: &str, ensure_ascii: bool) {
     out.push('"');
 }
 
-fn write_value(out: &mut String, v: &Value, ensure_ascii: bool) {
+/// `depth`: None = `json.dumps`' one-line form, else the nesting level of
+/// `indent=2`, where every item starts a line.
+fn write_value(out: &mut String, v: &Value, ensure_ascii: bool, depth: Option<usize>) {
+    let inner = depth.map(|d| d + 1);
+    let new_line = |out: &mut String, depth: Option<usize>| {
+        if let Some(d) = depth {
+            out.push('\n');
+            out.push_str(&"  ".repeat(d));
+        }
+    };
+    let separate = |out: &mut String, n: usize| {
+        if n > 0 {
+            out.push_str(if inner.is_some() { "," } else { ", " });
+        }
+        new_line(out, inner);
+    };
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -103,30 +119,30 @@ fn write_value(out: &mut String, v: &Value, ensure_ascii: bool) {
         }
         Value::Float(f) => out.push_str(&float_repr(*f)),
         Value::Str(s) => write_str(out, s, ensure_ascii),
+        Value::Seq(items) if items.is_empty() => out.push_str("[]"),
         Value::Seq(items) => {
             out.push('[');
             for (n, item) in items.iter().enumerate() {
-                if n > 0 {
-                    out.push_str(", ");
-                }
-                write_value(out, item, ensure_ascii);
+                separate(out, n);
+                write_value(out, item, ensure_ascii, inner);
             }
+            new_line(out, depth);
             out.push(']');
         }
+        Value::Map(entries) if entries.is_empty() => out.push_str("{}"),
         Value::Map(entries) => {
             out.push('{');
             for (n, (k, item)) in entries.iter().enumerate() {
-                if n > 0 {
-                    out.push_str(", ");
-                }
+                separate(out, n);
                 match k {
                     Value::Str(s) => write_str(out, s, ensure_ascii),
                     // json.dumps turns int/float/bool/None keys into strings.
                     other => write_str(out, &dumps(other, ensure_ascii), ensure_ascii),
                 }
                 out.push_str(": ");
-                write_value(out, item, ensure_ascii);
+                write_value(out, item, ensure_ascii, inner);
             }
+            new_line(out, depth);
             out.push('}');
         }
     }
@@ -135,7 +151,14 @@ fn write_value(out: &mut String, v: &Value, ensure_ascii: bool) {
 /// `json.dumps(value, ensure_ascii=ensure_ascii)`.
 pub fn dumps(v: &Value, ensure_ascii: bool) -> String {
     let mut out = String::new();
-    write_value(&mut out, v, ensure_ascii);
+    write_value(&mut out, v, ensure_ascii, None);
+    out
+}
+
+/// `json.dumps(value, indent=2)`.
+pub fn dumps_indented(v: &Value) -> String {
+    let mut out = String::new();
+    write_value(&mut out, v, true, Some(0));
     out
 }
 
@@ -235,9 +258,15 @@ mod tests {
         assert_eq!(
             dumps(&v, true),
             r#"{"a": [1, 2.0, null, true], "s": "\u017e\"\\\n\u0001\u007f\ud83d\ude00", "e": {}, "l": []}"#
-                .replace("\\u007f", "\u{7f}")
         );
         assert_eq!(dumps(&Value::Str("ž😀".into()), false), "\"ž😀\"");
+    }
+
+    #[test]
+    fn dumps_indented_matches_python() {
+        let v = loads(r#"{"a": [1, {"b": "ž"}], "e": {}, "l": []}"#).unwrap();
+        let want = "{\n  \"a\": [\n    1,\n    {\n      \"b\": \"\\u017e\"\n    }\n  ],\n  \"e\": {},\n  \"l\": []\n}";
+        assert_eq!(dumps_indented(&v), want);
     }
 
     #[test]

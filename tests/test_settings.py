@@ -30,6 +30,12 @@ def test_load_settings_returns_defaults_on_corrupted_file(tmp_path):
     assert loaded == Settings()
 
 
+def test_load_settings_returns_defaults_on_json_python_cannot_hold(tmp_path):
+    for value in ("1" * 4301, "[" * 100_000):  # ValueError, RecursionError
+        _write_raw(tmp_path, '{"language": "en", "x": ' + value + "}")
+        assert load_settings(tmp_path) == Settings()
+
+
 def test_winget_ignored_and_auto_check_round_trip(tmp_path):
     save_settings(tmp_path, Settings(winget_ignored_ids=["Vendor.App"], winget_auto_check_minutes=30))
     loaded = load_settings(tmp_path)

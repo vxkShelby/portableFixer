@@ -31,6 +31,8 @@ GLYPHS = {
     "Cancel": 0xE711,
     "Undo": 0xE7A7,
     "Refresh": 0xE72C,
+    "Work": 0xE821,
+    "Document": 0xE8A5,
 }
 FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 

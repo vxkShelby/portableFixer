@@ -39,7 +39,7 @@ from ..models import RiskLevel
 from .batch_review import build_review, live_run_lines
 from .confirm_dialog import LARGE, MEDIUM, WARNING, DialogShell
 from .mw_common import _elapsed_text, _thread_running, fit_lines
-from .tool_page import plain_tooltip
+from .mw_common import plain_tooltip
 
 
 class PackageDialog(DialogShell):

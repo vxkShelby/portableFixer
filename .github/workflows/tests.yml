@@ -278,6 +278,8 @@ jobs:
               Copy-Item -LiteralPath $folders[$name] -Destination (Join-Path $dst $name) -Recurse -ErrorAction SilentlyContinue
             }
           }
+          # The elevated updater's own folders (the runner is an administrator).
+          Copy-Item -Path "$env:SystemRoot\Temp\PortableFixUpdateLog-*" -Destination $dst -Recurse -ErrorAction SilentlyContinue
           exit 0
 
       - name: Upload failure evidence
