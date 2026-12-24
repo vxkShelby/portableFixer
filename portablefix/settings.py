@@ -122,7 +122,8 @@ def load_settings(base_dir: Path) -> Settings:
         return Settings()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+    # ValueError: not JSON, not UTF-8, or a number of thousands of digits.
+    except (ValueError, OSError, RecursionError):
         return Settings()
     if not isinstance(data, dict):
         return Settings()

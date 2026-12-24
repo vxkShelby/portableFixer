@@ -14,6 +14,8 @@ this repository.
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
   so settings start from the defaults in the new one.
+- A damaged `settings.json` with a number of thousands of digits or thousands of
+  nested brackets no longer stops the app from starting; it uses the defaults.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
 - Two starts at the same moment no longer wait 60 seconds for each other

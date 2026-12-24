@@ -127,6 +127,9 @@ jobs:
           # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
           python scripts/rust_update_oracle.py "$RUNNER_TEMP/update.json" "$RUNNER_TEMP/update-trees"
           echo "PFX_UPDATE_ORACLE=$RUNNER_TEMP/update.json" >> "$GITHUB_ENV"
+          # Phase 1, pfx-app: settings.json, the state folder, the Apps & Features version (fake registry).
+          python scripts/rust_state_oracle.py "$RUNNER_TEMP/state.json" "$RUNNER_TEMP/state-trees"
+          echo "PFX_STATE_ORACLE=$RUNNER_TEMP/state.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)

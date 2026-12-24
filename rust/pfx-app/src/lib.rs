@@ -2,3 +2,10 @@
 //! folder, pre-flight, batch runner, reports, texts. No `unsafe`, no network,
 //! and processes start only through `pfx_core::exec`.
 #![forbid(unsafe_code)]
+
+pub mod branding;
+#[cfg(windows)]
+pub mod install_registry;
+pub mod json;
+pub mod settings;
+pub mod state;
