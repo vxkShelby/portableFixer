@@ -69,6 +69,12 @@ def test_the_acknowledgement_tick_gates_confirm_and_the_reason_line_says_why(qtb
     dialog.show()
     reason = i18n.translate("confirm_reason_tick", "en")
     assert not dialog.ack_checkbox.isChecked() and not dialog.confirm_button.isEnabled()
+    # The tick's words are a wrapping label next to it; a click on them ticks it.
+    assert dialog.ack_checkbox.accessibleName() == i18n.translate("confirm_ack_irreversible", "en")
+    words = next(w for w in dialog.findChildren(QLabel) if w.text() == dialog.ack_checkbox.accessibleName())
+    qtbot.mouseClick(words, Qt.MouseButton.LeftButton)
+    assert dialog.ack_checkbox.isChecked()
+    dialog.ack_checkbox.setChecked(False)
     assert dialog.reason_label.isVisible() and dialog.reason_label.text() == reason
     assert dialog.confirm_button.accessibleDescription() == reason
     # Not even a programmatic accept gets past an unticked box.
@@ -116,8 +122,9 @@ def test_the_footer_stays_on_screen_with_200_rows_and_the_list_can_be_refilled(q
     dialog.show()
     available = dialog.screen().availableGeometry()
     assert dialog.height() <= available.height() and confirm_dialog.MEDIUM <= dialog.width() <= 1040
-    # As tall as the screen lets it be, and the list scrolls the rest.
-    assert dialog.height() == dialog.maximumHeight() and dialog.items_view.verticalScrollBar().maximum() > 0
+    # The list scrolls its own rows; the body around it does not need to.
+    qtbot.waitUntil(lambda: dialog.items_view.verticalScrollBar().maximum() > 0, timeout=5000)
+    assert dialog.findChild(QScrollArea).verticalScrollBar().maximum() == 0
     assert dialog.items_view.count() == 200
     for widget in (dialog.confirm_button, dialog.cancel_button, dialog.ack_checkbox, dialog.reason_label):
         assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
