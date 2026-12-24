@@ -21,7 +21,8 @@ fancy-regex = { version = "0.22", default-features = false, features = ["std", "
 # Phase 2: Job Objects, GetSystemDirectoryW, token elevation, computer name.
 # Phase 2b: ToolHelp (resume the suspended child after the job holds it), Console (Ctrl+C),
 # RemoteDesktop + Authorization + Registry (target-user detection, as target_user.py does).
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+# System information: FileSystem (GetDiskFreeSpaceExW, GetDriveTypeW).
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [workspace.lints.rust]
 # No unsafe except pfx-core/src/win.rs (Win32 calls, each block justified there).

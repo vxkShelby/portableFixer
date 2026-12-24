@@ -130,6 +130,9 @@ jobs:
           # Phase 1, pfx-app: settings.json, the state folder, the Apps & Features version (fake registry).
           python scripts/rust_state_oracle.py "$RUNNER_TEMP/state.json" "$RUNNER_TEMP/state-trees"
           echo "PFX_STATE_ORACLE=$RUNNER_TEMP/state.json" >> "$GITHUB_ENV"
+          # Snapshot and system information: generated cases, and what Python measures on this runner (read-only).
+          python scripts/rust_sysinfo_oracle.py "$RUNNER_TEMP/sysinfo.json" "$RUNNER_TEMP/sysinfo-tree"
+          echo "PFX_SYSINFO_ORACLE=$RUNNER_TEMP/sysinfo.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
