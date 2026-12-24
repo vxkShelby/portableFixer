@@ -3,7 +3,6 @@ technician's name, how PortableFix keeps the PC safe. main.py runs it once,
 before the main window is built, so the window starts in the chosen
 language and view without a rebuild."""
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWidget, QWizard, QWizardPage,
@@ -25,16 +24,6 @@ def build(settings: Settings) -> QWizard:
     style.set_theme(settings.theme)
     sheet = style.stylesheet()
     wizard.setStyleSheet(sheet)
-    if sheet:
-        # The two rule lines are painted from the palette's mid and light:
-        # white on the dark theme. QWizard gives its inner widget a palette
-        # of its own, so the wizard's is not inherited. Not in High Contrast.
-        line = QColor(style.PALETTES[style.active_theme()]["line_strong"])
-        for holder in wizard.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-            palette = holder.palette()
-            for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Mid):
-                palette.setColor(role, line)
-            holder.setPalette(palette)
     pages, bodies = [], []
     for _ in _STEPS:
         page = QWizardPage(wizard)
@@ -112,6 +101,18 @@ def build(settings: Settings) -> QWizard:
 
     wizard.lang_sk.toggled.connect(lambda _checked: retranslate())
     retranslate()
+    if sheet:
+        # The two rule lines are painted from the palette's mid and light:
+        # white on the dark theme. A style sheet stops palettes from being
+        # inherited, so each plain inner widget gets the colours itself.
+        wizard.restart()  # builds the rule lines now, as showing would
+        line = QColor(style.PALETTES[style.active_theme()]["line_strong"])
+        for inner in wizard.findChildren(QWidget):
+            if type(inner) is QWidget:
+                palette = inner.palette()
+                for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Mid):
+                    palette.setColor(role, line)
+                inner.setPalette(palette)
     return wizard
 
 
