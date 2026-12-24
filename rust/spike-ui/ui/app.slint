@@ -394,6 +394,9 @@ export component App inherits Window {
                 visible: root.tab == 3;
                 padding: 20px; spacing: 12px; alignment: start;
                 Text { text: Tr.s("about_text"); font-size: Theme.fs; color: Theme.c.text; wrap: word-wrap; }
+                // Symbol check: default font, then the font that holds the symbols, by name.
+                Text { text: "1: ▾ ▸ ● ▲ ■ ↻ ✓ ⤢ ⧉ ľščťž Ω"; font-size: Theme.fs * 1.6; color: Theme.c.text; }
+                Text { text: "2: ▾ ▸ ● ▲ ■ ↻ ✓ ⤢ ⧉ ľščťž Ω"; font-family: "Segoe UI Symbol"; font-size: Theme.fs * 1.6; color: Theme.c.text; }
                 HorizontalLayout { alignment: start; AboutSlint { width: 260px; } }
             }
         }

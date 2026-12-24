@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1 (it has the managed UI Automation client). Runs on a throw-away CI machine ONLY:
 # it switches the machine's High Contrast theme. Never run it on a real PC.
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$ExeO3, [Parameter(Mandatory)][string]$Out)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$ExeO3, [Parameter(Mandatory)][string]$Out, [string]$Glyphs = 'false')
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'CI only: this script changes the High Contrast setting' }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
@@ -114,6 +114,17 @@ function Focused { try { Describe $A::FocusedElement } catch { "no focused eleme
 function Keys($p, [string]$k, [int]$ms = 250) {
   if ([N]::GetForegroundWindow() -ne $p.H) { [void][N]::SetForegroundWindow($p.H); Start-Sleep -Milliseconds 200 }
   [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds $ms
+}
+
+# --- symbols only (short run)
+if ($Glyphs -eq 'true') {
+  $names = (New-Object Drawing.Text.InstalledFontCollection).Families.Name
+  foreach ($f in 'Segoe UI', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Consolas') { Say "font installed: $f = $($names -contains $f)" }
+  $p = Open $Exe '--lang en --theme light --tab 3'; Shot $p 'glyphs'; Close $p
+  $p = Open $Exe '--lang en --theme light'
+  foreach ($i in 1..12) { Keys $p '{TAB}' 100 }
+  Keys $p ' '; Keys $p '{TAB}'; Keys $p '{DOWN}'; Keys $p ' '; Say (Focused); Shot $p 'glyphs_rows'; Close $p
+  return
 }
 
 # --- machine
