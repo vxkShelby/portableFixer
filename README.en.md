@@ -721,10 +721,14 @@ PowerShell.
   running, the app refuses to hand the update off and says why. Closing the app during a
   download stops it cleanly. After the update the app restarts by
   itself; while the update is running, an app started by hand only says
-  so. Update logs are in `%TEMP%\PortableFixUpdate`
+  so. As administrator, on a stick or a per-user install, the updater
+  starts the new version only if `App/` still matches the signed
+  `SHA256SUMS`. Update logs are in `%TEMP%\PortableFixUpdate`
   (`update_log_<pid>.txt`, `launch_<pid>.txt`) - the temp cleanup
   (`user_temp`) leaves them alone; the app removes ones older than 14
-  days at startup.
+  days at startup. An update run as administrator logs to
+  `C:\Windows\Temp\PortableFixUpdateLog-*` instead (cleared by
+  `system_temp`).
 - **Quiet mode (no background network):** a toggle above the system
   info panel, saved in `Data/settings.json` (`quiet_mode`, off by
   default). When on, the app never reaches the network on its own: it
@@ -787,8 +791,9 @@ to the app until the next start reads it. To report a problem, zip the
 whole `%TEMP%\PortableFixUpdate` folder (plus `Data\update_status.txt` if
 it is still there) and attach it to a
 [GitHub issue](https://github.com/vxkShelby/portableFixer/issues/new). An
-app restarted as administrator under a different account writes to that
-account's `%TEMP%`.
+app running as administrator writes the same files to a new folder
+`C:\Windows\Temp\PortableFixUpdateLog-*`, which only administrators can
+open.
 
 Versions 1.11.4 and older cannot update themselves (the app closes and
 nothing is installed); update those once by hand: close the app and

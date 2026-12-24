@@ -81,6 +81,10 @@ this repository.
   to action; the Right arrow reaches a row's preview and details.
 - Undo of the High Performance plan switch no longer changes the plan to
   Balanced when the action ran twice or had not switched anything.
+- An update run as administrator on a stick or a per-user install checks
+  `App` against the signed file list once more before it starts the new
+  version, and puts the old one back if a file was changed in between. Its
+  script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
 
 ## 1.25.0 - 2026-12-23
 

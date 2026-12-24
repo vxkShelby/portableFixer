@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import elevation, signing
-from .paths import powershell_executable
+from .paths import powershell_executable, resolve_windir_temp_root
 from .sha256sums import _sha256_unless_stopped, parse_manifest_version, parse_sha256sums_text
 from .update_swap_script import SWAP_SCRIPT
 from .version import APP_VERSION, is_foreign_digit, is_newer, parse_version
@@ -73,6 +73,9 @@ SWAP_FOLDERS = ("App", "Modules", "Vendor")
 DATA_ALLOWLIST = ("SHA256SUMS", "PortableFix-SelfSigned.cer", ".gitkeep")
 ROOT_ALLOWLIST = ("PortableFix.cmd", "portablefix.ico")
 MANIFEST_EXE = "App/PortableFix.exe"
+# Not "PortableFixUpdate_": the startup cleanup deletes such download folders
+# from %TEMP%, which is the Windows Temp folder for some accounts.
+ELEVATED_LOG_PREFIX = "PortableFixUpdateLog-"
 
 REASON_EXITED = "exited"
 REASON_TIMEOUT = "timeout"
@@ -106,6 +109,9 @@ class StagedUpdate:
     file_count: int
     byte_count: int
     version: str | None = None
+    # App/... -> SHA256, from the verified manifest in memory, never re-read
+    # from the stage.
+    app_files: dict[str, str] = field(repr=False, default_factory=dict)
 
 
 @dataclass
@@ -138,6 +144,66 @@ def update_log_dir() -> Path | None:
         # tempfile.gettempdir() raises FileNotFoundError when no candidate
         # temp directory is usable at all.
         return None
+
+
+# Owner Administrators; full access for SYSTEM and Administrators only.
+# OWNER RIGHTS (OW) is cut to "read permissions": on many PCs the files an
+# elevated process creates belong to the user, and an owner may otherwise
+# rewrite the ACL from a non-elevated process.
+_ADMIN_ONLY_SDDL = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)"
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("nLength", ctypes.c_uint32), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", ctypes.c_int)]
+
+
+def _make_admin_only_dir(path: Path) -> None:
+    """Creates path with that ACL from the first moment on; OSError when it
+    exists or cannot be made."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        ctypes.c_wchar_p(_ADMIN_ONLY_SDDL), 1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, 0)
+        if not kernel32.CreateDirectoryW(ctypes.c_wchar_p(str(path)), ctypes.byref(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def elevated_work_dir() -> Path | None:
+    """A new folder for the script, its job and the logs of an elevated
+    update. %TEMP% and a stick are writable by every non-elevated process of
+    the user, which could edit the script or turn the log's path into a link.
+    The Windows Temp folder lets a standard user create entries but not
+    touch those of others, and the random name cannot be created in advance.
+    Never deleted by the app: an elevated delete by name in there could itself be steered
+    (the "System temp files" action clears it)."""
+    root = resolve_windir_temp_root()
+    if root is None:
+        return None
+    path = root / (ELEVATED_LOG_PREFIX + secrets.token_hex(8))
+    try:
+        _make_admin_only_dir(path)
+    except OSError:
+        return None
+    return path
+
+
+def latest_log_dir() -> Path | None:
+    """Where the last update logged, for a message to the user."""
+    root = resolve_windir_temp_root() if sys.platform == "win32" and elevation.is_admin() else None
+    if root is not None:
+        try:
+            return max(root.glob(ELEVATED_LOG_PREFIX + "*"), key=lambda p: p.stat().st_mtime)
+        except (OSError, ValueError):  # ValueError: there is none
+            pass
+    return update_log_dir()
 
 
 def update_status_path(install_dir: Path) -> Path:
@@ -668,9 +734,10 @@ def _extract_and_verify(zip_path, install_dir, stage_dir, should_stop, progress,
 
     root = stage_dir / top
     _verify_layout(root)
-    manifest_version = _verify_manifest(root, should_stop, current_version)
+    manifest_version, manifest = _verify_manifest(root, should_stop, current_version)
     return StagedUpdate(
         stage_dir=stage_dir, stage_root=root, file_count=len(entries), byte_count=done, version=manifest_version,
+        app_files=_app_files(manifest),
     )
 
 
@@ -690,9 +757,27 @@ def _verify_layout(root: Path) -> None:
         raise UpdateStageError("the update package has no PortableFix.cmd")
 
 
-def _verify_manifest(root: Path, should_stop, current_version: str | None) -> str | None:
+def _app_files(manifest: dict[str, str]) -> dict[str, str]:
+    return {rel: digest for rel, digest in manifest.items() if rel.startswith("App/")}
+
+
+def _installed_app_files(install_dir: Path) -> dict[str, str]:
+    """What the signed manifest of the running version says App/ holds, or {}
+    without one. Another version's manifest does not count: it could be an
+    older signed release put there to have that one started elevated."""
+    try:
+        body = signing.verified_body((install_dir / "Data" / "SHA256SUMS").read_bytes())
+        text = body.decode("utf-8") if body else ""
+        if parse_version(parse_manifest_version(text) or "") != parse_version(APP_VERSION):
+            return {}
+    except (OSError, ValueError):
+        return {}
+    return _app_files(parse_sha256sums_text(text))
+
+
+def _verify_manifest(root: Path, should_stop, current_version: str | None) -> tuple[str | None, dict[str, str]]:
     """Checks every file against the signed manifest and returns the version
-    the manifest names. The GitHub tag is not signed: without the version
+    the manifest names, and its entries. The GitHub tag is not signed: without the version
     inside the signed body, whoever can edit the release page could offer
     any older signed release as 'newer' - a permanent downgrade. So the
     shipped app refuses a manifest without a version, and any one that is
@@ -739,7 +824,7 @@ def _verify_manifest(root: Path, should_stop, current_version: str | None) -> st
         for path in (root / top).rglob("*"):
             if path.is_file() and path.relative_to(root).as_posix() not in manifest:
                 raise UpdateStageError(f"{path.relative_to(root).as_posix()} is in the package but not in SHA256SUMS")
-    return manifest_version
+    return manifest_version, manifest
 
 
 # --- The job and the handshake --------------------------------------------
@@ -758,9 +843,11 @@ def write_swap_job(
     sums_tries: int = 5,
     sums_delay_ms: int = 1000,
     script_dir: Path | None = None,
+    verify_app: bool = False,
 ) -> SwapJob:
     """Writes the static script and its JSON job into script_dir (default
-    log_dir); the marker and the logs always go to log_dir. The JSON is
+    log_dir); the marker and the logs always go to log_dir. verify_app: the
+    script starts only an App\\ that matches a signed manifest. The JSON is
     pure ASCII (non-ASCII path characters become \\u escapes), so how
     PowerShell 5.1 guesses a file's encoding cannot matter. Pairs are
     objects, not nested arrays, and every list is wrapped in @() by the
@@ -789,6 +876,9 @@ def write_swap_job(
             {"Src": str(src_dir / name), "Dst": str(dst_dir / name)}
             for name in names if (src_dir / name).is_file()
         ]
+
+    def app_files(files: dict[str, str]) -> list[dict]:
+        return [{"Path": str(install_dir.joinpath(*_safe_parts(rel))), "Sha256": digest} for rel, digest in files.items()]
 
     job = {
         "Schema": 1,
@@ -821,6 +911,10 @@ def write_swap_job(
         "StatusFile": str(update_status_path(install_dir)),
         "LogFile": str(log_dir / f"update_log_{pid}.txt"),
         "MarkerFile": str(marker_path),
+        "VerifyApp": bool(verify_app),
+        "AppDir": str(install_dir / "App"),
+        "NewAppFiles": app_files(staged.app_files),
+        "OldAppFiles": app_files(_installed_app_files(install_dir)) if verify_app else [],
         "AppExe": str(install_dir / "App" / "PortableFix.exe"),
         "MutexName": UPDATE_MUTEX_NAME,
     }
@@ -919,8 +1013,11 @@ def launch_swap(
     parent_pid = onefile_parent_pid()
     if pids is None:
         pids = [own_pid] + ([parent_pid] if parent_pid else [])
+    elevated = sys.platform == "win32" and elevation.is_admin()
+    work_dir = elevated_work_dir() if elevated and log_dir is None else None
     if log_dir is None:
-        log_dir = update_log_dir()
+        # Without the admin-only folder an update still beats none.
+        log_dir = work_dir or update_log_dir()
     diagnostics_path = log_dir / f"launch_{own_pid}.txt" if log_dir is not None else None
     diag: dict = {
         "app_version": APP_VERSION,
@@ -951,15 +1048,16 @@ def launch_swap(
 
     if log_dir is None:
         return finish(LaunchResult(ok=False, reason=REASON_SPAWN_ERROR, detail="no usable temp folder for the updater"))
-    # Elevated (a Program Files install), the script and its job must not sit
-    # in %TEMP%, which every non-elevated process of the same user can write:
-    # swapping either there would have the elevated PowerShell run anything.
-    # The stage was created by this process on the install's own volume.
+    # Elevated, the script and its job must not sit in %TEMP%, which every
+    # non-elevated process of the same user can write: swapping either there
+    # would have the elevated PowerShell run anything. The stage is only as
+    # safe as the install folder, hence just the fallback.
     # Non-elevated nothing is gained, and the ASCII %TEMP% path stays the
     # safer -File argument for PowerShell 5.1 (see short_path).
     options = dict(job_options or {})
-    if sys.platform == "win32" and elevation.is_admin():
-        options.setdefault("script_dir", staged.stage_dir)
+    if elevated:
+        options.setdefault("script_dir", work_dir or staged.stage_dir)
+    options.setdefault("verify_app", elevation.must_verify_elevated(install_dir))
     try:
         job = write_swap_job(staged, install_dir, pids, log_dir, **options)
     except OSError as exc:

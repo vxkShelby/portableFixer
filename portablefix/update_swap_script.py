@@ -41,6 +41,8 @@ $WaitPids = @($Cfg.Pids | Where-Object { $null -ne $_ })
 $Folders = @($Cfg.Folders | Where-Object { $null -ne $_ })
 $DataCopies = @($Cfg.DataCopies | Where-Object { $null -ne $_ })
 $RootCopies = @($Cfg.RootCopies | Where-Object { $null -ne $_ })
+$NewAppFiles = @($Cfg.NewAppFiles | Where-Object { $null -ne $_ })
+$OldAppFiles = @($Cfg.OldAppFiles | Where-Object { $null -ne $_ })
 # Without a process to wait for, nothing would stop the swap from renaming
 # folders under a running app.
 if (($WaitPids.Count -eq 0) -or ($Folders.Count -eq 0)) { exit 2 }
@@ -288,6 +290,73 @@ function Get-Sha256([string]$Path) {
     }
 }
 
+# Only with $Cfg.VerifyApp: this script runs as administrator while a standard
+# user can write the install (a stick, a per-user install), so whatever sits
+# in App\ when it starts the exe gets administrator rights without a UAC
+# prompt - minutes after the app hashed it. True when App\ holds exactly the
+# files listed (Path, Sha256: from a signed manifest, passed by the app).
+# They then stay open, readable but not writable, renameable or deletable,
+# until this script ends - and with them App\ cannot be renamed either.
+# Modules\ and Vendor\ are not hashed here: the elevated app checks them
+# itself before it uses them.
+$appLocks = New-Object System.Collections.Generic.List[System.IO.FileStream]
+function Unlock-App {
+    foreach ($s in $appLocks) { $s.Dispose() }
+    $appLocks.Clear()
+}
+function Lock-App($Files) {
+    Unlock-App
+    $problem = ''
+    if ($Files.Count -eq 0) { $problem = 'no signed file list' }
+    foreach ($f in $Files) {
+        $stream = $null
+        # Retried like a rename: AV may hold a file that was just moved.
+        for ($i = 0; ($i -lt [int]$Cfg.RenameTries) -and (-not $stream); $i++) {
+            if ($i -gt 0) { Start-Sleep -Milliseconds ([int]$Cfg.RenameDelayMs) }
+            try {
+                $stream = [System.IO.File]::Open($f.Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+            } catch {
+                $problem = $f.Path + ': ' + $_.Exception.Message
+            }
+        }
+        if (-not $stream) { break }
+        $problem = ''
+        $appLocks.Add($stream)
+        try {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $got = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+            $sha.Dispose()
+            if ($got -ne $f.Sha256) { $problem = $f.Path + ' has SHA256 ' + $got + ', expected ' + $f.Sha256 }
+        } catch {
+            $problem = $f.Path + ': ' + $_.Exception.Message
+        }
+        if ($problem) { break }
+    }
+    if (-not $problem) {
+        try {
+            # A DLL next to the exe would be loaded by it. A folder is fine
+            # when a listed file is in it.
+            foreach ($e in [System.IO.Directory]::GetFileSystemEntries($Cfg.AppDir)) {
+                $inside = $e + '\'
+                if (-not ($Files | Where-Object { ($_.Path -eq $e) -or $_.Path.StartsWith($inside, 'OrdinalIgnoreCase') })) { $problem = $e + ' is not in the signed file list' }
+            }
+            # LinkType, not the reparse attribute: OneDrive and deduplicated
+            # files carry that one too.
+            foreach ($p in @($Cfg.AppDir) + @($Files | ForEach-Object { $_.Path })) {
+                if (@('Junction', 'SymbolicLink') -contains [string](Get-Item -LiteralPath $p -Force -ErrorAction Stop).LinkType) { $problem = $p + ' is a link' }
+            }
+        } catch {
+            $problem = 'could not check ' + $Cfg.AppDir + ': ' + $_.Exception.Message
+        }
+    }
+    if ($problem) {
+        Log ('App check FAILED: ' + $problem)
+        Unlock-App
+        return $false
+    }
+    return $true
+}
+
 function Copy-File([string]$Source, [string]$Destination) {
     if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { return }
     try {
@@ -362,6 +431,7 @@ if ($inTheWay.Count -gt 0) {
         foreach ($f in $Folders) {
             if (-not (Get-ChildItem -LiteralPath $f.Live -Force | Select-Object -First 1)) { $verified = $false }
         }
+        if ($verified -and $Cfg.VerifyApp) { $verified = Lock-App $NewAppFiles }
         if ($verified) {
             Log 'new folders in place, installing Data files and the launcher'
             # Only once the new folders are verified: copied earlier, a
@@ -412,7 +482,11 @@ Set-UpdateStatus $outcome
 
 # The old process has exited in every outcome that gets here, so the app is
 # relaunched even after an abort or a rollback - otherwise the user is left
-# with nothing running at all.
+# with nothing running at all. The one exception: as administrator, an exe
+# that does not match a signed manifest is not started; the user can still
+# start it by hand, without those rights.
+$relaunch = $true
+if ($Cfg.VerifyApp -and ($appLocks.Count -eq 0)) { $relaunch = Lock-App $OldAppFiles }
 if ($updateMutex) {
     try { $updateMutex.Close() } catch { }
 }
@@ -429,6 +503,7 @@ foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys)) {
 # window; WorkingDirectory is the install root, never App\ (which must stay
 # renameable for the next update).
 try {
+    if (-not $relaunch) { throw 'it does not match a signed manifest, not started as administrator' }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = [string]$Cfg.AppExe
     $psi.Arguments = '--post-update'

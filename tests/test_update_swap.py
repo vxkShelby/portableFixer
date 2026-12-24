@@ -715,6 +715,66 @@ def test_launch_swap_keeps_the_script_and_job_out_of_temp_when_elevated(tmp_path
     assert list((tmp_path / "temp" / "PortableFixUpdate").glob("swap_*.marker"))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="elevation is a Windows notion")
+def test_launch_swap_keeps_script_and_logs_in_one_private_folder_when_elevated(tmp_path, staged, fake_popen, monkeypatch):
+    # Elevated, every write into %TEMP% could be steered through a link.
+    win_temp, user_temp = tmp_path / "win", tmp_path / "user"
+    win_temp.mkdir()
+    monkeypatch.setattr(update_swap, "resolve_windir_temp_root", lambda: win_temp)
+    monkeypatch.setattr(update_swap, "update_log_dir", lambda: user_temp)
+    monkeypatch.setattr(update_swap.elevation, "is_admin", lambda: True)
+    fake_popen.behaviour = {"marker": "ready 1 5.1"}
+
+    result = launch_swap(staged, tmp_path / "install", pids=[os.getpid()])
+
+    assert result.ok is True
+    assert result.log_dir.parent == win_temp and result.log_dir == update_swap.latest_log_dir()
+    assert Path(fake_popen.calls[0][0][-1]).parent == result.log_dir
+    assert Path(fake_popen.calls[0][1]["stdout"].name).parent == result.log_dir
+    assert result.diagnostics_path.parent == result.log_dir
+    assert not user_temp.exists()
+
+    # No such folder: the update still runs, as it did before.
+    monkeypatch.setattr(update_swap, "resolve_windir_temp_root", lambda: tmp_path / "missing")
+    result = launch_swap(staged, tmp_path / "install", pids=[os.getpid()])
+    assert result.ok is True
+    assert result.log_dir == user_temp
+    assert Path(fake_popen.calls[1][0][-1]).parent == staged.stage_dir
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not update_swap.elevation.is_admin(), reason="needs administrator rights")
+def test_elevated_work_dir_is_closed_to_standard_users():
+    path = update_swap.elevated_work_dir()
+    (path / "x.ps1").write_bytes(b"")  # a file in it: owned by whoever this process is
+    try:
+        out = subprocess.run(
+            [update_swap.powershell_executable(), "-NoProfile", "-NonInteractive", "-Command",
+             "$t = [Security.Principal.SecurityIdentifier]; $d = New-Object IO.DirectoryInfo $env:PF_DIR;"
+             "$d.GetAccessControl().GetOwner($t).Value;"
+             "foreach ($i in @($d) + $d.GetFiles()) { $i.GetAccessControl().GetAccessRules($true, $true, $t) |"
+             " ForEach-Object { $_.IdentityReference.Value + '=' + [int]$_.FileSystemRights } }"],
+            env=dict(os.environ, PF_DIR=str(path)), capture_output=True, text=True, timeout=60,
+        ).stdout.split()
+    finally:
+        (path / "x.ps1").unlink()
+        path.rmdir()
+    full, read_control = 0x1F01FF, 0x20000
+    assert out[0] == "S-1-5-32-544", out
+    # The same three on the folder and on the file: Administrators, SYSTEM, and an owner that cannot change the ACL.
+    assert sorted(out[1:]) == sorted([f"S-1-5-32-544={full}", f"S-1-5-18={full}", f"S-1-3-4={read_control}"] * 2), out
+
+
+@pytest.mark.parametrize("version, expected", [(update_swap.APP_VERSION, ["App/PortableFix.exe"]), ("1.0.0", []), (None, [])])
+def test_installed_app_files_come_only_from_the_running_versions_signed_manifest(tmp_path, version, expected):
+    (tmp_path / "Data").mkdir()
+    sums = tmp_path / "Data" / "SHA256SUMS"
+    assert update_swap._installed_app_files(tmp_path) == {}
+    sums.write_bytes(sums_for(release_files(), version=version))
+    assert list(update_swap._installed_app_files(tmp_path)) == expected
+    sums.write_bytes(sums.read_bytes().replace(b"App/", b"App/x"))
+    assert update_swap._installed_app_files(tmp_path) == {}
+
+
 def test_launch_swap_succeeds_on_ready_and_marks_the_hand_off(tmp_path, staged, fake_popen):
     fake_popen.behaviour = {"marker": "ready 4321 5.1.19041.1"}
 
