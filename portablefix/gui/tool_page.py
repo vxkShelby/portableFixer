@@ -377,6 +377,8 @@ class ToolPage(QFrame):
         while self.details_buttons.count():
             item = self.details_buttons.takeAt(0)
             if item.widget():
+                # Hidden now: it is deleted only when the event loop runs.
+                item.widget().hide()
                 item.widget().deleteLater()
 
     def add_detail_button(self, text: str, on_click, name: str = "") -> QPushButton:

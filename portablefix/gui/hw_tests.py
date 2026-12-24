@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QHeaderView,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -466,6 +467,8 @@ class HardwareChecklist(QWidget):
         self.tree.setHeaderLabels([self._t(f"hw_list_col_{name}") for name in ("check", "result", "note")])
         # Hidden: style.py has no header rule yet. Screen readers still get the labels.
         self.tree.setHeaderHidden(True)
+        # As wide as the longest text; the note takes the rest.
+        self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setRootIsDecorated(False)
         # Checks with a test first, then the ones the technician judges alone.
         for check in (*TESTS, *(c for c in intake.OUTTAKE_CHECKS if c not in TESTS)):

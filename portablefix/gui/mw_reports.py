@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -688,6 +689,11 @@ class ReportsMixin:
         listing.setRootIsDecorated(False)
         listing.setUniformRowHeights(True)
         listing.setHeaderLabels([t("purge_col_date"), t("purge_col_pc"), t("purge_col_what"), t("tool_col_size")])
+        # The path takes the room that is left; its end (the name) stays readable.
+        listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        listing.header().setStretchLastSection(False)
+        listing.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        listing.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         dialog.body.addWidget(listing, 1)
         summary = QLabel()
         summary.setWordWrap(True)
@@ -735,6 +741,7 @@ class ReportsMixin:
                     artefact.when.astimezone().strftime("%Y-%m-%d %H:%M"), artefact.hostname or "?",
                     str(artefact.path), retention.format_size(artefact.size),
                 ])
+                item.setToolTip(2, str(artefact.path))
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(0, Qt.CheckState.Checked)
                 listing.addTopLevelItem(item)
