@@ -396,12 +396,12 @@ fn listed_items(
     Ok(wanted.into_iter().filter(|i| present.contains(i)).collect())
 }
 
-fn write_items_file(path: &str, ids: &[String]) -> Result<(), String> {
-    let path = Path::new(path);
+fn write_items_file(items: &plan::ItemsFile) -> Result<(), String> {
+    let path = Path::new(&items.path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not prepare the run: {e}"))?;
     }
-    std::fs::write(path, plan::items_file_text(ids)).map_err(|e| format!("could not prepare the run: {e}"))
+    std::fs::write(path, plan::items_file_text(&items.ids)).map_err(|e| format!("could not prepare the run: {e}"))
 }
 
 /// One action through the same steps as `cli._Run.run_action`.
@@ -453,7 +453,6 @@ fn run_action(
             out(&format!("[PortableFix] {}: no item (--item) to work on - skipped.", action.id));
             return Ok(ExitCode::from(2));
         }
-        write_items_file(&plan::items_file_path(&state_s, &run_id, &action.id), &item_ids)?;
     }
     let scanners_lib = scanners.as_ref().map(|p| p.display().to_string());
     let ctx = RunContext {
@@ -466,6 +465,9 @@ fn run_action(
         scanners_lib: scanners_lib.as_deref(),
     };
     let prepared = plan::prepare_plan(action, dry_run, &ctx).map_err(|e| e.to_string())?;
+    if let Some(items) = &prepared.items {
+        write_items_file(items)?;
+    }
     let check = if dry_run { None } else { plan::check_plan(action, user) };
     let check = check.transpose().map_err(|e| e.to_string())?;
     let hosts = [audit::hostname()];

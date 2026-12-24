@@ -134,7 +134,10 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 - **Vlastné akcie (`UserModules/`):** katalógy v `UserModules/<id>/actions.yaml`
   (rovnaký formát ako `Modules/`) sa načítajú vedľa vstavaných, v okne aj v
   reporte majú odznak **vlastná** a aktualizácia ich nemení ani nemaže.
-  Nemôžu prepísať vstavaný modul ani akciu s rovnakým ID. Ako správca ich
+  Nemôžu prepísať vstavaný modul ani akciu s rovnakým ID. `undo_command`
+  musí programy mimo Windows volať plnou cestou: `undo.ps1` hľadá programy
+  len v priečinkoch Windows a moduly PowerShellu len vo Windows a v Program
+  Files, nie v `PATH`. Ako správca ich
   PortableFix načíta len z inštalácie pre všetkých používateľov (Program
   Files), kam môže zapisovať iba správca. Z USB kľúča alebo z inštalácie
   pre jedného používateľa sa ako správca nenačítajú (zapísať ich tam mohol

@@ -42,6 +42,10 @@ pub struct ExecutionPlan {
     pub(crate) args: Option<Vec<String>>,
     /// The same prelude with the cleanup_command, run after a kill.
     pub(crate) cleanup_args: Option<Vec<String>>,
+    /// What the caller writes before the run ([`items_file_text`]): the ids
+    /// whose SHA-256 is in the script.
+    #[serde(skip)]
+    pub items: Option<ItemsFile>,
     /// The action's risk when this plan applies it ([`prepare_plan`], not a
     /// DRY-RUN); None for read-only plans (check, items, preview) and raw
     /// scripts. [`crate::exec::run`] refuses a plan above SAFE unless
@@ -169,7 +173,7 @@ fn items_prelude(items: &ItemsFile) -> String {
 }
 
 /// The items file: its path and the ids it holds.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemsFile {
     pub path: String,
     pub ids: Vec<String>,
@@ -208,12 +212,15 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
             let ids = if items.ids.is_empty() { "-".to_owned() } else { items.ids.join(", ") };
             display += &format!("  # {ITEMS_VARIABLE} = {ids}");
         }
-        return Ok(ExecutionPlan { mode: "dry_run", display_command: display, ..Default::default() });
+        let items = inputs.items.cloned();
+        return Ok(ExecutionPlan { mode: "dry_run", display_command: display, items, ..Default::default() });
     }
-    let mut prefix = String::new();
+    // First, so that what the prefix itself prints (a path in a refusal) is UTF-8 too.
+    let mut prefix = UTF8_OUTPUT.to_owned();
     if inputs.harden_backups && references_backup_dir(command) {
         // Lock %ProgramData%\PortableFix to SYSTEM/Administrators first, fail closed.
-        prefix += &ps_text().harden_ps;
+        // It starts with the same line.
+        prefix = ps_text().harden_ps.clone();
     }
     if let Some(items) = inputs.items {
         prefix += &items_prelude(items);
@@ -232,14 +239,15 @@ pub fn build_execution_plan(command: &str, dry_run: bool, inputs: &PlanInputs) -
     }
     prefix += &helpers_for(&format!("{command}\n{}", inputs.cleanup_command.unwrap_or("")));
     let cleanup_args = match inputs.cleanup_command.filter(|c| !c.is_empty()) {
-        Some(cleanup) => Some(command_args(format!("{prefix}{UTF8_OUTPUT}{cleanup}"))?),
+        Some(cleanup) => Some(command_args(format!("{prefix}{cleanup}"))?),
         None => None,
     };
     Ok(ExecutionPlan {
         mode: "run",
         display_command: command.to_owned(),
-        args: Some(command_args(format!("{prefix}{UTF8_OUTPUT}{command}"))?),
+        args: Some(command_args(format!("{prefix}{command}"))?),
         cleanup_args,
+        items: inputs.items.cloned(),
         ..Default::default()
     })
 }
@@ -364,7 +372,7 @@ pub fn scanner_variables(action: &ActionDef, ctx: &RunContext) -> Vec<(String, S
 /// `action_service.prepare_plan`. The items file and the ops state file
 /// get their first candidate name: a run id is fresh per run, so the "-2"
 /// suffix Python adds next to an existing file never applies (the caller
-/// writes the items file: [`items_file_text`] to [`items_file_path`]).
+/// writes [`ExecutionPlan::items`]).
 pub fn prepare_plan(action: &ActionDef, dry_run: bool, ctx: &RunContext) -> Result<ExecutionPlan, PlanError> {
     let variables = scanner_variables(action, ctx);
     // S6 G4: scanners.ps1 of a signed catalog runs elevated only as the verified copy.
@@ -523,11 +531,13 @@ mod tests {
             "$__pfOpsState = 'C:\\S\\s.json'; ",
             "$v = 'C:\\V'; ",
             "function Remove-PfSafe",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; dir",
+            "; dir $env:ProgramData",
         ];
         let positions: Vec<usize> = order.iter().map(|s| script.find(s).unwrap_or_else(|| panic!("{s}"))).collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
-        assert!(plan.cleanup_args.unwrap()[5].ends_with("UTF8; Remove-PfSafe $x"));
+        assert!(plan.cleanup_args.unwrap()[5].ends_with("; Remove-PfSafe $x"));
+        assert!(script.starts_with(UTF8_OUTPUT) && script.matches(UTF8_OUTPUT).count() == 1);
+        assert_eq!(plan.items.as_ref().unwrap().ids, ["a"]);
         // Read-only callers never get the ACL step.
         let ro = build_execution_plan("dir $env:ProgramData\\PortableFix", false, &PlanInputs::default()).unwrap();
         assert!(!ro.args.unwrap()[5].contains("$__pfDir"));
