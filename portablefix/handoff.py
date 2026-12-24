@@ -297,9 +297,12 @@ def _has_battery() -> bool | None:
 def _find_winget() -> str | None:
     # Imported here: the lookup in winget_updates already handles the
     # elevated session whose PATH lacks WindowsApps.
-    from .winget_updates import find_winget_executable
+    from .winget_updates import WingetScanError, find_winget_executable
 
-    return find_winget_executable()
+    try:
+        return find_winget_executable()
+    except WingetScanError:
+        return None
 
 
 def _run_report(argv: list[str], timeout_sec: float, stdout_path: Path | None,
@@ -364,7 +367,7 @@ def collect_diagnostics(
         if spec.requires == REQUIRES_WINGET:
             winget = _find_winget()
             if not winget:
-                results.append(DiagnosticResult(spec.arcname, STATUS_SKIPPED, "winget not found"))
+                results.append(DiagnosticResult(spec.arcname, STATUS_SKIPPED, "winget not found or not safe to start"))
                 continue
             argv[0] = winget
         else:

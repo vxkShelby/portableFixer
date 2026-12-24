@@ -1150,6 +1150,7 @@ _STRINGS = {
         "update_steps": "1. Stiahne sa a overí. 2. Opýta sa pred reštartom. 3. PortableFix sa zavrie, aktualizuje a znova otvorí.",
         "update_blocked_now": "Reštart počká, kým neskončí: {tasks}. Stiahnuť môžete už teraz.",
         # --- end of package B ---
+        "winget_unavailable_unsafe": "winget sa nespustil – súbory Inštalátora aplikácií (App Installer) sa dajú zmeniť aj bez oprávnení správcu, takže podvrhnutý súbor by bežal ako správca. Preinštalujte ho z Microsoft Store alebo obnovte oprávnenia priečinka a kliknite na Obnoviť.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -2302,6 +2303,7 @@ _STRINGS = {
         "update_steps": "1. Downloads and verifies it. 2. Asks before the restart. 3. PortableFix closes, updates and opens again.",
         "update_blocked_now": "The restart waits until this finishes: {tasks}. You can download now.",
         # --- end of package B ---
+        "winget_unavailable_unsafe": "winget was not started - the App Installer files can be changed without administrator rights, so a planted file would run as administrator. Reinstall it from the Microsoft Store or restore the permissions of the folder, then click Refresh.",
     },
 }
 

@@ -267,6 +267,135 @@ def is_protected_install(directory: Path) -> bool:
     return False
 
 
+# SYSTEM, Administrators, TrustedInstaller, and the owner aliases (the owner is checked).
+_ADMIN_SIDS = {
+    "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "S-1-3-0", "S-1-3-4",
+}
+# Write/append data, write attributes, delete (child), change DACL/owner, GENERIC_WRITE/ALL.
+# The same mask and SIDs as Get-PfWinget in ps_helpers.py.
+_WRITE_MASK = 0x500D0156
+_INHERIT_ONLY_ACE = 0x08
+_ACCESS_DENIED_ACE_TYPES = (1, 10)
+_ACCESS_ALLOWED_ACE_TYPES = (0, 9)
+
+
+def admin_only(path: str) -> bool:
+    """True when the ACL of path lets only administrators and Windows itself
+    change it. Fails closed: False when the ACL cannot be read."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32")
+    kernel32 = ctypes.WinDLL("kernel32")
+    void_p = ctypes.c_void_p
+    advapi32.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD] + [ctypes.POINTER(void_p)] * 5
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [void_p, wintypes.DWORD, ctypes.POINTER(void_p)]
+    advapi32.ConvertSidToStringSidW.argtypes = [void_p, ctypes.POINTER(void_p)]
+    kernel32.LocalFree.argtypes = [void_p]
+
+    def sid_text(sid) -> str:
+        text = void_p()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return ""
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel32.LocalFree(text)
+
+    owner, dacl, descriptor = void_p(), void_p(), void_p()
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    if advapi32.GetNamedSecurityInfoW(
+        str(path), 1, 0x5, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor),
+    ):
+        return False
+    try:
+        # No DACL at all means everyone has full access.
+        if not dacl.value or sid_text(owner) not in _ADMIN_SIDS:
+            return False
+        for index in range(ctypes.c_uint16.from_address(dacl.value + 4).value):  # ACL.AceCount
+            ace = void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                return False
+            ace_type, flags = ctypes.c_ubyte.from_address(ace.value).value, ctypes.c_ubyte.from_address(ace.value + 1).value
+            if flags & _INHERIT_ONLY_ACE or ace_type in _ACCESS_DENIED_ACE_TYPES:
+                continue
+            if ace_type not in _ACCESS_ALLOWED_ACE_TYPES:
+                return False
+            mask = wintypes.DWORD.from_address(ace.value + 4).value
+            if mask & _WRITE_MASK and sid_text(void_p(ace.value + 8)) not in _ADMIN_SIDS:
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+# Variables that make powershell.exe (.NET Framework) or Windows load other code
+# into a child. The same list as dropped_variable() in rust/pfx-core/src/exec.rs;
+# PSModulePath is replaced below instead.
+_CODE_LOADING_PREFIXES = ("COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_")
+_CODE_LOADING_NAMES = ("__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH")
+
+
+def loads_code(name: str) -> bool:
+    # Any non-ASCII name too: Windows matches some to ASCII ones (U+0131 is an
+    # I to it), and Python's upper() does not fold exactly as Windows does.
+    upper = name.upper()
+    return not name.isascii() or upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
+
+
+def drop_code_loading_variables() -> None:
+    """Removes them from this process. From Windows' own block, which children
+    inherit, not just from os.environ: that holds upper-cased copies of the names."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetEnvironmentStringsW.restype = ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes = [ctypes.c_void_p]
+    kernel32.SetEnvironmentVariableW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    block = kernel32.GetEnvironmentStringsW()
+    names, at = [], block
+    try:
+        while at and (entry := ctypes.wstring_at(at)):
+            # "=C:=C:\folder" entries start with "=".
+            names.append(entry[: entry.find("=", 1)])
+            at += (len(entry) + 1) * ctypes.sizeof(ctypes.c_wchar)
+    finally:
+        if block:
+            kernel32.FreeEnvironmentStringsW(block)
+    for name in names:
+        if loads_code(name):
+            kernel32.SetEnvironmentVariableW(name, None)
+    for name in [name for name in os.environ if loads_code(name)]:
+        del os.environ[name]
+
+
+def elevated_environment() -> dict[str, str]:
+    """The variables an elevated process must not take from the user's own
+    environment, because they decide which program or module a bare name
+    starts. PATH is the Windows folders only: winget, the one other program
+    the catalog needs, is started by full path. {} off Windows."""
+    system32, windows = _system32_dir(), _windows_dir()
+    if os.name != "nt" or not system32 or not windows:
+        return {}
+    powershell_dir = os.path.join(system32, "WindowsPowerShell", "v1.0")
+    # Not Documents\WindowsPowerShell\Modules, which PowerShell searches first:
+    # a module there can replace any cmdlet. Windows' own folder leads, since
+    # 5.1 puts Documents back when the value equals the machine-wide default.
+    modules = [os.path.join(powershell_dir, "Modules")]
+    modules += [os.path.join(root, "WindowsPowerShell", "Modules") for root in _program_files_dirs()[:1]]
+    return {
+        "PATH": os.pathsep.join(
+            [system32, windows, os.path.join(system32, "Wbem"), powershell_dir, os.path.join(system32, "OpenSSH")]
+        ),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+        "PSModulePath": os.pathsep.join(modules),
+        "SystemRoot": windows, "windir": windows, "ComSpec": os.path.join(system32, "cmd.exe"),
+    }
+
+
 def system_tool(name: str) -> str:
     """Absolute path of a Windows tool in System32 ("ping" -> the full path
     of System32's ping.exe). Never a bare name: CreateProcess

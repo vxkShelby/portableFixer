@@ -27,10 +27,7 @@ fn shell(script: &str) -> (String, Vec<String>) {
 
 fn plan(script: &str) -> (ExecutionPlan, String) {
     let (program, args) = shell(script);
-    (
-        ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), cleanup_args: None, risk: None },
-        program,
-    )
+    (ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() }, program)
 }
 
 fn run_with(script: &str, opts: RunOptions, cancel: &CancelHandle) -> (exec::RunOutcome, Vec<String>, Duration) {
@@ -64,13 +61,7 @@ fn output_pfjson_and_exit_code() {
     let (plan, program) = if cfg!(windows) {
         let args = ["-NoProfile", "-NonInteractive", "-Command", lines].map(String::from).to_vec();
         (
-            ExecutionPlan {
-                mode: "run",
-                display_command: lines.into(),
-                args: Some(args),
-                cleanup_args: None,
-                risk: None,
-            },
+            ExecutionPlan { mode: "run", display_command: lines.into(), args: Some(args), ..Default::default() },
             exec::powershell_executable().expect("System32 PowerShell"),
         )
     } else {
@@ -89,13 +80,7 @@ fn output_pfjson_and_exit_code() {
 
 #[test]
 fn dry_run_runs_nothing() {
-    let plan = ExecutionPlan {
-        mode: "dry_run",
-        display_command: "Remove-Item x".into(),
-        args: None,
-        cleanup_args: None,
-        risk: None,
-    };
+    let plan = ExecutionPlan { mode: "dry_run", display_command: "Remove-Item x".into(), ..Default::default() };
     let mut shown = Vec::new();
     let out = exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!((out.exit_code, shown), (0, vec!["[DRY-RUN] Remove-Item x".to_owned()]));
@@ -114,6 +99,11 @@ fn run_itself_refuses_an_action_above_safe() {
     assert_eq!(out.exit_code, REFUSED_EXIT_CODE);
     assert!(shown[0].starts_with("[PortableFix] Refused: the action is MODERATE"), "{shown:?}");
     assert!(!marker.exists(), "the refused plan ran");
+    // With the risk accepted the same (stub) plan runs.
+    let out = exec::run(&plan.accept_risk(RiskLevel::Moderate), &opts, &CancelHandle::default(), &mut |_| {});
+    assert_eq!(out.exit_code, 0);
+    assert!(marker.exists());
+    let _ = std::fs::remove_file(&marker);
 }
 
 #[test]
@@ -142,6 +132,29 @@ fn a_grandchild_holding_the_pipe_does_not_hold_the_run() {
     assert_eq!(out.captured_output, ["before", "after"]);
     assert!(out.pipe_held, "the pipe was still open");
     assert!(took < Duration::from_secs(10), "ended {took:?} after start");
+}
+
+/// The window checks one action while it runs another: runs that start at the
+/// same moment must not take each other's output pipe away. (A process-wide
+/// sweep of HANDLE_FLAG_INHERIT did: the child then had no stdout, and cmd's
+/// `echo` failed with exit code 1.)
+#[test]
+fn runs_started_together_keep_their_output() {
+    let lost: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                scope.spawn(move || {
+                    (0..25)
+                        .map(|i| (format!("t{n}-{i}"), run(&echo(&format!("t{n}-{i}"))).0))
+                        .filter(|(text, out)| out.exit_code != 0 || out.captured_output != [text.clone()])
+                        .map(|(text, out)| format!("{text}: exit {} {:?}", out.exit_code, out.captured_output))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(lost.is_empty(), "{} of 200 runs lost their output: {lost:?}", lost.len());
 }
 
 #[test]
@@ -275,19 +288,78 @@ mod windows {
         let exe = exec::powershell_executable().unwrap();
         let script = "$h = @{ Name = 1; name = 2 }; Write-Output reached";
         let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec();
-        let plan = ExecutionPlan {
-            mode: "run",
-            display_command: script.into(),
-            args: Some(args),
-            cleanup_args: None,
-            risk: None,
-        };
+        let plan =
+            ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() };
         let opts = RunOptions { program: Some(exe), ..Default::default() };
         exec::allow_elevated_for_tests();
         let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
         assert_ne!(out.exit_code, 0);
         assert!(!out.captured_output.iter().any(|l| l == "reached"), "{:?}", out.captured_output);
         assert!(out.captured_output.iter().any(|l| l.contains("Duplicate keys")), "{:?}", out.captured_output);
+    }
+
+    fn tool(name: &str, args: &[&str]) -> Vec<String> {
+        let dir = pfx_core::win::system_directory().unwrap();
+        std::iter::once(format!("{dir}\\{name}")).chain(args.iter().map(|a| a.to_string())).collect()
+    }
+
+    #[test]
+    fn a_bounded_run_keeps_stdout_and_stderr_apart() {
+        let argv = tool("cmd.exe", &["/d", "/c", "echo", "out&", "echo", "err>&2&", "exit", "3"]);
+        let out = exec::run_bounded(&argv, Duration::from_secs(30), &CancelHandle::default()).unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+        assert_eq!((out.exit_code, text(&out.stdout), text(&out.stderr)), (3, "out".into(), "err".into()));
+        assert!(!out.cancelled);
+    }
+
+    /// The child echoes only when it could not be ended: a marker file shows
+    /// whether anything of the tree went on after the timeout or the cancel.
+    #[test]
+    fn a_bounded_run_ends_the_whole_tree_on_timeout_and_cancel() {
+        for cancelled in [false, true] {
+            let marker = std::env::temp_dir().join(format!("pfx-bounded-{cancelled}-{}.txt", std::process::id()));
+            let inner = format!("ping -n 6 127.0.0.1 >nul& echo alive> {}", marker.display());
+            let mut argv = tool("cmd.exe", &["/d", "/c", "echo", "begun&", "start", "/b", "cmd", "/d", "/c"]);
+            argv.push(inner);
+            argv.extend(["&", "ping", "-n", "60", "127.0.0.1"].map(String::from));
+            let cancel = CancelHandle::default();
+            let canceller = cancel.clone();
+            if cancelled {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    canceller.cancel();
+                });
+            }
+            let started = Instant::now();
+            let result = exec::run_bounded(&argv, Duration::from_secs(if cancelled { 60 } else { 1 }), &cancel);
+            assert!(started.elapsed() < Duration::from_secs(5), "{result:?}");
+            match result {
+                Ok(out) => assert!(cancelled && out.cancelled && out.exit_code != 0, "{out:?}"),
+                Err(exec::RunError::TimedOut(stdout)) => {
+                    assert!(!cancelled && stdout.starts_with(b"begun"), "{stdout:?}")
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+            std::thread::sleep(Duration::from_secs(8));
+            assert!(!marker.exists(), "a grandchild outlived the run (cancelled: {cancelled})");
+        }
+    }
+
+    #[test]
+    fn a_bounded_run_starts_only_windows_tools() {
+        let dir = pfx_core::win::system_directory().unwrap();
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        for program in [
+            "cmd.exe".to_owned(),
+            exe,
+            format!("{dir}\\spool\\drivers\\color\\x.exe"),
+            format!("{dir}\\..\\explorer.exe"),
+            format!("{dir}\\cmd.exe:x.exe"),
+        ] {
+            let result =
+                exec::run_bounded(std::slice::from_ref(&program), Duration::from_secs(5), &CancelHandle::default());
+            assert!(matches!(&result, Err(exec::RunError::NotStarted(why)) if why.contains("System32")), "{program}");
+        }
     }
 
     #[test]

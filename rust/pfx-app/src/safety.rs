@@ -3,8 +3,8 @@
 //! DESTRUCTIVE batch; never restored automatically, undo.ps1 only names it).
 //!
 //! This module decides what to run and what the result means. The caller
-//! passes `run`, which starts the process: both commands need administrator
-//! rights, and `pfx_core::exec` refuses to run elevated until P1.3.
+//! passes `run`, which starts the process: `pfx_core::exec::run_bounded` with
+//! its Cancel handle.
 
 use crate::json;
 use pfx_core::audit::iso_utc;
@@ -17,25 +17,7 @@ use pfx_core::value::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// How a process ended. stdout and stderr are separate: stderr is the reason
-/// shown to the technician.
-#[derive(Debug, Clone, Default)]
-pub struct Finished {
-    pub exit_code: i64,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    /// The technician cancelled (the process may still have ended by itself).
-    pub cancelled: bool,
-}
-
-#[derive(Debug, Clone)]
-pub enum RunError {
-    /// The time was over and the whole process tree was ended.
-    TimedOut,
-    NotStarted(String),
-}
-
-pub type RunResult = Result<Finished, RunError>;
+pub use pfx_core::exec::{Finished, RunError, RunResult};
 
 // --- restore point ---
 
@@ -179,7 +161,7 @@ pub fn create_restore_point_with(
             RestorePointResult { cancelled: true, ..failed("Cancelled by the technician.".into()) }
         }
         Ok(end) => failed(strip(&String::from_utf8_lossy(&end.stderr)).to_owned()),
-        Err(RunError::TimedOut) => {
+        Err(RunError::TimedOut(_)) => {
             failed(format!("Checkpoint-Computer timed out after {}s.", RESTORE_POINT_TIMEOUT.as_secs()))
         }
         Err(RunError::NotStarted(why)) => failed(why),
@@ -274,7 +256,7 @@ pub fn save_hives(dest_dir: &Path, mut run: impl FnMut(&[String], Duration) -> R
             Ok(end) if end.exit_code == 0 && written => continue,
             // Exit 1: not elevated, or the disk is full.
             Ok(end) => format!("failed (exit {}).", end.exit_code),
-            Err(RunError::TimedOut) => format!("timed out after {}s.", HIVE_SAVE_TIMEOUT.as_secs()),
+            Err(RunError::TimedOut(_)) => format!("timed out after {}s.", HIVE_SAVE_TIMEOUT.as_secs()),
             Err(RunError::NotStarted(why)) => format!("could not start: {why}"),
         };
         // Half a backup is none, and it can be hundreds of MB on the stick.

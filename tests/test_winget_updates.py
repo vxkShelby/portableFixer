@@ -585,6 +585,8 @@ def _elevated_layout(monkeypatch, tmp_path):
     alias = tmp_path / "user" / "Microsoft" / "WindowsApps" / "winget.exe"
     alias.parent.mkdir(parents=True)
     alias.write_bytes(b"")
+    # The real ACL check is tested in test_paths.py.
+    monkeypatch.setattr(winget_updates.paths, "admin_only", lambda path: True)
     # Program Files comes from HKLM; %ProgramFiles% is inherited from the
     # user's environment and points at a planted "package".
     monkeypatch.setattr(winget_updates, "_registry_program_files", lambda: str(tmp_path / "PF"))
@@ -601,6 +603,22 @@ def test_find_winget_executable_elevated_uses_only_the_newest_app_installer_pack
         folder.mkdir(parents=True)
         (folder / "winget.exe").write_bytes(b"")
     assert "1.25.340.0" in winget_updates.find_winget_executable()
+
+
+@pytest.mark.parametrize("writable", ["WindowsApps", "Microsoft.DesktopAppInstaller_1.25.340.0_x64__8wekyb3d8bbwe", "winget.exe"])
+def test_find_winget_executable_elevated_refuses_a_package_others_can_change(monkeypatch, tmp_path, writable):
+    _elevated_layout(monkeypatch, tmp_path)
+    folder = tmp_path / "PF" / "WindowsApps" / "Microsoft.DesktopAppInstaller_1.25.340.0_x64__8wekyb3d8bbwe"
+    folder.mkdir(parents=True)
+    (folder / "winget.exe").write_bytes(b"")
+    monkeypatch.setattr(winget_updates.paths, "admin_only", lambda path: os.path.basename(path) != writable)
+    with pytest.raises(winget_updates.WingetScanError) as error:
+        winget_updates.find_winget_executable()
+    assert (error.value.kind, error.value.reason) == ("unavailable", "unsafe")
+    assert error.value.detail.endswith(writable)
+    # An update or install run reports it as a failed package, not a crash.
+    ok, output, code = winget_updates.update_package(OutdatedPackage("App", "Vendor.App", "1.0", "2.0", "winget"))
+    assert not ok and code is None and "without administrator rights" in output
 
 
 def test_find_winget_executable_elevated_never_trusts_path_or_the_user_alias(monkeypatch, tmp_path):

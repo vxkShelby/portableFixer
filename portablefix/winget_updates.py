@@ -337,13 +337,22 @@ def _app_installer_version_key(path: str) -> tuple[int, ...]:
 
 
 def find_winget_executable() -> str | None:
+    """None when there is no winget; WingetScanError "unsafe" when there is
+    one, but starting it as administrator would not be safe."""
     # Elevated, only the App Installer package itself (research S1): PATH
     # entries, the per-user alias and anything below them can be written by
-    # the user's non-elevated processes.
+    # the user's non-elevated processes. ps_helpers' Get-PfWinget is the
+    # same lookup for the catalog.
     if sys.platform == "win32" and elevation.is_admin():
         # Program Files from HKLM (admin-only), not the inheritable env var.
         program_files = _registry_program_files()
-        return _packaged_winget(program_files) if program_files else None
+        winget = _packaged_winget(program_files) if program_files else None
+        if winget:
+            package = os.path.dirname(winget)
+            for path in (os.path.dirname(package), package, winget):
+                if not paths.admin_only(path):
+                    raise WingetScanError("unavailable", "unsafe", detail=path)
+        return winget
     found = shutil.which("winget")
     # which() looks in the working directory (the stick's root) first and
     # then returns a relative path - a planted winget.exe there would run
@@ -563,7 +572,10 @@ def _run_winget(winget_args: list[str], timeout_sec: int,
     # not then fail to update with "file not found". No bare "winget"
     # fallback: past PATH, CreateProcess would only find one planted in the
     # working directory.
-    winget = find_winget_executable()
+    try:
+        winget = find_winget_executable()
+    except WingetScanError as exc:
+        raise PermissionError(f"winget was not started: {exc.detail} can be changed without administrator rights") from None
     if not winget:
         raise FileNotFoundError("winget was not found")
     args = [winget, *winget_args]

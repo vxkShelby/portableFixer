@@ -70,6 +70,11 @@ this repository.
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- Security: running as administrator, PortableFix no longer lets a program or
+  PowerShell module planted in one of your own folders run with administrator
+  rights. The winget actions start only the App Installer package under
+  Program Files, after checking that nobody but administrators can change it,
+  and say why when they cannot.
 - Program names, folders, package ids and command output with HTML in them are
   shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
