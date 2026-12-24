@@ -74,3 +74,31 @@ def test_a_stick_without_reports_says_so(make_window, qtbot):
     qtbot.addWidget(page)
     assert page.keys() == [] and page.empty_label.text() == window._t("history_empty")
     assert _detail_buttons(page) == {}
+
+
+def test_a_planted_report_cannot_point_the_page_outside_the_reports_folder(make_window, tmp_path, monkeypatch, qtbot):
+    from portablefix.gui.mw_runs import report_path
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    (tmp_path / "evil.html").write_text("<html></html>", encoding="utf-8")
+    planted = {"run_id": "..\\evil", "hostname": "..\\x", "generated_at": "2026-09-03T10:00:00+00:00", "actions": []}
+    markup = {"run_id": "<img src=x>", "hostname": HOST, "generated_at": "2026-09-04T10:00:00+00:00", "actions": []}
+    window = make_window(files={
+        "Reports/planted.json": json.dumps(planted), "Reports/markup.json": json.dumps(markup),
+        "Reports/x_/placeholder.txt": "",
+    })
+    reports = tmp_path / "Reports"
+    # The traversal would resolve to a real file: Reports/..\x_..\evil.html -> evil.html
+    assert report_path(reports, "..\\x", "..\\evil") is None
+    assert report_path(reports, "C:", "evil") is None and report_path(reports, "a/b", "c") is None
+    assert report_path(reports, HOST, "missing") is None
+
+    page = build_runs_page(window)
+    qtbot.addWidget(page)
+    page.findChild(QComboBox).setCurrentIndex(1)
+    for key in page.keys():
+        page.tree.setCurrentItem(page.item(key))
+        _detail_buttons(page)[window._t("open_report")].click()
+        assert "<img" not in page.item(key).toolTip(0)
+    assert opened == [] and page.result_label.text() == window._t("runs_no_report")

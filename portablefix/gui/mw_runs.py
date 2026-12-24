@@ -8,6 +8,7 @@ old client data and the Reports folder live in this page's "More" menu and
 nowhere else (C3)."""
 
 import socket
+from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
@@ -17,6 +18,22 @@ from .. import undo, visits
 from ..history import run_report_paths
 from ..intake import format_clock
 from .tool_page import ToolPage
+
+
+def report_path(reports_dir: Path, hostname: str, run_id: str) -> Path | None:
+    """The HTML report of a run, or None. Both names come from a report file
+    on the stick, so nothing is looked up unless they are plain name parts
+    and the result is a regular file right in `reports_dir`."""
+    for part in (hostname, run_id):
+        if not part or ".." in part or any(c in '/\\:*?"<>|' or ord(c) < 32 for c in part):
+            return None
+    path = run_report_paths(reports_dir, hostname, run_id)[0]
+    try:
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != reports_dir.resolve():
+            return None
+    except OSError:
+        return None
+    return path
 
 
 def build_runs_page(window) -> ToolPage:
@@ -80,8 +97,8 @@ def build_runs_page(window) -> ToolPage:
         show_details(page.current_key())
 
     def open_report(key) -> None:
-        html_path = run_report_paths(reports_dir, key[0], key[1])[0]
-        if html_path.is_file():
+        html_path = report_path(reports_dir, key[0], key[1])
+        if html_path is not None:
             page.set_result("")
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path)))
         else:

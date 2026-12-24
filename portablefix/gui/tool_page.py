@@ -5,6 +5,8 @@ a details strip for the focused row, an action bar and a folded log.
 The uninstaller, the program updates and the Reports page fill it; what a
 row means and what the primary button does stays with each page."""
 
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -245,6 +247,10 @@ class ToolPage(QFrame):
         for column, value in (sort_values or {}).items():
             item.setData(column, SORT_ROLE, value)
         if tooltip:
+            # Qt renders a tooltip that looks like HTML as HTML, and this
+            # text can come from the registry or a report file (K2).
+            if "<" in tooltip:
+                tooltip = "<qt>" + html.escape(tooltip).replace("\n", "<br>") + "</qt>"
             item.setToolTip(0, tooltip)
         if checkable:
             item.setFlags(item.flags() | _CHECKABLE)

@@ -93,3 +93,13 @@ def test_the_log_opens_with_its_first_line_and_the_button_follows(qtbot):
     assert not page.console.isHidden() and page.log_button.isChecked()
     page.log_button.click()
     assert page.console.isHidden() and "first line" in page.console.toPlainText()
+
+
+def test_a_tooltip_that_looks_like_html_is_shown_as_text(qtbot):
+    page = ToolPage("T", ["Name"], language="en")
+    qtbot.addWidget(page)
+    plain = page.add_row("a", ["A"], tooltip="Vendor.App")
+    planted = page.add_row("b", ["B"], tooltip="<img src='file:///c:/x'>\n<b>bold</b>")
+    assert plain.toolTip(0) == "Vendor.App"
+    assert "<img" not in planted.toolTip(0) and "<b>" not in planted.toolTip(0)
+    assert "&lt;img" in planted.toolTip(0) and "&lt;b&gt;bold" in planted.toolTip(0)
