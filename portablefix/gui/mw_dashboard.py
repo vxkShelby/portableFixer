@@ -138,6 +138,8 @@ class DashboardMixin:
             state_label.setObjectName("healthState")
             reason_label = QLabel()
             reason_label.setObjectName("selectionScope")
+            # Findings quote names from the PC (disks, devices, programs).
+            reason_label.setTextFormat(Qt.TextFormat.PlainText)
             reason_label.setWordWrap(True)
             fix_button = QPushButton(self._t("health_fix_button"))
             fix_button.setObjectName("selectionBtn")
