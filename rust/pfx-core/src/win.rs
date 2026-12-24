@@ -22,6 +22,9 @@
 //!   - the pre-flight probes (`preflight.py`); None always means "cannot tell".
 //! * [`process_images`] - `panel_safety.list_processes`.
 //! * [`registry_raw`], [`set_registry_raw`] - any value, to put it back (`restore_point.py`).
+//! * [`registry_values`], [`registry_subkeys`], [`disk_space`], [`local_drives`],
+//!   [`physical_memory`], [`processor_count`] - the read-only probes of
+//!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
@@ -41,7 +44,7 @@ use windows_sys::Win32::Security::{
     TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
     TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -52,9 +55,9 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY,
-    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
+    REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -62,14 +65,15 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+    GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, OpenMutexW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    SYNCHRONIZATION_SYNCHRONIZE,
+    CreateProcessW, DeleteProcThreadAttributeList, GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenMutexW, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -584,13 +588,153 @@ pub fn power_status() -> Option<(u8, u8, u8)> {
     ok.then_some((status.ACLineStatus, status.BatteryFlag, status.BatteryLifePercent))
 }
 
-/// `shutil.disk_usage(folder).free`.
-pub fn free_bytes(folder: &str) -> Option<u64> {
+/// One value of a key; its bytes as they are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryValue {
+    pub name: String,
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+/// A key opened for reading, closed when dropped.
+struct ReadKey(HKEY);
+
+impl ReadKey {
+    /// None: refused; Some(None): no such key.
+    fn open(hive: Hive, key: &str) -> Option<Option<ReadKey>> {
+        let key = wide(key);
+        let mut handle: HKEY = std::ptr::null_mut();
+        // SAFETY: key is NUL-terminated; handle receives a key handle, which the value returned owns.
+        match unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_READ, &mut handle) } {
+            0 => Some(Some(ReadKey(handle))),
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Some(None),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for ReadKey {
+    fn drop(&mut self) {
+        // SAFETY: the handle this value owns, closed once.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// Every value of a key, none when the key is missing. None: refused.
+pub fn registry_values(hive: Hive, key: &str) -> Option<Vec<RegistryValue>> {
+    let Some(key) = ReadKey::open(hive, key)? else { return Some(Vec::new()) };
+    let (mut count, mut longest) = (0u32, 0u32);
+    let null = std::ptr::null_mut();
+    // SAFETY: key.0 is open; the two out pointers are valid, every other one is optional.
+    let rc = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            std::ptr::null_mut(),
+            null,
+            std::ptr::null(),
+            null,
+            null,
+            null,
+            &mut count,
+            null,
+            &mut longest,
+            null,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    // A value name has at most 16,383 characters.
+    let mut name = vec![0u16; 16384];
+    let mut values = Vec::new();
+    for index in 0..count {
+        let (mut name_len, mut kind) = (name.len() as u32, 0u32);
+        let mut data = vec![0u8; longest as usize];
+        let mut size = longest;
+        // SAFETY: name and data are writable for the lengths passed, which receive what was written.
+        let rc = unsafe {
+            RegEnumValueW(
+                key.0,
+                index,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        data.truncate(size as usize);
+        values.push(RegistryValue { name: String::from_utf16_lossy(&name[..name_len as usize]), kind, data });
+    }
+    Some(values)
+}
+
+/// The names of a key's subkeys. None: missing or refused.
+pub fn registry_subkeys(hive: Hive, key: &str) -> Option<Vec<String>> {
+    let key = ReadKey::open(hive, key)??;
+    let mut names = Vec::new();
+    loop {
+        // A key name has at most 255 characters.
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: name is writable for len units, which receives the length without the NUL; the rest is optional.
+        let rc = unsafe {
+            RegEnumKeyExW(
+                key.0,
+                names.len() as u32,
+                name.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            return Some(names); // no more; as in Python, any error ends the list
+        }
+        names.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+}
+
+/// `shutil.disk_usage(folder)`: free and total bytes.
+pub fn disk_space(folder: &str) -> Option<(u64, u64)> {
     let folder = wide(folder);
     let (mut total, mut free) = (0u64, 0u64);
     // SAFETY: folder is NUL-terminated; two out pointers are valid, the first is optional.
     let ok = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) };
-    (ok != 0).then_some(free)
+    (ok != 0).then_some((free, total))
+}
+
+/// `C:\` and every other fixed or removable drive.
+pub fn local_drives() -> Vec<String> {
+    let drives = (b'A'..=b'Z').map(|letter| format!("{}:\\", letter as char));
+    // SAFETY: the path is NUL-terminated and outlives the call. 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED.
+    drives.filter(|drive| matches!(unsafe { GetDriveTypeW(wide(drive).as_ptr()) }, 2 | 3)).collect()
+}
+
+/// GlobalMemoryStatusEx: available and total physical memory in bytes.
+pub fn physical_memory() -> Option<(u64, u64)> {
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: status is a writable MEMORYSTATUSEX whose dwLength is set.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some((status.ullAvailPhys, status.ullTotalPhys))
+}
+
+/// `os.cpu_count()`: every logical processor, also beyond one group of 64.
+pub fn processor_count() -> u32 {
+    // SAFETY: no pointers; 0xFFFF = ALL_PROCESSOR_GROUPS.
+    unsafe { GetActiveProcessorCount(0xFFFF) }
+}
+
+/// `shutil.disk_usage(folder).free`.
+pub fn free_bytes(folder: &str) -> Option<u64> {
+    disk_space(folder).map(|(free, _)| free)
 }
 
 /// Id and image path of every process this one may query; None when

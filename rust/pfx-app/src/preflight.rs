@@ -8,7 +8,7 @@
 //! probe that was asked and gave none is named in [`PreflightResult::unknown`].
 
 use crate::state::Env;
-use pfx_core::exec::{self, CancelHandle, RunOptions};
+use pfx_core::exec::{self, CancelHandle, RunError, RunOptions, RunResult};
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::output::{parse_verdicts, DiskVerdict};
 use pfx_core::plan::{build_execution_plan, ExecutionPlan, PlanInputs, POWERSHELL_FLAGS};
@@ -368,13 +368,21 @@ fn answer(plan: &ExecutionPlan) -> Option<String> {
     (outcome.exit_code >= 0 && !outcome.pipe_held).then(|| outcome.captured_output.join("\n"))
 }
 
-/// The stdout of a probe script built into the program, also in an elevated
-/// process; None when it did not start or ran too long.
-fn built_in_answer(script: &str) -> Option<String> {
-    let mut argv = vec![exec::powershell_executable()?];
+/// Runs a read-only script built into the program, also in an elevated process.
+pub(crate) fn run_built_in(script: &str, timeout: Duration) -> RunResult {
+    let powershell = exec::powershell_executable().ok_or_else(|| RunError::NotStarted("no PowerShell".into()))?;
+    let mut argv = vec![powershell];
     argv.extend(POWERSHELL_FLAGS.map(String::from));
-    argv.extend(["-Command".to_owned(), script.to_owned()]);
-    let ended = exec::run_bounded(&argv, PROBE_TIMEOUT, &CancelHandle::default()).ok()?;
+    argv.extend([
+        "-Command".to_owned(),
+        format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {script}"),
+    ]);
+    exec::run_bounded(&argv, timeout, &CancelHandle::default())
+}
+
+/// The stdout of a probe script; None when it did not start or ran too long.
+fn built_in_answer(script: &str) -> Option<String> {
+    let ended = run_built_in(script, PROBE_TIMEOUT).ok()?;
     Some(String::from_utf8_lossy(&ended.stdout).into_owned())
 }
 

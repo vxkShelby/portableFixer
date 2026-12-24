@@ -69,6 +69,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
 | `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |
+| `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
 | `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
@@ -226,7 +227,11 @@ the Windows Python wrote. The differential test is skipped when
   read-only end of the command runs in PowerShell, on a made-up list;
   `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
   of batch profile x probe values - same issues, texts, audit line and probes
-  asked - the profile of every catalog action, and 7,800 programs for the panels).
+  asked - the profile of every catalog action, and 7,800 programs for the panels);
+  `sysinfo_differential.rs` (`rust_sysinfo_oracle.py`: about 3,000 pairs of
+  snapshots, 400 startup registries, folder walks), and both engines measure the
+  same runner: every field equal, except the ten in `CHANGING` (times, free
+  space, free memory, the temp folders), which must only be known in both.
 
 - **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
   your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
@@ -261,7 +266,7 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -441,8 +446,9 @@ Phase 1, pre-flight and panels (`preflight.rs`):
 - In an elevated process the disk-health probe answers only when its command
   comes from the signed manifest (always so in a release build); unsigned it
   is unknown. A caller must not start a real batch that stresses a disk while
-  `unknown` holds `disk_health`. The internet and BitLocker scripts are built
-  into the program and also run elevated (`exec::run_bounded`).
+  `unknown` holds `disk_health`. The internet, BitLocker and system
+  information scripts are built into the program and also run elevated
+  (`exec::run_bounded`).
 - Internet and BitLocker are asked through PowerShell (no COM in Rust), for at
   most 20 s each instead of 4 s. Disk output that may be incomplete is unknown.
 - The system drive is the one of the Windows folder, not `%SystemDrive%`.
@@ -474,6 +480,17 @@ Phase 1, `pfx-app` (`safety.rs`):
   `Modules.old` left by an interrupted update; it reports the missing catalog.
 - Word characters and folding: Python 3.12 has Unicode 15.0, Rust a newer
   one; characters added since are word characters in Rust only.
+
+Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
+
+- **The Recycle Bin is read from its folders** (`$I` records whose `$R` file is
+  there), on fixed and removable drives, not asked with SHQueryRecycleBinW:
+  `deny.toml` bans the shell API. A folder redirected to a network drive is not counted.
+- The local address comes from `Find-NetRoute` (the routing table; nothing is
+  sent): `clippy.toml` bans the UDP socket Python uses. It shares one PowerShell
+  start with the RAM speed and the disk health, 30 s in all; without an answer it is "N/A".
+- `%NAME%` in a service's path is expanded; Python also expands `$NAME`.
+- A snapshot number that is not finite is unknown; Python raises.
 
 ## Threat notes
 

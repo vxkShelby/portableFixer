@@ -161,7 +161,7 @@ pub fn create_restore_point_with(
             RestorePointResult { cancelled: true, ..failed("Cancelled by the technician.".into()) }
         }
         Ok(end) => failed(strip(&String::from_utf8_lossy(&end.stderr)).to_owned()),
-        Err(RunError::TimedOut) => {
+        Err(RunError::TimedOut(_)) => {
             failed(format!("Checkpoint-Computer timed out after {}s.", RESTORE_POINT_TIMEOUT.as_secs()))
         }
         Err(RunError::NotStarted(why)) => failed(why),
@@ -256,7 +256,7 @@ pub fn save_hives(dest_dir: &Path, mut run: impl FnMut(&[String], Duration) -> R
             Ok(end) if end.exit_code == 0 && written => continue,
             // Exit 1: not elevated, or the disk is full.
             Ok(end) => format!("failed (exit {}).", end.exit_code),
-            Err(RunError::TimedOut) => format!("timed out after {}s.", HIVE_SAVE_TIMEOUT.as_secs()),
+            Err(RunError::TimedOut(_)) => format!("timed out after {}s.", HIVE_SAVE_TIMEOUT.as_secs()),
             Err(RunError::NotStarted(why)) => format!("could not start: {why}"),
         };
         // Half a backup is none, and it can be hundreds of MB on the stick.

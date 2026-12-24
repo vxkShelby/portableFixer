@@ -319,7 +319,7 @@ mod windows {
         for cancelled in [false, true] {
             let marker = std::env::temp_dir().join(format!("pfx-bounded-{cancelled}-{}.txt", std::process::id()));
             let inner = format!("ping -n 6 127.0.0.1 >nul& echo alive> {}", marker.display());
-            let mut argv = tool("cmd.exe", &["/d", "/c", "start", "/b", "cmd", "/d", "/c"]);
+            let mut argv = tool("cmd.exe", &["/d", "/c", "echo", "begun&", "start", "/b", "cmd", "/d", "/c"]);
             argv.push(inner);
             argv.extend(["&", "ping", "-n", "60", "127.0.0.1"].map(String::from));
             let cancel = CancelHandle::default();
@@ -335,7 +335,10 @@ mod windows {
             assert!(started.elapsed() < Duration::from_secs(5), "{result:?}");
             match result {
                 Ok(out) => assert!(cancelled && out.cancelled && out.exit_code != 0, "{out:?}"),
-                Err(e) => assert!(!cancelled && matches!(e, exec::RunError::TimedOut), "{e:?}"),
+                Err(exec::RunError::TimedOut(stdout)) => {
+                    assert!(!cancelled && stdout.starts_with(b"begun"), "{stdout:?}")
+                }
+                Err(e) => panic!("{e:?}"),
             }
             std::thread::sleep(Duration::from_secs(8));
             assert!(!marker.exists(), "a grandchild outlived the run (cancelled: {cancelled})");

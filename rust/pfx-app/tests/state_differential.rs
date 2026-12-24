@@ -167,7 +167,7 @@ fn strings(items: &[Value]) -> Vec<&str> {
 fn ended(end: &Value, finished: Finished) -> RunResult {
     match end {
         Value::Int(code) => Ok(Finished { exit_code: *code as i64, ..finished }),
-        Value::Str(why) if why == "timeout" => Err(RunError::TimedOut),
+        Value::Str(why) if why == "timeout" => Err(RunError::TimedOut(Vec::new())),
         Value::Str(why) => Err(RunError::NotStarted(why.clone())),
         other => panic!("{other:?}"),
     }

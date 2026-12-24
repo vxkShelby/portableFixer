@@ -594,8 +594,9 @@ pub struct Finished {
 
 #[derive(Debug, Clone)]
 pub enum RunError {
-    /// The time was over and the whole process tree was ended.
-    TimedOut,
+    /// The time was over and the whole process tree was ended; with the
+    /// stdout it gave until then.
+    TimedOut(Vec<u8>),
     NotStarted(String),
 }
 
@@ -652,7 +653,7 @@ pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) ->
         }
         if started.elapsed() > timeout {
             killer.kill(&mut child);
-            return Err(RunError::TimedOut);
+            return Err(RunError::TimedOut(stdout.take(Instant::now() + PIPE_DRAIN)));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
