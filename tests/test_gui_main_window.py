@@ -4806,7 +4806,10 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
         b for b in card.findChildren(QPushButton) if b.text() == window._t("winget_manual_update_button")
     ]) == 1, timeout=10000)
     # Nothing is checked after the rescan, so Update is off - but selecting re-arms it.
-    assert not update_btn.isEnabled() and _panel_button(card, window._t("winget_refresh_button")).isEnabled()
+    # Waited for: the scan thread can be over while its result is still
+    # queued for the window, and until then Refresh stays off.
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
+    assert not update_btn.isEnabled()
     after["Fake.Editor"].setChecked(True)
     assert update_btn.isEnabled()
     codes = {e["action_id"]: e["exit_code"] for e in _audit_entries(audit_log_path(tmp_path, "run_winget_mixed"))
@@ -9415,7 +9418,8 @@ def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_can
     assert window._t("status_failed") not in console_text  # cancelled is not failed
     assert attempted == ["Fake.Editor"]  # the queued package never started
     assert cancel_btn.isHidden()
-    assert _panel_button(card, window._t("winget_refresh_button")).isEnabled()
+    # Waited for: the rescan's result can still be queued for the window.
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
     log_path = audit_log_path(tmp_path, "run_winget_cancel")
     entries = [e for e in _audit_entries(log_path) if e["module_id"] == "_winget"]
     assert [e["action_id"] for e in entries] == ["Fake.Editor"] and "Cancelled" in entries[0]["output"]
