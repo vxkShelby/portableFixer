@@ -50,8 +50,9 @@ this repository.
   are selected, the risk filter (for that page) and one "Select" menu.
 - The Overview shows the health of the PC right under "Analyze", with "Select
   all recommended". The category tiles are gone; the navigation has them.
-- "Job and hand-over" is a page: the job, the hardware tests and the runs on
-  this PC. "Winget updates" is now called "Program updates".
+- "Job and hand-over" is a page: the job, the hand-over forms and the hardware
+  tests. The saved runs are on the Reports page. "Winget updates" is now called
+  "Program updates".
 - "This PC" (the system panel) opens from the top bar and takes no width when
   closed. It starts closed on screens narrower than 1440 px.
 - A preset asks before it replaces a selection made by hand. Health fixes and

@@ -73,6 +73,8 @@ CATEGORY_ICONS = {
     ModuleCategory.DRIVER_UPDATES: "Devices",
     ModuleCategory.WINGET: "Package",
     ModuleCategory.UNINSTALLER: "Delete",
+    ModuleCategory.JOB: "Work",
+    ModuleCategory.REPORTS: "Document",
 }
 # Pages that are tools or steps of a job, not lists of catalog actions.
 TOOL_CATEGORIES = (ModuleCategory.WINGET, ModuleCategory.UNINSTALLER)

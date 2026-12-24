@@ -182,6 +182,32 @@ QFrame#dialogFooter {
     background-color: $surface;
     border-top: 1px solid $line;
 }
+/* Why the dialog's main button is disabled. */
+QLabel#dialogReason {
+    color: $warn;
+    font-size: 9pt;
+}
+QLabel#dialogFacts {
+    color: $muted;
+    font-size: 9pt;
+}
+/* A banner inside a dialog; "kind" says which (info when unset). */
+QLabel#dialogNotice {
+    background-color: rgba($accent_rgb, $tint);
+    border: 1px solid rgba($accent_rgb, 115);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 9pt;
+    color: $text;
+}
+QLabel#dialogNotice[kind="warning"] {
+    background-color: rgba($warn_rgb, $tint);
+    border-color: rgba($warn_rgb, 115);
+}
+QLabel#dialogNotice[kind="blocker"] {
+    background-color: rgba($bad_rgb, $tint);
+    border-color: rgba($bad_rgb, 115);
+}
 
 /* ---- sidebar ---- */
 QListWidget#categoryList {
@@ -193,7 +219,7 @@ QListWidget#categoryList {
     outline: none;
 }
 QListWidget#categoryList::item {
-    padding: 7px 9px;
+    padding: 5px 9px;
     border-radius: 6px;
     border-left: 3px solid transparent;
     color: $text_soft;
@@ -581,6 +607,10 @@ QToolButton#iconBtn {
     min-width: 26px;
     min-height: 26px;
 }
+QToolButton#iconBtn::menu-indicator {
+    image: none;
+    width: 0px;
+}
 QToolButton#iconBtn:hover {
     background-color: $control_hover;
 }
@@ -661,6 +691,48 @@ QPlainTextEdit, QTextEdit, QAbstractItemView {
     border-radius: 6px;
     color: $text;
 }
+/* ---- lists and lists with columns (SPEC "Lists that look like tables") ---- */
+QAbstractItemView {
+    selection-background-color: rgba($accent_rgb, $tint);
+    selection-color: $accent_text;
+    outline: none;
+}
+/* One tab stop per list: its border carries the keyboard focus. */
+QTreeView:focus, QListView:focus {
+    border-color: $accent;
+}
+QTreeView::item {
+    min-height: 26px;
+    padding: 1px 6px;
+    border: none;
+    border-bottom: 1px solid $line;
+}
+QListView::item {
+    padding: 3px 6px;
+}
+QTreeView::item:hover, QListView::item:hover {
+    background-color: rgba($overlay_rgb, $veil);
+}
+QTreeView::item:selected, QListView::item:selected {
+    background-color: rgba($accent_rgb, $tint);
+    color: $accent_text;
+}
+QHeaderView {
+    background-color: transparent;
+    border: none;
+}
+QHeaderView::section {
+    background-color: $inset;
+    border: none;
+    border-bottom: 1px solid $line_strong;
+    padding: 5px 6px;
+    font-size: 9pt;
+    font-weight: 600;
+    color: $muted;
+}
+QHeaderView::section:hover {
+    color: $text;
+}
 QComboBox QAbstractItemView, QMenu {
     background-color: $surface;
     border: 1px solid $line_strong;
@@ -725,7 +797,7 @@ QRadioButton:focus, QCheckBox:focus {
 QCheckBox:disabled, QRadioButton:disabled {
     color: $disabled;
 }
-QCheckBox::indicator, QRadioButton::indicator {
+QCheckBox::indicator, QRadioButton::indicator, QTreeView::indicator {
     width: 14px;
     height: 14px;
     border: 1px solid $control_border;
@@ -735,18 +807,19 @@ QCheckBox::indicator, QRadioButton::indicator {
 QRadioButton::indicator {
     border-radius: 8px;
 }
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTreeView::indicator:hover {
     border-color: $accent;
 }
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QTreeView::indicator:checked {
     background-color: $accent;
     border-color: $accent;
 }
-QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QTreeView::indicator:disabled {
     border-color: $line_strong;
     background: $bg;
 }
-QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled {
+QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled,
+QTreeView::indicator:checked:disabled {
     background-color: $disabled;
     border-color: $disabled;
 }
