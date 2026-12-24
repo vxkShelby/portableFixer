@@ -921,7 +921,9 @@ def test_executor_passes_the_state_file_path_as_a_literal(tmp_path):
 
     weird = tmp_path / "it's $HOME \u2019"
     plan = build_execution_plan("Write-Output x", dry_run=False, ops_state=weird)
-    assert plan.argv[-1].startswith(f"$__pfOpsState = {ops.ps_str(str(weird))}; ")
+    assert plan.argv[-1].startswith(
+        f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; $__pfOpsState = {ops.ps_str(str(weird))}; "
+    )
     plain = build_execution_plan("Write-Output x", dry_run=False)
     assert "__pfOpsState" not in plain.argv[-1]
 
