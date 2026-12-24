@@ -31,8 +31,10 @@ this repository.
   script, then numbered steps to run it.
 - Delete old client data: a checklist, so single items can be kept, and a
   confirmation with a tick; the result stays in the dialog.
-- New Reports page (not yet placed in the window): saved runs as a list with
-  report, undo and client package for the focused run.
+- New Reports page in the navigation: saved runs as a list with report, undo
+  and client package for the focused run. The Reports folder, the visits log
+  and "Purge client data" moved from the settings menu to its "More" menu.
+  The Job page shows the hardware tests as a checklist.
 - PortableFix update: the questions have "Download update" / "Restart and
   update" buttons, and work that blocks the restart is named before the click.
 - A bar at the bottom always shows what is selected (count, highest risk,
