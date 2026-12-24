@@ -1,0 +1,67 @@
+name: Rust SAFE actions
+
+# P1.3: every SAFE action for real through both engines on an elevated runner,
+# Rust through its real gate with a signed copy of the catalog. Nothing above
+# SAFE runs; those plans are only compared as text (rust.yml). It takes long (a
+# disk scan, DISM, sfc), so only for changes of what starts and reads a process.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/rust-safe-live.yml
+      - rust/pfx-core/src/exec.rs
+      - rust/pfx-core/src/win.rs
+      - rust/pfx-core/src/output.rs
+      - rust/pfx-core/src/plan.rs
+      - rust/pfx-core/tests/safe_live.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-safe-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  safe-live:
+    name: every SAFE action, elevated (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install the pinned toolchain
+        working-directory: rust
+        run: rustup toolchain install && rustc --version
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Build the Rust test first (nothing long between the runs)
+        working-directory: rust
+        run: cargo test --locked -p pfx-core --test safe_live --no-run
+      # exec.rs drops the runner's PSModuleAnalysisCachePath, so each PowerShell would
+      # scan the runner's modules anew (~10 s). A PC has the default cache; make it here.
+      - name: Default module cache for PowerShell
+        run: |
+          env -u PSModuleAnalysisCachePath -u PSModulePath powershell -NoProfile -Command \
+            "Get-Module -ListAvailable | Out-Null; Get-Command -Name Get-Volume, Get-NetAdapter | Out-Null; Start-Sleep 20"
+      - name: Python
+        run: |
+          pip install --require-hashes -r requirements-dev.lock
+          python scripts/rust_oracle.py safe-live "$RUNNER_TEMP/safe-python.json"
+      - name: Rust
+        working-directory: rust
+        run: |
+          export PFX_SAFE_ORACLE="$RUNNER_TEMP/safe-python.json" PFX_SAFE_RESULTS="$RUNNER_TEMP/safe-rust.json"
+          cargo test --locked -p pfx-core --test safe_live -- --nocapture
+      - name: Compare (Python runs again what differs)
+        run: python scripts/rust_oracle.py compare-safe "$RUNNER_TEMP/safe-python.json" "$RUNNER_TEMP/safe-rust.json"

@@ -16,39 +16,41 @@
 //! * killing ends the whole tree: a Job Object on Windows (`taskkill /T`
 //!   as the fallback when Windows refuses to assign the job); the child is
 //!   started suspended and resumed only once the job holds it (phase 2b).
+//!   On Windows every process starts in [`crate::win::start_suspended`].
 //!
 //! The executable and its arguments come from [`crate::plan`]; nothing here
 //! builds command text.
 //!
 //! Hardening (review M3, M4, L1, L2), enforced here so no caller of the
 //! library can skip it:
-//! * [`run`] refuses in an elevated process and refuses a plan prepared from
-//!   an action above SAFE ([`REFUSED_EXIT_CODE`]); the only way past the
-//!   first is the `elevated-tests` feature, which only this crate's own
-//!   tests enable;
+//! * [`run`] refuses ([`REFUSED_EXIT_CODE`], see [`refusal`]): in an elevated
+//!   process, a plan that does not come from a verified catalog; in any
+//!   process, a plan above the risk its caller accepted
+//!   ([`crate::plan::ExecutionPlan::accept_risk`], none given: SAFE only).
+//!   The only way past the first is the `elevated-tests` feature, which only
+//!   this crate's own tests enable;
 //! * output is bounded: a back-pressured channel, at most [`MAX_CAPTURED_BYTES`]
 //!   kept, at most [`MAX_PFJSON_RECORDS`] records, lines cut at
 //!   [`crate::output::MAX_LINE_BYTES`];
 //! * the child gets System32's powershell.exe or nothing (no bare-name
 //!   search), System folders first on PATH, no code-loading CLR/compat
-//!   variables, and no handle pfx inherited from its own parent.
-#![allow(clippy::disallowed_types, clippy::disallowed_methods)] // the one module that starts processes
+//!   variables, and no handle of pfx but its own stdin and output pipe.
+// The one module that starts processes; std's Command only off Windows (the tests on Linux).
+#![cfg_attr(not(windows), allow(clippy::disallowed_types, clippy::disallowed_methods))]
 
-use crate::model::RiskLevel;
 use crate::output::{clean_line, is_pfjson, parse_check_state, parse_pfjson, Segmenter, READ_CHUNK_SIZE};
 use crate::plan::ExecutionPlan;
 use crate::value::Value;
 use std::ffi::OsString;
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::io::{PipeWriter, Read};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT_EXIT_CODE: i64 = -2;
 pub const CANCELLED_EXIT_CODE: i64 = -3;
 pub const POWERSHELL_NOT_FOUND_EXIT_CODE: i64 = -4;
-/// [`run`] refused the plan (elevated process, or an action above SAFE).
+/// [`run`] refused the plan ([`refusal`]).
 pub const REFUSED_EXIT_CODE: i64 = -5;
 /// Output kept for the audit log; what comes after is shown, not kept.
 pub const MAX_CAPTURED_BYTES: usize = 1 << 20;
@@ -82,7 +84,7 @@ pub fn powershell_executable() -> Option<String> {
 static ALLOW_ELEVATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Test-only opt-out of the elevation refusal: hosted CI runners are
-/// elevated, and the executor tests must still run there. Exists only with
+/// elevated, and the tests that run stub plans must still run there. Exists only with
 /// the `elevated-tests` feature, which pfx-core's own dev-dependency on
 /// itself turns on; `pfx` (release or debug) never enables it.
 #[cfg(feature = "elevated-tests")]
@@ -101,20 +103,17 @@ fn elevated() -> bool {
     false
 }
 
-/// Why [`run`] must not start `plan` at all (review M3): the gates the CLI
-/// also checks (for its message), here at the one place every run passes.
+/// Why [`run`] must not start `plan` at all (review M3), here at the one
+/// place every run passes: the state check, the item listing and a preview
+/// are code as well, so an elevated process runs none of them from a
+/// catalog that nobody verified.
 pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
-    if elevated {
-        return Some(
-            "this process is elevated - pfx runs nothing as an administrator (that is the broker's job)".into(),
-        );
+    if elevated && !plan.provenance.may_run_elevated() {
+        return Some("this process is elevated and the command does not come from a verified catalog".into());
     }
-    match plan.risk {
-        Some(risk) if risk != RiskLevel::Safe => {
-            Some(format!("the action is {} - only SAFE actions are applied (the broker comes later)", risk.as_str()))
-        }
-        _ => None,
-    }
+    let risk = plan.risk?;
+    let accepted = plan.accepted_risk.map_or(0, crate::model::RiskLevel::rank);
+    (risk.rank() > accepted).then(|| format!("the action is {} and that risk was not accepted", risk.as_str()))
 }
 
 /// Variables that make powershell.exe (.NET Framework) or Windows load
@@ -193,7 +192,8 @@ pub struct RunOptions<'a> {
     /// The "already applied?" check (G09), only for mode "run".
     pub check: Option<ExecutionPlan>,
     pub redact: Option<Redact<'a>>,
-    /// The executable; None = [`powershell_executable`]. Tests pass a stub.
+    /// The executable; None = [`powershell_executable`]. Tests pass a stub;
+    /// refused in an elevated process.
     pub program: Option<String>,
 }
 
@@ -224,7 +224,7 @@ impl Killer {
             // A job Windows refuses (rare: a parent job forbidding nesting) leaves
             // the taskkill fallback, as before; the child must run either way.
             let killer = Killer { job: crate::win::Job::new().filter(|j| j.assign(child)) };
-            if crate::win::resume_process(child.id()) {
+            if child.resume() {
                 return Some(killer);
             }
             killer.kill(child);
@@ -247,52 +247,101 @@ impl Killer {
                 let taskkill = crate::win::system_directory()
                     .map(|d| crate::plan::win_join(&d, &["taskkill.exe"]))
                     .unwrap_or_else(|| r"C:\Windows\System32\taskkill.exe".into());
-                let _ = Command::new(taskkill)
-                    .args(["/F", "/T", "/PID", &child.id().to_string()])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
+                let args = ["/F", "/T", "/PID", &child.id().to_string()].map(String::from);
+                if let Ok(taskkill) = start(&taskkill, &args, Output::Nowhere) {
+                    let _ = if taskkill.resume() { taskkill.wait().map(drop) } else { taskkill.kill() };
+                }
             }
         }
         let _ = child.kill();
     }
 }
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// Started suspended: [`Killer::attach`] resumes it once the job holds it.
-#[cfg(windows)]
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
+/// `subprocess.list2cmdline`, which Python starts every plan with (= the
+/// MSVC rules, and std's), with the program always quoted.
+pub fn command_line(program: &str, args: &[String]) -> String {
+    let mut line = format!("\"{program}\"");
+    for arg in args {
+        line.push(' ');
+        let quoted = arg.is_empty() || arg.contains([' ', '\t']);
+        if quoted {
+            line.push('"');
+        }
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                // The backslashes before a quote are doubled, the quote itself is escaped.
+                line.extend(std::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            line.push(c);
+        }
+        if quoted {
+            line.extend(std::iter::repeat_n('\\', backslashes));
+            line.push('"');
+        }
+    }
+    line
+}
 
-fn command(program: &str, args: &[String]) -> Command {
+#[cfg(windows)]
+use crate::win::Process as Child;
+#[cfg(not(windows))]
+use std::process::Child;
+
+/// Where a child's stdout and stderr go.
+enum Output {
+    Nowhere,
+    /// Both into one pipe; stdin is pfx's own.
+    Joined(PipeWriter),
+    /// stdout, stderr.
+    Separate(PipeWriter, PipeWriter),
+}
+
+/// Starts `program`, on Windows suspended ([`Killer::attach`] resumes it).
+/// stdin is empty except for [`Output::Joined`]. Our copies of the pipes'
+/// write ends close here, or EOF would never come.
+#[cfg(windows)]
+fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
+    use std::os::windows::io::AsHandle;
+    let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) else {
+        return Err(std::io::ErrorKind::NotFound.into());
+    };
+    let env = child_environment(std::env::vars_os(), &system32, &windows);
+    let line = command_line(program, args);
+    let stdin = std::io::stdin();
+    let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
+    let stdio = match &output {
+        Output::Nowhere => [nul.as_handle(); 3],
+        Output::Joined(both) => [stdin.as_handle(), both.as_handle(), both.as_handle()],
+        Output::Separate(out, err) => [nul.as_handle(), out.as_handle(), err.as_handle()],
+    };
+    crate::win::start_suspended(program, &line, &env, stdio)
+}
+
+#[cfg(not(windows))]
+fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
+    use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(args);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        if let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) {
-            cmd.env_clear().envs(child_environment(std::env::vars_os(), &system32, &windows));
-        }
-        // std starts every child with handle inheritance on: what pfx itself
-        // inherited from its parent must not reach PowerShell (review L1).
-        crate::win::stop_handle_inheritance();
-    }
-    cmd
+    match output {
+        Output::Joined(both) => cmd.stdout(both.try_clone()?).stderr(both),
+        Output::Separate(out, err) => cmd.stdin(Stdio::null()).stdout(out).stderr(err),
+        Output::Nowhere => cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
+    };
+    cmd.spawn()
 }
 
 /// The exit code as Python sees it: Windows' DWORD, unsigned (`exit -1` = 4294967295).
+#[cfg(windows)]
+fn exit_code(code: u32) -> i64 {
+    i64::from(code)
+}
+
+#[cfg(not(windows))]
 fn exit_code(status: std::process::ExitStatus) -> i64 {
-    #[cfg(windows)]
-    return status.code().map_or(-1, |c| i64::from(c as u32));
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        status.code().map_or_else(|| -i64::from(status.signal().unwrap_or(1)), i64::from)
-    }
+    use std::os::unix::process::ExitStatusExt;
+    status.code().map_or_else(|| -i64::from(status.signal().unwrap_or(1)), i64::from)
 }
 
 enum Piece {
@@ -344,7 +393,9 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
         sink.say(&format!("[DRY-RUN] {}", plan.display_command), true);
         return sink.out;
     };
-    if let Some(why) = refusal(plan, elevated()) {
+    let elevated = elevated();
+    let stub = || (elevated && opts.program.is_some()).then(|| "an elevated process starts only PowerShell".into());
+    if let Some(why) = refusal(plan, elevated).or_else(stub) {
         sink.say(&format!("[PortableFix] Refused: {why}."), false);
         sink.out.exit_code = REFUSED_EXIT_CODE;
         return sink.out;
@@ -355,7 +406,7 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
         return sink.out;
     };
     if let (Some(check), "run") = (&opts.check, plan.mode) {
-        if run_check(check, &program, cancel, &mut sink.out) == "APPLIED" {
+        if run_check(check, opts, cancel, &mut sink.out) == "APPLIED" {
             sink.out.skipped_applied = true;
             sink.say("[PortableFix] Already applied - nothing to do (state check: APPLIED). Skipped.", true);
             return sink.out;
@@ -390,7 +441,7 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
             if code == 0 {
                 if let (Some(check), "run") = (&opts.check, plan.mode) {
                     // Asked again after the change: check_state is what is in place now (G09 drift).
-                    run_check(check, &program, cancel, &mut sink.out);
+                    run_check(check, opts, cancel, &mut sink.out);
                 }
             }
             code
@@ -401,11 +452,11 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
 }
 
 /// `PlanRun._check`: APPLIED / NOT_APPLIED / UNKNOWN (UNKNOWN on any failure).
-fn run_check(check: &ExecutionPlan, program: &str, cancel: &CancelHandle, out: &mut RunOutcome) -> &'static str {
+fn run_check(check: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, out: &mut RunOutcome) -> &'static str {
     let opts = RunOptions {
         inactivity: Some(CHECK_INACTIVITY),
         hard_cap: Some(CHECK_HARD_CAP),
-        program: Some(program.to_owned()),
+        program: opts.program.clone(),
         ..Default::default()
     };
     let result = run(check, &opts, cancel, &mut |_| {});
@@ -437,13 +488,7 @@ fn run_process(
 ) -> ProcessResult {
     let not_started = ProcessResult { end: End::NotStarted, pipe_held: false };
     let Ok((mut reader, writer)) = std::io::pipe() else { return not_started };
-    let Ok(writer_err) = writer.try_clone() else { return not_started };
-    let mut cmd = command(program, args);
-    cmd.stdout(writer).stderr(writer_err);
-    let spawned = cmd.spawn();
-    // Our copies of the pipe's write end must close now, or EOF never comes.
-    drop(cmd);
-    let Ok(mut child) = spawned else { return not_started };
+    let Ok(mut child) = start(program, args, Output::Joined(writer)) else { return not_started };
     let Some(killer) = Killer::attach(&mut child) else { return ProcessResult { end: End::Failed, pipe_held: false } };
     let (tx, rx) = mpsc::sync_channel(QUEUED_CHUNKS);
     // shortcut: a reader blocked on a pipe an orphan holds stays behind as a
@@ -536,15 +581,127 @@ fn run_process(
     }
 }
 
+/// How a [`run_bounded`] process ended.
+#[derive(Debug, Clone, Default)]
+pub struct Finished {
+    pub exit_code: i64,
+    /// At most [`MAX_CAPTURED_BYTES`] of each; the rest is read and dropped.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// Cancel was asked for (the process may still have ended by itself).
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum RunError {
+    /// The time was over and the whole process tree was ended; with the
+    /// stdout it gave until then.
+    TimedOut(Vec<u8>),
+    NotStarted(String),
+}
+
+pub type RunResult = Result<Finished, RunError>;
+
+/// [`run_bounded`] starts Windows' own tools only: PowerShell, or a file
+/// directly in System32 (some of its subfolders are writable by a user).
+fn is_system_tool(program: &str) -> bool {
+    #[cfg(windows)]
+    return powershell_executable().is_some_and(|p| p.eq_ignore_ascii_case(program))
+        || crate::win::system_directory().is_some_and(|dir| {
+            let path = std::path::Path::new(program);
+            path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                crate::plan::win_join(&dir, &[name]).eq_ignore_ascii_case(program) && !name.contains(':')
+            })
+        });
+    #[cfg(not(windows))]
+    std::path::Path::new(program).is_absolute()
+}
+
+/// `paths.run_bounded(capture_output=True)`: a system tool the app itself
+/// starts (the restore point, `reg save`), stdin empty, stdout and stderr
+/// apart. A timeout or a Cancel ends the whole tree.
+///
+/// Not behind [`refusal`]: these commands need administrator rights and have
+/// no catalog. `argv` must be text built into the program - never anything
+/// from the catalog, which belongs in [`run`].
+pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) -> RunResult {
+    let not_started = |e: std::io::Error| RunError::NotStarted(e.to_string());
+    let Some((program, args)) = argv.split_first().filter(|(program, _)| is_system_tool(program)) else {
+        return Err(RunError::NotStarted(format!("{:?} is not a Windows tool in System32", argv.first())));
+    };
+    let (stdout, out_writer) = std::io::pipe().map_err(not_started)?;
+    let (stderr, err_writer) = std::io::pipe().map_err(not_started)?;
+    let mut child = start(program, args, Output::Separate(out_writer, err_writer)).map_err(not_started)?;
+    let Some(killer) = Killer::attach(&mut child) else {
+        return Err(RunError::NotStarted("the process could not be resumed".into()));
+    };
+    let (stdout, stderr) = (Captured::read(stdout), Captured::read(stderr));
+    let started = Instant::now();
+    let mut killed = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break exit_code(status),
+            Ok(None) => {}
+            Err(_) => {
+                killer.kill(&mut child);
+                break -1;
+            }
+        }
+        if !killed && cancel.count() > 0 {
+            killer.kill(&mut child);
+            killed = true;
+        }
+        if started.elapsed() > timeout {
+            killer.kill(&mut child);
+            return Err(RunError::TimedOut(stdout.take(Instant::now() + PIPE_DRAIN)));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // One PIPE_DRAIN for both: a grandchild may hold them open.
+    let until = Instant::now() + PIPE_DRAIN;
+    let (stdout, stderr) = (stdout.take(until), stderr.take(until));
+    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.count() > 0 })
+}
+
+/// A pipe read on its own thread, as the output arrives.
+struct Captured {
+    data: Arc<Mutex<Vec<u8>>>,
+    /// Disconnects at EOF.
+    ended: mpsc::Receiver<()>,
+}
+
+impl Captured {
+    fn read(mut pipe: std::io::PipeReader) -> Captured {
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let (open, ended) = mpsc::channel::<()>();
+        let kept = data.clone();
+        // shortcut: as in run_process, a pipe an orphan holds keeps this thread until the orphan ends.
+        std::thread::spawn(move || {
+            let _open = open;
+            let mut buf = vec![0u8; READ_CHUNK_SIZE];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                let mut kept = kept.lock().expect("no panic while held");
+                let room = MAX_CAPTURED_BYTES - kept.len();
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+        });
+        Captured { data, ended }
+    }
+
+    /// What came until EOF, or until `until` when a grandchild holds the pipe.
+    fn take(self, until: Instant) -> Vec<u8> {
+        let _ = self.ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.data.lock().expect("no panic while held"))
+    }
+}
+
 /// `PlanRun._cleanup`: the cleanup_command after a kill, at most
 /// [`CLEANUP_TIMEOUT`], ended early by a further Cancel.
 fn cleanup(plan: &ExecutionPlan, program: &str, cancel: &CancelHandle, say: &mut dyn FnMut(&str)) {
     let Some(args) = plan.cleanup_args.as_ref() else { return };
     say(&format!("[PortableFix] Cleaning up after termination (at most {} s)...", CLEANUP_TIMEOUT.as_secs()));
     let cancels_before = cancel.count();
-    let mut cmd = command(program, args);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(mut child) = start(program, args, Output::Nowhere) else {
         say("[PortableFix] Cleanup after termination did not finish.");
         return;
     };
@@ -580,18 +737,66 @@ fn cleanup(plan: &ExecutionPlan, program: &str, cancel: &CancelHandle, say: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Provenance, RiskLevel};
 
-    fn plan(risk: Option<RiskLevel>) -> ExecutionPlan {
-        ExecutionPlan { mode: "run", display_command: "x".into(), args: Some(vec![]), cleanup_args: None, risk }
+    fn plan(risk: Option<RiskLevel>, provenance: Provenance) -> ExecutionPlan {
+        ExecutionPlan { mode: "run", args: Some(vec![]), risk, provenance, ..Default::default() }
     }
 
     #[test]
-    fn run_refuses_when_elevated_and_above_safe() {
-        assert!(refusal(&plan(None), true).unwrap().contains("elevated"));
-        assert!(refusal(&plan(Some(RiskLevel::Safe)), true).is_some());
-        assert!(refusal(&plan(Some(RiskLevel::Moderate)), false).unwrap().contains("MODERATE"));
-        assert_eq!(refusal(&plan(Some(RiskLevel::Safe)), false), None);
-        assert_eq!(refusal(&plan(None), false), None, "read-only plans (check, items, preview) run");
+    fn an_elevated_process_runs_only_a_verified_catalog() {
+        for risk in [None, Some(RiskLevel::Safe), Some(RiskLevel::Destructive)] {
+            // Accepting the risk does not replace the verification.
+            let unverified = plan(risk, Provenance::default()).accept_risk(RiskLevel::Destructive);
+            assert!(refusal(&unverified, true).unwrap().contains("elevated"), "{risk:?}");
+            assert_eq!(refusal(&unverified, false), None, "{risk:?}");
+        }
+        for trusted in [Provenance::SIGNED, Provenance::PROTECTED_INSTALL] {
+            assert_eq!(refusal(&plan(None, trusted), true), None, "check, items, preview");
+            assert_eq!(refusal(&plan(Some(RiskLevel::Safe), trusted), true), None);
+        }
+    }
+
+    #[test]
+    fn above_safe_needs_the_risk_accepted() {
+        use RiskLevel::{Destructive, Moderate, RequiresReboot, Safe};
+        // `cli._RISK_RANK`: REQUIRES_REBOOT counts as MODERATE.
+        for (risk, accepted, runs) in [
+            (Safe, None, true),
+            (Moderate, None, false),
+            (RequiresReboot, None, false),
+            (Destructive, None, false),
+            (Moderate, Some(Safe), false),
+            (Moderate, Some(Moderate), true),
+            (RequiresReboot, Some(Moderate), true),
+            (Destructive, Some(Moderate), false),
+            (Destructive, Some(RequiresReboot), false),
+            (Destructive, Some(Destructive), true),
+        ] {
+            for elevated in [false, true] {
+                let plan = plan(Some(risk), Provenance::SIGNED);
+                let plan = ExecutionPlan { accepted_risk: accepted, ..plan };
+                let why = refusal(&plan, elevated);
+                assert_eq!(why.is_none(), runs, "{risk:?} accepted {accepted:?}: {why:?}");
+                assert!(why.is_none_or(|w| w.contains(risk.as_str())));
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_line_is_quoted_like_list2cmdline() {
+        for (arg, want) in [
+            ("-Command", "-Command"),
+            ("", "\"\""),
+            ("a b", "\"a b\""),
+            ("a\tb", "\"a\tb\""),
+            (r"C:\x\", r"C:\x\"),
+            (r"C:\x y\", "\"C:\\x y\\\\\""),
+            (r#"a"b"#, r#"a\"b"#),
+            (r#"a\"b c\\"#, "\"a\\\\\\\"b c\\\\\\\\\""),
+        ] {
+            assert_eq!(command_line("p", &[arg.into()]), format!("\"p\" {want}"), "{arg:?}");
+        }
     }
 
     #[test]
@@ -672,9 +877,8 @@ mod tests {
     fn a_dead_pfx_takes_the_tree_with_it() {
         let ping = |n: &str| {
             let system32 = crate::win::system_directory().unwrap();
-            let mut cmd = command(&format!("{system32}\\PING.EXE"), &["-n".into(), n.into(), "127.0.0.1".into()]);
-            cmd.stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null());
-            let mut child = cmd.spawn().expect("ping starts");
+            let args = ["-n", n, "127.0.0.1"].map(String::from);
+            let mut child = start(&format!("{system32}\\PING.EXE"), &args, Output::Nowhere).expect("ping starts");
             let killer = Killer::attach(&mut child).expect("resumed");
             (child, killer)
         };

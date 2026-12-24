@@ -9,16 +9,16 @@
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 //!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
 //!
-//! `run` is a DRY-RUN unless `--apply`; phase 2a applies SAFE actions only.
-//! An elevated process runs nothing at all (no run, dry-run or check; the
-//! elevated broker comes later). Every run writes the audit log Python writes; a real run also
+//! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (there
+//! is no way to accept a higher risk here yet). An elevated process runs only a
+//! verified catalog, dry-run and check included. Every run writes the audit log Python writes; a real run also
 //! writes undo.ps1 like Python. Processes start only in `pfx_core::exec`.
 //! The catalog is the signed one unless `--unverified`, and a release build
 //! starts no PowerShell from an unverified catalog (review M1).
 #![forbid(unsafe_code)]
 
 use pfx_core::audit::{self, AuditEntry};
-use pfx_core::catalog::load_catalog;
+use pfx_core::catalog::{load_catalog, load_catalog_elevated};
 use pfx_core::exec::{self, CancelHandle, RunOptions};
 use pfx_core::integrity::{
     check_integrity, parse_manifest_version, release_keys, sha256_hex, undersized, verified_body, MANIFEST, TARGET_DIRS,
@@ -58,7 +58,7 @@ bytes that were hashed. --unverified loads every module, UserModules/ too (devel
 release build then only prints (catalog, plan) and runs nothing (--verified: the default).
 plan prints the PowerShell a run would start; it never runs anything.
 run is a DRY-RUN (the action's preview, if it has one) unless --apply. --apply runs only SAFE
-actions and refuses in an elevated process. Logs/, Backups/ go to --state-dir (default: --root).
+actions. An elevated process refuses --unverified. Logs/, Backups/ go to --state-dir (default: --root).
 --redact masks personal data in the lines shown (the audit log keeps the full record).
 check prints APPLIED / NOT_APPLIED / UNKNOWN. undo shows a run's undo.ps1; it never runs it.
 update-verify runs the updater's checks on files already on disk (no network, no download, no
@@ -148,7 +148,21 @@ fn absolute_root(mut root: PathBuf) -> Result<PathBuf, String> {
         let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
         root = exe.parent().ok_or("the folder of pfx.exe")?.to_path_buf();
     }
-    std::path::absolute(&root).map_err(|e| format!("--root: {e}"))
+    let root = std::path::absolute(&root).map_err(|e| format!("--root: {e}"))?;
+    if !is_elevated() {
+        return Ok(root);
+    }
+    // One folder for the whole run: a link in the path cannot be turned elsewhere after the check.
+    pfx_core::temp::resolve(&root).ok_or(format!("--root: {}", root.display()))
+}
+
+/// The catalog a run may use: `module_engine.load_catalog`'s rule in an
+/// elevated process, signed files only in any other, everything with --unverified.
+fn load_modules(root: &Path, verified: bool) -> (Vec<ModuleDef>, Vec<String>) {
+    if verified && is_elevated() {
+        return load_catalog_elevated(root, query::saved_settings(root).allow_modified_modules, &release_keys());
+    }
+    load_catalog(root, verified, &release_keys())
 }
 
 /// stdout, without the panic println! raises on a closed pipe (`pfx catalog | head`).
@@ -161,7 +175,7 @@ fn print_json(value: &serde_json::Value) {
 }
 
 fn catalog(args: &Args) -> ExitCode {
-    let (modules, mut errors) = load_catalog(&args.root, args.verified, &release_keys());
+    let (modules, mut errors) = load_modules(&args.root, args.verified);
     let actions: HashMap<&str, &ActionDef> =
         modules.iter().flat_map(|m| &m.actions).map(|a| (a.id.as_str(), a)).collect();
     let (table, symptom_errors) =
@@ -178,7 +192,7 @@ fn catalog(args: &Args) -> ExitCode {
 /// The catalog and the (module, action) `args.action` names.
 fn find_action(args: &Args) -> Result<(ModuleDef, ActionDef), String> {
     let action_id = args.action.as_deref().ok_or(format!("{} needs an action id", args.command))?;
-    let (modules, errors) = load_catalog(&args.root, args.verified, &release_keys());
+    let (modules, errors) = load_modules(&args.root, args.verified);
     for module in modules {
         if let Some(action) = module.actions.iter().find(|a| a.id == action_id).cloned() {
             return Ok((module, action));
@@ -247,14 +261,8 @@ fn plan_cmd(args: &Args) -> Result<(), String> {
     let built = match args.mode.as_str() {
         "run" => plan::prepare_plan(action, false, &ctx),
         "dry-run" => plan::prepare_plan(action, true, &ctx),
-        "check" => plan::read_only_plan(
-            action.check_command.as_deref().ok_or("this action has no check_command")?,
-            user.as_ref(),
-        ),
-        "items" => plan::read_only_plan(
-            action.items_command.as_deref().ok_or("this action has no items_command")?,
-            user.as_ref(),
-        ),
+        "check" => plan::check_plan(action, user.as_ref()).ok_or("this action has no check_command")?,
+        "items" => plan::items_plan(action, user.as_ref()).ok_or("this action has no items_command")?,
         "undo" => {
             if action.items_command.is_some() || !action.ops.is_empty() {
                 return Err("per-item and ops: undo are generated from the run's output (pfx run --apply)".into());
@@ -308,17 +316,10 @@ fn is_elevated() -> bool {
     false
 }
 
-/// Why `--apply` must not run this action in phase 2a, if it must not.
-fn apply_refusal(action: &ActionDef, elevated: bool) -> Option<String> {
+/// Why `--apply` must not run this action, if it must not.
+fn apply_refusal(action: &ActionDef) -> Option<String> {
     if action.risk != RiskLevel::Safe {
-        return Some(format!(
-            "{} is {} - pfx applies SAFE actions only (the elevated broker comes later)",
-            action.id,
-            action.risk.as_str()
-        ));
-    }
-    if elevated {
-        return Some("this process is elevated - pfx applies changes only without administrator rights".into());
+        return Some(format!("{} is {} - pfx applies SAFE actions only", action.id, action.risk.as_str()));
     }
     if action.restarts_pc {
         return Some(format!("{} restarts Windows - not run headless", action.id));
@@ -328,16 +329,13 @@ fn apply_refusal(action: &ActionDef, elevated: bool) -> Option<String> {
 
 /// Why pfx must not start this action's PowerShell at all (dry-run, check
 /// and item listing included), checked before every `exec::run` (which
-/// refuses an elevated process itself too; this is for the message).
-/// A release build runs only a verified catalog: an unverified one is
-/// whatever a folder holds, and even its DRY-RUN preview is code (review M1).
+/// refuses the first case itself too; this is for the message).
+/// An elevated process and a release build run only a verified catalog: an
+/// unverified one is whatever a folder holds, and even its DRY-RUN preview
+/// is code (review M1).
 fn exec_refusal(elevated: bool, verified: bool) -> Option<String> {
-    if elevated {
-        return Some(
-            "this process is elevated - pfx runs nothing as an administrator \
-             (elevated execution comes with the broker, phase 3)"
-                .into(),
-        );
+    if elevated && !verified {
+        return Some("this process is elevated - it runs nothing from an --unverified catalog".into());
     }
     (!verified && !cfg!(debug_assertions)).then(|| {
         "--unverified: a release build starts nothing from an unverified catalog (catalog and plan only print)".into()
@@ -346,7 +344,8 @@ fn exec_refusal(elevated: bool, verified: bool) -> Option<String> {
 
 /// `--verified`: the action's scanners.ps1 as a copy of the bytes the signed
 /// manifest vouches for (S6 G4), in the Windows Temp folder; None when the
-/// action does not load it or the run is not `--verified`.
+/// action does not load it or did not come from the signed files (an
+/// unverified catalog, or an install only an administrator can write).
 fn scanners_copy(action: &ActionDef, args: &Args) -> Result<Option<PathBuf>, String> {
     let ctx = RunContext {
         app_dir: "",
@@ -357,7 +356,7 @@ fn scanners_copy(action: &ActionDef, args: &Args) -> Result<Option<PathBuf>, Str
         item_ids: &[],
         scanners_lib: None,
     };
-    if !args.verified || plan::scanner_variables(action, &ctx).is_empty() {
+    if !action.provenance.is_signed() || plan::scanner_variables(action, &ctx).is_empty() {
         return Ok(None);
     }
     let windir_temp = pfx_core::temp::windows_temp_root().ok_or("the Windows Temp folder was not found")?;
@@ -379,7 +378,7 @@ fn listed_items(
     cancel: &CancelHandle,
 ) -> Result<Vec<String>, String> {
     let listing =
-        plan::read_only_plan(action.items_command.as_deref().unwrap_or_default(), user).map_err(|e| e.to_string())?;
+        plan::items_plan(action, user).ok_or("this action has no items_command")?.map_err(|e| e.to_string())?;
     let opts = RunOptions {
         inactivity: Some(Duration::from_secs(120)),
         hard_cap: Some(Duration::from_secs(600)),
@@ -409,13 +408,12 @@ fn write_items_file(path: &str, ids: &[String]) -> Result<(), String> {
 
 /// One action through the same steps as `cli._Run.run_action`.
 fn run_cmd(args: &Args) -> Result<ExitCode, String> {
-    let elevated = is_elevated();
-    if let Some(why) = exec_refusal(elevated, args.verified) {
+    if let Some(why) = exec_refusal(is_elevated(), args.verified) {
         return Err(format!("refused: {why}"));
     }
     let (module, action) = find_action(args)?;
     if args.apply {
-        if let Some(why) = apply_refusal(&action, elevated) {
+        if let Some(why) = apply_refusal(&action) {
             return Err(format!("refused: {why}"));
         }
     }
@@ -470,10 +468,8 @@ fn run_action(
         scanners_lib: scanners_lib.as_deref(),
     };
     let prepared = plan::prepare_plan(action, dry_run, &ctx).map_err(|e| e.to_string())?;
-    let check = match (&action.check_command, dry_run) {
-        (Some(check), false) => Some(plan::read_only_plan(check, user).map_err(|e| e.to_string())?),
-        _ => None,
-    };
+    let check = if dry_run { None } else { plan::check_plan(action, user) };
+    let check = check.transpose().map_err(|e| e.to_string())?;
     let hosts = [audit::hostname()];
     let mask = redaction::local_profile_names(None);
     let redact = |line: &str| {
@@ -581,8 +577,8 @@ fn check_cmd(args: &Args) -> Result<ExitCode, String> {
     }
     let (_, action) = find_action(args)?;
     let (user, _, _) = run_target(args)?;
-    let check = action.check_command.as_deref().ok_or("this action has no check_command")?;
-    let check = plan::read_only_plan(check, user.as_ref()).map_err(|e| e.to_string())?;
+    let check = plan::check_plan(&action, user.as_ref()).ok_or("this action has no check_command")?;
+    let check = check.map_err(|e| e.to_string())?;
     let opts = RunOptions {
         inactivity: Some(exec::CHECK_INACTIVITY),
         hard_cap: Some(exec::CHECK_HARD_CAP),
@@ -750,8 +746,9 @@ mod tests {
     }
 
     #[test]
-    fn an_elevated_process_runs_nothing() {
-        assert!(exec_refusal(true, true).unwrap().contains("elevated"));
+    fn an_elevated_process_runs_only_a_verified_catalog() {
+        assert!(exec_refusal(true, false).unwrap().contains("this process is elevated"));
+        assert_eq!(exec_refusal(true, true), None);
         assert_eq!(exec_refusal(false, true), None);
     }
 
@@ -775,10 +772,9 @@ mod tests {
     #[test]
     fn temp_cleanups_are_no_longer_refused_but_above_safe_still_is() {
         let temp = action(|a| a.id == "user_temp");
-        assert_eq!(apply_refusal(&temp, false), None);
-        assert!(apply_refusal(&temp, true).is_some());
+        assert_eq!(apply_refusal(&temp), None);
         let moderate = action(|a| a.risk != RiskLevel::Safe);
-        assert!(apply_refusal(&moderate, false).unwrap().contains("SAFE"));
+        assert!(apply_refusal(&moderate).unwrap().contains("SAFE"));
     }
 
     #[test]

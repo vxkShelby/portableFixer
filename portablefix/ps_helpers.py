@@ -96,6 +96,35 @@ HELPERS: dict[str, str] = {
         "function Test-PfFresh([string]$p) { $t = [IO.File]::GetLastWriteTimeUtc($p); $u = [DateTime]::UtcNow; "
         "($t -le $u) -and ($t -gt $u.AddHours(-12)) }"
     ),
+    # The full path of a winget.exe that starts, else a sentence saying why not.
+    # Elevated: only the App Installer package under Program Files (from HKLM), and
+    # only when its ACL lets nobody but administrators change it - never PATH or the
+    # per-user alias. Same rules as winget_updates.find_winget_executable.
+    "Get-PfWinget": (
+        "function Get-PfWinget { $id = [Security.Principal.WindowsIdentity]::GetCurrent(); "
+        "$store = ' (needs App Installer from Microsoft Store; try winget_app_installer_repair).'; "
+        "if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { "
+        "$c = Get-Command winget -CommandType Application -EA SilentlyContinue | Select-Object -First 1; "
+        "if (-not $c) { return ('winget not available on this machine' + $store) }; $exe = $c.Path } else { "
+        "$k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64').OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion'); "
+        "$root = [string]$k.GetValue('ProgramFilesDir') + '\\WindowsApps'; "
+        "$d = Get-ChildItem -LiteralPath $root -Directory -Filter 'Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe' -EA SilentlyContinue | "
+        "Where-Object { Test-Path -LiteralPath ($_.FullName + '\\winget.exe') } | Sort-Object { [version]($_.Name.Split('_')[1]) } | Select-Object -Last 1; "
+        "if (-not $d) { return ('winget not available: no App Installer package in ' + $root + ', the only place winget is started from as administrator' + $store) }; "
+        "$exe = $d.FullName + '\\winget.exe'; "
+        "$ok = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0', 'S-1-3-4'; "
+        "$sid = [Security.Principal.SecurityIdentifier]; "
+        "foreach ($p in $root, $d.FullName, $exe) { try { $a = Get-Acl -LiteralPath $p -EA Stop; $who = @($a.GetOwner($sid).Value); "
+        "foreach ($r in $a.GetAccessRules($true, $true, $sid)) { if ($r.AccessControlType -eq 'Allow' -and ([int]$r.FileSystemRights -band 0x500D0156) "
+        "-and -not ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { $who += $r.IdentityReference.Value } } } "
+        "catch { return ('winget was not started: the permissions of ' + $p + ' cannot be read (' + $_.Exception.Message + ').') }; "
+        "$bad = @($who | Where-Object { $ok -notcontains $_ } | Select-Object -Unique); "
+        "if ($bad.Count) { return ('winget was not started: ' + $p + ' can be changed without administrator rights (by ' + ($bad -join ', ') + "
+        "'), so a replaced file would run as administrator. Reinstall App Installer or restore the permissions of that folder.') } } }; "
+        "$why = ''; try { $null = & $exe --version 2>&1; if ($LASTEXITCODE -ne 0) { $why = 'exit code 0x{0:X8}' -f $LASTEXITCODE } } catch { $why = $_.Exception.Message }; "
+        "if ($why) { return ('winget cannot start for the account PortableFix runs as, ' + $id.Name + ' (' + $why + '): App Installer is not registered for this account or is broken. "
+        "Sign in to Windows with that account once, or run PortableFix as the signed-in user and use winget_app_installer_repair.') }; $exe }"
+    ),
 }
 
 _USES = {name: re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", re.IGNORECASE) for name in HELPERS}

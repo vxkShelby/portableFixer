@@ -8,11 +8,10 @@
 //! probe that was asked and gave none is named in [`PreflightResult::unknown`].
 
 use crate::state::Env;
-use pfx_core::exec::{self, CancelHandle, RunOptions};
-use pfx_core::integrity::{sha256_hex, signed_hashes};
+use pfx_core::exec::{self, CancelHandle, RunError, RunOptions, RunResult};
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::output::{parse_verdicts, DiskVerdict};
-use pfx_core::plan::{read_only_plan, ExecutionPlan};
+use pfx_core::plan::{build_execution_plan, ExecutionPlan, PlanInputs, POWERSHELL_FLAGS};
 use pfx_core::pystr::strip;
 use pfx_core::value::Value;
 use std::path::Path;
@@ -347,16 +346,18 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// `disk_health.catalog_command`: the SAFE action of m03. With `keys` the
 /// parsed bytes must be the ones the signed manifest lists.
 fn verdict_plan(app_dir: &Path, keys: Option<&[[u8; 32]]>) -> Option<ExecutionPlan> {
-    let data = std::fs::read(app_dir.join(VERDICT_FILE)).ok()?;
-    if let Some(keys) = keys {
-        if signed_hashes(app_dir, keys).get(VERDICT_FILE)? != sha256_hex(&data) {
-            return None;
+    let module = match keys {
+        Some(keys) => pfx_core::catalog::load_signed_module(app_dir, VERDICT_FILE, keys)?,
+        None => {
+            let text = std::fs::read_to_string(app_dir.join(VERDICT_FILE)).ok()?;
+            pfx_core::catalog::load_module(VERDICT_FILE, &text).ok()?
         }
-    }
-    let module = pfx_core::catalog::load_module(VERDICT_FILE, std::str::from_utf8(&data).ok()?).ok()?;
+    };
     let action = module.actions.iter().find(|a| a.id == VERDICT_ACTION)?;
-    // The action's risk goes along: exec::run refuses anything above SAFE.
-    Some(ExecutionPlan { risk: Some(action.risk), ..read_only_plan(&action.command, None).ok()? })
+    // The action's risk and origin go along: exec::run refuses anything
+    // above SAFE and, in an elevated process, an unsigned command.
+    let plan = build_execution_plan(&action.command, false, &PlanInputs::default()).ok()?;
+    Some(ExecutionPlan { risk: Some(action.risk), provenance: action.provenance, ..plan })
 }
 
 /// The output of a read-only plan; None when it was refused, did not start,
@@ -365,6 +366,24 @@ fn answer(plan: &ExecutionPlan) -> Option<String> {
     let opts = RunOptions { inactivity: Some(PROBE_TIMEOUT), hard_cap: Some(PROBE_TIMEOUT), ..RunOptions::default() };
     let outcome = exec::run(plan, &opts, &CancelHandle::default(), &mut |_| {});
     (outcome.exit_code >= 0 && !outcome.pipe_held).then(|| outcome.captured_output.join("\n"))
+}
+
+/// Runs a read-only script built into the program, also in an elevated process.
+pub(crate) fn run_built_in(script: &str, timeout: Duration) -> RunResult {
+    let powershell = exec::powershell_executable().ok_or_else(|| RunError::NotStarted("no PowerShell".into()))?;
+    let mut argv = vec![powershell];
+    argv.extend(POWERSHELL_FLAGS.map(String::from));
+    argv.extend([
+        "-Command".to_owned(),
+        format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {script}"),
+    ]);
+    exec::run_bounded(&argv, timeout, &CancelHandle::default())
+}
+
+/// The stdout of a probe script; None when it did not start or ran too long.
+fn built_in_answer(script: &str) -> Option<String> {
+    let ended = run_built_in(script, PROBE_TIMEOUT).ok()?;
+    Some(String::from_utf8_lossy(&ended.stdout).into_owned())
 }
 
 /// `disk_health.probe`. A release build runs only the signed command, as the
@@ -405,7 +424,7 @@ fn parse_bitlocker(output: &str) -> Option<bool> {
 }
 
 pub fn internet() -> Option<bool> {
-    parse_internet(&answer(&read_only_plan(INTERNET_PS, None).ok()?)?)
+    parse_internet(&built_in_answer(INTERNET_PS)?)
 }
 
 /// `_windows_bitlocker_on` for a drive like "C:". Without administrator
@@ -419,7 +438,7 @@ pub fn bitlocker_on(drive: &str) -> Option<bool> {
          Win32_EncryptableVolume -Filter \"DriveLetter='{drive}'\" -EA Stop | Select-Object -First 1; \
          \"PFX=$($v.ProtectionStatus)\""
     );
-    parse_bitlocker(&answer(&read_only_plan(&script, None).ok()?)?)
+    parse_bitlocker(&built_in_answer(&script)?)
 }
 
 /// What `_windows_power` makes of ACLineStatus, BatteryFlag and
@@ -732,8 +751,8 @@ mod tests {
         assert_eq!(verdict_plan(&root.join("rust"), None), None);
     }
 
-    /// The hosted runner is elevated, where pfx starts no PowerShell: then
-    /// the three probes that need one must be unknown, not fine.
+    /// The hosted runner is elevated: the disk probe of this unsigned
+    /// checkout is refused there, and must then be unknown, not fine.
     #[cfg(windows)]
     #[test]
     fn the_real_probes_answer_or_are_unknown() {
@@ -745,10 +764,9 @@ mod tests {
         let result = run_preflight(&everything(), &probes);
         println!("{} unknown: {:?}", result.summary(), result.unknown);
         if pfx_core::win::is_elevated() {
-            assert!(result.unknown.starts_with(&["disk_health", "internet", "bitlocker_on"]), "{:?}", result.unknown);
-        } else {
-            assert!(!result.unknown.contains(&"internet"), "{:?}", result.unknown);
+            assert!(result.unknown.contains(&"disk_health"), "{:?}", result.unknown);
         }
+        assert!(!result.unknown.contains(&"internet"), "{:?}", result.unknown);
 
         let own = std::process::id();
         let image = std::env::current_exe().unwrap();

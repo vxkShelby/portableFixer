@@ -15,6 +15,16 @@ def is_admin() -> bool:
         return False
 
 
+def harden_environment() -> None:
+    """Called once at start-up: every process an elevated PortableFix starts
+    inherits this environment, so none of them finds a program or PowerShell
+    module in a folder a standard user can write (a planted winget.exe), or
+    loads code a user's variable names (a .NET profiler)."""
+    if is_admin():
+        paths.drop_code_loading_variables()
+        os.environ.update(paths.elevated_environment())
+
+
 def elevation_blockers(base_dir: Path, should_stop: Callable[[], bool] | None = None) -> list[str]:
     """S6: what keeps "Restart as administrator" from elevating - every file
     under App/, Modules/, Vendor/ that does not match the signed
