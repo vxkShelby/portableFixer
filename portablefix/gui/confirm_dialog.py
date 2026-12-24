@@ -142,6 +142,15 @@ class DialogShell(QDialog):
         self.confirm_button.setAutoDefault(True)
         self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def add_close(self, text: str = "") -> None:
+        """For a dialog that decides nothing: one button, the safe answer."""
+        self.confirm_button = None
+        self.cancel_button = self.buttons.addButton(
+            text or i18n.translate("dialog_close", self.language), QDialogButtonBox.ButtonRole.RejectRole
+        )
+        self.cancel_button.setDefault(True)
+        self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def add_secondary(self, text: str) -> QPushButton:
         """A button at the left of the footer. It closes nothing by itself."""
         return self.buttons.addButton(text, QDialogButtonBox.ButtonRole.ActionRole)
@@ -154,7 +163,7 @@ class DialogShell(QDialog):
         self.reason_label.setVisible(bool(reason))
 
     def accept(self) -> None:
-        if self.confirm_button.isEnabled():
+        if self.confirm_button is not None and self.confirm_button.isEnabled():
             super().accept()
 
 
@@ -239,6 +248,35 @@ class ConfirmDialog(DialogShell):
     def _update_confirm(self) -> None:
         unticked = self.ack_checkbox is not None and not self.ack_checkbox.isChecked()
         self.set_reason(self._blocked or (i18n.translate("confirm_reason_tick", self.language) if unticked else ""))
+
+
+class NoticeDialog(DialogShell):
+    """Says something and decides nothing (PAGES.md B14): a preview's
+    output, "restart needed", "batch stopped". `output` is shown whole in a
+    read-only monospace box with a Copy button. `warning` marks the text as
+    a warning notice. Not modal unless the caller runs exec()."""
+
+    def __init__(
+        self, title: str, text: str, *, language: str, output: str | None = None, warning: bool = False,
+        close_text: str = "", width: int = 0, parent=None,
+    ):
+        super().__init__(title, language=language, width=width or (SMALL if output is None else MEDIUM), parent=parent)
+        self.setAccessibleDescription(text)
+        label = self.add_text(text, "dialogNotice" if warning else "")
+        if warning and label is not None:
+            label.setProperty("kind", WARNING)
+        self.output_view: QPlainTextEdit | None = None
+        if output is None:
+            self.body.addStretch(1)
+        else:
+            self.output_view = self.add_command(output)
+            self.output_view.setAccessibleName(text.strip() or title)
+            # Takes the room the dialog has; fit_lines' height is the least.
+            self.output_view.setMaximumHeight(16777215)
+            self.body.setStretchFactor(self.output_view, 1)
+            self.copy_button = self.add_secondary(i18n.translate("notice_copy", language))
+            self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(output))
+        self.add_close(close_text)
 
 
 def ask(parent, title: str, text: str, confirm_text: str, **options) -> bool:
