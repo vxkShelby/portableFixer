@@ -82,8 +82,7 @@ def _json_text(data) -> str:
 def report_head() -> str:
     """The report's constant HTML: the <head> lines before <title>, with the
     CSP hash of report.js. Unpacking fails if they ever depend on the language."""
-    # platform.platform() asks WMI: slow, and it can crash Python 3.12 when WMI does not answer in time.
-    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp, mock.patch("platform.platform", return_value=""):
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp:
         [head] = {
             report.render_report_html(report.build_report_data(Path(tmp), "run", [], language, {}, {}))
             .split("<head>", 1)[1].split("<title>", 1)[0]
@@ -108,6 +107,7 @@ def ps_text() -> dict:
     return {
         "helpers": [[name, body] for name, body in ps_helpers.HELPERS.items()],
         "harden_ps": backup_acl.HARDEN_PS,
+        "undo_safe_paths": undo.SAFE_PATHS_PS,
         "ops_engine": ops._ENGINE,
         "ops_apply": ops._APPLY,
         "ops_hive_funcs": ops._HIVE_FUNCS,
@@ -558,6 +558,18 @@ def elevated_catalog(tmp: Path) -> dict:
     }
 
 
+def elevated_environment() -> dict:
+    """What an elevated child gets, and which inherited names it must not."""
+    names = [prefix + "x" for prefix in paths._CODE_LOADING_PREFIXES] + list(paths._CODE_LOADING_NAMES)
+    names += [name.lower() for name in names] + ["COR", "CORE", "MY_COR_X", "TEMP", "COR_PROF\u0131LER", "P\u017fX", "\u010cAS"]
+    return {
+        "system32": paths._system32_dir(), "windows": paths._windows_dir(),
+        "program_files": next(iter(paths._program_files_dirs()), None),
+        "dropped": [[name, paths.loads_code(name)] for name in names],
+        "values": {name.upper(): value for name, value in paths.elevated_environment().items()},
+    }
+
+
 def oracle(state_dir: Path) -> dict:
     modules, errors = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
@@ -595,6 +607,7 @@ def oracle(state_dir: Path) -> dict:
         },
         "plans": plan_cases(modules, state_dir),
         "elevated_catalog": elevated_catalog(state_dir),
+        "elevated_environment": elevated_environment(),
         "ops_synthetic": synthetic,
         "ps_str": [[s, ops.ps_str(s)] for s in PS_STR_SAMPLES],
         "helpers_for": [[s, ps_helpers.helpers_for(s)] for s in HELPER_SAMPLES],

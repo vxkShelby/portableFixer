@@ -1,7 +1,6 @@
 import faulthandler
 import json
 import os
-import platform
 import sys
 import time
 import traceback
@@ -11,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from .audit_log import audit_log_path
+from .paths import os_version_text
 
 BUG_REPORT_URL = "https://github.com/vxkShelby/portableFixer/issues/new"
 
@@ -66,7 +66,7 @@ def write_crash_log(base_dir: Path, exc: BaseException, tb=None) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(f"--- {datetime.now(timezone.utc).isoformat()} ---\n")
-            f.write(f"{platform.platform()}\n")
+            f.write(f"{os_version_text()}\n")
             traceback.print_exception(type(exc), exc, tb or exc.__traceback__, file=f)
             f.write("\n")
     except OSError:
@@ -139,7 +139,7 @@ def build_bug_report_url(version: str) -> str:
     body = (
         "Describe what happened. Do not attach the diagnostics zip here - "
         "this tracker is public and the zip may still hold machine details; "
-        f"share it privately if asked.\n\nOS: {platform.platform()}"
+        f"share it privately if asked.\n\nOS: {os_version_text()}"
     )
     query = urlencode({"title": title, "body": body})
     return f"{BUG_REPORT_URL}?{query}"

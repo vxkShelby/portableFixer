@@ -252,7 +252,8 @@ pub fn protected_install(dir: &Path) -> Option<PathBuf> {
     under.then_some(resolved)
 }
 
-fn program_files_dirs() -> Vec<String> {
+/// `paths._program_files_dirs`.
+pub(crate) fn program_files_dirs() -> Vec<String> {
     #[cfg(windows)]
     return ["ProgramFilesDir", "ProgramFilesDir (x86)"]
         .iter()

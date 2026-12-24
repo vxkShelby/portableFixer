@@ -191,13 +191,12 @@ def prepare_plan(
     items_file = None
     variables = scanner_variables(action, state_dir, run_id)
     if action.items_command:
-        items_file = items_mod.write_items_file(
-            items_mod.items_file_path(state_dir, run_id, action.id), list(item_ids or []),
-        )
+        item_ids = items_mod.check_ids(list(item_ids or []))
+        items_file = items_mod.write_items_file(items_mod.items_file_path(state_dir, run_id, action.id), item_ids)
     if dry_run and action.preview_command:
         plan = build_execution_plan(
             action.preview_command, dry_run=False, temp_protect=temp_protect, target_user=target_user,
-            items_file=items_file, variables=variables, harden_backups=False,
+            items_file=items_file, item_ids=item_ids, variables=variables, harden_backups=False,
         )
         return PreparedRun(plan, None, items_file)
     ops_state = None
@@ -207,7 +206,7 @@ def prepare_plan(
         ops_state = ops.state_file_path(state_dir, run_id, action.id)
     plan = build_execution_plan(
         action.command, dry_run, temp_protect=temp_protect, ops_state=ops_state, target_user=target_user,
-        items_file=items_file, variables=variables, cleanup_command=action.cleanup_command,
+        items_file=items_file, item_ids=item_ids, variables=variables, cleanup_command=action.cleanup_command,
     )
     return PreparedRun(plan, ops_state, items_file)
 

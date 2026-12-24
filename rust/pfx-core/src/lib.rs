@@ -53,6 +53,7 @@ pub(crate) mod resources {
     pub struct PsText {
         pub helpers: Vec<(String, String)>,
         pub harden_ps: String,
+        pub undo_safe_paths: String,
         pub ops_engine: Vec<String>,
         pub ops_apply: Vec<String>,
         pub ops_hive_funcs: Vec<String>,
