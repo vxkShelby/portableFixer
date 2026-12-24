@@ -144,6 +144,29 @@ fn a_grandchild_holding_the_pipe_does_not_hold_the_run() {
     assert!(took < Duration::from_secs(10), "ended {took:?} after start");
 }
 
+/// The window checks one action while it runs another: runs that start at the
+/// same moment must not take each other's output pipe away. (A process-wide
+/// sweep of HANDLE_FLAG_INHERIT did: the child then had no stdout, and cmd's
+/// `echo` failed with exit code 1.)
+#[test]
+fn runs_started_together_keep_their_output() {
+    let lost: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                scope.spawn(move || {
+                    (0..25)
+                        .map(|i| (format!("t{n}-{i}"), run(&echo(&format!("t{n}-{i}"))).0))
+                        .filter(|(text, out)| out.exit_code != 0 || out.captured_output != [text.clone()])
+                        .map(|(text, out)| format!("{text}: exit {} {:?}", out.exit_code, out.captured_output))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(lost.is_empty(), "{} of 200 runs lost their output: {lost:?}", lost.len());
+}
+
 #[test]
 fn cancel_before_the_start_is_not_lost() {
     let cancel = CancelHandle::default();
