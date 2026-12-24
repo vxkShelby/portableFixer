@@ -177,7 +177,7 @@ foreach ($mode in 'list', 'text') {
   [Windows.Forms.Clipboard]::Clear()
   foreach ($i in 1..14) { Keys $p '{TAB}'; $f = Focused; if ($f -match "Action output|^ListItem|^Document|^Edit") { break } }
   Say "console $mode focus: $($f.Substring(0, [Math]::Min(160, $f.Length)))"
-  Keys $p '^{HOME}' 500; if ($mode -eq 'list') { Keys $p '{HOME}' 500 }
+  Keys $p '^{HOME}' 500; if ($mode -eq 'list') { foreach ($k in '{HOME}', '{DOWN}', '{PGDN}', '{END}', '{UP}', '{HOME}') { Keys $p $k 500; Say "  console list $k -> $(Focused)" } }
   Keys $p '+{DOWN}' 500; Keys $p '+{DOWN}' 500; Shot $p "select_$mode"; Keys $p '^c' 800
   $c = [Windows.Forms.Clipboard]::GetText(); Say "console $mode, Shift+Down twice, Ctrl+C: $($c.Length) chars, $(@($c -split "`n").Count) lines, first: $(($c -split "`n")[0])"
   Keys $p '^a' 1500; Keys $p '^c' 3000

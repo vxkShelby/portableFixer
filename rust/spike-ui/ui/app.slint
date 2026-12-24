@@ -247,7 +247,7 @@ export component App inherits Window {
                                 accessible-action-default => { root.toggle-action(i); }
                                 accessible-action-expand => { root.toggle-action(i); }
                                 padding-left: 10px; padding-right: 20px; spacing: 10px;
-                                Text { accessible-role: none; text: r.open ? "▾" : "▸"; horizontal-stretch: 0; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
+                                Text { accessible-role: none; text: r.open ? "▾" : "▸"; horizontal-stretch: 0; width: Theme.fs; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; }
                                 Text { accessible-role: none; text: r.title; font-weight: 600; horizontal-stretch: 1; color: Theme.c.text; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                                 Text { accessible-role: none; text: r.count; color: Theme.c.muted; horizontal-stretch: 0; font-size: Theme.fs; vertical-alignment: center; overflow: elide; }
                             }
@@ -279,12 +279,16 @@ export component App inherits Window {
                 visible: root.tab == 1;
                 padding: 10px; padding-top: 0px; spacing: 8px;
                 Search { hint: Tr.s("winget_search_placeholder"); edited(t) => { root.search-updates(t); } }
-                HorizontalLayout {
-                    spacing: 8px; padding-left: 34px; padding-right: 20px;
-                    for key[i] in ["col_name", "col_current", "col_new", "col_source"] : Btn {
-                        horizontal-stretch: 1; width: (i == 0 ? 40% : 15%) * (root.width - 74px);
-                        text: Tr.s(key); label: Tr.s("sort_by") + ": " + Tr.s(key);
-                        clicked => { root.sort-updates(i); }
+                Rectangle {
+                    height: Theme.fs * 2.2;
+                    HorizontalLayout {
+                        x: 0; width: parent.width; // x takes the layout out of the window's size (else a binding loop)
+                        spacing: 8px; padding-left: 34px; padding-right: 20px;
+                        for key[i] in ["col_name", "col_current", "col_new", "col_source"] : Btn {
+                            width: (i == 0 ? 40% : 15%) * (parent.width - 54px);
+                            text: Tr.s(key); label: Tr.s("sort_by") + ": " + Tr.s(key);
+                            clicked => { root.sort-updates(i); }
+                        }
                     }
                 }
                 upd := KeyList {
@@ -390,7 +394,7 @@ export component App inherits Window {
                 visible: root.tab == 3;
                 padding: 20px; spacing: 12px; alignment: start;
                 Text { text: Tr.s("about_text"); font-size: Theme.fs; color: Theme.c.text; wrap: word-wrap; }
-                AboutSlint { }
+                HorizontalLayout { alignment: start; AboutSlint { width: 260px; } }
             }
         }
     }

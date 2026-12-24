@@ -6,7 +6,10 @@ mod win;
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 use pfx_core::model::CATEGORIES;
-use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+use slint::winit_030::{
+    winit::{self, event::WindowEvent},
+    EventResult, WinitWindowAccessor,
+};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -200,6 +203,13 @@ fn apply_theme(app: &App) {
         slint::language::ColorScheme::Dark
     } else {
         slint::language::ColorScheme::Light
+    });
+    // The title bar follows the window's own theme choice, not only the system's.
+    app.window().with_winit_window(|w| {
+        let want = if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light };
+        if w.theme() != Some(want) {
+            w.set_theme(Some(want));
+        }
     });
 }
 
