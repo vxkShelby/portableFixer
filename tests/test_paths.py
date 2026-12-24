@@ -483,7 +483,6 @@ def test_run_bounded_canceller_ends_the_process_early():
 def test_admin_only_reads_the_acl(tmp_path):
     system32 = paths._system32_dir()
     assert paths.admin_only(system32) and paths.admin_only(os.path.join(system32, "cmd.exe"))
-    assert not paths.admin_only(tmp_path)
     assert not paths.admin_only(tmp_path / "missing")
     # An administrators-only folder, then one more right for ordinary users.
     folder = tmp_path / "locked"

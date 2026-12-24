@@ -862,7 +862,7 @@ def test_exit_gives_up_on_a_stuck_thread_without_letting_qt_abort(tmp_path, monk
 
 def test_main_hardens_the_environment_before_anything_starts_a_process(tmp_path, monkeypatch):
     events = []
-    _fake_main_env(monkeypatch, tmp_path, events)
+    main_module = _fake_main_env(monkeypatch, tmp_path, events)
     monkeypatch.setattr(main_module, "harden_environment", lambda: events.append("hardened"))
     main_module.main()
     assert events[0] == "hardened"
