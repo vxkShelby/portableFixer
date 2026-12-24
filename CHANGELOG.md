@@ -60,6 +60,9 @@ this repository.
   bottom bar what it did.
 - Ctrl+A selects the actions of the current page only. On "All actions" it
   needs a search or a risk filter first.
+- The settings button opens one Settings dialog: language, look and view,
+  technician and company, updates and network, data on this stick, help. The
+  settings menu is gone.
 - A newer version of PortableFix is a dot on the settings button and a line
   on the Overview, not a banner. The language button is gone from the top
   bar; the language is in the settings and on Ctrl+L.

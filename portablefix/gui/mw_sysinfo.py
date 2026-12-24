@@ -52,7 +52,7 @@ class SysinfoMixin:
         body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 8, 0)  # the values stay clear of the scroll bar
         layout.setSpacing(4)
         body_scroll.setWidget(body)
         panel_layout.addWidget(body_scroll, 1)

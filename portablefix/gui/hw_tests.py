@@ -164,7 +164,7 @@ class KeyboardMap(QWidget):
             for column, (label, scan, qt_key) in enumerate(row):
                 cell = QLabel(label)
                 cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                cell.setMinimumWidth(34)  # room for the check mark
+                cell.setMinimumWidth(34)
                 cell.setStyleSheet(self._CELL)
                 grid.addWidget(cell, row_index, column)
                 self.key_labels[label] = cell
@@ -177,6 +177,13 @@ class KeyboardMap(QWidget):
         layout.addWidget(self.missing_label)
         self.pressed: set[str] = set()
         self._refresh()
+
+    def showEvent(self, event) -> None:
+        # Room for the check mark beside the longest names ("Shift R"), in
+        # the font the window's stylesheet gave the cells.
+        for label, cell in self.key_labels.items():
+            cell.setMinimumWidth(max(34, cell.fontMetrics().horizontalAdvance(DONE_MARK + label) + 10))
+        super().showEvent(event)
 
     def event(self, event) -> bool:
         # event(), not keyPressEvent(): Tab would otherwise move the focus.
@@ -465,8 +472,6 @@ class HardwareChecklist(QWidget):
         self.tree = QTreeWidget()
         self.tree.setAccessibleName(self._t("category_hardware"))
         self.tree.setHeaderLabels([self._t(f"hw_list_col_{name}") for name in ("check", "result", "note")])
-        # Hidden: style.py has no header rule yet. Screen readers still get the labels.
-        self.tree.setHeaderHidden(True)
         # As wide as the longest text; the note takes the rest.
         self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setRootIsDecorated(False)
@@ -475,10 +480,6 @@ class HardwareChecklist(QWidget):
             item = QTreeWidgetItem([self._t(f"outtake_check_{check}")])
             item.setData(0, Qt.ItemDataRole.UserRole, check)
             self.tree.addTopLevelItem(item)
-        # All rows without scrolling, at any text size.
-        self.tree.setMinimumHeight(
-            self.tree.topLevelItemCount() * self.tree.sizeHintForRow(0) + 2 * self.tree.frameWidth()
-        )
         layout.addWidget(self.tree)
         bar = QHBoxLayout()
         self.row_label = QLabel()
@@ -501,6 +502,16 @@ class HardwareChecklist(QWidget):
         self.tree.itemActivated.connect(lambda *_: self.open_test(self.current_check()))
         self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self.set_results(results or {})
+
+    def showEvent(self, event) -> None:
+        # All rows without scrolling, at any text size. Measured here: the
+        # row height comes from the window's stylesheet.
+        tree = self.tree
+        tree.setMinimumHeight(
+            tree.header().sizeHint().height() + tree.topLevelItemCount() * tree.sizeHintForRow(0)
+            + 2 * tree.frameWidth()
+        )
+        super().showEvent(event)
 
     def _t(self, key: str) -> str:
         return i18n.translate(key, self._language)

@@ -2073,7 +2073,7 @@ _STRINGS = {
         "review_reason_nothing_left": "Nothing is left to run. Tick at least one action, or cancel the batch.",
         "review_marker_restart": "restart",
         "review_marker_no_undo": "no undo",
-        "items_use": "Use {count} items",
+        "items_use": "Use items: {count}",
         "items_skip": "Skip this action",
         "items_cancel_batch": "Cancel the batch",
         "items_reason_none": "Tick at least one item, or skip this action.",

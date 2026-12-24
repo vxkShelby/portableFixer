@@ -136,7 +136,9 @@ class FormsDialog(DialogShell):
         self.tabs.addTab(self._build_intake(intake_form), self._t("forms_tab_intake"))
         self.tabs.addTab(self._build_outtake(outtake_form), self._t("forms_tab_outtake"))
         self.body.addWidget(self.tabs)
-        # Which things wait for Save and which do not.
+        # Which things wait for Save and which do not: a hint, not a reason
+        # the button is disabled.
+        self.reason_label.setObjectName("dialogFacts")
         self.reason_label.setText(self._t("forms_footer_hint"))
         self.reason_label.show()
         self.add_buttons(self._t("dialog_save"), self._t("dialog_close"))

@@ -914,6 +914,12 @@ QTabBar::tab:focus {
     border-color: $accent;
 }
 
+/* The first-run wizard's two rules: the Windows style draws them white. */
+QWizard QFrame[frameShape="4"] {
+    border: none;
+    max-height: 1px;
+    background-color: $line_strong;
+}
 QToolTip {
     background-color: $surface;
     color: $text;
