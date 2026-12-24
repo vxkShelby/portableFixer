@@ -3,3 +3,6 @@
 *.cmd text eol=crlf
 # Byte-exact copies of what 1.x wrote (CRLF, BOM, damaged files).
 tests/fixtures/state_1x/** -text
+# Embedded by the Rust build and compared byte for byte (the report's CSP hash
+# covers report.js), so never CRLF.
+rust/*/resources/* text eol=lf
