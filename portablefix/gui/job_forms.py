@@ -8,9 +8,10 @@ settings). Their rules live in the Qt-free intake.py and branding.py.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QDateTime, Qt, QTimer
+from PySide6.QtCore import QDateTime, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -25,12 +26,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QTabWidget,
-    QVBoxLayout,
     QWidget,
 )
 
 from . import hw_tests, style
+from .confirm_dialog import MEDIUM, ConfirmDialog, DialogShell
 from .mw_common import fit_lines
 from .. import branding, i18n, intake
 
@@ -49,39 +51,182 @@ def _combo(language: str, key_prefix: str, choices: tuple[str, ...], current: st
     return combo
 
 
-class FormsDialog(QDialog):
-    """Two compact tabs: Intake (the state the PC was received in) and
-    Hand-over (Pass / Fail / N/A per function, who took it and when)."""
+class ResultChoice(QWidget):
+    """Pass / Fail / N/A / not filled in as four radio buttons in a row, so
+    the state of every check shows at a glance. Tab stops once per row, the
+    arrow keys move inside it. Read and set like the combo box it replaces."""
+
+    changed = Signal()
+
+    def __init__(self, language: str, name: str, current: str, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        # Index 0 is "not filled in", as in the combo; it is shown last.
+        self._values = ("",) + tuple(intake.CHECK_RESULTS)
+        self._buttons: list[QRadioButton] = []
+        self.setAccessibleName(name)
+        for value in self._values:
+            text = i18n.translate(f"outtake_result_{value}" if value else "forms_choice_none", language)
+            button = QRadioButton(text)
+            spoken = text if value else i18n.translate("forms_choice_none_a11y", language)
+            button.setAccessibleName(f"{name} - {spoken}")
+            button.setChecked(value == (current if current in self._values else ""))
+            button.toggled.connect(lambda checked: checked and self.changed.emit())
+            self._buttons.append(button)
+        for button in self._buttons[1:] + self._buttons[:1]:
+            layout.addWidget(button)
+        layout.addStretch(1)
+
+    def currentData(self) -> str:
+        return next(value for value, button in zip(self._values, self._buttons) if button.isChecked())
+
+    def findData(self, value: str) -> int:
+        return self._values.index(value) if value in self._values else -1
+
+    def setCurrentIndex(self, index: int) -> None:
+        self._buttons[index].setChecked(True)
+
+    def itemText(self, index: int) -> str:
+        return self._buttons[index].text()
+
+
+@dataclass
+class JobFields:
+    """The Job tab (redesign PAGES.md B6). Technician and redaction are
+    settings: shown here, changed in Settings through `open_settings`."""
+    client: str = ""
+    note: str = ""
+    technician: str = ""
+    redacted: bool = False
+    load_timer_entries: Callable[[], list[dict]] | None = None
+    log_timer_toggle: Callable[[str], None] | None = None
+    open_settings: Callable[[], None] | None = None
+
+
+KEEP_EDITING, SAVE, DISCARD = "keep", "save", "discard"
+
+
+class FormsDialog(DialogShell):
+    """Tabs: Intake (the state the PC was received in) and Hand-over (Pass /
+    Fail / N/A per function, who took it and when); with `job`, a Job tab
+    before them. Fields are saved by Save (the `accepted` signal). The work
+    timer and, with `save_check`, a hardware test's result are saved at
+    once. Closing with unsaved changes asks first."""
 
     def __init__(self, language: str, intake_form: intake.IntakeForm | None,
-                 outtake_form: intake.OuttakeForm | None, parent=None):
-        super().__init__(parent)
+                 outtake_form: intake.OuttakeForm | None, parent=None, *, job: JobFields | None = None,
+                 save_check: Callable[[str, str], None] | None = None):
+        title = i18n.translate("forms_dialog_title", language)
+        if job is not None:
+            title = i18n.translate("job_tab", language)
+            if job.client:
+                title = i18n.translate("job_window_title", language).format(client=job.client)
+        super().__init__(title, language=language, width=MEDIUM, parent=parent)
         self._language = language
+        self._save_check = save_check
         intake_form = intake_form or intake.IntakeForm()
         outtake_form = outtake_form or intake.OuttakeForm()
-        self.setWindowTitle(self._t("forms_dialog_title"))
-        self.setStyleSheet(style.stylesheet())
-        self.setMinimumWidth(480)
-        layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
+        if job is not None:
+            self.tabs.addTab(self._build_job(job), self._t("job_tab"))
         self.tabs.addTab(self._build_intake(intake_form), self._t("forms_tab_intake"))
         self.tabs.addTab(self._build_outtake(outtake_form), self._t("forms_tab_outtake"))
-        layout.addWidget(self.tabs)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        # Qt ships no Slovak translations for standard buttons.
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self._t("dialog_cancel"))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.body.addWidget(self.tabs)
+        # Which things wait for Save and which do not.
+        self.reason_label.setText(self._t("forms_footer_hint"))
+        self.reason_label.show()
+        self.add_buttons(self._t("dialog_save"), self._t("dialog_close"))
+        # A form: Enter saves, as OK did.
+        self.confirm_button.setDefault(True)
+        self._saved = self._state()
 
     def _t(self, key: str) -> str:
         return i18n.translate(key, self._language)
+
+    def _state(self) -> dict:
+        state = {"intake": self.intake_form().to_dict(), "handed_to": self.handed_to_edit.text(),
+                 "handed_at": self.handed_at_edit.dateTime().toString(HANDED_AT_FORMAT)}
+        state.update({f"check:{key}": choice.currentData() for key, choice in self.check_combos.items()})
+        if self.client_edit is not None:
+            state["job"] = self.job_values()
+        return state
+
+    def has_changes(self) -> bool:
+        return self._state() != self._saved
+
+    def accept(self) -> None:
+        super().accept()
+        self._saved = self._state()
+
+    def reject(self) -> None:
+        if self.has_changes():
+            answer = self.ask_unsaved()
+            if answer == SAVE:
+                self.accept()
+                return
+            if answer != DISCARD:
+                return
+        super().reject()
+
+    def ask_unsaved(self) -> str:
+        """Save / Discard / Keep editing; Keep editing is the default and
+        the Esc answer, so nothing typed is lost by a slip."""
+        dialog = ConfirmDialog(
+            self._t("forms_unsaved_title"), self._t("forms_unsaved_text"), self._t("dialog_save"),
+            cancel_text=self._t("forms_keep_editing"), language=self._language, parent=self,
+        )
+        discard = dialog.add_secondary(self._t("forms_discard"))
+        discard.clicked.connect(lambda: dialog.done(2))
+        try:
+            return {QDialog.DialogCode.Accepted.value: SAVE, 2: DISCARD}.get(dialog.exec(), KEEP_EDITING)
+        finally:
+            dialog.deleteLater()
+
+    client_edit: QLineEdit | None = None
+
+    def _build_job(self, job: JobFields) -> QWidget:
+        page = QWidget()
+        grid = QFormLayout(page)
+        self.client_edit = QLineEdit(job.client)
+        self.client_edit.setObjectName("searchBox")
+        self.client_edit.setMaxLength(120)
+        grid.addRow(self._t("job_client_label"), self.client_edit)
+        self.note_edit = QPlainTextEdit(job.note)
+        fit_lines(self.note_edit, 4)
+        self.note_edit.setTabChangesFocus(True)
+        grid.addRow(self._t("job_note_label"), self.note_edit)
+        if job.load_timer_entries is not None and job.log_timer_toggle is not None:
+            self.work_timer = WorkTimerWidget(self._language, job.load_timer_entries, job.log_timer_toggle, parent=page)
+            grid.addRow(self._t("work_timer_label"), self.work_timer)
+        for label_key, value in (
+            ("job_technician_row", job.technician or self._t("forms_choice_none")),
+            ("job_copies_row", self._t("job_copies_masked" if job.redacted else "job_copies_plain")),
+        ):
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            shown = QLabel(value)
+            shown.setTextFormat(Qt.TextFormat.PlainText)
+            row_layout.addWidget(shown, 1)
+            if job.open_settings is not None:
+                link = QPushButton(self._t("job_change_in_settings"))
+                link.setObjectName("selectionBtn")
+                link.setAutoDefault(False)
+                link.setAccessibleName(f"{self._t(label_key)} - {self._t('job_change_in_settings')}")
+                link.clicked.connect(lambda _checked=False: job.open_settings())
+                row_layout.addWidget(link)
+            grid.addRow(self._t(label_key), row)
+        return page
+
+    def job_values(self) -> tuple[str, str]:
+        """(client, note) of the Job tab."""
+        return self.client_edit.text(), self.note_edit.toPlainText()
 
     def _build_intake(self, form: intake.IntakeForm) -> QWidget:
         page = QWidget()
         grid = QFormLayout(page)
         self.problem_edit = QPlainTextEdit(form.problem)
-        self.problem_edit.setObjectName("actionDetailCommand")
         fit_lines(self.problem_edit, 3)
         self.problem_edit.setTabChangesFocus(True)
         grid.addRow(self._t("intake_problem_label"), self.problem_edit)
@@ -97,7 +242,6 @@ class FormsDialog(QDialog):
             flags_layout.addWidget(box, index // 2, index % 2)
         grid.addRow(self._t("intake_condition_label"), flags_row)
         self.condition_edit = QPlainTextEdit(form.condition)
-        self.condition_edit.setObjectName("actionDetailCommand")
         self.condition_edit.setPlaceholderText(self._t("intake_condition_placeholder"))
         fit_lines(self.condition_edit, 2)
         self.condition_edit.setTabChangesFocus(True)
@@ -126,22 +270,24 @@ class FormsDialog(QDialog):
     def _build_outtake(self, form: intake.OuttakeForm) -> QWidget:
         page = QWidget()
         grid = QFormLayout(page)
-        self.check_combos: dict[str, QComboBox] = {}
+        # The name is the tests' and the callers'; each is a ResultChoice.
+        self.check_combos: dict[str, ResultChoice] = {}
         self.test_buttons: dict[str, QPushButton] = {}
         self.hw_dialog: hw_tests.HwTestDialog | None = None
+        self.checked_label = QLabel()
+        grid.addRow("", self.checked_label)
         for key in intake.OUTTAKE_CHECKS:
-            combo = _combo(self._language, "outtake_result_", intake.CHECK_RESULTS, form.checks.get(key, ""))
+            label_text = self._t(f"outtake_check_{key}")
+            combo = ResultChoice(self._language, label_text, form.checks.get(key, ""))
+            combo.changed.connect(self._update_checked)
             self.check_combos[key] = combo
             if key not in hw_tests.TESTS:
-                grid.addRow(self._t(f"outtake_check_{key}"), combo)
+                grid.addRow(label_text, combo)
                 continue
-            label_text = self._t(f"outtake_check_{key}")
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.addWidget(combo, 1)
-            # The form label's buddy is the row, not the combo: name both here.
-            combo.setAccessibleName(label_text)
             test_button = QPushButton(self._t("hw_test_button"))
             test_button.setAccessibleName(f"{self._t('hw_test_button')} - {label_text}")
             test_button.setObjectName("selectionBtn")
@@ -168,12 +314,18 @@ class FormsDialog(QDialog):
         # The form label's buddy is the row, not the field.
         self.handed_at_edit.setAccessibleName(self._t("outtake_handed_at_label").rstrip(":"))
         grid.addRow(self._t("outtake_handed_at_label"), when_row)
+        self._update_checked()
         return page
+
+    def _update_checked(self) -> None:
+        done = sum(1 for choice in self.check_combos.values() if choice.currentData())
+        self.checked_label.setText(self._t("outtake_checked_count").format(count=done, total=len(self.check_combos)))
 
     def open_hw_test(self, key: str) -> None:
         """Opens the hardware test for one check (P-10); its Pass / Fail
-        fills in that check's field. Window-modal, not exec(): the form
-        stays responsive and tests can click the result."""
+        fills in that check's field and, with `save_check`, is saved at once
+        like a test from the hardware list. Window-modal, not exec(): the
+        form stays responsive and tests can click the result."""
         self.hw_dialog = hw_tests.HwTestDialog(key, self._language, self)
         self.hw_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog = self.hw_dialog
@@ -182,6 +334,9 @@ class FormsDialog(QDialog):
             combo = self.check_combos[key]
             if dialog.outcome:
                 combo.setCurrentIndex(max(combo.findData(dialog.outcome), 0))
+                if self._save_check is not None:
+                    self._save_check(key, dialog.outcome)
+                    self._saved[f"check:{key}"] = dialog.outcome
             if self.hw_dialog is dialog:
                 self.hw_dialog = None  # WA_DeleteOnClose deletes it
         dialog.finished.connect(done)
