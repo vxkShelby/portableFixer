@@ -522,9 +522,20 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
   REQUIRES_REBOOT counts as MODERATE), elevated or not. The caller writes the
   answer to the audit log. `pfx run` has no way to accept a risk yet and
   refuses.
-- Left as in 1.x, and more serious once elevated: the user's part of PATH
-  and variables such as `ProgramData` and `TEMP` reach the child (`winget`
-  is on the user's PATH); the working folder is inherited; the items file,
+- **Open finding, shared with the shipped app (CWE-426, Medium)**: the
+  inherited PATH follows the System folders, also in an elevated child, and
+  its user part can be written without administrator rights. Every program
+  the catalog calls by a bare name is in the System folders except `winget`
+  (6 actions: `winget_list_installed`, `winget_export_installed`,
+  `winget_source_list`, `winget_source_reset`, `winget_app_installer_repair`,
+  `runtime_vcredist_install`), so a planted `winget.exe` would run as
+  administrator. Python's executor passes its whole environment, so it has
+  the same gap; its winget panel does not (`find_winget_executable`). To be
+  fixed in both engines together: elevated, PATH = the System folders plus
+  the App Installer package folder. Not done here: whether the package's
+  `winget.exe` works for these actions must be seen on Windows 10 and 11.
+- Left as in 1.x, and more serious once elevated: variables such as
+  `ProgramData` and `TEMP` reach the child; the working folder is inherited; the items file,
   the ops state file and undo.ps1 lie in the state folder, on a stick
   writable by anyone (review M5; the verified-undo record is P1.12).
 - The child runs with a sanitized environment (see Deviations), no handle of
