@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from portablefix import backup_acl, elevation, undo
 from portablefix.audit_log import audit_log_path
 from portablefix.gui.main_window import MainWindow
+from portablefix.models import ModuleCategory
 from portablefix.settings import Settings
 
 
@@ -87,6 +88,19 @@ def _toggle_language(qtbot, window):
 
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=90_000)
     window._on_toggle_language()
+
+
+def _nav_labels(window) -> list[str]:
+    """The navigation's entries, without the gaps between its groups."""
+    nav = window.category_list
+    return [nav.item(row).text() for row, category in enumerate(window._categories_order) if category is not None]
+
+
+def _page_select(window, category, which: str) -> None:
+    """The page header's Select menu on a category's page: "all" (what is
+    shown), "safe" or "none"."""
+    window._goto(category)
+    getattr(window, f"page_select_{which}_action").trigger()
 
 
 def _make_base_dir(tmp_path: Path, yaml_text: str = ACTIONS_YAML) -> Path:
@@ -198,8 +212,8 @@ def test_language_toggle_preserves_category_selection_and_focus(qtbot, tmp_path)
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
 
-    # row 0 is the always-present Dashboard, row 1 Diagnostics, row 2 Cleanup.
-    window.category_list.setCurrentRow(2)
+    cleanup_row = window._categories_order.index(ModuleCategory.CLEANUP)
+    window.category_list.setCurrentRow(cleanup_row)
     window._action_checkboxes["clean_action"].setFocus()
     # hasFocus() only reflects reality once the OS has actually handed this
     # window keyboard focus, which is asynchronous even after activateWindow().
@@ -207,7 +221,7 @@ def test_language_toggle_preserves_category_selection_and_focus(qtbot, tmp_path)
 
     _toggle_language(qtbot, window)
 
-    assert window.category_list.currentRow() == 2
+    assert window.category_list.currentRow() == cleanup_row
     qtbot.waitUntil(lambda: window._action_checkboxes["clean_action"].hasFocus(), timeout=5000)
 
 
@@ -257,7 +271,7 @@ def test_risk_levels_read_in_plain_words_with_a_shape_and_keep_the_enum_in_the_t
     assert i18n.risk_text("SAFE", "en", glyph=False) == "Safe"
 
 
-def test_glyph_only_controls_have_accessible_names_and_the_language_button_says_what_it_does(qtbot, tmp_path):
+def test_glyph_only_controls_have_accessible_names_and_ctrl_l_switches_the_language(qtbot, tmp_path):
     from PySide6.QtGui import QKeySequence
 
     base_dir = _make_base_dir(tmp_path)
@@ -265,8 +279,10 @@ def test_glyph_only_controls_have_accessible_names_and_the_language_button_says_
     qtbot.addWidget(window)
 
     assert window.search_box.accessibleName() == window._t("search_placeholder")
-    assert window.console_popout_button.accessibleName() == window._t("console_popout")
-    assert window.console_fullscreen_button.accessibleName() == window._t("console_fullscreen_toggle")
+    # The output tools carry text now; the icon-only buttons are named.
+    assert window.console_popout_button.text() and window.console_fullscreen_button.text()
+    for button in (window.settings_button, window.sysinfo_toggle_button, window.console_close_button):
+        assert button.accessibleName()
     assert window._action_detail_toggles["hello"].accessibleName() == "Show details: Greeting"
     assert window.update_button.accessibleName() == "Update PortableFix"
     assert window.update_dismiss_button.accessibleName() == "Dismiss the update notice"
@@ -274,8 +290,6 @@ def test_glyph_only_controls_have_accessible_names_and_the_language_button_says_
     assert window.progress_bar.accessibleName() == window._t("update_downloading")
     window._end_update_step()
     assert window.progress_bar.accessibleName() == ""
-    assert window.language_button.text() == "EN"
-    assert "Slovenčina" in window.language_button.toolTip() and "Ctrl+L" in window.language_button.toolTip()
     assert QKeySequence("Ctrl+L") in [s.key() for s in window._extra_shortcuts]
 
 
@@ -295,7 +309,7 @@ def test_select_all_recounts_the_status_bar_once(qtbot, tmp_path, monkeypatch):
 
     assert len(calls) == 1
     assert all(cb.isChecked() for cb in window._action_checkboxes.values())
-    assert window.statusBar().currentMessage() == window._t("status_bar_selected").format(count=2, risk=window._risk_text(RiskLevel.SAFE))
+    assert window.selection_summary_button.text() == f"Selected: 2 · highest risk {window._risk_text(RiskLevel.SAFE)}"
     window._action_checkboxes["clean_action"].setChecked(False)  # a single click still updates
     assert len(calls) == 2
 
@@ -767,7 +781,6 @@ def test_language_toggle_flips_language_and_labels(qtbot, tmp_path):
 
     assert window.settings.language == "en"
     assert window.run_button.text() == "Preview selected (no changes)"
-    assert window.language_button.text() == "EN"
 
 
 def test_moderate_risk_action_declined_does_not_run_but_logs_the_decline(qtbot, tmp_path, monkeypatch):
@@ -1126,10 +1139,9 @@ def test_category_list_deduplicates_same_category_across_modules(qtbot, tmp_path
     settings = Settings(language="en", dry_run=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_cat1")
     qtbot.addWidget(window)
-    # Dashboard (first), Winget updates, Uninstaller and Hardware tests are always there.
-    assert window.category_list.count() == 5
-    assert window.category_list.item(0).text() == "Dashboard"
-    assert window.category_list.item(1).text() == "Diagnostics"
+    # Overview, All actions, the tools and the Job page are always there.
+    assert _nav_labels(window) == [
+        "Dashboard", "All actions", "Diagnostics", "Program updates", "Uninstall programs", "Job and hand-over"]
 
 
 def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tmp_path):
@@ -1138,10 +1150,9 @@ def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tm
     settings = Settings(language="en", dry_run=True)
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_cat2")
     qtbot.addWidget(window)
-    # Dashboard, Winget updates, Uninstaller and Hardware tests are always there.
-    assert window.category_list.count() == 6
-    labels = {window.category_list.item(i).text() for i in range(window.category_list.count())}
-    assert labels == {"Dashboard", "Diagnostics", "System repair", "Winget updates", "Uninstall programs", "Hardware tests"}
+    assert _nav_labels(window) == [
+        "Dashboard", "All actions", "Diagnostics", "System repair", "Program updates", "Uninstall programs",
+        "Job and hand-over"]
 
 
 def test_category_click_shows_only_selected_category_group(qtbot, tmp_path):
@@ -1185,7 +1196,7 @@ def test_winget_category_builds_dynamic_update_panel_without_crashing(qtbot, tmp
     dashboard = window._category_groups[ModuleCategory.DASHBOARD]
     assert card.isAncestorOf(window._winget_panel) and not dashboard.isAncestorOf(window._winget_panel)
     window.winget_open_button.click()
-    assert window.category_list.currentItem().text() == "Winget updates"
+    assert window.category_list.currentItem().text() == "Program updates"
     assert card.isHidden() is False
 
     def scan_settled() -> bool:
@@ -1210,8 +1221,8 @@ def test_checkbox_state_survives_category_switch(qtbot, tmp_path):
     qtbot.addWidget(window)
 
     window._action_checkboxes["a1"].setChecked(True)
-    window.category_list.setCurrentRow(1)
-    window.category_list.setCurrentRow(0)
+    window._goto(ModuleCategory.DIAGNOSTICS)
+    window._goto(ModuleCategory.DASHBOARD)
     assert window._action_checkboxes["a1"].isChecked()
 
 
@@ -1265,19 +1276,17 @@ def test_category_select_buttons_affect_only_their_category(qtbot, tmp_path):
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=settings, is_admin=True, run_id="run_selcat")
     qtbot.addWidget(window)
 
-    all_btn, safe_btn, none_btn = window._category_select_buttons[ModuleCategory.DIAGNOSTICS]
-    all_btn.click()
+    _page_select(window, ModuleCategory.DIAGNOSTICS, "all")
     assert window._action_checkboxes["d_safe"].isChecked()
     assert window._action_checkboxes["d_mod"].isChecked()
     assert not window._action_checkboxes["r_safe"].isChecked()
     assert not window._action_checkboxes["r_mod"].isChecked()
 
-    safe_btn2 = window._category_select_buttons[ModuleCategory.REPAIR][1]
-    safe_btn2.click()
+    _page_select(window, ModuleCategory.REPAIR, "safe")
     assert window._action_checkboxes["r_safe"].isChecked()
     assert not window._action_checkboxes["r_mod"].isChecked()
 
-    none_btn.click()
+    _page_select(window, ModuleCategory.DIAGNOSTICS, "none")
     assert not window._action_checkboxes["d_safe"].isChecked()
     assert not window._action_checkboxes["d_mod"].isChecked()
     assert window._action_checkboxes["r_safe"].isChecked()
@@ -1317,8 +1326,7 @@ def test_category_select_all_skips_actions_excluded_from_select_all(qtbot, tmp_p
     )
     qtbot.addWidget(window)
 
-    all_btn, _safe_btn, _none_btn = window._category_select_buttons[ModuleCategory.DRIVER_UPDATES]
-    all_btn.click()
+    _page_select(window, ModuleCategory.DRIVER_UPDATES, "all")
     assert window._action_checkboxes["drv_safe"].isChecked()
     assert not window._action_checkboxes["drv_restore_backup"].isChecked()
 
@@ -1725,11 +1733,15 @@ actions:
 
 
 def test_search_box_shows_all_rows_when_cleared(qtbot, tmp_path):
+    from portablefix.models import ModuleCategory
+
     base_dir = _make_base_dir(tmp_path, _TWO_ACTIONS_YAML)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_search2")
     qtbot.addWidget(window)
+    window._goto(ModuleCategory.ALL)
 
     window.search_box.setText("firewall")
+    assert window._action_rows["temp_cleanup"].isHidden() is True
     window.search_box.setText("")
 
     assert window._action_rows["firewall_check"].isHidden() is False
@@ -1740,7 +1752,7 @@ def _set_risk(window, risk):
     window.risk_filter.setCurrentIndex(window.risk_filter.findData(risk))
 
 
-def test_risk_filter_works_across_categories_and_with_the_search(qtbot, tmp_path):
+def test_risk_filter_narrows_the_page_and_works_with_the_search(qtbot, tmp_path):
     from portablefix.models import ModuleCategory
 
     _write_mixed_module(tmp_path, "m01_diagnostics", "DIAGNOSTICS", "diag_safe", "diag_moderate")
@@ -1755,26 +1767,30 @@ def test_risk_filter_works_across_categories_and_with_the_search(qtbot, tmp_path
     def shown():
         return {aid for aid, row in window._action_rows.items() if not row.isHidden()}
 
+    # D3: on "All actions" it filters the whole catalog.
+    window._goto(ModuleCategory.ALL)
     _set_risk(window, "MODERATE")
     groups = window._category_groups
     assert shown() == {"diag_moderate", "clean_moderate"}
     assert not groups[ModuleCategory.DIAGNOSTICS].isHidden() and not groups[ModuleCategory.CLEANUP].isHidden()
     assert groups[ModuleCategory.DASHBOARD].isHidden() and groups[ModuleCategory.WINGET].isHidden()
 
-    # "Select all" ticks only what the filter shows.
-    window._category_select_buttons[ModuleCategory.CLEANUP][0].click()
-    assert _checked_ids(window) == {"clean_moderate"}
+    # "Select all shown" ticks only what the filter shows.
+    window.page_select_all_action.trigger()
+    assert _checked_ids(window) == {"diag_moderate", "clean_moderate"}
 
     window.search_box.setText("diag_")
     assert shown() == {"diag_moderate"}
     assert groups[ModuleCategory.CLEANUP].isHidden()
 
     window.search_box.setText("")
-    # Going to a page leaves the filter.
-    window.category_list.setCurrentRow(window._categories_order.index(ModuleCategory.CLEANUP))
+    # Going to a page leaves the filter; there it narrows that page only.
+    window._goto(ModuleCategory.CLEANUP)
     assert not window.risk_filter.currentData()
-    assert shown() == {"diag_safe", "diag_moderate", "clean_safe", "clean_moderate"}
+    assert shown() == {"clean_safe", "clean_moderate"}
     assert groups[ModuleCategory.DIAGNOSTICS].isHidden() and not groups[ModuleCategory.CLEANUP].isHidden()
+    _set_risk(window, "SAFE")
+    assert shown() == {"clean_safe"}
 
 
 def test_language_toggle_keeps_the_risk_filter_and_open_groups(qtbot, tmp_path):
@@ -1812,7 +1828,7 @@ def test_module_groups_fold_count_and_select_their_own_actions(qtbot, tmp_path):
     network.select_button.click()
     assert _checked_ids(window) == {"net_safe", "net_moderate"}
     assert network.count_label.text() == "2 / 2 selected" and printing.count_label.text() == "0 / 2 selected"
-    assert network.toggle.accessibleName() == "Network, 2 / 2 selected, expanded"
+    assert network.toggle.accessibleName() == "Network, 1 Safe, 1 Changes settings, 2 / 2 selected, expanded"
 
     # Folding hides the rows, not the selection.
     network.toggle.click()
@@ -1860,23 +1876,28 @@ def test_f6_cycles_the_window_regions(qtbot, tmp_path):
     window.show()
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
-    window._action_checkboxes["net_safe"].setChecked(True)  # Run is enabled
+    window._set_console_collapsed(False)
     window.category_list.setFocus()
     # Shortcuts need the window active in QApplication too, which is asynchronous.
     qtbot.waitUntil(lambda: window.category_list.hasFocus(), timeout=5000)
-    regions = [window._action_scroll, window.run_button, window._sysinfo_panel, window._console_panel, window.category_list]
+    navigation = window.search_box.parentWidget()
+    regions = [window._action_scroll, window.run_bar, window._sysinfo_panel, window._console_panel, navigation]
     for region in regions:
         qtbot.keyClick(window.focusWidget(), Qt.Key.Key_F6)
         focused = window.focusWidget()
         assert region is focused or region.isAncestorOf(focused), region
+    # The navigation is entered at its find box.
+    assert window.focusWidget() is window.search_box
     qtbot.keyClick(window.focusWidget(), Qt.Key.Key_F6, Qt.KeyboardModifier.ShiftModifier)
     assert window._console_panel.isAncestorOf(window.focusWidget())
 
-    # With nothing selected Run cannot take focus and is skipped.
-    window._action_checkboxes["net_safe"].setChecked(False)
-    window._action_scroll.setFocus()
+    # A closed region is skipped: no output panel, no "This PC".
+    window._set_console_collapsed(True)
+    window.sysinfo_toggle_button.setChecked(False)
+    window.run_bar.setFocus()
+    window.global_select_button.setFocus()
     window._focus_next_region(1)
-    assert window._sysinfo_panel.isAncestorOf(window.focusWidget())
+    assert navigation.isAncestorOf(window.focusWidget())
 
 
 def test_tab_goes_from_action_to_action_and_arrows_reach_the_row_buttons(qtbot, tmp_path):
@@ -1888,7 +1909,7 @@ def test_tab_goes_from_action_to_action_and_arrows_reach_the_row_buttons(qtbot, 
     assert checkbox.focusPolicy() & Qt.FocusPolicy.TabFocus
     assert not (preview.focusPolicy() | details.focusPolicy()) & Qt.FocusPolicy.TabFocus
 
-    window.category_list.setCurrentRow(1)
+    window.category_list.setCurrentRow(next(i for i, c in enumerate(window._categories_order) if "hello" in window._category_action_ids.get(c, ())))
     window.show()
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
@@ -1913,10 +1934,13 @@ def test_search_shows_only_the_categories_with_a_hit(qtbot, tmp_path):
     from portablefix.models import ModuleCategory
 
     window = _two_category_window(qtbot, tmp_path, "run_search_cards")
-    window.category_list.setCurrentRow(1)  # the other category is open
+    window._goto(ModuleCategory.DIAGNOSTICS)  # the other category is open
 
     window.search_box.setText("clean_action")
 
+    # The results have one named place: "All actions".
+    assert window._current_category() == ModuleCategory.ALL
+    assert "clean_action" in window.page_info.text()
     groups = window._category_groups
     assert groups[ModuleCategory.CLEANUP].isHidden() is False
     assert groups[ModuleCategory.DIAGNOSTICS].isHidden() is True
@@ -1925,20 +1949,30 @@ def test_search_shows_only_the_categories_with_a_hit(qtbot, tmp_path):
 
     window.search_box.setText("")
 
-    assert groups[ModuleCategory.DIAGNOSTICS].isHidden() is False  # the open sidebar row again
+    # Back on the page the search was started from.
+    assert window._current_category() == ModuleCategory.DIAGNOSTICS
+    assert groups[ModuleCategory.DIAGNOSTICS].isHidden() is False
     assert groups[ModuleCategory.CLEANUP].isHidden() is True
 
 
-def test_selecting_a_category_while_searching_keeps_the_hit_cards_only(qtbot, tmp_path):
+def test_going_to_a_page_ends_the_search(qtbot, tmp_path):
     from portablefix.models import ModuleCategory
 
     window = _two_category_window(qtbot, tmp_path, "run_search_switch")
 
     window.search_box.setText("clean_action")
-    window.category_list.setCurrentRow(1)
+    window._goto(ModuleCategory.DIAGNOSTICS)
 
-    assert window._category_groups[ModuleCategory.CLEANUP].isHidden() is False
-    assert window._category_groups[ModuleCategory.DIAGNOSTICS].isHidden() is True
+    # S7: a click in the navigation is never left with nothing to show.
+    assert window.search_box.text() == ""
+    assert window._category_groups[ModuleCategory.DIAGNOSTICS].isHidden() is False
+    assert window._action_rows["diag_action"].isHidden() is False
+    assert window._category_groups[ModuleCategory.CLEANUP].isHidden() is True
+
+    # A click on the entry that is already current ends it too.
+    window.search_box.setText("clean_action")
+    window.category_list.itemClicked.emit(window.category_list.currentItem())
+    assert window.search_box.text() == "" and window._action_rows["diag_action"].isHidden() is False
 
 
 def test_search_with_no_hit_shows_an_empty_state(qtbot, tmp_path):
@@ -2052,18 +2086,29 @@ def test_clearing_selection_unchecks_the_lit_preset_button(qtbot, tmp_path):
     assert all(not cb.isChecked() for cb in window._action_checkboxes.values())
 
 
-def test_status_bar_shows_selection_count_and_highest_risk(qtbot, tmp_path):
+def test_run_bar_shows_selection_count_and_highest_risk(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path, _TWO_ACTIONS_YAML)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_statusbar")
     qtbot.addWidget(window)
+    summary = window.selection_summary_button
 
-    assert window.statusBar().currentMessage() == "Nothing selected"
+    # S2: permanent, next to Run - not a status message the next one replaces.
+    assert summary.text() == "Nothing selected." and not summary.isEnabled()
 
     window._action_checkboxes["temp_cleanup"].setChecked(True)
-    assert window.statusBar().currentMessage() == "Selected: 1  |  Highest risk: ● Safe"
+    assert summary.text() == "Selected: 1 · highest risk ● Safe"
+    assert summary.accessibleName() == summary.text() and summary.isEnabled()
 
     window._action_checkboxes["firewall_check"].setChecked(True)
-    assert window.statusBar().currentMessage() == "Selected: 2  |  Highest risk: ▲ Changes settings"
+    assert summary.text().startswith("Selected: 2 · highest risk ▲ Changes settings")
+
+    # A click lists exactly what will run; a click in the navigation leaves the list.
+    summary.click()
+    assert window.page_title.text() == "Selected actions: 2"
+    assert {aid for aid, row in window._action_rows.items() if not row.isHidden()} == {"temp_cleanup", "firewall_check"}
+    window._action_checkboxes["firewall_check"].setChecked(False)
+    window.category_list.itemClicked.emit(window.category_list.currentItem())
+    assert window.page_title.text() == "All actions"
 
 
 def test_global_clear_selection_button_only_enabled_when_something_is_selected(qtbot, tmp_path):
@@ -2124,19 +2169,29 @@ def test_update_banner_hidden_by_default(qtbot, tmp_path):
     assert window.update_banner.isVisible() is False
 
 
-def test_update_banner_shows_when_check_finds_newer_version(qtbot, tmp_path):
+def test_a_newer_version_is_a_dot_on_the_gear_and_a_line_on_the_overview(qtbot, tmp_path):
     from portablefix.updater import UpdateInfo
 
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_update2")
     qtbot.addWidget(window)
-    window.show()  # isVisible() reflects the ancestor chain, so the top-level must be shown (see test_restart_as_admin_button_visibility for the same pattern)
+    window.show()
+    assert not window.update_line.isVisible() and not window.update_menu_action.isVisible()
 
     info = UpdateInfo(version="9.9.9", package_url="https://x", sha256_url=None, notes="")
     window._on_update_check_finished(info)
 
-    assert window.update_banner.isVisible() is True
+    # C9: no banner on a client's PC for an update that only exists.
+    assert window.update_banner.isVisible() is False
     assert "9.9.9" in window.update_banner_label.text()
+    assert window.update_line.isVisible() and "9.9.9" in window.update_line_label.text()
+    assert window.update_menu_action.isVisible() and "9.9.9" in window.update_menu_action.text()
+    assert "9.9.9" in window.settings_button.accessibleName()
+
+    # Downloading (or failed, or waiting for the restart) is a notice row.
+    window._begin_update_step("download")
+    assert window.update_banner.isVisible() is True
+    window._end_update_step()
 
 
 def test_update_banner_check_finished_with_none_stays_hidden(qtbot, tmp_path):
@@ -2377,7 +2432,6 @@ def test_language_toggle_mid_batch_does_nothing(qtbot, tmp_path):
     window._queue_total = 2
     window.run_button.setEnabled(False)
     window.cancel_button.setEnabled(True)
-    window.language_button.setEnabled(False)
     run_button = window.run_button
 
     _toggle_language(qtbot, window)
@@ -2386,7 +2440,6 @@ def test_language_toggle_mid_batch_does_nothing(qtbot, tmp_path):
     assert window.run_button is run_button
     assert window.run_button.isEnabled() is False
     assert window.cancel_button.isEnabled() is True
-    assert window.language_button.isEnabled() is False
     # The batch above is only simulated - end it so teardown's close
     # doesn't ask "a batch is running, close anyway?".
     window._batch_active = False
@@ -3025,6 +3078,8 @@ def test_select_all_shortcut_guard_skips_when_search_box_focused(qtbot, tmp_path
     qtbot.addWidget(window)
     window.show()
     qtbot.waitActive(window, timeout=5000)
+    page = next(c for c, ids in window._category_action_ids.items() if "first_action" in ids)
+    window._goto(page)
 
     window.search_box.setFocus()
     qtbot.waitUntil(lambda: window.search_box.hasFocus(), timeout=5000)
@@ -3036,6 +3091,33 @@ def test_select_all_shortcut_guard_skips_when_search_box_focused(qtbot, tmp_path
     qtbot.waitUntil(lambda: window.category_list.hasFocus(), timeout=5000)
     window._on_select_all_shortcut()
     assert window._action_checkboxes["first_action"].isChecked()
+
+
+def test_select_all_shortcut_takes_the_current_page_only(qtbot, tmp_path):
+    from portablefix.models import ModuleCategory
+
+    window = _two_category_window(qtbot, tmp_path, "run_shortcut_page")
+    window.show()
+    qtbot.waitActive(window, timeout=5000)
+    window.category_list.setFocus()
+    qtbot.waitUntil(lambda: window.category_list.hasFocus(), timeout=5000)
+
+    # D4: a page of one category - its actions, nothing else.
+    window._goto(ModuleCategory.CLEANUP)
+    window._on_select_all_shortcut()
+    assert _checked_ids(window) == {"clean_action"}
+
+    # "All actions" unfiltered is the whole catalog: refused, with the way to do it.
+    window._apply_selection(list(window._action_checkboxes), "none")
+    window._goto(ModuleCategory.ALL)
+    window._on_select_all_shortcut()
+    assert _checked_ids(window) == set()
+    assert "Select in the whole catalog" in window.statusBar().currentMessage()
+
+    # Narrowed by a search it selects what is shown.
+    window.search_box.setText("diag_")
+    window._on_select_all_shortcut()
+    assert _checked_ids(window) == {"diag_action"}
 
 
 def test_f5_shortcut_runs_selected_but_not_while_batch_already_active(qtbot, tmp_path):
@@ -3094,10 +3176,6 @@ def test_dashboard_health_areas_are_unknown_until_findings_then_explained(qtbot,
                         run_id="run_score")
     qtbot.addWidget(window)
     assert all(t[1].property("state") == "unknown" for t in window._health_tiles.values())
-    assert all(p.property("state") == "idle" for p in window._dashboard_tile_count_labels.values())
-    # G2-10: before any analysis a screen reader hears "Not checked", not "0 fixes".
-    names = [window._dashboard_tiles[c].accessibleName() for c in window._dashboard_tile_count_labels]
-    assert names and all("Not checked" in n for n in names)
 
     window._findings = {
         "security.uac": {"id": "security.uac", "severity": "attention", "area": "security", "msg_sk": "s",
@@ -3142,7 +3220,7 @@ def test_custom_preset_save_apply_delete_persists(qtbot, tmp_path):
     assert window._save_custom_preset("  Môj servis  ", ["two"]) is True
     assert load_settings(base_dir).custom_presets == {"Môj servis": ["two"]}
     button = window._preset_buttons["custom:Môj servis"]
-    assert button.text() == "Môj servis"
+    assert button.text() == "Môj servis · 1"
 
     window._apply_selection(list(window._action_checkboxes), "none")
     window._action_checkboxes["one"].setChecked(True)
@@ -3544,43 +3622,6 @@ def test_action_accessible_name_is_translated(qtbot, tmp_path):
     assert "risk:" not in name
 
 
-def test_dashboard_tiles_are_keyboard_reachable_and_named(qtbot, tmp_path):
-    from PySide6.QtCore import Qt
-
-    from portablefix.models import ModuleCategory
-
-    _write_module(tmp_path, "m01_diagnostics", "DIAGNOSTICS", "diag_action")
-    _write_module(tmp_path, "m02_cleanup", "CLEANUP", "clean_action")
-    window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en"), is_admin=True, run_id="run_tiles")
-    qtbot.addWidget(window)
-
-    tile = window._dashboard_tiles[ModuleCategory.CLEANUP]
-    assert tile.focusPolicy() & Qt.FocusPolicy.TabFocus
-    assert "Cleanup" in tile.accessibleName()
-    assert "1 action" in tile.accessibleName()
-    assert tile.accessibleDescription()
-
-    qtbot.keyClick(tile, Qt.Key.Key_Space)
-    assert window.category_list.currentRow() == window._categories_order.index(ModuleCategory.CLEANUP)
-    window.category_list.setCurrentRow(0)
-    qtbot.keyClick(tile, Qt.Key.Key_Return)
-    assert window.category_list.currentRow() == window._categories_order.index(ModuleCategory.CLEANUP)
-
-
-def test_dashboard_tile_accessible_name_follows_recommended_count(qtbot, tmp_path):
-    from portablefix.models import ModuleCategory
-
-    _write_module(tmp_path, "m02_cleanup", "CLEANUP", "clean_action")
-    window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en"), is_admin=True, run_id="run_tiles2")
-    qtbot.addWidget(window)
-    window._findings = {"x": {"id": "x", "severity": "attention", "area": "disk", "msg_sk": "m", "msg_en": "m",
-                              "fix": ["clean_action"]}}
-
-    window._refresh_dashboard()
-
-    assert "1 recommended fix" in window._dashboard_tiles[ModuleCategory.CLEANUP].accessibleName()
-
-
 def test_batch_summary_dialog_focuses_open_report_button(qtbot, tmp_path):
     # research-accessibility.md Finding 7.
     base_dir = _make_base_dir(tmp_path)
@@ -3703,7 +3744,6 @@ def _report_window(qtbot, tmp_path, monkeypatch, run_id):
     # What run_selected_actions leaves behind right before the last action ends.
     window._batch_active = True
     window.run_button.setEnabled(False)
-    window.language_button.setEnabled(False)
     window._queue = []
     window._batch_results = [("hello", 0)]
     return window
@@ -3739,14 +3779,12 @@ def test_batch_end_report_is_generated_off_the_gui_thread_then_summary_follows(q
     assert window._batch_active is False
     assert order == []
     assert window.run_button.isEnabled() is False
-    assert window.language_button.isEnabled() is False
     release.set()
     qtbot.waitUntil(lambda: window._report_runner is None, timeout=10000)
 
     assert report_threads and report_threads[0] is not threading.main_thread()
     assert order == ["dashboard", "notify", ("summary", tmp_path / "r.html")]
     assert not window._batch_start_blocked()
-    assert window.language_button.isEnabled() is True
 
 
 def test_batch_end_report_write_failure_still_finishes_the_batch(qtbot, tmp_path, monkeypatch):
@@ -5078,8 +5116,7 @@ def test_global_risk_buttons_skip_excluded_actions(qtbot, tmp_path):
     assert _checked_ids(window) == {"safe_normal"}
 
     window.global_select_none_button.trigger()
-    _all_btn, category_safe_btn, _none_btn = window._category_select_buttons[ModuleCategory.SECURITY]
-    category_safe_btn.click()
+    _page_select(window, ModuleCategory.SECURITY, "safe")
     assert _checked_ids(window) == {"safe_normal"}
 
     # Deliberate selection still works.
@@ -8454,43 +8491,53 @@ def test_console_is_not_tinted_under_high_contrast(qtbot, tmp_path, monkeypatch)
     assert _block_colors(window.console)[-1] == ("ERROR: boom", "")
 
 
-def test_console_collapse_folds_to_the_toolbar_and_restores(qtbot, tmp_path):
+def test_closed_output_takes_no_height_and_the_run_bar_opens_it(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_collapse")
     qtbot.addWidget(window)
     window.show()
     window.resize(1000, 700)
-    # Folded from the start; the button brings it back.
-    assert window.console.isHidden() and window.console_collapse_button.text() == "▸ Show output"
-    assert window._main_splitter.sizes()[1] <= window.console_collapse_button.sizeHint().height() + 20
+    # Closed from the start (S3): the page has the whole height.
+    assert window.console.isHidden() and window._console_panel.isHidden()
+    assert window.console_collapse_button.text() == "Output ▴"
+    assert window._main_splitter.sizes()[1] == 0
 
     window.console_collapse_button.click()
     assert not window.console.isHidden()
-    assert window.console_collapse_button.text() == "▾ Hide output"
-    qtbot.waitUntil(lambda: window._main_splitter.sizes()[1] > window.console_collapse_button.sizeHint().height() + 20)
-    console_height = window._main_splitter.sizes()[1]
+    assert window.console_collapse_button.text() == "Output ▾"
+    qtbot.waitUntil(lambda: window._main_splitter.sizes()[1] > 60)
 
-    window.console_collapse_button.click()
+    window.console_close_button.click()
     assert window.console.isHidden()
-    assert window.console_collapse_button.text() == "▸ Show output"
-    qtbot.waitUntil(lambda: window._main_splitter.sizes()[1] < console_height)
-    assert window._main_splitter.sizes()[1] <= window.console_collapse_button.sizeHint().height() + 20
+    assert window.console_collapse_button.text() == "Output ▴"
+    qtbot.waitUntil(lambda: window._main_splitter.sizes()[1] == 0)
 
-    # Full screen and pop-out unfold it first instead of being disabled.
+    # A line that arrives while it is closed leaves a dot on the button.
+    window._append_console("hello")
+    assert window.console_collapse_button.text() == "Output ▴ •"
+    assert "new lines" in window.console_collapse_button.accessibleName()
+    window.console_collapse_button.click()
+    assert window.console_collapse_button.text() == "Output ▾"
+
+    # Its tools say what they do.
+    assert [window.console_copy_button.text(), window.console_fullscreen_button.text(),
+            window.console_popout_button.text()] == ["Copy", "Full window", "Separate window"]
     window.console_fullscreen_button.click()
     assert not window.console.isHidden()
     window.console_fullscreen_button.click()
 
 
-def test_console_collapse_is_off_while_popped_out(qtbot, tmp_path):
+def test_output_button_does_not_close_a_popped_out_console(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_collapse_pop")
     qtbot.addWidget(window)
 
     window.console_popout_button.click()
-    assert not window.console_collapse_button.isEnabled()
+    assert window._console_window is not None and not window._console_collapsed
+    window.console_collapse_button.click()
+    assert window._console_window is not None and not window._console_collapsed
     window._console_window.close()
-    assert window.console_collapse_button.isEnabled()
+    assert window._console_window is None and not window._console_panel.isHidden()
 
 
 def test_run_button_and_banner_warn_only_in_live_mode(qtbot, tmp_path):
@@ -8760,26 +8807,37 @@ def test_window_minimum_size_fits_a_small_laptop_screen(qtbot, monkeypatch, lang
     assert window.width() <= 1200 and window.height() <= 760
 
 
-def test_sysinfo_panel_collapses_to_a_rail_and_remembers_it(qtbot, tmp_path):
+def test_this_pc_panel_closes_to_no_width_and_remembers_it(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     settings = Settings(language="en", quiet_mode=True)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=settings, is_admin=True, run_id="run_sysinfo_fold")
     qtbot.addWidget(window)
-    panel = window._sysinfo_labels["os"].parentWidget()
-    while panel.objectName() != "actionCard":
-        panel = panel.parentWidget()
-    assert panel.minimumWidth() == 280
+    panel = window._sysinfo_panel
+    assert panel.minimumWidth() == 280 and not panel.isHidden()
+    assert window.sysinfo_toggle_button.isChecked()
 
     window.sysinfo_toggle_button.click()
 
     assert settings.sysinfo_collapsed is True
-    assert panel.maximumWidth() <= 60
+    assert panel.isHidden()  # S9: no rail left behind
     assert window._sysinfo_labels["os"].isVisibleTo(window) is False
     assert window.sysinfo_toggle_button.toolTip() == window._t("sysinfo_expand")
 
     window.sysinfo_toggle_button.click()
     assert settings.sysinfo_collapsed is False
-    assert panel.minimumWidth() == 280
+    assert not panel.isHidden()
+
+
+def test_this_pc_starts_closed_on_a_narrow_screen_without_forgetting_the_choice(qtbot, tmp_path, monkeypatch):
+    base_dir = _make_base_dir(tmp_path)
+    # The offscreen screen is narrower than any real limit.
+    monkeypatch.setattr(MainWindow, "NARROW_SCREEN_WIDTH", 1440)
+    settings = Settings(language="en", quiet_mode=True)
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=settings, is_admin=True, run_id="run_sysinfo_narrow")
+    qtbot.addWidget(window)
+    assert window._sysinfo_panel.isHidden() and not window.sysinfo_toggle_button.isChecked()
+    assert settings.sysinfo_collapsed is False  # a default is not the technician's choice
+    assert not window._sysinfo_timer.isActive()  # closed, it polls nothing
 
 
 # --- detail panels are built on first use (GUI review A4) ------
@@ -9086,12 +9144,20 @@ def test_settings_menu_opens_the_reports_folder_and_shows_about(qtbot, tmp_path,
     assert "still being checked" in shown[0] and "changed files: 1" in shown[1] and "File integrity: OK" in shown[2]
 
 
-def test_internal_error_signal_puts_a_notice_in_the_status_bar(qtbot, tmp_path):
+def test_internal_error_signal_shows_a_notice_until_dismissed(qtbot, tmp_path):
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_internal_err")
     qtbot.addWidget(window)
+    assert window.internal_error_banner.isHidden()
     window.internal_error.emit()
-    assert "crash.log" in window.statusBar().currentMessage()
+    assert not window.internal_error_banner.isHidden()
+    assert any("crash.log" in label.text() for label in window.internal_error_banner.findChildren(QLabel))
+    # It outlives a rebuild of the window (language switch) ...
+    _toggle_language(qtbot, window)
+    assert not window.internal_error_banner.isHidden()
+    # ... and goes when the technician dismisses it.
+    window._dismiss_internal_error()
+    assert window.internal_error_banner.isHidden()
 
 
 def test_cpu_cores_follow_the_language_and_slovak_plural(qtbot, tmp_path):

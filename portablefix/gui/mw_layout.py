@@ -325,6 +325,7 @@ class LayoutMixin:
         for notice in self._notices:
             notice.arrange = self._arrange_notices
         self.update_banner_label.changed = self._arrange_notices
+        self._arrange_notices()
         return area
 
     def _expand_notices(self) -> None:

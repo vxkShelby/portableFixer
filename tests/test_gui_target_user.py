@@ -55,15 +55,15 @@ def _entries(tmp_path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_banner_names_the_signed_in_user_when_elevated_as_someone_else(tmp_path, make_window):
+def test_chip_names_the_signed_in_user_when_elevated_as_someone_else(tmp_path, make_window):
+    # D2: the ordinary case is the account chip, not a row across the window.
     window = make_window(target=DIFFERENT)
-    banner = window.target_user_banner
-    assert not banner.isHidden()
-    assert banner.text() == (
-        "Nastavenia používateľa pôjdu do profilu PC\\klient (prihlásený), nie do profilu technika (PC\\technik)."
-    )
-    assert f"HKEY_USERS\\{CLIENT}" in banner.toolTip()
-    assert banner.accessibleName() == banner.text()
+    assert window.target_user_banner.isHidden()
+    chip = window.admin_label
+    assert chip.text().endswith("→ PC\\klient")
+    sentence = "Nastavenia používateľa pôjdu do profilu PC\\klient (prihlásený), nie do profilu technika (PC\\technik)."
+    assert sentence in chip.toolTip() and sentence in chip.accessibleName()
+    assert f"HKEY_USERS\\{CLIENT}" in chip.toolTip()
 
 
 def test_banner_is_hidden_when_the_desktop_user_runs_portablefix(tmp_path, make_window):
@@ -84,7 +84,7 @@ def test_window_detects_the_target_itself_when_none_is_handed_over(tmp_path, mon
     window = make_window(target=None)
     assert calls == [1]
     assert window.target_user is DIFFERENT
-    assert not window.target_user_banner.isHidden()
+    assert "PC\\klient" in window.admin_label.text()
 
 
 def test_banner_warns_when_the_signed_in_user_is_uncertain(tmp_path, make_window):
@@ -101,8 +101,8 @@ def test_banner_survives_a_language_toggle(qtbot, tmp_path, make_window):
 
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=90_000)
     window._on_toggle_language()
-    assert not window.target_user_banner.isHidden()
-    assert window.target_user_banner.text().startswith("User settings will go to the profile of PC\\klient")
+    assert window.admin_label.text().endswith("→ PC\\klient")
+    assert window.admin_label.toolTip().startswith("User settings will go to the profile of PC\\klient")
 
 
 def test_action_gets_the_prelude_and_its_audit_entry_the_target(tmp_path, monkeypatch, make_window):

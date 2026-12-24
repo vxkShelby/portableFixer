@@ -232,6 +232,8 @@ class MainWindow(
     # Emitted from diagnostics' excepthook (main.py wires it): a signal is
     # queued to the GUI thread whichever thread the exception came from.
     internal_error = Signal()
+    # "This PC" starts closed on a screen narrower than this (S9).
+    NARROW_SCREEN_WIDTH = 1440
 
     def __init__(
         self,
@@ -488,6 +490,7 @@ class MainWindow(
         self._last_report_path: Path | None = None
         # The Overview header's "host · Windows · RAM", once sysinfo has it.
         self._pc_facts = ""
+        self._preview_label = ""
         self._build_ui()
         # Sized from the screen once, here - not in _build_ui, which a
         # language toggle reruns (it re-sized a maximised window). On the
@@ -498,7 +501,7 @@ class MainWindow(
         if available is not None and available.width() > 0:
             self.resize(min(1200, int(available.width() * 0.95)), min(760, int(available.height() * 0.92)))
             self.prefer_maximized = available.width() < 1400 or available.height() < 850
-            if available.width() < 1440:
+            if available.width() < self.NARROW_SCREEN_WIDTH:
                 # "This PC" starts closed where the page needs the width; the
                 # technician's own choice (a click) is still remembered.
                 self._set_sysinfo_open(False)

@@ -262,7 +262,11 @@ def _no_real_sysinfo_probes(request, monkeypatch):
     if "qtbot" not in request.fixturenames:
         return
     from portablefix import sysinfo
+    from portablefix.gui.main_window import MainWindow
 
+    # The offscreen screen is 800 px wide, where "This PC" starts closed and
+    # polls nothing: tests get the panel the way the settings say.
+    monkeypatch.setattr(MainWindow, "NARROW_SCREEN_WIDTH", 0)
     monkeypatch.setattr(sysinfo, "get_static_info", lambda: sysinfo.StaticInfo(
         os_name="Windows 11 Pro", cpu_name="Test CPU", cpu_cores=4,
         local_ip="192.0.2.10", ram_speed_mhz=3200, disk_health_summary="OK",

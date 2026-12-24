@@ -160,5 +160,5 @@ def test_an_internal_error_leaves_one_open_log_button(make_window):
     window.internal_error.emit()
     window.internal_error.emit()
     QApplication.processEvents()
-    buttons = [b for b in window.statusBar().findChildren(QPushButton) if b.text() == window._t("open_log")]
+    buttons = [b for b in window.findChildren(QPushButton) if b.text() == window._t("open_log")]
     assert len(buttons) == 1

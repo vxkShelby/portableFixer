@@ -76,9 +76,9 @@ class _Notice:
 
     def setVisible(self, visible: bool) -> None:
         self.wanted = bool(visible)
-        if self.arrange is None:
-            super().setVisible(visible)
-        else:
+        # Before the area is built the wish is only recorded: showing a row
+        # that has no parent yet would open it as a window of its own.
+        if self.arrange is not None:
             self.arrange()
 
     def place(self, shown: bool) -> None:

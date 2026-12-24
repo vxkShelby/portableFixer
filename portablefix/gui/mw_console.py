@@ -129,6 +129,7 @@ class ConsoleMixin:
                 total = sum(self._main_splitter.sizes()) or 4
                 sizes = [total * 3 // 4, total - total * 3 // 4]
             self._main_splitter.setSizes(sizes)
+        self.console.setHidden(collapsed)
         self._refresh_output_button()
 
     def _show_console(self) -> None:
