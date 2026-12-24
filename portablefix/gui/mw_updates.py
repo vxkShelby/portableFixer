@@ -8,6 +8,7 @@ import tempfile
 from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 
+from . import confirm_dialog
 from .. import elevation, paths, update_swap, updater
 from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
@@ -85,11 +86,11 @@ class UpdatesMixin:
             # was refused) - straight to the restart question.
             self._confirm_and_launch_update()
             return
-        confirmed = QMessageBox.question(
-            self, self._t("app_title"),
-            self._t("update_confirm_download").format(version=info.version),
-        )
-        if confirmed != QMessageBox.Yes:
+        # Verbs on the buttons, and not red: nothing on the PC is at risk.
+        if not confirm_dialog.ask(
+            self, self._t("update_dialog_title"), self._t("update_confirm_download").format(version=info.version),
+            self._t("update_download_button"), cancel_text=self._t("update_not_now"), language=self.settings.language,
+        ):
             return
         self._start_update_download(info)
 
@@ -257,22 +258,28 @@ class UpdatesMixin:
         staged = self._staged_update
         if info is None or staged is None:
             return
-        confirmed = QMessageBox.question(
-            self, self._t("app_title"),
-            self._t("update_confirm_restart").format(version=info.version),
-        )
-        if confirmed != QMessageBox.Yes or self._closed:
+        def refused_busy() -> bool:
+            busy = self._long_running_tasks()
+            if busy:
+                self._show_update_available()
+                QMessageBox.warning(
+                    self, self._t("app_title"),
+                    self._t("update_busy_tasks").format(tasks="\n".join(f"• {task}" for task in busy)),
+                )
+            return bool(busy)
+
+        # What blocks the restart is said before the click, not after it.
+        if refused_busy():
+            return
+        if not confirm_dialog.ask(
+            self, self._t("update_dialog_title"), self._t("update_confirm_restart").format(version=info.version),
+            self._t("update_restart_button"), cancel_text=self._t("update_later"), language=self.settings.language,
+        ) or self._closed:
             self._show_update_available()
             return
-        # Checked after the question: its nested event loop keeps timers
-        # (the winget auto-check) running.
-        busy = self._long_running_tasks()
-        if busy:
-            self._show_update_available()
-            QMessageBox.warning(
-                self, self._t("app_title"),
-                self._t("update_busy_tasks").format(tasks="\n".join(f"• {task}" for task in busy)),
-            )
+        # Checked again after the question: its nested event loop keeps
+        # timers (the winget auto-check) running.
+        if refused_busy():
             return
         self._begin_update_step("launch")
         runner = updater.UpdateLaunchRunner(staged, paths.get_base_dir(), parent=self)

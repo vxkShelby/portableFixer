@@ -15,6 +15,26 @@ this repository.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can
   be left with the keyboard (hold Esc for one second), and pressed keys and
   finished touchpad targets get a check mark and a count, not only a colour.
+- Hardware tests: a checklist of all nine checks with their results, ready to
+  be placed on the job page.
+- Uninstaller and program updates are real lists: sortable columns, a details
+  line for the focused row, a count of what is ticked, and the result of each
+  item in its row. Uninstalling asks for a tick before the red button works;
+  a per-user uninstall command is confirmed one entry at a time.
+- Batch results: one sentence says what happened, failed actions come first,
+  "Open report" is the one main button. "Select the failed ones" replaces the
+  selection and asks first if you ticked something else since; recommended
+  fixes are added to the selection.
+- Client package: a dialog with the path, the Windows diagnostics tick (off
+  every time) and whether the copy is redacted.
+- Undo view: lists what the script reverts and what it cannot, then the
+  script, then numbered steps to run it.
+- Delete old client data: a checklist, so single items can be kept, and a
+  confirmation with a tick; the result stays in the dialog.
+- New Reports page (not yet placed in the window): saved runs as a list with
+  report, undo and client package for the focused run.
+- PortableFix update: the questions have "Download update" / "Restart and
+  update" buttons, and work that blocks the restart is named before the click.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
