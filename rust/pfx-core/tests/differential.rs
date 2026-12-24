@@ -7,12 +7,13 @@
 //! so it cannot be skipped by accident there.
 
 use pfx_core::catalog::{load_all_modules, LoadPolicy};
+use pfx_core::fold_table::FOLDS;
 use pfx_core::model::ActionDef;
 use pfx_core::ops::{self, ps_str};
 use pfx_core::plan::{self, ExecutionPlan, RunContext, TargetUser, POWERSHELL_FLAGS};
 use pfx_core::ps_helpers::helpers_for;
 use pfx_core::symptoms;
-use pfx_core::value::Value;
+use pfx_core::value::{parse_yaml, Value};
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -67,6 +68,42 @@ fn plan_json(plan: &ExecutionPlan) -> Json {
     json!({ "mode": plan.mode, "display": plan.display_command, "argv": plan.args, "cleanup_argv": plan.cleanup_args })
 }
 
+/// `suggest` on every query of the oracle: ids, scores and matched words.
+fn check_queries(mismatches: &mut Vec<String>, table: &symptoms::SymptomTable, want: &Json) -> usize {
+    check(mismatches, "symptoms.synonyms", &want["synonyms"], &json!(table.synonyms));
+    check(mismatches, "symptoms.weak", &want["weak"], &json!(table.weak));
+    let queries = want["queries"].as_array().expect("queries");
+    for entry in queries {
+        let query = entry["query"].as_str().unwrap();
+        let got: Vec<Json> =
+            symptoms::suggest(table, query).iter().map(|m| json!([m.symptom.id, m.score, m.matched_words])).collect();
+        check(mismatches, &format!("suggest({query:?})"), &entry["matches"], &json!(got));
+    }
+    queries.len()
+}
+
+/// `fold_table` and the `\w` of the word pattern, for every code point
+/// Python's Unicode version knows (Rust's is newer).
+fn check_characters(mismatches: &mut Vec<String>, want: &Json) {
+    let mut folds: Vec<(u32, &str)> =
+        FOLDS.iter().flat_map(|&(to, from)| from.chars().map(move |c| (c as u32, to))).collect();
+    folds.sort();
+    check(mismatches, "fold_table", &want["folds"], &json!(folds));
+    let ranges = |key: &str| -> Vec<(u32, u32)> { serde_json::from_value(want[key].clone()).expect("ranges") };
+    let (word_chars, unassigned) = (ranges("word_chars"), ranges("unassigned"));
+    let within = |ranges: &[(u32, u32)], c: u32| {
+        let i = ranges.partition_point(|&(_, last)| last < c);
+        ranges.get(i).is_some_and(|&(first, _)| first <= c)
+    };
+    let word = fancy_regex::Regex::new(symptoms::WORD_CHARS).unwrap();
+    for c in ('\0'..=char::MAX).filter(|&c| !within(&unassigned, c as u32)) {
+        let python = within(&word_chars, c as u32) || symptoms::JOINERS.contains(&c);
+        if word.is_match(c.encode_utf8(&mut [0; 4])).unwrap() != python {
+            mismatches.push(format!("U+{:04X}: a word character in python: {python}", c as u32));
+        }
+    }
+}
+
 #[test]
 fn rust_matches_python_engine() {
     let Ok(path) = std::env::var("PFX_ORACLE") else {
@@ -106,6 +143,14 @@ fn rust_matches_python_engine() {
         &json!(oracle["symptoms"]["errors"].as_array().unwrap().len()),
         &json!(symptom_errors.len()),
     );
+
+    let matching = &oracle["symptoms"]["matching"];
+    let mut queries = check_queries(&mut mismatches, &table, matching);
+    check_characters(&mut mismatches, matching);
+    let synthetic = &matching["synthetic"];
+    let (table, errors) = symptoms::parse(&parse_yaml(synthetic["yaml"].as_str().unwrap()).unwrap()).unwrap();
+    check(&mut mismatches, "synthetic symptoms errors", &synthetic["errors"], &json!(errors));
+    queries += check_queries(&mut mismatches, &table, synthetic);
 
     // Plans: every action in every mode the oracle built.
     check(&mut mismatches, "powershell_flags", &oracle["powershell_flags"], &json!(POWERSHELL_FLAGS));
@@ -178,7 +223,7 @@ fn rust_matches_python_engine() {
     }
 
     println!(
-        "differential: {} modules, {action_count} actions, {} plan cases, {} synthetic ops sets - {} mismatch(es)",
+        "differential: {} modules, {action_count} actions, {} plan cases, {} synthetic ops sets, {queries} symptom queries - {} mismatch(es)",
         modules.len(),
         cases.len(),
         oracle["ops_synthetic"].as_array().unwrap().len(),
