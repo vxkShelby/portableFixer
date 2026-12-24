@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="sk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-5VM5Pxro5ho4UktyPNdmXwn0OEKEUgV69UgT1SXX3LU='">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>PortableFix report 20261102T090001-00000002</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: #f4f5f9; --fg: #1f2335; --card: #ffffff; --card2: #eef0f6; --muted: #5a6078; --faint: #8b93a8;
+  --line: #d7dae5; --pre: #f4f5f9; --pre-fg: #1f2335; --on-badge: #ffffff;
+  --ok: #1e7b34; --fail: #c0392b; --warn: #9a6700; --accent: #2f5bd1; --purple: #6b45b8;
+  --banner: #fff6e0; --banner-fg: #5a3e00; --banner-info: #e8eefc; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #1a1b26; --fg: #c0caf5; --card: #24283b; --card2: #1f2335; --muted: #9aa5ce; --faint: #6b7394;
+  --line: #3b4261; --pre: #16161e; --pre-fg: #a9b1d6; --on-badge: #1a1b26;
+  --ok: #9ece6a; --fail: #f7768e; --warn: #e0af68; --accent: #7aa2f7; --purple: #bb9af7;
+  --banner: #3b2a1a; --banner-fg: #f5d9a8; --banner-info: #1f2a44; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--fg);
+       margin: 0; padding: 32px; font-size: 14px; }
+.wrap { max-width: 900px; margin: 0 auto; }
+h1 { color: var(--accent); font-size: 22px; margin: 0 0 4px 0; }
+h2 { color: var(--purple); font-size: 16px; margin: 28px 0 10px 0; }
+details.sec > summary { list-style: none; cursor: pointer; }
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary h2 { display: inline-block; }
+details.sec > summary h2::before { content: '\25BE '; color: var(--muted); }
+details.sec:not([open]) > summary h2::before { content: '\25B8 '; }
+.meta { color: var(--muted); margin-bottom: 20px; line-height: 1.6; }
+.attention { background: var(--banner); color: var(--banner-fg); border-left: 4px solid var(--warn);
+             border-radius: 8px; padding: 10px 16px; margin: 0 0 14px 0; }
+.attention h2 { margin: 0 0 6px 0; color: inherit; font-size: 15px; }
+.attention ul { margin: 0; padding-left: 20px; color: inherit; }
+.attention a { color: inherit; }
+.chips { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+.chip { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px;
+        text-align: center; min-width: 88px; }
+.chip .num { font-size: 20px; font-weight: bold; display: block; }
+.chip.ok .num { color: var(--ok); }
+.chip.fail .num { color: var(--fail); }
+.chip.dry .num { color: var(--warn); }
+.chip .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.client-summary .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.client-summary .cols > div { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; }
+.client-summary h3 { margin: 4px 0; font-size: 14px; }
+.client-summary ul { margin: 4px 0; padding-left: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0 0 0; }
+.tile { background: var(--card); border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px;
+        padding: 6px 10px; font-size: 13px; }
+.tile .area { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.tile .state { font-weight: bold; }
+.tile.ok { border-left-color: var(--ok); } .tile.ok .state { color: var(--ok); }
+.tile.attention { border-left-color: var(--warn); } .tile.attention .state { color: var(--warn); }
+.tile.critical { border-left-color: var(--fail); } .tile.critical .state { color: var(--fail); }
+.tile.unknown { border-left-color: var(--faint); } .tile.unknown .state { color: var(--muted); }
+.sev.critical { color: var(--fail); font-weight: bold; }
+.sev.attention { color: var(--warn); font-weight: bold; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px;
+        margin-bottom: 8px; border-left: 3px solid var(--line); scroll-margin-top: 16px; }
+.card.fail { border-left: 3px solid var(--fail); }
+.card:target { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.status { font-weight: bold; font-size: 12px; border-radius: 8px; padding: 1px 9px; color: var(--on-badge); }
+.status.ok { background: var(--ok); }
+.status.fail { background: var(--fail); }
+.status.preview { background: var(--faint); }
+.label { font-weight: 600; flex: 1; min-width: 12em; }
+.badge { font-size: 10px; font-weight: bold; border-radius: 7px; padding: 1px 8px; color: var(--on-badge);
+         background: var(--faint); }
+.badge.risk-safe { background: var(--ok); }
+.badge.risk-moderate { background: var(--warn); }
+.badge.risk-destructive { background: var(--fail); }
+.badge.risk-requires_reboot { background: var(--purple); }
+.mod { color: var(--muted); font-size: 12px; }
+.ts { color: var(--muted); font-size: 11px; }
+.dry-tag { color: var(--warn); font-size: 11px; font-weight: bold; }
+details { margin-top: 8px; }
+summary { color: var(--accent); cursor: pointer; font-size: 12px; }
+details.cmd summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.cmd[open] summary code { display: none; }
+summary code { font-family: 'Cascadia Mono', Consolas, monospace; color: var(--muted); }
+pre { background: var(--pre); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto;
+      font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: var(--pre-fg);
+      white-space: pre-wrap; word-break: break-word; }
+pre em { color: var(--muted); }
+ul { color: var(--fg); }
+a { color: var(--accent); }
+.table-wrap { overflow-x: auto; margin-bottom: 8px; }
+table.summary { border-collapse: collapse; width: 100%; background: var(--card); border-radius: 8px;
+                overflow: hidden; font-size: 13px; }
+table.summary th, table.summary td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+table.summary th { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 600;
+                   background: var(--card2); }
+table.summary td.n, table.summary th.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.summary tr:last-child td { border-bottom: none; }
+table.summary td.cat { color: var(--muted); font-size: 12px; }
+table.summary td.ok-n { color: var(--ok); }
+table.summary td.fail-n { color: var(--fail); font-weight: bold; }
+table.summary td.dry-n { color: var(--warn); }
+table.summary td.zero { color: var(--faint); font-weight: normal; }
+.failed-list { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--fail);
+               border-radius: 8px; padding: 10px 16px 10px 34px; margin: 0; }
+.failed-list li { margin: 3px 0; }
+.failed-list .mod { margin-left: 6px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px;
+           position: sticky; top: 38px; z-index: 1; background: var(--bg); padding: 8px 0; }
+nav.toc { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; gap: 14px;
+          overflow-x: auto; white-space: nowrap; padding: 8px 0; margin-bottom: 4px; font-size: 13px;
+          border-bottom: 1px solid var(--line); }
+.print-opt { font-size: 13px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: none; border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: none; }
+button { font: inherit; font-size: 13px; background: var(--card); color: var(--fg); padding: 6px 12px;
+         cursor: pointer; border: 1px solid var(--line); border-radius: 8px; }
+.seg button { border-radius: 0; }
+button:hover { background: var(--card2); }
+button[aria-pressed="true"] { background: var(--accent); color: var(--on-badge); font-weight: 600; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="search"] { font: inherit; font-size: 13px; background: var(--pre); color: var(--fg);
+                       border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+                       flex: 1; min-width: 160px; }
+input[type="search"]::placeholder { color: var(--faint); }
+.print-btn { margin-left: auto; }
+.empty { color: var(--muted); font-style: italic; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+           clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.job { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+       margin: 0 0 14px 0; line-height: 1.6; }
+.job strong { color: var(--fg); }
+.job-note { white-space: pre-wrap; margin-top: 4px; color: var(--fg); }
+.job-note .lbl { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.banner { background: var(--banner); border-left: 3px solid var(--warn); color: var(--banner-fg); border-radius: 8px;
+          padding: 10px 14px; margin: 0 0 14px 0; font-weight: 600; }
+.banner.redacted { background: var(--banner-info); border-left-color: var(--accent); color: var(--fg); font-weight: normal; }
+.warned-tag { color: var(--warn); font-size: 11px; font-weight: bold; }
+.warn-text { color: var(--muted); font-size: 12px; margin-top: 6px; font-style: italic; white-space: pre-line; }
+.rp-fail { color: var(--fail); font-weight: bold; }
+.events { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px 10px 34px; margin: 0; }
+.events li { margin: 4px 0; }
+.events .ts { margin-right: 6px; }
+table.snapshot tbody th { font-weight: 600; color: var(--fg); text-transform: none; font-size: 13px;
+                          background: none; }
+table.snapshot td.delta { font-weight: bold; color: var(--muted); white-space: nowrap; }
+table.snapshot td.delta.good { color: var(--ok); }
+table.snapshot td.delta.bad { color: var(--fail); }
+.snap-note { color: var(--muted); font-size: 12px; margin: 4px 0 0 0; }
+.brand { display: flex; align-items: center; gap: 14px; margin: 0 0 12px 0; }
+.brand-logo { max-height: 64px; max-width: 220px; object-fit: contain; }
+.brand-text { line-height: 1.5; color: var(--muted); }
+.brand-text strong { color: var(--fg); font-size: 15px; }
+.brand-contact { white-space: pre-line; }
+dl.form { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 0;
+          display: grid; grid-template-columns: minmax(9em, max-content) 1fr; gap: 6px 16px; }
+dl.form dt { color: var(--muted); font-size: 12px; }
+dl.form dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.form-note { color: var(--muted); font-size: 12px; margin: 6px 0 0 0; }
+table.summary td.check-pass { color: var(--ok); font-weight: bold; }
+table.summary td.check-fail { color: var(--fail); font-weight: bold; }
+table.summary td.check-na { color: var(--muted); }
+footer.foot { color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 8px; }
+@media print {
+  :root { --bg: #fff; --fg: #111; --card: #fff; --card2: #eee; --muted: #444; --faint: #888; --line: #bbb;
+          --pre: #f4f4f4; --pre-fg: #111; --on-badge: #fff; --ok: #1e7b34; --fail: #c0392b; --warn: #9a6700;
+          --accent: #111; --purple: #222; --banner: #fff; --banner-fg: #111; --banner-info: #fff; }
+  @page { margin: 14mm; }
+  body { padding: 0; font-size: 11pt; }
+  .wrap { max-width: none; }
+  h2 { border-bottom: 1px solid #999; padding-bottom: 2px; break-after: avoid; }
+  details.sec > summary h2::before { content: none !important; }
+  .toolbar, .no-print, nav.toc, #pf-no-match { display: none !important; }
+  /* Print the whole log even if a screen filter is active. */
+  .card[hidden] { display: block !important; }
+  .card, tr { break-inside: avoid; page-break-inside: avoid; }
+  .card.fail, .failed-list { border-left: 4px solid var(--fail); }
+  .card:target { outline: none; }
+  a { color: var(--fg); text-decoration: none; }
+  details::details-content { content-visibility: visible; display: block; }
+  /* PowerShell is noise for the client; outputs only where something failed. */
+  /* The toolbar checkbox (body.print-full) brings them back. */
+  body:not(.print-full) details.cmd, body:not(.print-full) .card:not(.fail) details { display: none; }
+  section.actions { break-before: page; }
+  footer.foot { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; }
+  .status, .badge, .tile { border: 1px solid #555; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style></head>
+<body><main class="wrap">
+<header class="brand"><img class="brand-logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Vzorový servis s.r.o."><div class="brand-text"><strong>Vzorový servis s.r.o.</strong><br>IČO: IČO 00000000<br><span class="brand-contact">servis@example.com</span></div></header>
+<h1>PortableFix &mdash; &lt;pc&gt;</h1>
+<div class="banner redacted" role="note"><strong>Redigované pre klienta</strong> &mdash; mená používateľov a účtov, IP a MAC adresy, sériové čísla, časti licenčných kľúčov, názvy Wi-Fi sietí, domény, e-mailové adresy a SID sú nahradené značkami ako &lt;user&gt; alebo &lt;ip&gt;. Úplný záznam zostal technikovi v jeho plnej kópii reportu a v auditnom logu.</div>
+<nav class="toc no-print" aria-label="Obsah"><a href="#pf-h-attention">Vyžaduje pozornosť</a><a href="#pf-h-intake">Pri prevzatí</a><a href="#pf-h-snapshot">Pred / po</a><a href="#pf-h-failed">Zlyhané akcie (1)</a><a href="#pf-h-safety">Bezpečnostný záznam</a><a href="#pf-h-modules">Prehľad podľa kategórií</a><a href="#pf-h-previous">Od poslednej návštevy</a><a href="#pf-h-autostart">Nové položky autoštartu od minulej návštevy</a><a href="#pf-h-actions">Priebeh akcií</a><a href="#pf-h-outtake">Pri odovzdaní</a></nav>
+<div class="job">Technik: <strong>Ján Vzorový</strong> &middot; Klient / zákazka: <strong>Eva Ukážková</strong><br>Profil používateľa: <strong>PC\&lt;user&gt;</strong> (S-1-5-21-&lt;sid&gt;-1001)<div class="job-note"><span class="lbl">Poznámka</span>Pomalý štart, &lt;b&gt;zákazka 0001&lt;/b&gt;</div></div>
+<section class="attention" aria-labelledby="pf-h-attention"><h2 id="pf-h-attention">Vyžaduje pozornosť</h2><ul><li><span aria-hidden="true">&#9888;</span> Vyžaduje reštart: Zmena s reštartom (vzorka), Reštart pred ďalšou akciou (vzorka)</li><li><a href="#pf-h-failed">Zlyhalo: 1</a></li></ul></section>
+<div class="meta">Beh 20261102T090001-00000002 &middot; Windows-11-10.0.26100-SP0 &middot; PortableFix v1.23.0<br>
+Vygenerované: 02.11.2026 10:00 UTC+01:00<br>
+Voľné miesto: 102,0 GB &rarr; 102,5 GB (+0,5 GB)<br>
+Bod obnovenia: vytvorený (#42) (02.11.2026 10:00 UTC+01:00)<br>
+Spustené ako správca: áno<br>
+Čas práce: dávky 10 s &middot; ručný časovač 1 s</div>
+<section class="client-summary"><h2>Súhrn pre klienta</h2><div class="cols"><div><h3>Nájdené</h3><ul><li><span class="sev attention">Pozor</span> Disk je opotrebovaný na 81 %.</li></ul></div><div><h3>Opravené</h3><ul><li>Zmena s návratom (vzorka)</li><li>Zmena bez návratu (vzorka)</li><li>Nastavenia používateľa (vzorka)</li><li>Nastavenia počítača (vzorka)</li><li>Nevratné zmazanie (vzorka)</li><li>Zmena s reštartom (vzorka)</li><li>Reštart pred ďalšou akciou (vzorka)</li></ul></div><div><h3>Odporúčané</h3><p class="empty">Nič ďalšie netreba.</p></div><div><h3>Nepodarilo sa</h3><ul><li>Zlyhá (vzorka)</li></ul></div></div></section>
+<div class="tiles"><div class="tile attention"><span class="area">Disk</span><span class="state"><span aria-hidden="true">!</span> Pozor</span></div><div class="tile unknown"><span class="area">Pády</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile ok"><span class="area">Bezpečnosť</span><span class="state"><span aria-hidden="true">✓</span> OK</span></div><div class="tile unknown"><span class="area">Aktualizácie</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Batéria</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Štart systému</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Hardvér a ovládače</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div></div>
+<div class="chips">
+<div class="chip"><span class="num">9</span><span class="lbl">Akcie</span></div>
+<div class="chip ok"><span class="num">8</span><span class="lbl">OK</span></div>
+<div class="chip fail"><span class="num">1</span><span class="lbl">Zlyhalo</span></div>
+<div class="chip dry"><span class="num">0</span><span class="lbl">Dry-run</span></div>
+</div>
+<section aria-labelledby="pf-h-intake"><h2 id="pf-h-intake">Pri prevzatí</h2><dl class="form"><dt>Nahlásený problém</dt><dd>Notebook sa nezapne</dd><dt>Fyzický stav</dt><dd>škrabance; Škrabanec na veku</dd><dt>Prevzaté príslušenstvo</dt><dd>nabíjačka</dd><dt>Záloha dát</dt><dd><strong>Klient zálohu odmieta a riziko straty dát berie na seba</strong></dd><dt>Heslo</dt><dd>Zadal ho klient</dd></dl><p class="form-note">Zaznamenané: 02.11.2026 10:00 UTC+01:00</p></section>
+<section aria-labelledby="pf-h-snapshot"><h2 id="pf-h-snapshot">Pred / po</h2><div class="table-wrap"><table class="summary snapshot"><thead><tr><th scope="col">Ukazovateľ</th><th scope="col" class="n">Pred</th><th scope="col" class="n">Po</th><th scope="col" class="n">Zmena</th></tr></thead><tbody><tr><th scope="row">Voľné miesto na systémovom disku</th><td class="n">102 GB</td><td class="n">102.5 GB</td><td class="n delta good"><span aria-hidden="true">&#10003; </span><span class="sr-only">zlepšenie: </span>+0.5 GB</td></tr><tr><th scope="row">Kôš</th><td class="n">5 MB</td><td class="n">5 MB</td><td class="n delta same">0 MB</td></tr><tr><th scope="row">Programy pri štarte (kľúče Run)</th><td class="n">4</td><td class="n">4</td><td class="n delta same">0</td></tr><tr><th scope="row">Dostupná pamäť RAM</th><td class="n">8 GB</td><td class="n">8 GB</td><td class="n delta same">0 MB</td></tr></tbody></table></div></section>
+<section aria-labelledby="pf-h-failed"><h2 id="pf-h-failed">Zlyhané akcie (1)</h2><ol class="failed-list"><li><a href="#action-2">Zlyhá (vzorka)</a><span class="mod">m01_fixture_basic &middot; kód 7</span></li></ol></section>
+<section aria-labelledby="pf-h-safety"><details class="sec" open><summary><h2 id="pf-h-safety">Bezpečnostný záznam</h2></summary><ul class="events"><li><span class="ts">02.11.2026 10:00 UTC+01:00</span>preflight: Pre-flight: no blockers, no warnings.</li><li>Bod obnovenia: vytvorený (#42) (02.11.2026 10:00 UTC+01:00)</li><li><span class="ts">02.11.2026 10:00 UTC+01:00</span>Záloha registra (úly SOFTWARE a SYSTEM): uložená <span class="mod">pred akciou Nevratné zmazanie (vzorka)</span><div class="warn-text">C:\Users\Public\PortableFix\Backups\20261102T090001-00000002\hives-20261102-090016 (SOFTWARE.hiv, SYSTEM.hiv).</div></li><li><span class="ts">02.11.2026 10:00 UTC+01:00</span>Reštart Windows: <strong>?</strong> &mdash; po úspešnom behu vyžaduje reštart pred zvyškom dávky - dávka zastavená</li></ul></details></section>
+<section aria-labelledby="pf-h-modules"><details class="sec" open><summary><h2 id="pf-h-modules">Prehľad podľa kategórií</h2></summary><div class="table-wrap"><table class="summary"><thead><tr><th scope="col">Modul</th><th scope="col">Kategória</th><th scope="col" class="n">Spolu</th><th scope="col" class="n">OK</th><th scope="col" class="n">Zlyhalo</th><th scope="col" class="n">Dry-run</th></tr></thead><tbody><tr><td>m01_fixture_basic</td><td class="cat">Diagnostika</td><td class="n">5</td><td class="n ok-n">4</td><td class="n fail-n">1</td><td class="n dry-n zero">0</td></tr><tr><td>m02_fixture_state</td><td class="cat">Oprava systému</td><td class="n">4</td><td class="n ok-n">4</td><td class="n fail-n zero">0</td><td class="n dry-n zero">0</td></tr></tbody></table></div></details></section>
+<section><details class="sec" open><summary><h2 id="pf-h-previous">Od poslednej návštevy</h2></summary><div class="meta">Predchádzajúci beh 20261102T080001-00000001 (02.11.2026 09:00 UTC+01:00)<br>Zmena voľného miesta odvtedy: +2,0 GB<br>Počet akcií vtedy vs. teraz: 4 &rarr; 9</div></details></section><section><details class="sec" open><summary><h2 id="pf-h-autostart">Nové položky autoštartu od minulej návštevy</h2></summary><p class="empty">Od minulej návštevy nepribudla žiadna položka autoštartu.</p></details></section>
+
+<section class="actions" aria-labelledby="pf-h-actions"><h2 id="pf-h-actions">Priebeh akcií</h2>
+<div class="toolbar no-print" id="pf-toolbar" hidden><div class="seg" role="group" aria-label="Filter akcií"><button type="button" data-filter="all" aria-pressed="true">Všetky</button><button type="button" data-filter="fail" aria-pressed="false">Len zlyhané</button><button type="button" data-filter="changes" aria-pressed="false">Len zmeny (bez dry-run)</button></div><label for="pf-search" class="sr-only">Hľadať akciu</label><input type="search" id="pf-search" placeholder="Hľadať podľa názvu…" autocomplete="off"><label class="print-opt"><input type="checkbox" id="pf-print-full">Pri tlači zahrnúť príkazy a výstupy</label><button type="button" id="pf-print" class="print-btn">Tlačiť / uložiť ako PDF</button></div>
+<p class="empty" id="pf-no-match" hidden>Žiadna akcia nezodpovedá filtru.</p>
+<div class="card ok" id="action-1" data-status="ok" data-dry="0" data-search="stav disku (vzorka) m01_fixture_basic fx_disk_report"><div class="row"><span class="status ok">OK</span><span class="label">Stav disku (vzorka)</span><span class="badge risk-safe" data-risk="SAFE"><span aria-hidden="true">✓</span> Bezpečné</span><span class="mod">m01_fixture_basic</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: &lt;serial&gt;; Write-Output &#x27;Profi…</code></summary><pre>Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: &lt;serial&gt;;
+Write-Output &#x27;Profil: C:\Users\&lt;user&gt;\Documents, IP &lt;ip&gt;, &lt;b&gt;žltý kôň&lt;/b&gt; &amp; &quot;úvodzovky&quot;&#x27;;
+Write-Output &#x27;PFJSON:{&quot;findings&quot;: [{&quot;id&quot;: &quot;disk.wear&quot;, &quot;severity&quot;: &quot;attention&quot;, &quot;area&quot;: &quot;disk&quot;, &quot;msg_sk&quot;: &quot;Disk je opotrebovaný na 81 %.&quot;, &quot;msg_en&quot;: &quot;The disk is 81 % worn.&quot;, &quot;fix&quot;: [&quot;fx_service_note&quot;]}, {&quot;id&quot;: &quot;security.defender&quot;, &quot;severity&quot;: &quot;ok&quot;, &quot;area&quot;: &quot;security&quot;, &quot;msg_sk&quot;: &quot;Ochrana je zapnutá.&quot;, &quot;msg_en&quot;: &quot;Protection is on.&quot;, &quot;fix&quot;: []}]}&#x27;;
+Write-Output &#x27;PFJSON:{&quot;metrics&quot;: [{&quot;kind&quot;: &quot;disk&quot;, &quot;device&quot;: &quot;00112233aabbccdd&quot;, &quot;name&quot;: &quot;ACME SSD 512GB&quot;, &quot;wear_pct&quot;: 81, &quot;power_on_hours&quot;: 12345, &quot;temperature_c&quot;: 38.5}]}&#x27;</pre></details><details><summary>Výstup</summary><pre>Disk: ACME SSD 512GB, sériové číslo: &lt;serial&gt;
+Profil: C:\Users\&lt;user&gt;\Documents, IP &lt;ip&gt;, &lt;b&gt;žltý kôň&lt;/b&gt; &amp; &quot;úvodzovky&quot;</pre></details></div>
+<div class="card fail" id="action-2" data-status="fail" data-dry="0" data-search="zlyhá (vzorka) m01_fixture_basic fx_failing"><div class="row"><span class="status fail">ZLYHALO</span><span class="label">Zlyhá (vzorka)</span><span class="mod">kód 7</span><span class="badge risk-safe" data-risk="SAFE"><span aria-hidden="true">✓</span> Bezpečné</span><span class="mod">m01_fixture_basic</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;Prístup odmietnutý.&#x27;; exit 7</code></summary><pre>Write-Output &#x27;Prístup odmietnutý.&#x27;; exit 7</pre></details><details><summary>Výstup</summary><pre>Prístup odmietnutý.</pre></details></div>
+<div class="card ok" id="action-3" data-status="ok" data-dry="0" data-search="zmena s návratom (vzorka) m01_fixture_basic fx_service_note"><div class="row"><span class="status ok">OK</span><span class="label">Zmena s návratom (vzorka)</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m01_fixture_basic</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;changed&#x27;</code></summary><pre>Write-Output &#x27;changed&#x27;</pre></details><details><summary>Výstup</summary><pre>changed</pre></details></div>
+<div class="card ok" id="action-4" data-status="ok" data-dry="0" data-search="zmena bez návratu (vzorka) m01_fixture_basic fx_irreversible"><div class="row"><span class="status ok">OK</span><span class="label">Zmena bez návratu (vzorka)</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m01_fixture_basic</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;cleaned&#x27;</code></summary><pre>Write-Output &#x27;cleaned&#x27;</pre></details><details><summary>Výstup</summary><pre>cleaned</pre></details></div>
+<div class="card ok" id="action-5" data-status="ok" data-dry="0" data-search="nastavenia používateľa (vzorka) m02_fixture_state fx_ops_user"><div class="row"><span class="status ok">OK</span><span class="label">Nastavenia používateľa (vzorka)</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m02_fixture_state</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>if (-not $__pfOpsState) { Write-Output &#x27;No state file was given, so the previous…</code></summary><pre>if (-not $__pfOpsState) { Write-Output &#x27;No state file was given, so the previous values could not be recorded for undo. Nothing was changed.&#x27;; exit 1 }; $pfOps = @(@{ t = &#x27;reg_set&#x27;; d = &#x27;HKCU\Software\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_CURRENT_USER\Software\PortableFixFixture&#x27;; n = &#x27;Existing&#x27;; vn = &#x27;Existing&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software&#x27;; d = &#x27;HKCU\Software&#x27; }); k = &#x27;DWord&#x27;; v = ([int32]&#x27;1&#x27;) }, @{ t = &#x27;reg_set&#x27;; d = &#x27;HKCU\Software\PortableFixFixture\New\Deep&#x27;; p = &#x27;Registry::HKEY_CURRENT_USER\Software\PortableFixFixture\New\Deep&#x27;; n = &#x27;Created&#x27;; vn = &#x27;Created&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software\PortableFixFixture\New&#x27;; d = &#x27;HKCU\Software\PortableFixFixture\New&#x27; },@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software\PortableFixFixture&#x27;; d = &#x27;HKCU\Software\PortableFixFixture&#x27; },@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software&#x27;; d = &#x27;HKCU\Software&#x27; }); k = &#x27;String&#x27;; v = &#x27;it&#x27;&#x27;s new&#x27; }, @{ t = &#x27;reg_delete&#x27;; d = &#x27;HKCU\Software\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_CURRENT_USER\Software\PortableFixFixture&#x27;; n = &#x27;Removed&#x27;; vn = &#x27;Removed&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software&#x27;; d = &#x27;HKCU\Software&#x27; }) }, @{ t = &#x27;reg_set&#x27;; d = &#x27;HKCU\Software\Classes\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_CURRENT_USER\Software\Classes\PortableFixFixture&#x27;; n = &#x27;(default)&#x27;; vn = &#x27;&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software\Classes&#x27;; d = &#x27;HKCU\Software\Classes&#x27; },@{ p = &#x27;Registry::HKEY_CURRENT_USER\Software&#x27;; d = &#x27;HKCU\Software&#x27; }); k = &#x27;String&#x27;; v = &#x27;&#x27; }); $ErrorActionPreference = &#x27;Stop&#x27;; $pfKinds = @(&#x27;String&#x27;, &#x27;ExpandString&#x27;, &#x27;MultiString&#x27;, &#x27;Binary&#x27;, &#x27;DWord&#x27;, &#x27;QWord&#x27;); $pfStartNames = @{ 0 = &#x27;boot&#x27;; 1 = &#x27;system&#x27;; 2 = &#x27;automatic&#x27;; 3 = &#x27;manual&#x27;; 4 = &#x27;disabled&#x27; }; function pfShow($k, $v) { if ($k -eq &#x27;DWord&#x27;) { return ([string][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$v), 0) + &#x27; (DWord)&#x27;) }; if ($k -eq &#x27;QWord&#x27;) { return ([string][BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$v), 0) + &#x27; (QWord)&#x27;) }; if ($k -eq &#x27;Binary&#x27;) { return (&#x27;hex:&#x27; + ((@($v) | ForEach-Object { &#x27;{0:x2}&#x27; -f [int]$_ }) -join &#x27;,&#x27;) + &#x27; (Binary)&#x27;) }; if ($k -eq &#x27;MultiString&#x27;) { return ((ConvertTo-Json -Compress -InputObject @(@($v) | ForEach-Object { [string]$_ })) + &#x27; (MultiString)&#x27;) }; return (&quot;&#x27;&quot; + [string]$v + &quot;&#x27; (&quot; + $k + &#x27;)&#x27;) }; function pfStart($st, $dl) { if ($null -eq $st) { return &#x27;not installed&#x27; }; $s = $pfStartNames[[int]$st]; if (-not $s) { $s = &#x27;start &#x27; + [string]$st }; if (([int]$st -eq 2) -and $dl) { $s = &#x27;automatic (delayed)&#x27; }; return $s }; function pfErr($r) { &#x27;(&#x27; + [string]$r.FullyQualifiedErrorId + &#x27;, HRESULT 0x&#x27; + (&#x27;{0:X8}&#x27; -f $r.Exception.HResult) + &#x27;): &#x27; + $r.Exception.Message }; function pfCap($o, $i) { $e = [ordered]@{ i = $i; op = $o.t }; if ($o.t -eq &#x27;reg_set&#x27; -or $o.t -eq &#x27;reg_delete&#x27;) { $e.key = $o.d; $e.name = $o.n; $e.existed = $false; $e.kind = $null; $e.value = $null; $e.missing_from = $null; if (Test-Path -LiteralPath $o.p) { $key = Get-Item -LiteralPath $o.p; if (@($key.GetValueNames()) -contains $o.vn) { $kind = [string]$key.GetValueKind($o.vn); if ($pfKinds -notcontains $kind) { throw (&#x27;value &#x27; + $o.d + &#x27;\&#x27; + $o.n + &#x27; has registry type &#x27; + $kind + &#x27;, which could not be restored exactly&#x27;) }; $val = $key.GetValue($o.vn, $null, &#x27;DoNotExpandEnvironmentNames&#x27;); if ($kind -eq &#x27;Binary&#x27;) { $val = @(@($val) | ForEach-Object { [int]$_ }) } elseif ($kind -eq &#x27;MultiString&#x27;) { $val = @(@($val) | ForEach-Object { [string]$_ }) }; $e.existed = $true; $e.kind = $kind; $e.value = $val } } else { $mf = $o.d; foreach ($a in @($o.anc)) { if (Test-Path -LiteralPath $a.p) { break }; $mf = $a.d }; $e.missing_from = $mf } } elseif ($o.t -eq &#x27;service_start_type&#x27;) { $e.name = $o.n; $e.existed = $false; $e.start = $null; $e.delayed = $false; if (Test-Path -LiteralPath $o.p) { $sk = Get-Item -LiteralPath $o.p; $names = @($sk.GetValueNames()); if ($names -contains &#x27;Start&#x27;) { $e.existed = $true; $e.start = [int]$sk.GetValue(&#x27;Start&#x27;); $e.delayed = [bool](($names -contains &#x27;DelayedAutostart&#x27;) -and ([int]$sk.GetValue(&#x27;DelayedAutostart&#x27;) -eq 1)) } } } else { $e.path = $o.d; $e.existed = $false; $e.enabled = $null; $t = $null; try { $t = Get-ScheduledTask -TaskPath $o.tp -TaskName $o.tn -EA Stop } catch { if ([string]$_.FullyQualifiedErrorId -notlike &#x27;CmdletizationQuery_NotFound*&#x27;) { throw } }; if ($t) { $e.existed = $true; $e.enabled = ([string]$t.State -ne &#x27;Disabled&#x27;) } }; return $e }; function pfPlan($o, $e) { if ($o.t -eq &#x27;reg_set&#x27;) { $new = pfShow $o.k $o.v; $old = &#x27;absent&#x27;; if ($e.existed) { $old = pfShow $e.kind $e.value }; if ($old -eq $new) { return $null }; return @($old, $new) } elseif ($o.t -eq &#x27;reg_delete&#x27;) { if (-not $e.existed) { return $null }; return @((pfShow $e.kind $e.value), &#x27;absent&#x27;) } elseif ($o.t -eq &#x27;service_start_type&#x27;) { if (-not $e.existed) { return $null }; $old = pfStart $e.start $e.delayed; $new = pfStart $o.st $o.dl; if ($old -eq $new) { return $null }; return @($old, $new) } else { if (-not $e.existed) { return $null }; $old = $(if ($e.enabled) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }); $new = $(if ($o.en) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }); if ($old -eq $new) { return $null }; return @($old, $new) } }; function pfWhat($o) { if ($o.t -eq &#x27;service_start_type&#x27;) { return (&#x27;Service &#x27; + $o.n + &#x27; start type&#x27;) }; if ($o.t -eq &#x27;task_state&#x27;) { return (&#x27;Task &#x27; + $o.d) }; return ($o.d + &#x27;\&#x27; + $o.n) }; function pfSkip($o, $e) { if (($o.t -eq &#x27;service_start_type&#x27;) -and (-not $e.existed)) { return (&#x27;Service &#x27; + $o.n + &#x27; is not installed - skipped.&#x27;) }; if (($o.t -eq &#x27;task_state&#x27;) -and (-not $e.existed)) { return (&#x27;Task &#x27; + $o.d + &#x27; does not exist - skipped.&#x27;) }; if (($o.t -eq &#x27;reg_delete&#x27;) -and (-not $e.existed)) { return ($o.d + &#x27;\&#x27; + $o.n + &#x27; does not exist - nothing to delete.&#x27;) }; return ((pfWhat $o) + &#x27; is already &#x27; + $(if ($o.t -eq &#x27;reg_set&#x27;) { pfShow $o.k $o.v } elseif ($o.t -eq &#x27;service_start_type&#x27;) { pfStart $o.st $o.dl } elseif ($o.en) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }) + &#x27; - unchanged.&#x27;) }; function pfApply($o, $e) { if ($o.t -eq &#x27;reg_set&#x27;) { if (-not (Test-Path -LiteralPath $o.p)) { New-Item -Path $o.p -Force | Out-Null }; New-ItemProperty -LiteralPath $o.p -Name $o.n -Value $o.v -PropertyType $o.k -Force | Out-Null } elseif ($o.t -eq &#x27;reg_delete&#x27;) { Remove-ItemProperty -LiteralPath $o.p -Name $o.n } elseif ($o.t -eq &#x27;service_start_type&#x27;) { $null = &amp; sc.exe config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) { throw (&#x27;sc.exe config &#x27; + $o.n + &#x27; failed with exit code &#x27; + $LASTEXITCODE) }; $after = pfCap $o 0; if (-not ((pfStart $after.start $after.delayed) -eq (pfStart $o.st $o.dl))) { throw (&#x27;the start type of &#x27; + $o.n + &#x27; is &#x27; + (pfStart $after.start $after.delayed) + &#x27; after sc.exe config&#x27;) } } elseif ($o.en) { Enable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } else { Disable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } }; $pfWho = $null; try { $pfId = [Security.Principal.WindowsIdentity]::GetCurrent(); $pfWho = @([string]$pfId.Name, [string]$pfId.User.Value) } catch { }; if (-not ($pfWho -and $pfWho[1])) { Write-Output &#x27;Could not identify the user PortableFix runs as - HKCU values could not be tied to a user. Nothing was changed.&#x27;; exit 1 } else { Write-Output (&#x27;HKCU = registry hive of &#x27; + $pfWho[0] + &#x27; (&#x27; + $pfWho[1] + &#x27;) - the user PortableFix runs as.&#x27;) }; $pfEntries = New-Object System.Collections.ArrayList; try { for ($i = 0; $i -lt $pfOps.Count; $i++) { [void]$pfEntries.Add((pfCap $pfOps[$i] $i)) } } catch { Write-Output (&#x27;Could not read the current state &#x27; + (pfErr $_) + &#x27;. Nothing was changed.&#x27;); exit 1 }; try { Remove-TypeData -TypeName System.Array -EA SilentlyContinue; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($__pfOpsState)); $pfJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{ version = 1; action = &#x27;fx_ops_user&#x27;; user = $pfWho[0]; sid = $pfWho[1]; entries = @($pfEntries) }); [IO.File]::WriteAllText($__pfOpsState, $pfJson, (New-Object Text.UTF8Encoding($false))) } catch { Write-Output (&#x27;Could not save the previous state to &#x27; + $__pfOpsState + &#x27; &#x27; + (pfErr $_) + &#x27;. Nothing was changed.&#x27;); exit 1 }; for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $null; $pl = $null; try { $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) { pfApply $o $e } } catch { Write-Output (&#x27;FAILED: &#x27; + (pfWhat $o) + &#x27; &#x27; + (pfErr $_)); Write-Output (&#x27;The previous state is saved in &#x27; + $__pfOpsState + &#x27; - undo.ps1 restores what was changed so far.&#x27;); exit 1 }; if ($null -eq $pl) { Write-Output (pfSkip $o $e); continue }; $created = &#x27;&#x27;; if (($o.t -eq &#x27;reg_set&#x27;) -and $e.missing_from) { $created = &#x27; (created key &#x27; + $e.missing_from + &#x27;)&#x27; }; Write-Output ((pfWhat $o) + &#x27;: &#x27; + $pl[0] + &#x27; -&gt; &#x27; + $pl[1] + $created) }; Write-Output (&#x27;Previous state saved to &#x27; + $__pfOpsState + &#x27; - undo.ps1 restores exactly this state.&#x27;)</pre></details><details><summary>Výstup</summary><pre>HKCU = registry hive of PC\&lt;user&gt; (S-1-5-21-&lt;sid&gt;-1001) - the user PortableFix runs as.
+HKCU\Software\PortableFixFixture\Existing: 0 (DWord) -&gt; 1 (DWord)
+HKCU\Software\PortableFixFixture\New\Deep\Created: absent -&gt; &#x27;it&#x27;s new&#x27; (String) (created key HKCU\Software\PortableFixFixture\New)
+HKCU\Software\PortableFixFixture\Removed: &#x27;pôvodná ’hodnota’&#x27; (String) -&gt; absent
+HKCU\Software\Classes\PortableFixFixture\(default): absent -&gt; &#x27;&#x27; (String) (created key HKCU\Software\Classes\PortableFixFixture)
+Previous state saved to C:\Users\Public\PortableFix\Backups\20261102T090001-00000002\state\fx_ops_user.json - undo.ps1 restores exactly this state.</pre></details></div>
+<div class="card ok" id="action-6" data-status="ok" data-dry="0" data-search="nastavenia počítača (vzorka) m02_fixture_state fx_ops_machine"><div class="row"><span class="status ok">OK</span><span class="label">Nastavenia počítača (vzorka)</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m02_fixture_state</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>if (-not $__pfOpsState) { Write-Output &#x27;No state file was given, so the previous…</code></summary><pre>if (-not $__pfOpsState) { Write-Output &#x27;No state file was given, so the previous values could not be recorded for undo. Nothing was changed.&#x27;; exit 1 }; $pfOps = @(@{ t = &#x27;reg_set&#x27;; d = &#x27;HKLM\SOFTWARE\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE\PortableFixFixture&#x27;; n = &#x27;Bytes&#x27;; vn = &#x27;Bytes&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE&#x27;; d = &#x27;HKLM\SOFTWARE&#x27; }); k = &#x27;Binary&#x27;; v = ([byte[]]@(1,2,3)) }, @{ t = &#x27;reg_set&#x27;; d = &#x27;HKLM\SOFTWARE\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE\PortableFixFixture&#x27;; n = &#x27;List&#x27;; vn = &#x27;List&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE&#x27;; d = &#x27;HKLM\SOFTWARE&#x27; }); k = &#x27;MultiString&#x27;; v = ([string[]]@(&#x27;c&#x27;)) }, @{ t = &#x27;reg_set&#x27;; d = &#x27;HKLM\SOFTWARE\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE\PortableFixFixture&#x27;; n = &#x27;Expand&#x27;; vn = &#x27;Expand&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE&#x27;; d = &#x27;HKLM\SOFTWARE&#x27; }); k = &#x27;ExpandString&#x27;; v = &#x27;%TEMP%\new&#x27; }, @{ t = &#x27;reg_delete&#x27;; d = &#x27;HKLM\SOFTWARE\PortableFixFixture&#x27;; p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE\PortableFixFixture&#x27;; n = &#x27;Big&#x27;; vn = &#x27;Big&#x27;; anc = @(@{ p = &#x27;Registry::HKEY_LOCAL_MACHINE\SOFTWARE&#x27;; d = &#x27;HKLM\SOFTWARE&#x27; }) }, @{ t = &#x27;service_start_type&#x27;; n = &#x27;PFFixtureSvc&#x27;; p = &#x27;Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\PFFixtureSvc&#x27;; st = 4; dl = $false; sc = &#x27;disabled&#x27; }, @{ t = &#x27;task_state&#x27;; d = &#x27;\PortableFixFixture\Task&#x27;; tp = &#x27;\PortableFixFixture\&#x27;; tn = &#x27;Task&#x27;; en = $false }); $ErrorActionPreference = &#x27;Stop&#x27;; $pfKinds = @(&#x27;String&#x27;, &#x27;ExpandString&#x27;, &#x27;MultiString&#x27;, &#x27;Binary&#x27;, &#x27;DWord&#x27;, &#x27;QWord&#x27;); $pfStartNames = @{ 0 = &#x27;boot&#x27;; 1 = &#x27;system&#x27;; 2 = &#x27;automatic&#x27;; 3 = &#x27;manual&#x27;; 4 = &#x27;disabled&#x27; }; function pfShow($k, $v) { if ($k -eq &#x27;DWord&#x27;) { return ([string][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$v), 0) + &#x27; (DWord)&#x27;) }; if ($k -eq &#x27;QWord&#x27;) { return ([string][BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$v), 0) + &#x27; (QWord)&#x27;) }; if ($k -eq &#x27;Binary&#x27;) { return (&#x27;hex:&#x27; + ((@($v) | ForEach-Object { &#x27;{0:x2}&#x27; -f [int]$_ }) -join &#x27;,&#x27;) + &#x27; (Binary)&#x27;) }; if ($k -eq &#x27;MultiString&#x27;) { return ((ConvertTo-Json -Compress -InputObject @(@($v) | ForEach-Object { [string]$_ })) + &#x27; (MultiString)&#x27;) }; return (&quot;&#x27;&quot; + [string]$v + &quot;&#x27; (&quot; + $k + &#x27;)&#x27;) }; function pfStart($st, $dl) { if ($null -eq $st) { return &#x27;not installed&#x27; }; $s = $pfStartNames[[int]$st]; if (-not $s) { $s = &#x27;start &#x27; + [string]$st }; if (([int]$st -eq 2) -and $dl) { $s = &#x27;automatic (delayed)&#x27; }; return $s }; function pfErr($r) { &#x27;(&#x27; + [string]$r.FullyQualifiedErrorId + &#x27;, HRESULT 0x&#x27; + (&#x27;{0:X8}&#x27; -f $r.Exception.HResult) + &#x27;): &#x27; + $r.Exception.Message }; function pfCap($o, $i) { $e = [ordered]@{ i = $i; op = $o.t }; if ($o.t -eq &#x27;reg_set&#x27; -or $o.t -eq &#x27;reg_delete&#x27;) { $e.key = $o.d; $e.name = $o.n; $e.existed = $false; $e.kind = $null; $e.value = $null; $e.missing_from = $null; if (Test-Path -LiteralPath $o.p) { $key = Get-Item -LiteralPath $o.p; if (@($key.GetValueNames()) -contains $o.vn) { $kind = [string]$key.GetValueKind($o.vn); if ($pfKinds -notcontains $kind) { throw (&#x27;value &#x27; + $o.d + &#x27;\&#x27; + $o.n + &#x27; has registry type &#x27; + $kind + &#x27;, which could not be restored exactly&#x27;) }; $val = $key.GetValue($o.vn, $null, &#x27;DoNotExpandEnvironmentNames&#x27;); if ($kind -eq &#x27;Binary&#x27;) { $val = @(@($val) | ForEach-Object { [int]$_ }) } elseif ($kind -eq &#x27;MultiString&#x27;) { $val = @(@($val) | ForEach-Object { [string]$_ }) }; $e.existed = $true; $e.kind = $kind; $e.value = $val } } else { $mf = $o.d; foreach ($a in @($o.anc)) { if (Test-Path -LiteralPath $a.p) { break }; $mf = $a.d }; $e.missing_from = $mf } } elseif ($o.t -eq &#x27;service_start_type&#x27;) { $e.name = $o.n; $e.existed = $false; $e.start = $null; $e.delayed = $false; if (Test-Path -LiteralPath $o.p) { $sk = Get-Item -LiteralPath $o.p; $names = @($sk.GetValueNames()); if ($names -contains &#x27;Start&#x27;) { $e.existed = $true; $e.start = [int]$sk.GetValue(&#x27;Start&#x27;); $e.delayed = [bool](($names -contains &#x27;DelayedAutostart&#x27;) -and ([int]$sk.GetValue(&#x27;DelayedAutostart&#x27;) -eq 1)) } } } else { $e.path = $o.d; $e.existed = $false; $e.enabled = $null; $t = $null; try { $t = Get-ScheduledTask -TaskPath $o.tp -TaskName $o.tn -EA Stop } catch { if ([string]$_.FullyQualifiedErrorId -notlike &#x27;CmdletizationQuery_NotFound*&#x27;) { throw } }; if ($t) { $e.existed = $true; $e.enabled = ([string]$t.State -ne &#x27;Disabled&#x27;) } }; return $e }; function pfPlan($o, $e) { if ($o.t -eq &#x27;reg_set&#x27;) { $new = pfShow $o.k $o.v; $old = &#x27;absent&#x27;; if ($e.existed) { $old = pfShow $e.kind $e.value }; if ($old -eq $new) { return $null }; return @($old, $new) } elseif ($o.t -eq &#x27;reg_delete&#x27;) { if (-not $e.existed) { return $null }; return @((pfShow $e.kind $e.value), &#x27;absent&#x27;) } elseif ($o.t -eq &#x27;service_start_type&#x27;) { if (-not $e.existed) { return $null }; $old = pfStart $e.start $e.delayed; $new = pfStart $o.st $o.dl; if ($old -eq $new) { return $null }; return @($old, $new) } else { if (-not $e.existed) { return $null }; $old = $(if ($e.enabled) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }); $new = $(if ($o.en) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }); if ($old -eq $new) { return $null }; return @($old, $new) } }; function pfWhat($o) { if ($o.t -eq &#x27;service_start_type&#x27;) { return (&#x27;Service &#x27; + $o.n + &#x27; start type&#x27;) }; if ($o.t -eq &#x27;task_state&#x27;) { return (&#x27;Task &#x27; + $o.d) }; return ($o.d + &#x27;\&#x27; + $o.n) }; function pfSkip($o, $e) { if (($o.t -eq &#x27;service_start_type&#x27;) -and (-not $e.existed)) { return (&#x27;Service &#x27; + $o.n + &#x27; is not installed - skipped.&#x27;) }; if (($o.t -eq &#x27;task_state&#x27;) -and (-not $e.existed)) { return (&#x27;Task &#x27; + $o.d + &#x27; does not exist - skipped.&#x27;) }; if (($o.t -eq &#x27;reg_delete&#x27;) -and (-not $e.existed)) { return ($o.d + &#x27;\&#x27; + $o.n + &#x27; does not exist - nothing to delete.&#x27;) }; return ((pfWhat $o) + &#x27; is already &#x27; + $(if ($o.t -eq &#x27;reg_set&#x27;) { pfShow $o.k $o.v } elseif ($o.t -eq &#x27;service_start_type&#x27;) { pfStart $o.st $o.dl } elseif ($o.en) { &#x27;enabled&#x27; } else { &#x27;disabled&#x27; }) + &#x27; - unchanged.&#x27;) }; function pfApply($o, $e) { if ($o.t -eq &#x27;reg_set&#x27;) { if (-not (Test-Path -LiteralPath $o.p)) { New-Item -Path $o.p -Force | Out-Null }; New-ItemProperty -LiteralPath $o.p -Name $o.n -Value $o.v -PropertyType $o.k -Force | Out-Null } elseif ($o.t -eq &#x27;reg_delete&#x27;) { Remove-ItemProperty -LiteralPath $o.p -Name $o.n } elseif ($o.t -eq &#x27;service_start_type&#x27;) { $null = &amp; sc.exe config $o.n start= $o.sc; if ($LASTEXITCODE -ne 0) { throw (&#x27;sc.exe config &#x27; + $o.n + &#x27; failed with exit code &#x27; + $LASTEXITCODE) }; $after = pfCap $o 0; if (-not ((pfStart $after.start $after.delayed) -eq (pfStart $o.st $o.dl))) { throw (&#x27;the start type of &#x27; + $o.n + &#x27; is &#x27; + (pfStart $after.start $after.delayed) + &#x27; after sc.exe config&#x27;) } } elseif ($o.en) { Enable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } else { Disable-ScheduledTask -TaskPath $o.tp -TaskName $o.tn | Out-Null } }; $pfEntries = New-Object System.Collections.ArrayList; try { for ($i = 0; $i -lt $pfOps.Count; $i++) { [void]$pfEntries.Add((pfCap $pfOps[$i] $i)) } } catch { Write-Output (&#x27;Could not read the current state &#x27; + (pfErr $_) + &#x27;. Nothing was changed.&#x27;); exit 1 }; try { Remove-TypeData -TypeName System.Array -EA SilentlyContinue; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($__pfOpsState)); $pfJson = ConvertTo-Json -Depth 6 -InputObject ([ordered]@{ version = 1; action = &#x27;fx_ops_machine&#x27;; user = $null; sid = $null; entries = @($pfEntries) }); [IO.File]::WriteAllText($__pfOpsState, $pfJson, (New-Object Text.UTF8Encoding($false))) } catch { Write-Output (&#x27;Could not save the previous state to &#x27; + $__pfOpsState + &#x27; &#x27; + (pfErr $_) + &#x27;. Nothing was changed.&#x27;); exit 1 }; for ($i = 0; $i -lt $pfOps.Count; $i++) { $o = $pfOps[$i]; $e = $null; $pl = $null; try { $e = pfCap $o $i; $pl = pfPlan $o $e; if ($null -ne $pl) { pfApply $o $e } } catch { Write-Output (&#x27;FAILED: &#x27; + (pfWhat $o) + &#x27; &#x27; + (pfErr $_)); Write-Output (&#x27;The previous state is saved in &#x27; + $__pfOpsState + &#x27; - undo.ps1 restores what was changed so far.&#x27;); exit 1 }; if ($null -eq $pl) { Write-Output (pfSkip $o $e); continue }; $created = &#x27;&#x27;; if (($o.t -eq &#x27;reg_set&#x27;) -and $e.missing_from) { $created = &#x27; (created key &#x27; + $e.missing_from + &#x27;)&#x27; }; Write-Output ((pfWhat $o) + &#x27;: &#x27; + $pl[0] + &#x27; -&gt; &#x27; + $pl[1] + $created) }; Write-Output (&#x27;Previous state saved to &#x27; + $__pfOpsState + &#x27; - undo.ps1 restores exactly this state.&#x27;)</pre></details><details><summary>Výstup</summary><pre>HKLM\SOFTWARE\PortableFixFixture\Bytes: hex:ff,00 (Binary) -&gt; hex:01,02,03 (Binary)
+HKLM\SOFTWARE\PortableFixFixture\List: [&quot;a&quot;,&quot;b&quot;] (MultiString) -&gt; [&quot;c&quot;] (MultiString)
+HKLM\SOFTWARE\PortableFixFixture\Expand: &#x27;%TEMP%\old&#x27; (ExpandString) -&gt; &#x27;%TEMP%\new&#x27; (ExpandString)
+HKLM\SOFTWARE\PortableFixFixture\Big: 1099511627776 (QWord) -&gt; absent
+Service PFFixtureSvc start type: automatic (delayed) -&gt; disabled
+Task \PortableFixFixture\Task: enabled -&gt; disabled
+Previous state saved to C:\Users\Public\PortableFix\Backups\20261102T090001-00000002\state\fx_ops_machine.json - undo.ps1 restores exactly this state.</pre></details></div>
+<div class="card ok" id="action-7" data-status="ok" data-dry="0" data-search="nevratné zmazanie (vzorka) m02_fixture_state fx_wipe"><div class="row"><span class="status ok">OK</span><span class="label">Nevratné zmazanie (vzorka)</span><span class="badge risk-destructive" data-risk="DESTRUCTIVE"><span aria-hidden="true">✕</span> Nevratné</span><span class="mod">m02_fixture_state</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;wiped&#x27;</code></summary><pre>Write-Output &#x27;wiped&#x27;</pre></details><details><summary>Výstup</summary><pre>wiped</pre></details></div>
+<div class="card ok" id="action-8" data-status="ok" data-dry="0" data-search="zmena s reštartom (vzorka) m01_fixture_basic fx_needs_restart"><div class="row"><span class="status ok">OK</span><span class="label">Zmena s reštartom (vzorka)</span><span class="badge risk-requires_reboot" data-risk="REQUIRES_REBOOT"><span aria-hidden="true">↻</span> Vyžaduje reštart</span><span class="mod">m01_fixture_basic</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;done, restart to apply&#x27;</code></summary><pre>Write-Output &#x27;done, restart to apply&#x27;</pre></details><details><summary>Výstup</summary><pre>done, restart to apply</pre></details></div>
+<div class="card ok" id="action-9" data-status="ok" data-dry="0" data-search="reštart pred ďalšou akciou (vzorka) m02_fixture_state fx_restart_first"><div class="row"><span class="status ok">OK</span><span class="label">Reštart pred ďalšou akciou (vzorka)</span><span class="badge risk-requires_reboot" data-risk="REQUIRES_REBOOT"><span aria-hidden="true">↻</span> Vyžaduje reštart</span><span class="mod">m02_fixture_state</span><span class="ts">02.11.2026 10:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;pending restart&#x27;</code></summary><pre>Write-Output &#x27;pending restart&#x27;</pre></details><details><summary>Výstup</summary><pre>pending restart</pre></details></div>
+</section>
+<section><h2>Vyžaduje reštart</h2><ul><li>Zmena s reštartom (vzorka)</li><li>Reštart pred ďalšou akciou (vzorka)</li></ul></section>
+<section aria-labelledby="pf-h-outtake"><h2 id="pf-h-outtake">Pri odovzdaní</h2><div class="table-wrap"><table class="summary snapshot"><thead><tr><th scope="col">Test</th><th scope="col">Výsledok</th></tr></thead><tbody><tr><th scope="row">Wi-Fi</th><td class="check-pass">V poriadku</td></tr><tr><th scope="row">Kamera</th><td class="check-na">N/A</td></tr></tbody></table></div><dl class="form"><dt>Odovzdané</dt><dd><strong>Eva Ukážková</strong> &middot; 2026-01-01 12:00</dd></dl><p class="form-note">Zaznamenané: 02.11.2026 10:00 UTC+01:00</p></section>
+<footer class="foot">Beh 20261102T090001-00000002 &middot; Vygenerované: 02.11.2026 10:00 UTC+01:00 &middot; PortableFix v1.23.0 &middot; Redigované pre klienta</footer>
+</main>
+<script>
+(function () {
+  var bar = document.getElementById('pf-toolbar');
+  if (!bar) return;
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-status]'));
+  var buttons = Array.prototype.slice.call(bar.querySelectorAll('button[data-filter]'));
+  var search = document.getElementById('pf-search');
+  var noMatch = document.getElementById('pf-no-match');
+  var mode = 'all';
+  function apply() {
+    var term = search.value.trim().toLowerCase();
+    var shown = 0;
+    cards.forEach(function (c) {
+      var ok = mode === 'all' ||
+        (mode === 'fail' && c.getAttribute('data-status') === 'fail') ||
+        (mode === 'changes' && c.getAttribute('data-dry') === '0');
+      if (ok && term) ok = (c.getAttribute('data-search') || '').indexOf(term) !== -1;
+      c.hidden = !ok;
+      if (ok) shown++;
+    });
+    buttons.forEach(function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute('data-filter') === mode ? 'true' : 'false');
+    });
+    if (noMatch) noMatch.hidden = shown !== 0 || cards.length === 0;
+  }
+  buttons.forEach(function (b) {
+    b.addEventListener('click', function () { mode = b.getAttribute('data-filter'); apply(); });
+  });
+  search.addEventListener('input', apply);
+  var full = document.getElementById('pf-print-full');
+  if (full) full.addEventListener('change', function () {
+    document.body.classList.toggle('print-full', full.checked);
+  });
+  var printBtn = document.getElementById('pf-print');
+  if (printBtn) printBtn.addEventListener('click', function () { window.print(); });
+  // A link from the failed-actions list must never land on a filtered-out card.
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#action-"]') : null;
+    if (!a) return;
+    var target = document.getElementById(a.getAttribute('href').slice(1));
+    if (target && target.hidden) { mode = 'all'; search.value = ''; apply(); }
+  });
+  // Browsers without ::details-content would print collapsed output - open
+  // every <details> for the printout and restore the user's state afterwards.
+  var reopened = [];
+  window.addEventListener('beforeprint', function () {
+    reopened = Array.prototype.slice.call(document.querySelectorAll('details:not([open])'));
+    reopened.forEach(function (d) { d.open = true; });
+  });
+  window.addEventListener('afterprint', function () {
+    reopened.forEach(function (d) { d.open = false; });
+    reopened = [];
+  });
+  bar.hidden = false;
+  apply();
+})();
+</script>
+</body></html>

@@ -1,0 +1,21 @@
+{
+  "language": "sk",
+  "dry_run": true,
+  "winget_ignored_ids": [],
+  "winget_updated_unknown": {},
+  "winget_auto_check_minutes": 0,
+  "custom_presets": {},
+  "technician_name": "",
+  "quiet_mode": false,
+  "redact_for_client": false,
+  "branding_company": "",
+  "branding_company_id": "",
+  "branding_contact": "",
+  "branding_logo": "",
+  "allow_modified_modules": false,
+  "sysinfo_collapsed": false,
+  "first_run_seen": false,
+  "home_mode": false,
+  "theme": "auto",
+  "last_host": ""
+}
