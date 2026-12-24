@@ -660,13 +660,27 @@ QSpinBox, QDateTimeEdit {
     background-color: $inset;
     color: $text;
 }
-/* The calendar a date field opens: its bar is the Windows highlight colour. */
+/* Selected text, not the Windows highlight colour. */
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDateTimeEdit {
+    selection-background-color: $accent;
+    selection-color: $on_fill;
+}
+/* The calendar a date field opens: its bar and the row of day names take
+   the Windows colours. The two arrows are black images, hence the grey. */
 QCalendarWidget QWidget#qt_calendar_navigationbar {
     background-color: $control;
 }
 QCalendarWidget QToolButton {
     color: $text;
     background-color: transparent;
+}
+QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {
+    background-color: $disabled;
+    border-radius: 4px;
+}
+QCalendarWidget QAbstractItemView {
+    alternate-background-color: $control;
+    border-radius: 0;
 }
 QLineEdit, QComboBox {
     background-color: $inset;
@@ -922,12 +936,6 @@ QTabBar::tab:focus {
     border-color: $accent;
 }
 
-/* The first-run wizard's two rules: the Windows style draws them white. */
-QWizard QFrame[frameShape="4"], QWizard QFrame[frameShape="HLine"] {
-    border: none;
-    max-height: 1px;
-    background-color: $line_strong;
-}
 QToolTip {
     background-color: $surface;
     color: $text;
