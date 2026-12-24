@@ -48,7 +48,7 @@ this repository.
   any entry ends the search.
 - Each page has a header with its name, how many actions it has and how many
   are selected, the risk filter (for that page) and one "Select" menu.
-- The Overview shows the health of the PC right under "Analyze", with "Select
+- The Dashboard shows the health of the PC right under "Analyze", with "Select
   all recommended". The category tiles are gone; the navigation has them.
 - "Job and hand-over" is a page: the job, the hand-over forms and the hardware
   tests. The saved runs are on the Reports page. "Winget updates" is now called
@@ -64,7 +64,7 @@ this repository.
   technician and company, updates and network, data on this stick, help. The
   settings menu is gone.
 - A newer version of PortableFix is a dot on the settings button and a line
-  on the Overview, not a banner. The language button is gone from the top
+  on the Dashboard, not a banner. The language button is gone from the top
   bar; the language is in the settings and on Ctrl+L.
 - Whose profile the settings go to is on the account chip in the top bar. A
   row appears only when the signed-in user could not be told for sure or

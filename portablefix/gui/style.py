@@ -656,9 +656,17 @@ QToolButton#actionDetailToggle:focus {
 /* ---- inputs ---- */
 /* QSpinBox keeps the style's frame and arrows (a bordered one loses the
    arrows, and the build has no image to draw them with): colours only. */
-QSpinBox {
+QSpinBox, QDateTimeEdit {
     background-color: $inset;
     color: $text;
+}
+/* The calendar a date field opens: its bar is the Windows highlight colour. */
+QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: $control;
+}
+QCalendarWidget QToolButton {
+    color: $text;
+    background-color: transparent;
 }
 QLineEdit, QComboBox {
     background-color: $inset;
@@ -915,7 +923,7 @@ QTabBar::tab:focus {
 }
 
 /* The first-run wizard's two rules: the Windows style draws them white. */
-QWizard QFrame[frameShape="4"] {
+QWizard QFrame[frameShape="4"], QWizard QFrame[frameShape="HLine"] {
     border: none;
     max-height: 1px;
     background-color: $line_strong;
