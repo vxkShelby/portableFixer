@@ -342,6 +342,32 @@ def test_onefile_build_does_not_bundle_modules_or_data():
     assert (root / "portablefix" / "paths.py").read_text(encoding="utf-8").count("_MEIPASS") == 1
 
 
+@pytest.mark.parametrize("product_type, build, text", [
+    (1, 26200, "Windows-11-10.0.26200-SP0"),
+    (1, 22000, "Windows-11-10.0.22000-SP0"),
+    (1, 19045, "Windows-10-10.0.19045-SP0"),
+    (3, 26100, "Windows-2025Server-10.0.26100-SP0"),
+    (3, 20348, "Windows-2022Server-10.0.20348-SP0"),
+    (3, 17763, "Windows-2019Server-10.0.17763-SP0"),
+    (2, 14393, "Windows-2016Server-10.0.14393-SP0"),
+])
+def test_os_version_text_reads_like_platform_platform(monkeypatch, product_type, build, text):
+    from types import SimpleNamespace
+
+    from portablefix import paths
+
+    monkeypatch.setattr(paths.sys, "getwindowsversion", lambda: SimpleNamespace(
+        major=10, minor=0, build=build, product_type=product_type, service_pack_major=0), raising=False)
+    assert paths.os_version_text() == text
+
+
+def test_nothing_in_the_app_asks_the_platform_module():
+    # Its first call queries WMI, which once crashed the whole process.
+    root = Path(__file__).resolve().parent.parent
+    sources = [root / "main.py", *(root / "portablefix").rglob("*.py")]
+    assert [p.name for p in sources if "import platform" in p.read_text(encoding="utf-8")] == []
+
+
 def test_system_tool_is_always_an_absolute_system32_path(tmp_path, monkeypatch):
     # Research S1: a bare name is looked up in the working directory (the
     # stick's root) before System32 - even when the tool is missing there.

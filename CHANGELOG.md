@@ -94,6 +94,10 @@ this repository.
   `App` against the signed file list once more before it starts the new
   version, and puts the old one back if a file was changed in between. Its
   script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
+- Saving a report, writing a crash log or opening a bug report no longer asks WMI
+  for the Windows version, which could crash the whole app.
+- An update no longer loses its outcome, or its "ready" signal, when another
+  program such as an antivirus reads that file at the same moment.
 
 ## 1.25.0 - 2026-12-23
 

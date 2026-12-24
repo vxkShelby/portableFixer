@@ -30,17 +30,26 @@ function Log([string]$Message) {
     Add-Content -LiteralPath $Cfg.LogFile -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8
 }
 
-# The app polls for this file and quits only once it reads a complete line
-# (Set-Content ends it with a newline), so a half-written marker never counts.
+# The app polls for this file and quits only once it reads a complete line.
+# Written aside and renamed: Set-Content truncates, then opens the file again
+# for itself alone, so a poll in between left an empty marker for good.
 function Write-Marker([string]$Text) {
-    Set-Content -LiteralPath $Cfg.MarkerFile -Value $Text -Encoding ASCII
+    $aside = $Cfg.MarkerFile + '.tmp'
+    Set-Content -LiteralPath $aside -Value $Text -Encoding ASCII
+    Move-Item -LiteralPath $aside -Destination $Cfg.MarkerFile
 }
 
 # The app that started this script has quit by the time most of these are
 # written - the next launch reads the file (updater.consume_update_status).
 function Set-UpdateStatus([string]$Status) {
-    Set-Content -LiteralPath $Cfg.StatusFile -Value $Status -Encoding ASCII
-    Log ('status: ' + $Status)
+    # Not Set-Content: it fails while anything else (AV) reads the file, and
+    # the outcome stays empty or 'in_progress'.
+    try {
+        [System.IO.File]::WriteAllText($Cfg.StatusFile, $Status + "`r`n", [System.Text.Encoding]::ASCII)
+        Log ('status: ' + $Status)
+    } catch {
+        Log ('could not write status ' + $Status + ': ' + $_.Exception.Message)
+    }
 }
 
 $mode = [string]$ExecutionContext.SessionState.LanguageMode
