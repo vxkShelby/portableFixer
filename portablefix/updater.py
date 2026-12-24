@@ -41,6 +41,7 @@ from .update_swap import (  # noqa: F401
     UpdateStageCancelled,
     UpdateStageError,
     _remove_tree,
+    latest_log_dir,
     launch_swap,
     stage_update,
     update_log_dir,

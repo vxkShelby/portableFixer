@@ -7,6 +7,7 @@
 //!     pfx undo <run-id> [--state-dir DIR]
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+//!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
 //!
 //! `run` is a DRY-RUN unless `--apply`; phase 2a applies SAFE actions only.
 //! An elevated process runs nothing at all (no run, dry-run or check; the
@@ -35,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+mod query;
+
 const USAGE: &str = "usage:
   pfx catalog [--root DIR] [--unverified]
   pfx plan <action-id> [--mode run|dry-run|check|items|undo] [--user SID] [--profile PATH]
@@ -46,6 +49,8 @@ const USAGE: &str = "usage:
   pfx undo <run-id> [--state-dir DIR]
   pfx verify [--root DIR]
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+  pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
+  pfx --symptom \"<text>\" [--json] [--language sk|en] [--root DIR] [--unverified]
 
 --root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
 The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
@@ -58,7 +63,8 @@ actions and refuses in an elevated process. Logs/, Backups/ go to --state-dir (d
 check prints APPLIED / NOT_APPLIED / UNKNOWN. undo shows a run's undo.ps1; it never runs it.
 update-verify runs the updater's checks on files already on disk (no network, no download, no
 swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, optionally the zip
-(--file) and an extracted package folder (--stage, the folder holding App\\).";
+(--file) and an extracted package folder (--stage, the folder holding App\\).
+--list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.";
 
 #[derive(Default)]
 struct Args {
@@ -128,17 +134,21 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
             _ => return Err(format!("unexpected argument {arg}")),
         }
     }
-    // Review M1/L5: the default is pfx.exe's own folder, never the current
-    // one, and every path is absolute before it reaches a script.
-    if args.root.as_os_str().is_empty() {
-        let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
-        args.root = exe.parent().ok_or("the folder of pfx.exe")?.to_path_buf();
-    }
-    args.root = std::path::absolute(&args.root).map_err(|e| format!("--root: {e}"))?;
+    args.root = absolute_root(args.root)?;
     if let Some(dir) = &args.state_dir {
         args.state_dir = Some(std::path::absolute(dir).map_err(|e| format!("--state-dir: {e}"))?.display().to_string());
     }
     Ok(args)
+}
+
+/// Review M1/L5: the default is pfx.exe's own folder, never the current
+/// one, and every path is absolute before it reaches a script.
+fn absolute_root(mut root: PathBuf) -> Result<PathBuf, String> {
+    if root.as_os_str().is_empty() {
+        let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
+        root = exe.parent().ok_or("the folder of pfx.exe")?.to_path_buf();
+    }
+    std::path::absolute(&root).map_err(|e| format!("--root: {e}"))
 }
 
 /// stdout, without the panic println! raises on a closed pipe (`pfx catalog | head`).
@@ -683,7 +693,15 @@ fn update_verify(args: &Args) -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if query::wanted(&argv) {
+        if argv.iter().any(|a| a == "--help" || a == "-h") {
+            out(USAGE);
+            return ExitCode::SUCCESS;
+        }
+        return query::run(&argv);
+    }
+    let args = match parse_args(argv.into_iter()) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("pfx: {e}\n\n{USAGE}");

@@ -70,6 +70,8 @@ this repository.
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,
   so settings start from the defaults in the new one.
+- A damaged `settings.json` with a number of thousands of digits or thousands of
+  nested brackets no longer stops the app from starting; it uses the defaults.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
 - Two starts at the same moment no longer wait 60 seconds for each other
@@ -137,6 +139,10 @@ this repository.
   to action; the Right arrow reaches a row's preview and details.
 - Undo of the High Performance plan switch no longer changes the plan to
   Balanced when the action ran twice or had not switched anything.
+- An update run as administrator on a stick or a per-user install checks
+  `App` against the signed file list once more before it starts the new
+  version, and puts the old one back if a file was changed in between. Its
+  script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
 
 ## 1.25.0 - 2026-12-23
 

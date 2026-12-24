@@ -48,7 +48,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `plan` | `executor.build_execution_plan`, `action_service.prepare_plan`, `check_plan`, item listing, plain undo step, `target_user.prelude`, `items.prelude`, `backup_acl` | the argv a run would start |
 | `pfx-core` `ps_helpers` | `ps_helpers.py` | only the helpers a script calls, plus their dependencies |
 | `pfx-core` `integrity` | `signing.py`, `sha256sums.py`, `integrity.py` | ed25519 manifest signature, SHA256SUMS, tree check, blocked modules |
-| `pfx-core` `symptoms` | `symptoms.py` (`parse`, `check_catalog`) | `Modules/symptoms.yaml`; the complaint matcher is not ported yet |
+| `pfx-core` `symptoms`, `fold_table` | `symptoms.py` | `Modules/symptoms.yaml` and the complaint matcher (`suggest`, `plan`) |
 | `pfx-core` `exec` | `executor.PlanRun`, `ProcessCanceller`, `paths.powershell_executable`, `run_bounded`, `kill_process_tree` | runs a plan: pipe, watchdog, Cancel, Job Object kill-tree, cleanup command, state check before/after |
 | `pfx-core` `output` | `executor._iter_output_segments`, `_looks_utf16`, `parse_check_state`, `pfjson.py`, `disk_health.parse_verdicts` | UTF-8/UTF-16LE decoding, `\r` progress, PFJSON, findings, metrics, verdicts |
 | `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
@@ -58,12 +58,37 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify` |
+| `pfx-app` `settings`, `branding` | `settings.py`, the checks of `branding.py` it needs | `Data/settings.json`: the same values and the same saved bytes |
+| `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
+| `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
+| `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
+| `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
+| `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process: `exec` does not run elevated yet |
+| `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
+| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
 Python modules by `scripts/rust_oracle.py resources`. Both sides therefore
-run the same bytes; CI regenerates the file and fails if it is stale.
+run the same bytes.
+
+The same command writes `pfx-app/resources/`, for the coming parts of `pfx-app`:
+
+| File | From |
+|---|---|
+| `i18n.json` | `i18n.py`: `{"sk": {key: text}, "en": {key: text}}` |
+| `report_head.html` | the constant `<head>` lines of the report before `<title>`; holds the CSP hash of `report.js` |
+| `report.css`, `report.js` | `report.py` `_CSS`, `_JS` (the text between the tags, first and last line break included) |
+| `update_swap.ps1` | `update_swap_script.py` `SWAP_SCRIPT` |
+
+Never edit these files by hand. After a change to `i18n.py`, `report.py`,
+`update_swap_script.py`, `ps_helpers.py`, `backup_acl.py` or `ops.py`, or to
+settle a merge conflict in them, run this and commit the result (no Qt
+needed); CI runs it too and fails when a file is stale:
+
+```
+python scripts/rust_oracle.py resources
+```
 
 ## Use
 
@@ -78,7 +103,15 @@ pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED 
 pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1 + SHA-256, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
+pfx --symptom "<text>" [--json] [--language sk|en] [--root DIR] [--unverified]
 ```
+
+`--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
+(`--json`), same exit codes (0, 1 refused, 2 nothing matched or part of the
+catalog did not load, 5 running from %TEMP%). They run nothing, so they answer
+while the PortableFix window is open and in an elevated process, and are
+refused only while an update is being installed.
 
 `update-verify` takes what the updater downloads, already on disk:
 `<release.json>` is the GitHub "latest release" response (the release
@@ -134,9 +167,11 @@ cargo clippy --locked --all-targets -- -D warnings
 python ../scripts/rust_oracle.py oracle %TEMP%\oracle.json     # Windows
 python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs read-only/SAFE plans
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
+python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
+set PFX_STATE_ORACLE=%TEMP%\state.json
 cargo test --locked -- --nocapture
 ```
 
@@ -166,6 +201,9 @@ the Windows Python wrote. The differential test is skipped when
   manifest, plus the release build's refusal of an unverified catalog) and
   `rust_oracle.py check-audit` reads every line Rust wrote back with
   Python's `AuditEntry` and requires the same bytes;
+- `rust_oracle.py compare-cli` runs a table of `--list-actions` / `--symptom`
+  command lines (SK, EN, text, JSON, refused ones, beside a held window or
+  update mutex) through `main.py` and `pfx.exe`: same stdout bytes and exit code;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
   `check_for_update`, `download_update`, `_safe_parts` and `stage_update`
   with urlopen stubbed and test keys on ~330 generated cases: valid, bad
@@ -175,11 +213,27 @@ the Windows Python wrote. The differential test is skipped when
   deviations, where Rust must refuse; `phase2b_live.rs` (target-user
   resolution, `detect()` on the runner, the %TEMP% protection on real
   folders with a junction); and a CI step runs `pfx` under a **non-elevated**
-  token (a throwaway standard local user, see the broker document, section 12).
+  token (a throwaway standard local user, see the broker document, section 12);
+- `pfx-app`: `state_differential.rs` (`rust_state_oracle.py`: about 1400
+  settings files - every fixture of `tests/fixtures/state_1x`, each field with
+  each wrong type, odd JSON, 1000 random edits - read and saved by both with
+  the same bytes; the state folder in 15 environments; 108 registry states; the restore-point
+  command, 54 outputs, 132 ends of a run; 60 registry backups). No restore
+  point is made and no hive is saved: the processes are fakes, and only the
+  read-only end of the command runs in PowerShell, on a made-up list;
+  `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
+  of batch profile x probe values - same issues, texts, audit line and probes
+  asked - the profile of every catalog action, and 7,800 programs for the panels);
+  `sysinfo_differential.rs` (`rust_sysinfo_oracle.py`: about 3,000 pairs of
+  snapshots, 400 startup registries, folder walks), and both engines measure the
+  same runner: every field equal, except the ten in `CHANGING` (times, free
+  space, free memory, the temp folders), which must only be known in both.
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
-symptom table, and the plan of every action in every mode that applies -
+symptom table, the suggestions for every phrase, title and synonym of
+`symptoms.yaml` (also with a letter missing), error codes and odd input, the
+character tables behind them, and the plan of every action in every mode that applies -
 real run with and without a target user, DRY-RUN (preview or display),
 state check, item listing, plain undo step - plus synthetic `ops:` lists,
 `ps_str` and `helpers_for` edge cases. Rust builds the same from the same
@@ -188,7 +242,7 @@ is a Rust bug unless the Python behaviour is clearly wrong.
 
 ## Dependencies
 
-Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
+Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only `base64`):
 
 | Crate | Why | Alternatives rejected |
 |---|---|---|
@@ -198,7 +252,7 @@ Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Console, Diagnostics_ToolHelp, JobObjects, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user) - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -225,8 +279,11 @@ every CI cargo call uses `--locked`.
 `clippy.toml` forbids `std::process::Command` and the `std::net` socket
 types and connect/bind/DNS calls in workspace code; a CI step fails when
 `allow(unsafe_code)` appears outside `win.rs`, `allow(clippy::disallowed_*)`
-outside `exec.rs`, when `pfx/src/main.rs` loses `#![forbid(unsafe_code)]`,
-or when `pfx` reaches the test-only `elevated-tests` feature. Not covered:
+outside `exec.rs`, when `pfx/src/main.rs` or `pfx-app/src/lib.rs` loses
+`#![forbid(unsafe_code)]`, or when `pfx` or `pfx-app` reaches the test-only
+`elevated-tests` feature. Another CI step compares every crate in
+`pfx-core`'s graph with `pfx-core/allowed-crates.txt`, so a new one (network,
+GUI or other) fails until it is reviewed and listed. Not covered:
 code inside dependencies (clippy cannot see it; cargo-deny's crate and
 feature bans are the line there) and whether `disallowed_methods` fires in
 code expanded from an external macro (not testable without such a crate).
@@ -354,6 +411,68 @@ goes on, and the differential test lists the cases):
 - **Size caps** on the files `update-verify` reads.
 - **Links** in an extracted package are refused (zipfile never makes one).
 
+Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
+
+- An integer beyond 128 bits is read as the largest 128-bit one.
+- More than 128 nested levels (Python: about 3000) make the file damaged,
+  which means the defaults, DRY-RUN on.
+- A lone surrogate is held as U+10D800..U+10DFFF and saved as the surrogate
+  again, so a file that really holds one of those private-use characters
+  changes on the next save.
+
+Phase 1, pre-flight and panels (`preflight.rs`):
+
+- The issues are Python's, but a probe that was asked and could not tell is
+  also named in `PreflightResult::unknown`, and `list_processes` gives None
+  instead of an empty list. Python shows both as "nothing found".
+- **In an elevated process the disk-health, internet and BitLocker probes are
+  always unknown**: they need PowerShell, which `exec::run` refuses there
+  until elevated runs are ported. A caller must not start a real elevated
+  batch that stresses a disk while `unknown` holds `disk_health`.
+- Internet and BitLocker are asked through PowerShell (no COM in Rust), for at
+  most 20 s each instead of 4 s. Output that may be incomplete is unknown.
+- The system drive is the one of the Windows folder, not `%SystemDrive%`.
+- A release build runs the disk-health command only when `m03_disk/actions.yaml`
+  matches the signed manifest; Python also refuses when another file of m03 or
+  a shared file is off.
+- A `PendingFileRenameOperations` value of the wrong type is read as text.
+- Paths: `C:.\a` is read as `C:a`, and a few letters without a Windows
+  lower-case form (Cherokee, Georgian capitals) are folded.
+
+Phase 1, `pfx-app` (`safety.rs`):
+
+- Without System32's PowerShell the restore point fails with "PowerShell was
+  not found on this system."; Python tries the bare name.
+- A sequence number beyond 64 bits counts as not recorded (the command writes
+  a `[long]`).
+- The backup's size estimate looks in the real System32, not `%SystemRoot%`.
+- The reason after "Cannot create <folder>:" is worded by Rust.
+
+`--list-actions`, `--symptom` (`pfx/src/query.rs`):
+
+- With no writable folder for the settings, the texts are in the default
+  language (Python: exit 1, "internal error").
+- `--export-preset`, `--visits`, `--purge-client-data` and `--out` beside a
+  query are refused (exit 1): pfx cannot do them yet. Values of the options a
+  query ignores (`--accept-risk`, `--older-than`, ...) are not checked, and
+  argparse's shortened options (`--sym`) and `--` are "unrecognized arguments".
+- pfx does not take the single-instance mutex and does not put back a
+  `Modules.old` left by an interrupted update; it reports the missing catalog.
+- Word characters and folding: Python 3.12 has Unicode 15.0, Rust a newer
+  one; characters added since are word characters in Rust only.
+
+Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
+
+- **The Recycle Bin is read from its folders** (`$I` records whose `$R` file is
+  there), on fixed and removable drives, not asked with SHQueryRecycleBinW:
+  `deny.toml` bans the shell API. A folder redirected to a network drive is not counted.
+- The local address comes from `Find-NetRoute` (the routing table; nothing is
+  sent): `clippy.toml` bans the UDP socket Python uses. It shares one PowerShell
+  start with the RAM speed and the disk health, 30 s in all; without an answer it is "N/A".
+- **In an elevated process those three are unknown**: `exec::run` refuses there.
+- `%NAME%` in a service's path is expanded; Python also expands `$NAME`.
+- A snapshot number that is not finite is unknown; Python raises.
+
 ## Threat notes
 
 **Integrity verification** (`integrity.rs`, `catalog.rs`)
@@ -419,7 +538,7 @@ goes on, and the differential test lists the cases):
   so a GUI, a second binary or the broker linking `pfx-core` cannot skip
   it; the CLI checks first only for its message. The one way past it is
   `exec::allow_elevated_for_tests`, which exists only with the
-  `elevated-tests` feature that pfx-core's own dev-dependency turns on
+  `elevated-tests` feature that pfx-core's own dev-dependency (and pfx-app's, for its live test) turns on
   (hosted CI runners are elevated); no CLI flag or variable reaches it and a
   CI step checks `pfx` does not. Elevation is read from the token
   (`TokenIsElevated`) or an enabled Administrators group; a failed query

@@ -48,6 +48,18 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install && rustc --version && cargo --version
 
+      # Dependencies only (see "Keep only dependencies in the build cache"). The exact
+      # key and no restore-keys: an old target folder never grows into a new one.
+      - name: Build cache
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: rust-${{ matrix.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+
       - name: Format
         run: cargo fmt --check
 
@@ -60,17 +72,28 @@ jobs:
         run: |
           bad=0
           for pat in 'allow(unsafe_code' 'allow(clippy::disallowed'; do
-            hits=$(grep -rln --include='*.rs' "$pat" pfx-core pfx | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
+            hits=$(grep -rln --include='*.rs' "$pat" pfx-core pfx-app pfx | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
             if [ -n "$hits" ]; then echo "$pat outside win.rs/exec.rs: $hits"; bad=1; fi
           done
           grep -q 'allow(unsafe_code' pfx-core/src/exec.rs && { echo "unsafe allowed in exec.rs"; bad=1; }
           grep -q 'allow(clippy::disallowed' pfx-core/src/win.rs && { echo "spawning allowed in win.rs"; bad=1; }
-          grep -q '^#!\[forbid(unsafe_code)\]' pfx/src/main.rs || { echo "pfx/src/main.rs must forbid unsafe_code"; bad=1; }
-          if grep -rn -e 'allow_elevated_for_tests' -e 'elevated-tests' pfx; then echo "pfx uses the test-only opt-out"; bad=1; fi
-          if cargo tree --locked -p pfx -e features,normal,build | grep -q 'elevated-tests'; then
-            echo "pfx's build enables pfx-core/elevated-tests"; bad=1
+          for f in pfx/src/main.rs pfx-app/src/lib.rs; do
+            grep -q '^#!\[forbid(unsafe_code)\]' "$f" || { echo "$f must forbid unsafe_code"; bad=1; }
+          done
+          if grep -rn -e 'allow_elevated_for_tests' -e 'elevated-tests' pfx pfx-app/src; then echo "pfx or pfx-app uses the test-only opt-out"; bad=1; fi
+          if cargo tree --locked -p pfx -p pfx-app -e features,normal,build | grep -q 'elevated-tests'; then
+            echo "the build of pfx or pfx-app enables pfx-core/elevated-tests"; bad=1
           fi
           exit $bad
+
+      - name: pfx-core's dependency graph (no network or GUI crate - pfx-core/allowed-crates.txt)
+        if: runner.os == 'Linux'
+        run: |
+          cargo tree --locked -p pfx-core -e normal,build --target all --prefix none --format '{p}' > "$RUNNER_TEMP/tree.txt"
+          cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | LC_ALL=C sort -u > "$RUNNER_TEMP/crates.txt"
+          if ! diff <(grep -v '^#' pfx-core/allowed-crates.txt) "$RUNNER_TEMP/crates.txt"; then
+            echo "pfx-core's crates changed (> new, < gone): review them, then edit rust/pfx-core/allowed-crates.txt"; exit 1
+          fi
 
       - name: Licenses, advisories, banned crates (rust/deny.toml)
         if: runner.os == 'Linux'
@@ -91,14 +114,28 @@ jobs:
         working-directory: .
         run: |
           pip install --require-hashes -r requirements-dev.lock
-          # The PowerShell texts the crate embeds must be the ones Python runs.
-          python scripts/rust_oracle.py resources rust/pfx-core/resources/ps_text.json
-          git diff --exit-code -- rust/pfx-core/resources/ps_text.json
+          # The texts the crates embed must be the ones Python uses (status also sees a new or missing file).
+          python scripts/rust_oracle.py resources
+          stale=$(git status --porcelain -- 'rust/*/resources/*')
+          if [ -n "$stale" ]; then
+            git --no-pager diff --stat -- 'rust/*/resources/*'
+            echo "::error::Stale generated files: $(echo $stale). Run 'python scripts/rust_oracle.py resources' in the repository root and commit rust/."
+            exit 1
+          fi
           python scripts/rust_oracle.py oracle "$RUNNER_TEMP/oracle.json"
           echo "PFX_ORACLE=$RUNNER_TEMP/oracle.json" >> "$GITHUB_ENV"
           # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
           python scripts/rust_update_oracle.py "$RUNNER_TEMP/update.json" "$RUNNER_TEMP/update-trees"
           echo "PFX_UPDATE_ORACLE=$RUNNER_TEMP/update.json" >> "$GITHUB_ENV"
+          # Phase 1, pfx-app: settings.json, the state folder, the Apps & Features version (fake registry).
+          python scripts/rust_state_oracle.py "$RUNNER_TEMP/state.json" "$RUNNER_TEMP/state-trees"
+          echo "PFX_STATE_ORACLE=$RUNNER_TEMP/state.json" >> "$GITHUB_ENV"
+          # Pre-flight and panel safety: a decision table of batch profile x probe values (fake probes).
+          python scripts/rust_preflight_oracle.py "$RUNNER_TEMP/preflight.json"
+          echo "PFX_PREFLIGHT_ORACLE=$RUNNER_TEMP/preflight.json" >> "$GITHUB_ENV"
+          # Snapshot and system information: generated cases, and what Python measures on this runner (read-only).
+          python scripts/rust_sysinfo_oracle.py "$RUNNER_TEMP/sysinfo.json" "$RUNNER_TEMP/sysinfo-tree"
+          echo "PFX_SYSINFO_ORACLE=$RUNNER_TEMP/sysinfo.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
@@ -124,6 +161,12 @@ jobs:
           ./target/release/pfx.exe plan user_temp --root .. --unverified --mode dry-run > /dev/null
           # The development build: the only one that runs a catalog from source (--unverified).
           cargo build --locked -p pfx
+
+      # Every command line of CLI_CASES through main.py and pfx.exe: same stdout
+      # bytes and exit code, also beside an "open window" and during an "update".
+      - name: pfx --list-actions / --symptom / --json against PortableFix's own command line
+        if: runner.os == 'Windows'
+        run: python ../scripts/rust_oracle.py compare-cli target/debug/pfx.exe
 
       - name: pfx run / check / undo (refusals; DRY-RUN and audit log when not elevated)
         if: runner.os == 'Windows'
@@ -226,3 +269,8 @@ jobs:
           Remove-LocalUser -Name pfxci -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force C:\pfxci-state -ErrorAction SilentlyContinue
           exit 0
+
+      # actions/cache saves after the last step of a green run without a cache hit.
+      - name: Keep only dependencies in the build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean --workspace && cargo clean --workspace --release

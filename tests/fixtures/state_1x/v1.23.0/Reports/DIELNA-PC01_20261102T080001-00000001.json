@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "generator": "PortableFix",
+  "app_version": "1.23.0",
+  "run_id": "20261102T080001-00000001",
+  "language": "sk",
+  "hostname": "DIELNA-PC01",
+  "generated_at": "2026-11-02T08:00:09.123456+00:00",
+  "os": "Windows-11-10.0.26100-SP0",
+  "snapshot_before": {
+    "taken_at": "2026-11-02T08:00:02.123456+00:00",
+    "free_gb": 100.0,
+    "total_gb": 476.0,
+    "temp_user_mb": null,
+    "temp_user_files": null,
+    "temp_user_complete": null,
+    "temp_windows_mb": null,
+    "temp_windows_files": null,
+    "temp_windows_complete": null,
+    "recycle_bin_mb": 5.0,
+    "recycle_bin_items": 3,
+    "startup_entries": 4,
+    "mem_available_mb": 8192,
+    "mem_total_mb": 16384,
+    "autostart": [
+      "Run (user): Acme Updater"
+    ],
+    "snapshot_ms": 0.0
+  },
+  "snapshot_after": {
+    "taken_at": "2026-11-02T08:00:08.123456+00:00",
+    "free_gb": 100.5,
+    "total_gb": 476.0,
+    "temp_user_mb": null,
+    "temp_user_files": null,
+    "temp_user_complete": null,
+    "temp_windows_mb": null,
+    "temp_windows_files": null,
+    "temp_windows_complete": null,
+    "recycle_bin_mb": 5.0,
+    "recycle_bin_items": 3,
+    "startup_entries": 4,
+    "mem_available_mb": 8192,
+    "mem_total_mb": 16384,
+    "autostart": [
+      "Run (user): Acme Updater"
+    ],
+    "snapshot_ms": 0.0
+  },
+  "actions": [
+    {
+      "timestamp": "2026-11-02T08:00:03.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_disk_report",
+      "label": "Stav disku (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 0,
+      "dry_run": true,
+      "output": "[DRY-RUN] Write-Output 'Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001';\nWrite-Output 'Profil: C:\\Users\\zakaznik\\Documents, IP 192.0.2.10, <b>žltý kôň</b> & \"úvodzovky\"';\nWrite-Output 'PFJSON:{\"findings\": [{\"id\": \"disk.wear\", \"severity\": \"attention\", \"area\": \"disk\", \"msg_sk\": \"Disk je opotrebovaný na 81 %.\", \"msg_en\": \"The disk is 81 % worn.\", \"fix\": [\"fx_service_note\"]}, {\"id\": \"security.defender\", \"severity\": \"ok\", \"area\": \"security\", \"msg_sk\": \"Ochrana je zapnutá.\", \"msg_en\": \"Protection is on.\", \"fix\": []}]}';\nWrite-Output 'PFJSON:{\"metrics\": [{\"kind\": \"disk\", \"device\": \"00112233aabbccdd\", \"name\": \"ACME SSD 512GB\", \"wear_pct\": 81, \"power_on_hours\": 12345, \"temperature_c\": 38.5}]}'",
+      "command": "Write-Output 'Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001';\nWrite-Output 'Profil: C:\\Users\\zakaznik\\Documents, IP 192.0.2.10, <b>žltý kôň</b> & \"úvodzovky\"';\nWrite-Output 'PFJSON:{\"findings\": [{\"id\": \"disk.wear\", \"severity\": \"attention\", \"area\": \"disk\", \"msg_sk\": \"Disk je opotrebovaný na 81 %.\", \"msg_en\": \"The disk is 81 % worn.\", \"fix\": [\"fx_service_note\"]}, {\"id\": \"security.defender\", \"severity\": \"ok\", \"area\": \"security\", \"msg_sk\": \"Ochrana je zapnutá.\", \"msg_en\": \"Protection is on.\", \"fix\": []}]}';\nWrite-Output 'PFJSON:{\"metrics\": [{\"kind\": \"disk\", \"device\": \"00112233aabbccdd\", \"name\": \"ACME SSD 512GB\", \"wear_pct\": 81, \"power_on_hours\": 12345, \"temperature_c\": 38.5}]}'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T08:00:04.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_failing",
+      "label": "Zlyhá (vzorka)",
+      "risk": "SAFE",
+      "exit_code": 0,
+      "dry_run": true,
+      "output": "[DRY-RUN] Write-Output 'Prístup odmietnutý.'; exit 7",
+      "command": "Write-Output 'Prístup odmietnutý.'; exit 7",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T08:00:05.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_service_note",
+      "label": "Zmena s návratom (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": true,
+      "output": "[DRY-RUN] Write-Output 'changed'",
+      "command": "Write-Output 'changed'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    },
+    {
+      "timestamp": "2026-11-02T08:00:06.123456+00:00",
+      "module_id": "m01_fixture_basic",
+      "action_id": "fx_irreversible",
+      "label": "Zmena bez návratu (vzorka)",
+      "risk": "MODERATE",
+      "exit_code": 0,
+      "dry_run": true,
+      "output": "[DRY-RUN] Write-Output 'cleaned'",
+      "command": "Write-Output 'cleaned'",
+      "duration_sec": 0.5,
+      "category": "DIAGNOSTICS",
+      "warned": false,
+      "warning_text": "",
+      "elevated": true,
+      "already_applied": false,
+      "items": [],
+      "findings": [],
+      "metrics": [],
+      "custom": false
+    }
+  ],
+  "requires_restart": [],
+  "previous_comparison": null,
+  "module_summary": [
+    {
+      "module_id": "m01_fixture_basic",
+      "category": "DIAGNOSTICS",
+      "total": 4,
+      "ok": 4,
+      "failed": 0,
+      "dry_run": 4
+    }
+  ],
+  "job": {
+    "technician": "Ján Vzorový",
+    "client": "Eva Ukážková"
+  },
+  "events": [],
+  "restore_points": [],
+  "elevated": true,
+  "target_user": {
+    "status": "same",
+    "user": "PC\\technik",
+    "sid": "S-1-5-21-1000-2000-3000-1001"
+  },
+  "storage_fallback": false,
+  "client_summary": {
+    "found": [],
+    "fixed": [],
+    "recommended": []
+  },
+  "health_areas": {
+    "disk": "unknown",
+    "crashes": "unknown",
+    "security": "unknown",
+    "updates": "unknown",
+    "battery": "unknown",
+    "boot": "unknown",
+    "hardware": "unknown"
+  },
+  "branding": {
+    "company": "Vzorový servis s.r.o.",
+    "company_id": "IČO 00000000",
+    "contact": "servis@example.com",
+    "logo_mime": "image/png",
+    "logo": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  }
+}

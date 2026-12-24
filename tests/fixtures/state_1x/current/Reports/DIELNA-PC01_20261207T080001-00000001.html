@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="sk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-5VM5Pxro5ho4UktyPNdmXwn0OEKEUgV69UgT1SXX3LU='">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>PortableFix report 20261207T080001-00000001</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: #f4f5f9; --fg: #1f2335; --card: #ffffff; --card2: #eef0f6; --muted: #5a6078; --faint: #8b93a8;
+  --line: #d7dae5; --pre: #f4f5f9; --pre-fg: #1f2335; --on-badge: #ffffff;
+  --ok: #1e7b34; --fail: #c0392b; --warn: #9a6700; --accent: #2f5bd1; --purple: #6b45b8;
+  --banner: #fff6e0; --banner-fg: #5a3e00; --banner-info: #e8eefc; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #1a1b26; --fg: #c0caf5; --card: #24283b; --card2: #1f2335; --muted: #9aa5ce; --faint: #6b7394;
+  --line: #3b4261; --pre: #16161e; --pre-fg: #a9b1d6; --on-badge: #1a1b26;
+  --ok: #9ece6a; --fail: #f7768e; --warn: #e0af68; --accent: #7aa2f7; --purple: #bb9af7;
+  --banner: #3b2a1a; --banner-fg: #f5d9a8; --banner-info: #1f2a44; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--fg);
+       margin: 0; padding: 32px; font-size: 14px; }
+.wrap { max-width: 900px; margin: 0 auto; }
+h1 { color: var(--accent); font-size: 22px; margin: 0 0 4px 0; }
+h2 { color: var(--purple); font-size: 16px; margin: 28px 0 10px 0; }
+details.sec > summary { list-style: none; cursor: pointer; }
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary h2 { display: inline-block; }
+details.sec > summary h2::before { content: '\25BE '; color: var(--muted); }
+details.sec:not([open]) > summary h2::before { content: '\25B8 '; }
+.meta { color: var(--muted); margin-bottom: 20px; line-height: 1.6; }
+.attention { background: var(--banner); color: var(--banner-fg); border-left: 4px solid var(--warn);
+             border-radius: 8px; padding: 10px 16px; margin: 0 0 14px 0; }
+.attention h2 { margin: 0 0 6px 0; color: inherit; font-size: 15px; }
+.attention ul { margin: 0; padding-left: 20px; color: inherit; }
+.attention a { color: inherit; }
+.chips { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+.chip { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px;
+        text-align: center; min-width: 88px; }
+.chip .num { font-size: 20px; font-weight: bold; display: block; }
+.chip.ok .num { color: var(--ok); }
+.chip.fail .num { color: var(--fail); }
+.chip.dry .num { color: var(--warn); }
+.chip .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.client-summary .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.client-summary .cols > div { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; }
+.client-summary h3 { margin: 4px 0; font-size: 14px; }
+.client-summary ul { margin: 4px 0; padding-left: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0 0 0; }
+.tile { background: var(--card); border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px;
+        padding: 6px 10px; font-size: 13px; }
+.tile .area { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.tile .state { font-weight: bold; }
+.tile.ok { border-left-color: var(--ok); } .tile.ok .state { color: var(--ok); }
+.tile.attention { border-left-color: var(--warn); } .tile.attention .state { color: var(--warn); }
+.tile.critical { border-left-color: var(--fail); } .tile.critical .state { color: var(--fail); }
+.tile.unknown { border-left-color: var(--faint); } .tile.unknown .state { color: var(--muted); }
+.sev.critical { color: var(--fail); font-weight: bold; }
+.sev.attention { color: var(--warn); font-weight: bold; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px;
+        margin-bottom: 8px; border-left: 3px solid var(--line); scroll-margin-top: 16px; }
+.card.fail { border-left: 3px solid var(--fail); }
+.card:target { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.status { font-weight: bold; font-size: 12px; border-radius: 8px; padding: 1px 9px; color: var(--on-badge); }
+.status.ok { background: var(--ok); }
+.status.fail { background: var(--fail); }
+.status.preview { background: var(--faint); }
+.label { font-weight: 600; flex: 1; min-width: 12em; }
+.badge { font-size: 10px; font-weight: bold; border-radius: 7px; padding: 1px 8px; color: var(--on-badge);
+         background: var(--faint); }
+.badge.risk-safe { background: var(--ok); }
+.badge.risk-moderate { background: var(--warn); }
+.badge.risk-destructive { background: var(--fail); }
+.badge.risk-requires_reboot { background: var(--purple); }
+.mod { color: var(--muted); font-size: 12px; }
+.ts { color: var(--muted); font-size: 11px; }
+.dry-tag { color: var(--warn); font-size: 11px; font-weight: bold; }
+details { margin-top: 8px; }
+summary { color: var(--accent); cursor: pointer; font-size: 12px; }
+details.cmd summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.cmd[open] summary code { display: none; }
+summary code { font-family: 'Cascadia Mono', Consolas, monospace; color: var(--muted); }
+pre { background: var(--pre); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto;
+      font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: var(--pre-fg);
+      white-space: pre-wrap; word-break: break-word; }
+pre em { color: var(--muted); }
+ul { color: var(--fg); }
+a { color: var(--accent); }
+.table-wrap { overflow-x: auto; margin-bottom: 8px; }
+table.summary { border-collapse: collapse; width: 100%; background: var(--card); border-radius: 8px;
+                overflow: hidden; font-size: 13px; }
+table.summary th, table.summary td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+table.summary th { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 600;
+                   background: var(--card2); }
+table.summary td.n, table.summary th.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.summary tr:last-child td { border-bottom: none; }
+table.summary td.cat { color: var(--muted); font-size: 12px; }
+table.summary td.ok-n { color: var(--ok); }
+table.summary td.fail-n { color: var(--fail); font-weight: bold; }
+table.summary td.dry-n { color: var(--warn); }
+table.summary td.zero { color: var(--faint); font-weight: normal; }
+.failed-list { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--fail);
+               border-radius: 8px; padding: 10px 16px 10px 34px; margin: 0; }
+.failed-list li { margin: 3px 0; }
+.failed-list .mod { margin-left: 6px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px;
+           position: sticky; top: 38px; z-index: 1; background: var(--bg); padding: 8px 0; }
+nav.toc { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; gap: 14px;
+          overflow-x: auto; white-space: nowrap; padding: 8px 0; margin-bottom: 4px; font-size: 13px;
+          border-bottom: 1px solid var(--line); }
+.print-opt { font-size: 13px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: none; border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: none; }
+button { font: inherit; font-size: 13px; background: var(--card); color: var(--fg); padding: 6px 12px;
+         cursor: pointer; border: 1px solid var(--line); border-radius: 8px; }
+.seg button { border-radius: 0; }
+button:hover { background: var(--card2); }
+button[aria-pressed="true"] { background: var(--accent); color: var(--on-badge); font-weight: 600; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="search"] { font: inherit; font-size: 13px; background: var(--pre); color: var(--fg);
+                       border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+                       flex: 1; min-width: 160px; }
+input[type="search"]::placeholder { color: var(--faint); }
+.print-btn { margin-left: auto; }
+.empty { color: var(--muted); font-style: italic; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+           clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.job { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+       margin: 0 0 14px 0; line-height: 1.6; }
+.job strong { color: var(--fg); }
+.job-note { white-space: pre-wrap; margin-top: 4px; color: var(--fg); }
+.job-note .lbl { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.banner { background: var(--banner); border-left: 3px solid var(--warn); color: var(--banner-fg); border-radius: 8px;
+          padding: 10px 14px; margin: 0 0 14px 0; font-weight: 600; }
+.banner.redacted { background: var(--banner-info); border-left-color: var(--accent); color: var(--fg); font-weight: normal; }
+.warned-tag { color: var(--warn); font-size: 11px; font-weight: bold; }
+.warn-text { color: var(--muted); font-size: 12px; margin-top: 6px; font-style: italic; white-space: pre-line; }
+.rp-fail { color: var(--fail); font-weight: bold; }
+.events { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px 10px 34px; margin: 0; }
+.events li { margin: 4px 0; }
+.events .ts { margin-right: 6px; }
+table.snapshot tbody th { font-weight: 600; color: var(--fg); text-transform: none; font-size: 13px;
+                          background: none; }
+table.snapshot td.delta { font-weight: bold; color: var(--muted); white-space: nowrap; }
+table.snapshot td.delta.good { color: var(--ok); }
+table.snapshot td.delta.bad { color: var(--fail); }
+.snap-note { color: var(--muted); font-size: 12px; margin: 4px 0 0 0; }
+.brand { display: flex; align-items: center; gap: 14px; margin: 0 0 12px 0; }
+.brand-logo { max-height: 64px; max-width: 220px; object-fit: contain; }
+.brand-text { line-height: 1.5; color: var(--muted); }
+.brand-text strong { color: var(--fg); font-size: 15px; }
+.brand-contact { white-space: pre-line; }
+dl.form { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 0;
+          display: grid; grid-template-columns: minmax(9em, max-content) 1fr; gap: 6px 16px; }
+dl.form dt { color: var(--muted); font-size: 12px; }
+dl.form dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.form-note { color: var(--muted); font-size: 12px; margin: 6px 0 0 0; }
+table.summary td.check-pass { color: var(--ok); font-weight: bold; }
+table.summary td.check-fail { color: var(--fail); font-weight: bold; }
+table.summary td.check-na { color: var(--muted); }
+footer.foot { color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 8px; }
+@media print {
+  :root { --bg: #fff; --fg: #111; --card: #fff; --card2: #eee; --muted: #444; --faint: #888; --line: #bbb;
+          --pre: #f4f4f4; --pre-fg: #111; --on-badge: #fff; --ok: #1e7b34; --fail: #c0392b; --warn: #9a6700;
+          --accent: #111; --purple: #222; --banner: #fff; --banner-fg: #111; --banner-info: #fff; }
+  @page { margin: 14mm; }
+  body { padding: 0; font-size: 11pt; }
+  .wrap { max-width: none; }
+  h2 { border-bottom: 1px solid #999; padding-bottom: 2px; break-after: avoid; }
+  details.sec > summary h2::before { content: none !important; }
+  .toolbar, .no-print, nav.toc, #pf-no-match { display: none !important; }
+  /* Print the whole log even if a screen filter is active. */
+  .card[hidden] { display: block !important; }
+  .card, tr { break-inside: avoid; page-break-inside: avoid; }
+  .card.fail, .failed-list { border-left: 4px solid var(--fail); }
+  .card:target { outline: none; }
+  a { color: var(--fg); text-decoration: none; }
+  details::details-content { content-visibility: visible; display: block; }
+  /* PowerShell is noise for the client; outputs only where something failed. */
+  /* The toolbar checkbox (body.print-full) brings them back. */
+  body:not(.print-full) details.cmd, body:not(.print-full) .card:not(.fail) details { display: none; }
+  section.actions { break-before: page; }
+  footer.foot { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; }
+  .status, .badge, .tile { border: 1px solid #555; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style></head>
+<body><main class="wrap">
+<header class="brand"><img class="brand-logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Vzorový servis s.r.o."><div class="brand-text"><strong>Vzorový servis s.r.o.</strong><br>IČO: IČO 00000000<br><span class="brand-contact">servis@example.com</span></div></header>
+<h1>PortableFix &mdash; DIELNA-PC01</h1>
+
+<nav class="toc no-print" aria-label="Obsah"><a href="#pf-h-snapshot">Pred / po</a><a href="#pf-h-modules">Prehľad podľa kategórií</a><a href="#pf-h-actions">Priebeh akcií</a></nav>
+<div class="job">Technik: <strong>Ján Vzorový</strong> &middot; Klient / zákazka: <strong>Eva Ukážková</strong><br>Profil používateľa: <strong>PC\zakaznik</strong> (S-1-5-21-1000-2000-3000-1002) &mdash; prihlásený klient, PortableFix bežal pod iným účtom</div>
+
+<div class="meta">Beh 20261207T080001-00000001 &middot; Windows-11-10.0.26100-SP0 &middot; PortableFix v1.25.0<br>
+Vygenerované: 07.12.2026 09:00 UTC+01:00<br>
+Voľné miesto: 100,0 GB &rarr; 100,5 GB (+0,5 GB)<br>
+Spustené ako správca: áno</div>
+<section class="client-summary"><h2>Súhrn pre klienta</h2><div class="cols"><div><h3>Nájdené</h3><p class="empty">Kontroly nenašli žiadny problém.</p></div><div><h3>Opravené</h3><p class="empty">Nič sa nemenilo.</p></div><div><h3>Odporúčané</h3><p class="empty">Nič ďalšie netreba.</p></div><div><h3>Nepodarilo sa</h3><p class="empty">Všetko prebehlo.</p></div></div></section>
+<div class="tiles"><div class="tile unknown"><span class="area">Disk</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Pády</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Bezpečnosť</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Aktualizácie</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Batéria</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Štart systému</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div><div class="tile unknown"><span class="area">Hardvér a ovládače</span><span class="state"><span aria-hidden="true">?</span> Nekontrolované</span></div></div>
+<div class="chips">
+<div class="chip"><span class="num">4</span><span class="lbl">Akcie</span></div>
+<div class="chip ok"><span class="num">0</span><span class="lbl">OK</span></div>
+<div class="chip fail"><span class="num">0</span><span class="lbl">Zlyhalo</span></div>
+<div class="chip dry"><span class="num">4</span><span class="lbl">Dry-run</span></div>
+</div>
+
+<section aria-labelledby="pf-h-snapshot"><h2 id="pf-h-snapshot">Pred / po</h2><div class="table-wrap"><table class="summary snapshot"><thead><tr><th scope="col">Ukazovateľ</th><th scope="col" class="n">Pred</th><th scope="col" class="n">Po</th><th scope="col" class="n">Zmena</th></tr></thead><tbody><tr><th scope="row">Voľné miesto na systémovom disku</th><td class="n">100 GB</td><td class="n">100.5 GB</td><td class="n delta good"><span aria-hidden="true">&#10003; </span><span class="sr-only">zlepšenie: </span>+0.5 GB</td></tr><tr><th scope="row">Kôš</th><td class="n">5 MB</td><td class="n">5 MB</td><td class="n delta same">0 MB</td></tr><tr><th scope="row">Programy pri štarte (kľúče Run)</th><td class="n">4</td><td class="n">4</td><td class="n delta same">0</td></tr><tr><th scope="row">Dostupná pamäť RAM</th><td class="n">8 GB</td><td class="n">8 GB</td><td class="n delta same">0 MB</td></tr></tbody></table></div></section>
+
+
+<section aria-labelledby="pf-h-modules"><details class="sec" open><summary><h2 id="pf-h-modules">Prehľad podľa kategórií</h2></summary><div class="table-wrap"><table class="summary"><thead><tr><th scope="col">Modul</th><th scope="col">Kategória</th><th scope="col" class="n">Spolu</th><th scope="col" class="n">OK</th><th scope="col" class="n">Zlyhalo</th><th scope="col" class="n">Dry-run</th></tr></thead><tbody><tr><td>m01_fixture_basic</td><td class="cat">Diagnostika</td><td class="n">4</td><td class="n ok-n">4</td><td class="n fail-n zero">0</td><td class="n dry-n">4</td></tr></tbody></table></div></details></section>
+
+
+<section class="actions" aria-labelledby="pf-h-actions"><h2 id="pf-h-actions">Priebeh akcií</h2>
+<div class="toolbar no-print" id="pf-toolbar" hidden><div class="seg" role="group" aria-label="Filter akcií"><button type="button" data-filter="all" aria-pressed="true">Všetky</button><button type="button" data-filter="fail" aria-pressed="false">Len zlyhané</button><button type="button" data-filter="changes" aria-pressed="false">Len zmeny (bez dry-run)</button></div><label for="pf-search" class="sr-only">Hľadať akciu</label><input type="search" id="pf-search" placeholder="Hľadať podľa názvu…" autocomplete="off"><label class="print-opt"><input type="checkbox" id="pf-print-full">Pri tlači zahrnúť príkazy a výstupy</label><button type="button" id="pf-print" class="print-btn">Tlačiť / uložiť ako PDF</button></div>
+<p class="empty" id="pf-no-match" hidden>Žiadna akcia nezodpovedá filtru.</p>
+<div class="card preview" id="action-1" data-status="preview" data-dry="1" data-search="stav disku (vzorka) m01_fixture_basic fx_disk_report"><div class="row"><span class="status preview">NÁHĽAD</span><span class="label">Stav disku (vzorka)</span><span class="dry-tag">DRY-RUN</span><span class="badge risk-safe" data-risk="SAFE"><span aria-hidden="true">✓</span> Bezpečné</span><span class="mod">m01_fixture_basic</span><span class="ts">07.12.2026 09:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001&#x27;; Write-Output…</code></summary><pre>Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001&#x27;;
+Write-Output &#x27;Profil: C:\Users\zakaznik\Documents, IP 192.0.2.10, &lt;b&gt;žltý kôň&lt;/b&gt; &amp; &quot;úvodzovky&quot;&#x27;;
+Write-Output &#x27;PFJSON:{&quot;findings&quot;: [{&quot;id&quot;: &quot;disk.wear&quot;, &quot;severity&quot;: &quot;attention&quot;, &quot;area&quot;: &quot;disk&quot;, &quot;msg_sk&quot;: &quot;Disk je opotrebovaný na 81 %.&quot;, &quot;msg_en&quot;: &quot;The disk is 81 % worn.&quot;, &quot;fix&quot;: [&quot;fx_service_note&quot;]}, {&quot;id&quot;: &quot;security.defender&quot;, &quot;severity&quot;: &quot;ok&quot;, &quot;area&quot;: &quot;security&quot;, &quot;msg_sk&quot;: &quot;Ochrana je zapnutá.&quot;, &quot;msg_en&quot;: &quot;Protection is on.&quot;, &quot;fix&quot;: []}]}&#x27;;
+Write-Output &#x27;PFJSON:{&quot;metrics&quot;: [{&quot;kind&quot;: &quot;disk&quot;, &quot;device&quot;: &quot;00112233aabbccdd&quot;, &quot;name&quot;: &quot;ACME SSD 512GB&quot;, &quot;wear_pct&quot;: 81, &quot;power_on_hours&quot;: 12345, &quot;temperature_c&quot;: 38.5}]}&#x27;</pre></details><details><summary>Výstup</summary><pre>[DRY-RUN] Write-Output &#x27;Disk: ACME SSD 512GB, sériové číslo: ACME-0000-0001&#x27;;
+Write-Output &#x27;Profil: C:\Users\zakaznik\Documents, IP 192.0.2.10, &lt;b&gt;žltý kôň&lt;/b&gt; &amp; &quot;úvodzovky&quot;&#x27;;
+Write-Output &#x27;PFJSON:{&quot;findings&quot;: [{&quot;id&quot;: &quot;disk.wear&quot;, &quot;severity&quot;: &quot;attention&quot;, &quot;area&quot;: &quot;disk&quot;, &quot;msg_sk&quot;: &quot;Disk je opotrebovaný na 81 %.&quot;, &quot;msg_en&quot;: &quot;The disk is 81 % worn.&quot;, &quot;fix&quot;: [&quot;fx_service_note&quot;]}, {&quot;id&quot;: &quot;security.defender&quot;, &quot;severity&quot;: &quot;ok&quot;, &quot;area&quot;: &quot;security&quot;, &quot;msg_sk&quot;: &quot;Ochrana je zapnutá.&quot;, &quot;msg_en&quot;: &quot;Protection is on.&quot;, &quot;fix&quot;: []}]}&#x27;;
+Write-Output &#x27;PFJSON:{&quot;metrics&quot;: [{&quot;kind&quot;: &quot;disk&quot;, &quot;device&quot;: &quot;00112233aabbccdd&quot;, &quot;name&quot;: &quot;ACME SSD 512GB&quot;, &quot;wear_pct&quot;: 81, &quot;power_on_hours&quot;: 12345, &quot;temperature_c&quot;: 38.5}]}&#x27;</pre></details></div>
+<div class="card preview" id="action-2" data-status="preview" data-dry="1" data-search="zlyhá (vzorka) m01_fixture_basic fx_failing"><div class="row"><span class="status preview">NÁHĽAD</span><span class="label">Zlyhá (vzorka)</span><span class="dry-tag">DRY-RUN</span><span class="badge risk-safe" data-risk="SAFE"><span aria-hidden="true">✓</span> Bezpečné</span><span class="mod">m01_fixture_basic</span><span class="ts">07.12.2026 09:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;Prístup odmietnutý.&#x27;; exit 7</code></summary><pre>Write-Output &#x27;Prístup odmietnutý.&#x27;; exit 7</pre></details><details><summary>Výstup</summary><pre>[DRY-RUN] Write-Output &#x27;Prístup odmietnutý.&#x27;; exit 7</pre></details></div>
+<div class="card preview" id="action-3" data-status="preview" data-dry="1" data-search="zmena s návratom (vzorka) m01_fixture_basic fx_service_note"><div class="row"><span class="status preview">NÁHĽAD</span><span class="label">Zmena s návratom (vzorka)</span><span class="dry-tag">DRY-RUN</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m01_fixture_basic</span><span class="ts">07.12.2026 09:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;changed&#x27;</code></summary><pre>Write-Output &#x27;changed&#x27;</pre></details><details><summary>Výstup</summary><pre>[DRY-RUN] Write-Output &#x27;changed&#x27;</pre></details></div>
+<div class="card preview" id="action-4" data-status="preview" data-dry="1" data-search="zmena bez návratu (vzorka) m01_fixture_basic fx_irreversible"><div class="row"><span class="status preview">NÁHĽAD</span><span class="label">Zmena bez návratu (vzorka)</span><span class="dry-tag">DRY-RUN</span><span class="badge risk-moderate" data-risk="MODERATE"><span aria-hidden="true">!</span> Stredné</span><span class="mod">m01_fixture_basic</span><span class="ts">07.12.2026 09:00 UTC+01:00</span><span class="ts dur">Trvanie: 0,5 s</span></div><details class="cmd"><summary>Príkaz: <code>Write-Output &#x27;cleaned&#x27;</code></summary><pre>Write-Output &#x27;cleaned&#x27;</pre></details><details><summary>Výstup</summary><pre>[DRY-RUN] Write-Output &#x27;cleaned&#x27;</pre></details></div>
+</section>
+
+
+<footer class="foot">Beh 20261207T080001-00000001 &middot; Vygenerované: 07.12.2026 09:00 UTC+01:00 &middot; PortableFix v1.25.0</footer>
+</main>
+<script>
+(function () {
+  var bar = document.getElementById('pf-toolbar');
+  if (!bar) return;
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-status]'));
+  var buttons = Array.prototype.slice.call(bar.querySelectorAll('button[data-filter]'));
+  var search = document.getElementById('pf-search');
+  var noMatch = document.getElementById('pf-no-match');
+  var mode = 'all';
+  function apply() {
+    var term = search.value.trim().toLowerCase();
+    var shown = 0;
+    cards.forEach(function (c) {
+      var ok = mode === 'all' ||
+        (mode === 'fail' && c.getAttribute('data-status') === 'fail') ||
+        (mode === 'changes' && c.getAttribute('data-dry') === '0');
+      if (ok && term) ok = (c.getAttribute('data-search') || '').indexOf(term) !== -1;
+      c.hidden = !ok;
+      if (ok) shown++;
+    });
+    buttons.forEach(function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute('data-filter') === mode ? 'true' : 'false');
+    });
+    if (noMatch) noMatch.hidden = shown !== 0 || cards.length === 0;
+  }
+  buttons.forEach(function (b) {
+    b.addEventListener('click', function () { mode = b.getAttribute('data-filter'); apply(); });
+  });
+  search.addEventListener('input', apply);
+  var full = document.getElementById('pf-print-full');
+  if (full) full.addEventListener('change', function () {
+    document.body.classList.toggle('print-full', full.checked);
+  });
+  var printBtn = document.getElementById('pf-print');
+  if (printBtn) printBtn.addEventListener('click', function () { window.print(); });
+  // A link from the failed-actions list must never land on a filtered-out card.
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#action-"]') : null;
+    if (!a) return;
+    var target = document.getElementById(a.getAttribute('href').slice(1));
+    if (target && target.hidden) { mode = 'all'; search.value = ''; apply(); }
+  });
+  // Browsers without ::details-content would print collapsed output - open
+  // every <details> for the printout and restore the user's state afterwards.
+  var reopened = [];
+  window.addEventListener('beforeprint', function () {
+    reopened = Array.prototype.slice.call(document.querySelectorAll('details:not([open])'));
+    reopened.forEach(function (d) { d.open = true; });
+  });
+  window.addEventListener('afterprint', function () {
+    reopened.forEach(function (d) { d.open = false; });
+    reopened = [];
+  });
+  bar.hidden = false;
+  apply();
+})();
+</script>
+</body></html>

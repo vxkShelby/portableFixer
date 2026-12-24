@@ -703,10 +703,15 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   odinštalovanie programov alebo vytváranie bodu obnovenia, appka
   odovzdanie aktualizácie odmietne a povie prečo. Zatvorenie appky počas sťahovania ho čisto preruší. Po
   aktualizácii sa appka spustí sama; kým aktualizácia beží, ručne
-  spustená appka iba oznámi, že sa práve aktualizuje. Záznamy
+  spustená appka iba oznámi, že sa práve aktualizuje. S právami
+  správcu na USB kľúči alebo pri inštalácii pre jedného používateľa
+  aktualizátor spustí novú verziu, len ak `App/` stále zodpovedá
+  podpísanému `SHA256SUMS`. Záznamy
   o aktualizácii sú v `%TEMP%\PortableFixUpdate` (`update_log_<pid>.txt`,
   `launch_<pid>.txt`) - čistenie temp súborov (`user_temp`) ich
-  nemaže; staršie ako 14 dní appka pri štarte odstráni.
+  nemaže; staršie ako 14 dní appka pri štarte odstráni. Aktualizácia
+  spustená s právami správcu zapisuje do
+  `C:\Windows\Temp\PortableFixUpdateLog-*` (čistí ich `system_temp`).
 - **Tichý režim (bez siete na pozadí):** prepínač nad panelom
   systémových informácií, uložený v `Data/settings.json`
   (`quiet_mode`, predvolene vypnutý). Keď je zapnutý, appka sama od
@@ -767,8 +772,9 @@ appky, kým ho neprečíta ďalšie spustenie. Pri hlásení problému zbaľ cel
 priečinok `%TEMP%\PortableFixUpdate` (a `Data\update_status.txt`, ak tam
 ešte je) do ZIP a prilož ho k
 [issue na GitHube](https://github.com/vxkShelby/portableFixer/issues/new).
-Appka reštartovaná ako administrátor pod iným účtom zapisuje do `%TEMP%`
-toho účtu.
+Appka spustená ako administrátor zapisuje tie isté súbory do nového
+priečinka `C:\Windows\Temp\PortableFixUpdateLog-*`, ktorý môžu otvoriť len
+administrátori.
 
 Verzie 1.11.4 a staršie sa samé aktualizovať nevedia (appka sa zavrie a
 nič sa nenainštaluje); tie treba raz aktualizovať ručne: zavri appku a

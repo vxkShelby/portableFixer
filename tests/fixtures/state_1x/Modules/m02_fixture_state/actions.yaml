@@ -1,0 +1,57 @@
+# Actions that leave files under Backups/<run_id>/. v1.5.0 cannot load this module.
+module_id: m02_fixture_state
+category: REPAIR
+actions:
+  - id: fx_ops_user
+    label_sk: Nastavenia používateľa (vzorka)
+    label_en: User settings (sample)
+    risk: MODERATE
+    ops:
+      - reg_set: {path: 'HKCU\Software\PortableFixFixture', name: Existing, type: DWord, value: 1}
+      - reg_set: {path: 'HKCU\Software\PortableFixFixture\New\Deep', name: Created, type: String, value: "it's new"}
+      - reg_delete: {path: 'HKCU\Software\PortableFixFixture', name: Removed}
+      - reg_set: {path: 'HKCU\Software\Classes\PortableFixFixture', name: (default), type: String, value: ''}
+  - id: fx_ops_machine
+    label_sk: Nastavenia počítača (vzorka)
+    label_en: Computer settings (sample)
+    risk: MODERATE
+    ops:
+      - reg_set: {path: 'HKLM\SOFTWARE\PortableFixFixture', name: Bytes, type: Binary, value: [1, 2, 3]}
+      - reg_set: {path: 'HKLM\SOFTWARE\PortableFixFixture', name: List, type: MultiString, value: [c]}
+      - reg_set: {path: 'HKLM\SOFTWARE\PortableFixFixture', name: Expand, type: ExpandString, value: '%TEMP%\new'}
+      - reg_delete: {path: 'HKLM\SOFTWARE\PortableFixFixture', name: Big}
+      - service_start_type: {name: PFFixtureSvc, start_type: disabled}
+      - task_state: {path: '\PortableFixFixture\Task', enabled: false}
+  - id: fx_items
+    label_sk: Výber položiek (vzorka)
+    label_en: Pick items (sample)
+    risk: MODERATE
+    items_command: |-
+      Write-Output '{"id": "Acme.Updater", "label": "Acme Updater", "detail": "HKCU Run"}';
+      Write-Output '{"id": "{00000000-0000-0000-0000-000000000001}", "label": "Vzorka"}'
+    command: |-
+      foreach ($i in $__pfItems) { Write-Output ('disabled ' + $i); Write-Output ('PFJSON:' + (ConvertTo-Json -Compress -InputObject @{ undo = @{ id = $i; prior = @{ data = 'C:\Program Files\Acme\up.exe'; start = 2 } } })) }
+    undo_command: "Write-Output ('enabled ' + $__pfItem + ' ' + $__pfPrior.data)"
+  - id: fx_wipe
+    label_sk: Nevratné zmazanie (vzorka)
+    label_en: Permanent delete (sample)
+    risk: DESTRUCTIVE
+    command: "Write-Output 'wiped'"
+  - id: fx_restart_first
+    label_sk: Reštart pred ďalšou akciou (vzorka)
+    label_en: Restart before the next action (sample)
+    risk: REQUIRES_REBOOT
+    restart_before_next: true
+    command: "Write-Output 'pending restart'"
+  # Still waiting for the restart in pending_batch.json.
+  - id: fx_check_later
+    label_sk: Kontrola po reštarte (vzorka)
+    label_en: Check after the restart (sample)
+    risk: SAFE
+    command: "Write-Output 'checked'"
+  - id: fx_items_later
+    label_sk: Položky po reštarte (vzorka)
+    label_en: Items after the restart (sample)
+    risk: MODERATE
+    items_command: "Write-Output '{\"id\": \"Acme.Updater\"}'"
+    command: "Write-Output 'items'"

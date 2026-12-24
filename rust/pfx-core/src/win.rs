@@ -15,6 +15,14 @@
 //! * [`on_ctrl_c`] - SetConsoleCtrlHandler: Ctrl+C cancels the run (phase 2b).
 //! * [`windows_directory`] - GetSystemWindowsDirectoryW (`paths._windows_dir`).
 //! * [`Win32Api`] - the calls of `target_user.Win32Api` (phase 2b).
+//! * [`registry_text`], [`set_registry_text`] - one text value (`install_registry.py`).
+//! * [`registry_key_exists`], [`registry_multi_text`], [`power_status`], [`free_bytes`]
+//!   - the pre-flight probes (`preflight.py`); None always means "cannot tell".
+//! * [`process_images`] - `panel_safety.list_processes`.
+//! * [`registry_raw`], [`set_registry_raw`] - any value, to put it back (`restore_point.py`).
+//! * [`registry_values`], [`registry_subkeys`], [`disk_space`], [`local_drives`],
+//!   [`physical_memory`], [`processor_count`] - the read-only probes of
+//!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
 //! * [`stop_handle_inheritance`] - no handle pfx inherited reaches a child.
 #![allow(unsafe_code)]
 
@@ -22,8 +30,8 @@ use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
@@ -31,25 +39,34 @@ use windows_sys::Win32::Security::{
     TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
     TOKEN_USER,
 };
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
+    REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
     WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_PROCESS_INFOW,
 };
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+    GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcessToken, OpenThread, ResumeThread,
-    THREAD_SUSPEND_RESUME,
+    GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenMutexW, OpenProcess,
+    OpenProcessToken, OpenThread, QueryFullProcessImageNameW, ResumeThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    SYNCHRONIZATION_SYNCHRONIZE, THREAD_SUSPEND_RESUME,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -69,6 +86,22 @@ pub fn computer_name() -> Option<String> {
     // sets it to the number of units written, excluding the terminating NUL.
     let ok = unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, buf.as_mut_ptr(), &mut size) };
     (ok != 0 && (size as usize) < buf.len()).then(|| String::from_utf16_lossy(&buf[..size as usize]))
+}
+
+/// `update_swap.mutex_present`: some process holds the named mutex. Opened,
+/// never created, so a probe cannot be mistaken for a holder.
+pub fn mutex_present(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated and outlives the call.
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        // An elevated process's mutex can refuse this one: it exists all the same.
+        // SAFETY: reads this thread's last error, set by the call above.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    // SAFETY: the handle opened above, closed once.
+    unsafe { CloseHandle(handle) };
+    true
 }
 
 /// True when this process runs with an elevated (administrator) token.
@@ -325,6 +358,329 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
     Some(text)
 }
 
+/// RegGetValueW: the value's type and bytes (a text with its NUL); `flags`
+/// restricts the type (RRF_RT_*). Err: the Windows error code.
+fn registry_value(root: HKEY, subkey: &str, value: &str, flags: u32) -> Result<(u32, Vec<u8>), u32> {
+    let (subkey, value) = (wide(subkey), wide(value));
+    let mut size = 0u32;
+    // SAFETY: a size query: null data pointer, size receives the byte count.
+    let rc = unsafe {
+        RegGetValueW(
+            root,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if rc != 0 {
+        return Err(rc);
+    }
+    let (mut data, mut kind) = (vec![0u8; size as usize], 0u32);
+    // SAFETY: data has exactly `size` writable bytes; size is updated to what was written.
+    let rc = unsafe {
+        RegGetValueW(root, subkey.as_ptr(), value.as_ptr(), flags, &mut kind, data.as_mut_ptr().cast(), &mut size)
+    };
+    if rc != 0 {
+        return Err(rc);
+    }
+    data.truncate(size as usize);
+    Ok((kind, data))
+}
+
+/// The text of a registry string's bytes, up to its NUL.
+fn registry_string(data: &[u8]) -> String {
+    let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+/// The registry roots `install_registry.py` uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hive {
+    CurrentUser,
+    LocalMachine,
+    Users,
+}
+
+impl Hive {
+    fn key(self) -> HKEY {
+        match self {
+            Hive::CurrentUser => HKEY_CURRENT_USER,
+            Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+            Hive::Users => HKEY_USERS,
+        }
+    }
+}
+
+/// A value read as text, %VARIABLES% not expanded (`winreg.QueryValueEx`).
+/// None: missing or refused; Some(None): there, but not text.
+pub fn registry_text(hive: Hive, key: &str, name: &str) -> Option<Option<String>> {
+    let (kind, data) = registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND).ok()?;
+    Some((kind == REG_SZ || kind == REG_EXPAND_SZ).then(|| registry_string(&data)))
+}
+
+/// Whether a key is there. None: cannot tell (refused, ...).
+pub fn registry_key_exists(hive: Hive, key: &str) -> Option<bool> {
+    let key = wide(key);
+    let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: key is NUL-terminated; handle receives a key handle, closed below.
+    match unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_READ, &mut handle) } {
+        ERROR_SUCCESS => {
+            // SAFETY: the key this function opened, closed once.
+            unsafe { RegCloseKey(handle) };
+            Some(true)
+        }
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Some(false),
+        _ => None,
+    }
+}
+
+/// The non-empty texts of a REG_MULTI_SZ value (another type is read as
+/// one, too), none when it is missing. None: cannot tell (refused, ...).
+pub fn registry_multi_text(hive: Hive, key: &str, name: &str) -> Option<Vec<String>> {
+    let Some((_, data)) = registry_raw(hive, key, name)? else { return Some(Vec::new()) };
+    let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    Some(units.split(|&u| u == 0).filter(|t| !t.is_empty()).map(String::from_utf16_lossy).collect())
+}
+
+/// A value's type and bytes. None: refused; Some(None): no such value (or key).
+pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Vec<u8>)>> {
+    match registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND) {
+        Ok(value) => Some(Some(value)),
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// GetSystemPowerStatus: ACLineStatus, BatteryFlag, BatteryLifePercent.
+pub fn power_status() -> Option<(u8, u8, u8)> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: status is a writable SYSTEM_POWER_STATUS.
+    let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    ok.then_some((status.ACLineStatus, status.BatteryFlag, status.BatteryLifePercent))
+}
+
+/// One value of a key; its bytes as they are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryValue {
+    pub name: String,
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+/// A key opened for reading, closed when dropped.
+struct ReadKey(HKEY);
+
+impl ReadKey {
+    /// None: refused; Some(None): no such key.
+    fn open(hive: Hive, key: &str) -> Option<Option<ReadKey>> {
+        let key = wide(key);
+        let mut handle: HKEY = std::ptr::null_mut();
+        // SAFETY: key is NUL-terminated; handle receives a key handle, which the value returned owns.
+        match unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_READ, &mut handle) } {
+            0 => Some(Some(ReadKey(handle))),
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Some(None),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for ReadKey {
+    fn drop(&mut self) {
+        // SAFETY: the handle this value owns, closed once.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// Every value of a key, none when the key is missing. None: refused.
+pub fn registry_values(hive: Hive, key: &str) -> Option<Vec<RegistryValue>> {
+    let Some(key) = ReadKey::open(hive, key)? else { return Some(Vec::new()) };
+    let (mut count, mut longest) = (0u32, 0u32);
+    let null = std::ptr::null_mut();
+    // SAFETY: key.0 is open; the two out pointers are valid, every other one is optional.
+    let rc = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            std::ptr::null_mut(),
+            null,
+            std::ptr::null(),
+            null,
+            null,
+            null,
+            &mut count,
+            null,
+            &mut longest,
+            null,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    // A value name has at most 16,383 characters.
+    let mut name = vec![0u16; 16384];
+    let mut values = Vec::new();
+    for index in 0..count {
+        let (mut name_len, mut kind) = (name.len() as u32, 0u32);
+        let mut data = vec![0u8; longest as usize];
+        let mut size = longest;
+        // SAFETY: name and data are writable for the lengths passed, which receive what was written.
+        let rc = unsafe {
+            RegEnumValueW(
+                key.0,
+                index,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        data.truncate(size as usize);
+        values.push(RegistryValue { name: String::from_utf16_lossy(&name[..name_len as usize]), kind, data });
+    }
+    Some(values)
+}
+
+/// The names of a key's subkeys. None: missing or refused.
+pub fn registry_subkeys(hive: Hive, key: &str) -> Option<Vec<String>> {
+    let key = ReadKey::open(hive, key)??;
+    let mut names = Vec::new();
+    loop {
+        // A key name has at most 255 characters.
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: name is writable for len units, which receives the length without the NUL; the rest is optional.
+        let rc = unsafe {
+            RegEnumKeyExW(
+                key.0,
+                names.len() as u32,
+                name.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            return Some(names); // no more; as in Python, any error ends the list
+        }
+        names.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+}
+
+/// `shutil.disk_usage(folder)`: free and total bytes.
+pub fn disk_space(folder: &str) -> Option<(u64, u64)> {
+    let folder = wide(folder);
+    let (mut total, mut free) = (0u64, 0u64);
+    // SAFETY: folder is NUL-terminated; two out pointers are valid, the first is optional.
+    let ok = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) };
+    (ok != 0).then_some((free, total))
+}
+
+/// `C:\` and every other fixed or removable drive.
+pub fn local_drives() -> Vec<String> {
+    let drives = (b'A'..=b'Z').map(|letter| format!("{}:\\", letter as char));
+    // SAFETY: the path is NUL-terminated and outlives the call. 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED.
+    drives.filter(|drive| matches!(unsafe { GetDriveTypeW(wide(drive).as_ptr()) }, 2 | 3)).collect()
+}
+
+/// GlobalMemoryStatusEx: available and total physical memory in bytes.
+pub fn physical_memory() -> Option<(u64, u64)> {
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: status is a writable MEMORYSTATUSEX whose dwLength is set.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some((status.ullAvailPhys, status.ullTotalPhys))
+}
+
+/// `os.cpu_count()`: every logical processor, also beyond one group of 64.
+pub fn processor_count() -> u32 {
+    // SAFETY: no pointers; 0xFFFF = ALL_PROCESSOR_GROUPS.
+    unsafe { GetActiveProcessorCount(0xFFFF) }
+}
+
+/// `shutil.disk_usage(folder).free`.
+pub fn free_bytes(folder: &str) -> Option<u64> {
+    disk_space(folder).map(|(free, _)| free)
+}
+
+/// Id and image path of every process this one may query; None when
+/// Windows gives no process list.
+pub fn process_images() -> Option<Vec<(u32, String)>> {
+    // SAFETY: a process snapshot of the whole system; the handle is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut pids = Vec::new();
+    // SAFETY: entry is a PROCESSENTRY32W whose dwSize is set, as both calls require.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        pids.push(entry.th32ProcessID);
+        // SAFETY: as for Process32FirstW.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: the snapshot handle this function opened.
+    unsafe { CloseHandle(snapshot) };
+    if pids.is_empty() {
+        return None;
+    }
+    let mut buf = vec![0u16; 32768];
+    let mut images = Vec::new();
+    for pid in pids {
+        // SAFETY: OpenProcess returns a handle we own (or null: pid 0, a protected process).
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            continue;
+        }
+        let mut size = buf.len() as u32;
+        // SAFETY: size holds buf's length in UTF-16 units and receives the number written, without the NUL.
+        if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size) } != 0 {
+            images.push((pid, String::from_utf16_lossy(&buf[..size as usize])));
+        }
+        // SAFETY: closed exactly once.
+        unsafe { CloseHandle(process) };
+    }
+    Some(images)
+}
+
+/// Writes a REG_SZ value into an existing key; false when Windows refused.
+pub fn set_registry_text(hive: Hive, key: &str, name: &str, text: &str) -> bool {
+    let data: Vec<u8> = wide(text).iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    set_registry_raw(hive, key, name, Some((REG_SZ, &data)))
+}
+
+/// Writes a value (type and bytes) into an existing key, or deletes it (None);
+/// false when Windows refused.
+pub fn set_registry_raw(hive: Hive, key: &str, name: &str, value: Option<(u32, &[u8])>) -> bool {
+    let (key, name) = (wide(key), wide(name));
+    let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: key is NUL-terminated; handle receives a key handle, closed below.
+    if unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_SET_VALUE, &mut handle) } != 0 {
+        return false;
+    }
+    let rc = match value {
+        // SAFETY: handle is the open key, name is NUL-terminated; data is passed with its exact size in bytes.
+        Some((kind, data)) => unsafe {
+            RegSetValueExW(handle, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32)
+        },
+        // SAFETY: handle is the open key, name is NUL-terminated.
+        None => unsafe { RegDeleteValueW(handle, name.as_ptr()) },
+    };
+    // SAFETY: the key this function opened, closed once.
+    unsafe { RegCloseKey(handle) };
+    rc == 0
+}
+
 /// `target_user.Win32Api`: the real calls behind [`crate::target::detect`].
 pub struct Win32Api;
 
@@ -343,44 +699,6 @@ impl Win32Api {
         // SAFETY: freed exactly once.
         unsafe { WTSFreeMemory(buf.cast()) };
         text
-    }
-
-    /// RegGetValueW from HKLM; `flags` restricts the type (RRF_RT_*).
-    fn hklm_value(subkey: &str, value: &str, flags: u32) -> Option<Vec<u8>> {
-        let (subkey, value) = (wide(subkey), wide(value));
-        let mut size = 0u32;
-        // SAFETY: a size query: null data pointer, size receives the byte count.
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                subkey.as_ptr(),
-                value.as_ptr(),
-                flags,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        };
-        if rc != 0 || size == 0 {
-            return None;
-        }
-        let mut data = vec![0u8; size as usize];
-        // SAFETY: data has exactly `size` writable bytes; size is updated to what was written.
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                subkey.as_ptr(),
-                value.as_ptr(),
-                flags,
-                std::ptr::null_mut(),
-                data.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        (rc == 0).then(|| {
-            data.truncate(size as usize);
-            data
-        })
     }
 }
 
@@ -542,21 +860,22 @@ impl crate::target::Api for Win32Api {
     }
 
     fn admin_approval_type(&self) -> Option<u32> {
-        let data = Self::hklm_value(
+        let data = registry_value(
+            HKEY_LOCAL_MACHINE,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
             "TypeOfAdminApprovalMode",
             RRF_RT_REG_DWORD,
-        )?;
+        )
+        .ok()?
+        .1;
         Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
     }
 
     fn profile_path(&self, sid: &str) -> String {
         let subkey = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
         // RRF_RT_REG_SZ also returns a REG_EXPAND_SZ value, expanded (ExpandEnvironmentStrings).
-        let Some(data) = Self::hklm_value(&subkey, "ProfileImagePath", RRF_RT_REG_SZ) else { return String::new() };
-        let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
-        String::from_utf16_lossy(&units[..end])
+        registry_value(HKEY_LOCAL_MACHINE, &subkey, "ProfileImagePath", RRF_RT_REG_SZ)
+            .map_or_else(|_| String::new(), |(_, data)| registry_string(&data))
     }
 }
 
@@ -610,6 +929,41 @@ mod tests {
         assert!(!inherit(copy), "an inheritable handle survived the sweep");
         // SAFETY: the duplicate made above, closed once.
         unsafe { CloseHandle(copy) };
+    }
+
+    #[test]
+    fn registry_text_is_written_and_read_back() {
+        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteKeyW, REG_MULTI_SZ};
+        let key = format!(r"Software\pfx-core-test-{}", std::process::id());
+        assert!(!set_registry_text(Hive::CurrentUser, &key, "V", "x"), "a missing key is not created");
+        let mut handle: HKEY = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated name and a valid out pointer; the handle is closed at once.
+        unsafe {
+            assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr(), &mut handle), 0);
+            RegCloseKey(handle);
+        }
+        let missing = registry_text(Hive::CurrentUser, &key, "V");
+        let written = set_registry_text(Hive::CurrentUser, &key, "V", "%TEMP% \u{17e}");
+        let read = registry_text(Hive::CurrentUser, &key, "V");
+        let number = Some((4, vec![0xa0, 5, 0, 0])); // REG_DWORD 1440
+        let as_slice = number.as_ref().map(|(kind, data)| (*kind, data.as_slice()));
+        let set = set_registry_raw(Hive::CurrentUser, &key, "V", as_slice);
+        let raw = registry_raw(Hive::CurrentUser, &key, "V");
+        let deleted = set_registry_raw(Hive::CurrentUser, &key, "V", None);
+        let after = registry_raw(Hive::CurrentUser, &key, "V");
+        let exists = registry_key_exists(Hive::CurrentUser, &key);
+        let units: Vec<u8> = wide("a\0\0b\0").iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        assert!(set_registry_raw(Hive::CurrentUser, &key, "M", Some((REG_MULTI_SZ, &units))));
+        let texts = ["M", "V"].map(|name| registry_multi_text(Hive::CurrentUser, &key, name));
+        // SAFETY: the key this test made, without subkeys.
+        assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr()) }, 0);
+        assert_eq!((missing, written, read), (None, true, Some(Some("%TEMP% \u{17e}".into()))));
+        assert_eq!((set, raw, deleted, after), (true, Some(number), true, Some(None)));
+        assert_eq!((exists, registry_key_exists(Hive::CurrentUser, &key)), (Some(true), Some(false)));
+        assert_eq!(texts, [Some(vec!["a".to_owned(), "b".to_owned()]), Some(vec![])]);
+        assert_eq!(registry_multi_text(Hive::CurrentUser, &key, "M"), Some(vec![]), "a missing key");
+        let number = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        assert_eq!(registry_text(Hive::LocalMachine, number, "CurrentMajorVersionNumber"), Some(None));
     }
 
     #[test]
