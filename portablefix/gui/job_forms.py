@@ -7,11 +7,13 @@ forms and the timer as `_system` audit events, the branding into
 settings). Their rules live in the Qt-free intake.py and branding.py.
 """
 
+import base64
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QDateTime, Qt, QTimer, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -416,19 +419,21 @@ class WorkTimerWidget(QWidget):
         self.reload()
 
 
-class BrandingDialog(QDialog):
-    """Company, company ID (IČO), contact and logo for the report header.
-    The logo is checked (magic bytes, size) as soon as it is picked; a bad
-    one is refused here with the reason, never saved."""
+class BrandingForm(QWidget):
+    """Company, company ID (IČO), contact and logo for the report header,
+    with the logo's picture and a preview of the header. The logo is
+    checked (magic bytes, size) as soon as it is picked; a bad one is
+    refused here with the reason, never saved. `changed` fires when a field
+    is left or the logo changes."""
+
+    changed = Signal()
 
     def __init__(self, language: str, values: dict, parent=None):
         super().__init__(parent)
         self._language = language
         self.logo = values.get("logo", "") if branding.decode_logo(values.get("logo")) else ""
-        self.setWindowTitle(self._t("branding_dialog_title"))
-        self.setStyleSheet(style.stylesheet())
-        self.setMinimumWidth(440)
         form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
         hint = QLabel(self._t("branding_hint"))
         hint.setWordWrap(True)
         form.addRow(hint)
@@ -441,45 +446,71 @@ class BrandingDialog(QDialog):
         self.company_id_edit.setMaxLength(branding.MAX_COMPANY_ID_LENGTH)
         form.addRow(self._t("branding_company_id_label"), self.company_id_edit)
         self.contact_edit = QPlainTextEdit(values.get("contact", ""))
-        self.contact_edit.setObjectName("actionDetailCommand")
         fit_lines(self.contact_edit, 2)
         self.contact_edit.setTabChangesFocus(True)
         form.addRow(self._t("branding_contact_label"), self.contact_edit)
         logo_row = QWidget()
         logo_layout = QHBoxLayout(logo_row)
         logo_layout.setContentsMargins(0, 0, 0, 0)
+        self.logo_picture = QLabel()
+        logo_layout.addWidget(self.logo_picture)
         self.logo_label = QLabel()
         logo_layout.addWidget(self.logo_label, 1)
-        choose = QPushButton(self._t("branding_logo_choose"))
-        choose.setObjectName("selectionBtn")
-        choose.clicked.connect(lambda _checked=False: self._choose_logo())
-        logo_layout.addWidget(choose)
+        self.choose_button = QPushButton(self._t("branding_logo_choose"))
+        self.choose_button.setObjectName("selectionBtn")
+        self.choose_button.setAutoDefault(False)
+        self.choose_button.setAccessibleName(f"{self._t('branding_logo_label')} {self._t('branding_logo_choose')}")
+        self.choose_button.clicked.connect(lambda _checked=False: self._choose_logo())
+        logo_layout.addWidget(self.choose_button)
         self.remove_logo_button = QPushButton(self._t("branding_logo_remove"))
         self.remove_logo_button.setObjectName("selectionBtn")
+        self.remove_logo_button.setAutoDefault(False)
+        self.remove_logo_button.setAccessibleName(f"{self._t('branding_logo_label')} {self._t('branding_logo_remove')}")
         self.remove_logo_button.clicked.connect(lambda _checked=False: self.remove_logo())
         logo_layout.addWidget(self.remove_logo_button)
         form.addRow(self._t("branding_logo_label"), logo_row)
         self.logo_error = QLabel("")
+        self.logo_error.setObjectName("dialogNotice")
+        self.logo_error.setProperty("kind", "warning")
         self.logo_error.setWordWrap(True)
         self.logo_error.setVisible(False)
         form.addRow("", self.logo_error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self._t("dialog_cancel"))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        self.preview_label = QLabel()
+        self.preview_label.setObjectName("historyText")
+        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_label.setWordWrap(True)
+        form.addRow(self._t("branding_preview_label"), self.preview_label)
+        for edit in (self.company_edit, self.company_id_edit):
+            edit.textChanged.connect(self._refresh_preview)
+            edit.editingFinished.connect(self.changed)
+        self.contact_edit.textChanged.connect(self._refresh_preview)
         self._refresh_logo()
 
     def _t(self, key: str) -> str:
         return i18n.translate(key, self._language)
 
+    def _refresh_preview(self, *_args) -> None:
+        values = self.values()
+        first = " · ".join(part for part in (
+            values["company"],
+            f"{self._t('branding_company_id_label')} {values['company_id']}" if values["company_id"] else "",
+        ) if part)
+        self.preview_label.setText("\n".join(part for part in (first, values["contact"]) if part) or "—")
+
     def _refresh_logo(self) -> None:
+        pixmap = QPixmap()
         if self.logo:
             size_kb = max(1, round(len(self.logo) * 3 / 4 / 1024))
             self.logo_label.setText(self._t("branding_logo_set").format(size=size_kb))
+            pixmap.loadFromData(base64.b64decode(self.logo))
         else:
             self.logo_label.setText(self._t("branding_logo_none"))
+        if not pixmap.isNull():
+            pixmap = pixmap.scaledToHeight(40, Qt.TransformationMode.SmoothTransformation)
+        self.logo_picture.setPixmap(pixmap)
+        self.logo_picture.setVisible(not pixmap.isNull())
         self.remove_logo_button.setEnabled(bool(self.logo))
+        self._refresh_preview()
 
     def _choose_logo(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, self._t("branding_logo_label"), "", self._t("branding_logo_filter"))
@@ -492,17 +523,28 @@ class BrandingDialog(QDialog):
         try:
             self.logo = branding.load_logo_file(path)
         except branding.LogoError as error:
-            self.logo_error.setText(self._t(f"branding_logo_{error.code}"))
+            reason = self._t(f"branding_logo_{error.code}")
+            self.logo_error.setText(reason)
             self.logo_error.setVisible(True)
+            # Heard, not only seen: the reason is read with the button the
+            # focus goes back to.
+            self.choose_button.setAccessibleDescription(reason)
+            self.choose_button.setFocus()
             return False
-        self.logo_error.setVisible(False)
+        self._clear_error()
         self._refresh_logo()
+        self.changed.emit()
         return True
+
+    def _clear_error(self) -> None:
+        self.logo_error.setVisible(False)
+        self.choose_button.setAccessibleDescription("")
 
     def remove_logo(self) -> None:
         self.logo = ""
-        self.logo_error.setVisible(False)
+        self._clear_error()
         self._refresh_logo()
+        self.changed.emit()
 
     def values(self) -> dict:
         return {
@@ -511,3 +553,28 @@ class BrandingDialog(QDialog):
             "contact": branding.clean_text(self.contact_edit.toPlainText(), branding.MAX_CONTACT_LENGTH),
             "logo": self.logo,
         }
+
+
+class BrandingDialog(QDialog):
+    """The branding form in a dialog of its own, saved by OK. Settings
+    shows the same form as a section (settings_dialog)."""
+
+    def __init__(self, language: str, values: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.translate("branding_dialog_title", language))
+        self.setStyleSheet(style.stylesheet())
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        self.form = BrandingForm(language, values, self)
+        layout.addWidget(self.form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(i18n.translate("dialog_cancel", language))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def __getattr__(self, name: str):
+        # The form's fields and methods, as when the dialog held them itself.
+        if name == "form":
+            raise AttributeError(name)
+        return getattr(self.form, name)
