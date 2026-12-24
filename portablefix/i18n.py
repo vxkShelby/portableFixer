@@ -908,6 +908,14 @@ _STRINGS = {
         "hw_list_no_test": "bez testu: posúďte a nastavte sami",
         "hw_list_not_saved": "výsledok „{result}“ sa nepodarilo uložiť",
         "hw_list_retry": "Uložiť znova",
+        # --- Redesign package C (dialogs): append new keys here ---
+        "facts_restore_point": "Bod obnovenia",
+        "facts_undo": "Vrátenie späť",
+        "facts_restart": "Reštart",
+        "facts_none": "nie je",
+        "confirm_ack_irreversible": "Rozumiem, že sa to nedá vrátiť späť",
+        "confirm_reason_tick": "Ak chcete pokračovať, označte pole vyššie.",
+        # --- end of package C ---
     },
     "en": {
         "app_title": "PortableFix",
@@ -1818,6 +1826,14 @@ _STRINGS = {
         "hw_list_no_test": "no test: judge and set it yourself",
         "hw_list_not_saved": "the result \"{result}\" could not be saved",
         "hw_list_retry": "Save again",
+        # --- Redesign package C (dialogs): append new keys here ---
+        "facts_restore_point": "Restore point",
+        "facts_undo": "Undo",
+        "facts_restart": "Restart",
+        "facts_none": "none",
+        "confirm_ack_irreversible": "I understand this cannot be undone",
+        "confirm_reason_tick": "Tick the box above to continue.",
+        # --- end of package C ---
     },
 }
 

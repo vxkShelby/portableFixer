@@ -7,11 +7,15 @@ import socket
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton
+from PySide6.QtGui import QDesktopServices, QTextOption
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+)
 
 from portablefix.audit_log import audit_log_path
 from portablefix.gui import main_window as mw
+from portablefix import i18n
+from portablefix.gui import confirm_dialog
 from portablefix.gui.confirm_dialog import ConfirmDialog, ask
 from portablefix.undo import create_undo_script
 
@@ -30,8 +34,8 @@ def test_confirm_dialog_names_the_verb_defaults_to_cancel_and_lists_every_item(q
     qtbot.addWidget(dialog)
     assert dialog.confirm_button.text() == "Uninstall (3)"
     assert dialog.cancel_button.isDefault() and not dialog.confirm_button.isDefault()
-    # The log's text is capped; the box shows all of them, as plain text.
-    assert dialog.items_view.toPlainText() == "• <b>A</b>\n• B\n• C"
+    # The log's text is capped; the list shows all of them, as plain text.
+    assert [dialog.items_view.item(row).text() for row in range(dialog.items_view.count())] == ["<b>A</b>", "B", "C"]
     assert dialog.items_view.focusPolicy() & Qt.FocusPolicy.TabFocus
     labels = {w.text(): w for w in dialog.findChildren(QLabel)}
     for part in ("Really uninstall (3)?", "Cannot be undone."):
@@ -57,6 +61,115 @@ def test_ask_is_true_only_for_the_confirm_button(qtbot, monkeypatch, button, exp
 
     monkeypatch.setattr(ConfirmDialog, "exec", run)
     assert ask(None, "t", "Sure?", "Do it", language="en") is expected
+
+
+def test_the_acknowledgement_tick_gates_confirm_and_the_reason_line_says_why(qtbot):
+    dialog = _dialog(acknowledge=i18n.translate("confirm_ack_irreversible", "en"))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    reason = i18n.translate("confirm_reason_tick", "en")
+    assert not dialog.ack_checkbox.isChecked() and not dialog.confirm_button.isEnabled()
+    assert dialog.reason_label.isVisible() and dialog.reason_label.text() == reason
+    assert dialog.confirm_button.accessibleDescription() == reason
+    # Not even a programmatic accept gets past an unticked box.
+    dialog.accept()
+    assert dialog.isVisible()
+
+    dialog.ack_checkbox.setChecked(True)
+    assert dialog.confirm_button.isEnabled() and not dialog.reason_label.isVisible()
+    # An outside reason wins over the tick, and lifting it does not untick the gate.
+    dialog.set_blocked("Needs administrator rights")
+    assert not dialog.confirm_button.isEnabled() and dialog.reason_label.text() == "Needs administrator rights"
+    dialog.ack_checkbox.setChecked(False)
+    dialog.set_blocked("")
+    assert not dialog.confirm_button.isEnabled() and dialog.reason_label.text() == reason
+    assert dialog.cancel_button.isDefault()
+
+
+def test_facts_notices_and_live_strip_are_on_screen_and_in_the_description(qtbot):
+    strip = confirm_dialog.facts("en", "made first", "", "may be needed", "about 4 min")
+    assert strip == ["Restore point: made first", "Undo: none", "Restart: may be needed", "about 4 min"]
+    dialog = _dialog(
+        facts=strip, live=True, heading="Uninstall 3 programs",
+        notices=[(confirm_dialog.BLOCKER, "BitLocker is on"), (confirm_dialog.INFO, "Takes a while")],
+    )
+    qtbot.addWidget(dialog)
+    labels = {w.text(): w for w in dialog.findChildren(QLabel)}
+    assert labels["  |  ".join(strip)].objectName() == "dialogFacts"
+    blocker = labels[i18n.translate("review_blocker", "en") + ": BitLocker is on"]
+    assert (blocker.objectName(), blocker.property("kind")) == ("dialogNotice", "blocker")
+    assert labels["Takes a while"].property("kind") == "info"
+    assert labels[i18n.translate("live_mode_banner", "en")].objectName() == "liveModeBanner"
+    assert "Uninstall 3 programs" in labels
+    assert dialog.accessibleDescription() == "\n".join([_TEXT, *strip, blocker.text(), "Takes a while"])
+    # Live means the confirm really changes the PC: the red button.
+    assert dialog.confirm_button.property("dryrun") == "false"
+    assert _dialog().confirm_button.property("dryrun") == "true"
+
+
+def test_the_footer_stays_on_screen_with_200_rows_and_the_list_can_be_refilled(qtbot):
+    dialog = ConfirmDialog(
+        "Uninstall?", "Really?\n\nLIST\n\nCannot be undone.", "Uninstall", language="sk", listed="LIST",
+        lines=[f"Program {n}" for n in range(200)], acknowledge=i18n.translate("confirm_ack_irreversible", "sk"),
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    available = dialog.screen().availableGeometry()
+    assert dialog.height() <= available.height() and confirm_dialog.MEDIUM <= dialog.width() <= 1040
+    # As tall as the screen lets it be, and the list scrolls the rest.
+    assert dialog.height() == dialog.maximumHeight() and dialog.items_view.verticalScrollBar().maximum() > 0
+    assert dialog.items_view.count() == 200
+    for widget in (dialog.confirm_button, dialog.cancel_button, dialog.ack_checkbox, dialog.reason_label):
+        assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
+    secondary = dialog.add_secondary("Check again")
+    secondary.click()
+    assert dialog.isVisible() and not secondary.isDefault() and dialog.cancel_button.isDefault()
+    dialog.set_lines(["one.exe, 12"])
+    assert dialog.items_view.count() == 1 and dialog.items_view.item(0).text() == "one.exe, 12"
+
+
+@pytest.mark.parametrize("as_command", [True, False])
+def test_a_command_of_thousands_of_characters_is_shown_whole_and_the_footer_stays(qtbot, as_command):
+    # A per-user uninstall entry: the command comes from the client's registry.
+    command = '"C:\\Users\\client\\AppData\\Local\\App\\uninstall.exe" /S ' + "/x" * 3000 + " --end-marker"
+    text = f"Run this command as administrator?\n\n{command}\n\nIt runs with your rights."
+    dialog = ConfirmDialog(
+        "Uninstall", text, "Run the command", language="en", risk="DESTRUCTIVE",
+        command=command if as_command else "",
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    boxes = dialog.findChildren(QPlainTextEdit)
+    assert len(boxes) == 1 and boxes[0].isReadOnly() and command in boxes[0].toPlainText()
+    assert boxes[0].wordWrapMode() == QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+    assert boxes[0].accessibleName() and boxes[0].focusPolicy() & Qt.FocusPolicy.TabFocus
+    # Wrapped inside the box, never wider than it: no part is off to the right.
+    block = boxes[0].document().findBlock(boxes[0].toPlainText().index("--end-marker"))
+    lines = [block.layout().lineAt(n) for n in range(block.layout().lineCount())]
+    assert len(lines) > 10 and max(line.naturalTextWidth() for line in lines) <= boxes[0].viewport().width()
+    assert boxes[0].verticalScrollBar().maximum() > 0
+    assert not any("--end-marker" in label.text() for label in dialog.findChildren(QLabel))
+    available = dialog.screen().availableGeometry()
+    assert dialog.height() <= available.height() and dialog.width() <= min(1040, available.width())
+    for widget in (boxes[0], dialog.confirm_button, dialog.cancel_button):
+        assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
+    assert dialog.cancel_button.isDefault() and dialog.accessibleDescription() == text
+
+
+def test_a_body_taller_than_the_screen_scrolls_and_the_footer_does_not(qtbot):
+    text = "\n\n".join(f"Paragraph {n}: " + "word " * 60 for n in range(60))
+    dialog = ConfirmDialog("Long", text, "Go on", language="en", acknowledge="I understand")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    scroll = dialog.findChild(QScrollArea)
+    assert dialog.height() <= dialog.screen().availableGeometry().height()
+    assert scroll.verticalScrollBar().maximum() > 0 and scroll.accessibleName() == "Long"
+    assert not scroll.horizontalScrollBar().isVisible()
+    for widget in (dialog.confirm_button, dialog.cancel_button, dialog.reason_label):
+        assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
+    # The tick is at the end of the body: it can be scrolled to.
+    scroll.ensureWidgetVisible(dialog.ack_checkbox)
+    assert scroll.viewport().rect().contains(dialog.ack_checkbox.mapTo(scroll.viewport(), dialog.ack_checkbox.rect().center()))
 
 
 def _history_window(make_window, tmp_path):
