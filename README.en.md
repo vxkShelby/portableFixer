@@ -134,7 +134,12 @@ PowerShell.
   `UserModules/<id>/actions.yaml` (same format as `Modules/`) load next to
   the built-in ones, carry a **custom** badge in the window and the report,
   and are never changed or removed by an update. They cannot override a
-  built-in module or action id.
+  built-in module or action id. As administrator, PortableFix loads them
+  only from an install for all users (Program Files), where only an
+  administrator can write. From a USB stick or a per-user install they are
+  not loaded as administrator (any program on that PC could have written
+  them) and the app says why; without administrator rights they load
+  everywhere.
 - **Signed catalog:** `Data/SHA256SUMS` (the hashes of `App/`, `Modules/`,
   `Vendor/`) carries an ed25519 signature by the release key (the public
   key is built into `portablefix/signing.py`). At startup the packaged app
@@ -143,9 +148,11 @@ PowerShell.
   `SHA256SUMS`, or a change in `Vendor/` or `Modules/symptoms.yaml`, no
   built-in module at all; the `Vendor/` DLLs and fonts are then not loaded
   either; a symlink/junction there or a file that cannot be read counts as
-  a change). `UserModules/` is never blocked. Whoever edits the catalog on
-  purpose puts `"allow_modified_modules": true` into `Data/settings.json`
-  by hand (the integrity warning still shows). Run from source
+  a change). `UserModules/` is not blocked by this check. Whoever edits the
+  catalog on purpose puts `"allow_modified_modules": true` into
+  `Data/settings.json` by hand (the integrity warning still shows; as
+  administrator from a USB stick or a per-user install the setting is
+  ignored). Run from source
   (`python main.py`) nothing is blocked.
 - **HTML report:** in the app's language, with a failed-actions summary
   (links straight to the details), a per-module/category overview, filters

@@ -134,7 +134,12 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 - **Vlastné akcie (`UserModules/`):** katalógy v `UserModules/<id>/actions.yaml`
   (rovnaký formát ako `Modules/`) sa načítajú vedľa vstavaných, v okne aj v
   reporte majú odznak **vlastná** a aktualizácia ich nemení ani nemaže.
-  Nemôžu prepísať vstavaný modul ani akciu s rovnakým ID.
+  Nemôžu prepísať vstavaný modul ani akciu s rovnakým ID. Ako správca ich
+  PortableFix načíta len z inštalácie pre všetkých používateľov (Program
+  Files), kam môže zapisovať iba správca. Z USB kľúča alebo z inštalácie
+  pre jedného používateľa sa ako správca nenačítajú (zapísať ich tam mohol
+  ktorýkoľvek program na danom PC) a appka napíše prečo; bez práv správcu
+  sa načítajú všade.
 - **Podpísaný katalóg:** `Data/SHA256SUMS` (hashe `App/`, `Modules/`,
   `Vendor/`) nesie ed25519 podpis release kľúča (verejný kľúč je zabudovaný
   v `portablefix/signing.py`). Zbalená appka pri štarte overí podpis aj
@@ -142,10 +147,11 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   alebo nepodpísanom `SHA256SUMS`, alebo zmene vo `Vendor/` či
   `Modules/symptoms.yaml` žiadny vstavaný modul a ani DLL a fonty z
   `Vendor/`; symlink/junction v týchto priečinkoch alebo súbor, ktorý sa
-  nedá prečítať, sa počíta ako zmena). `UserModules/` sa
-  neblokuje nikdy. Kto katalóg upravuje zámerne, dá do
+  nedá prečítať, sa počíta ako zmena). `UserModules/` táto
+  kontrola neblokuje. Kto katalóg upravuje zámerne, dá do
   `Data/settings.json` ručne `"allow_modified_modules": true` (varovanie o
-  integrite sa zobrazí aj tak). Spustené zo zdrojákov (`python main.py`) sa
+  integrite sa zobrazí aj tak; ako správca z USB kľúča alebo z inštalácie
+  pre jedného používateľa sa toto nastavenie ignoruje). Spustené zo zdrojákov (`python main.py`) sa
   nič neblokuje.
 - **HTML report:** v jazyku aplikácie, so súhrnom zlyhaných akcií (odkazy
   priamo na detail), prehľadom podľa modulov/kategórií, filtrom
