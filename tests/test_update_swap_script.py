@@ -6,6 +6,7 @@ PowerShell: Windows PowerShell 5.1 on the Windows CI runner, pwsh elsewhere
 (PORTABLEFIX_TEST_PWSH or PATH). Nothing is stubbed except where a test says
 so - the job's small MaxWaitSec/RenameTries values keep the retry loops short.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -820,7 +821,9 @@ def test_test_link_fails_closed_and_knows_onedrive_from_a_link(tmp_path):
     try:
         assert _test_link(tmp_path, junction) == "True"
     finally:
-        os.rmdir(junction)  # allowed by the parent folder
+        # Best effort: whether the parent folder's rights are enough differs between PCs.
+        with contextlib.suppress(OSError):
+            os.rmdir(junction)
 
 
 def test_verified_swap_does_not_start_an_app_with_a_dll_planted_after_the_check(tmp_path):
