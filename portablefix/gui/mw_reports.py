@@ -342,7 +342,7 @@ class ReportsMixin:
             # A plain button: the dialog has one primary, "Open report".
             rec_button_row.addWidget(self._make_selection_button(
                 t("recommended_fixes_apply_button"),
-                lambda: self._apply_recommended_selection(
+                lambda: self._add_recommended_selection(
                     [aid for aid, cb in rec_checkboxes.items() if cb.isChecked()], dialog
                 ),
             ))
@@ -380,6 +380,9 @@ class ReportsMixin:
         more_button.setMenu(more_menu)
 
         open_button.setDefault(True)
+        # Before show() as well: QDialog hands the default to the button
+        # that holds the focus when it opens.
+        open_button.setFocus()
         dialog.show()
         # A batch often finishes while the technician is elsewhere - bring the
         # (non-modal) results forward and put keyboard focus on its primary
@@ -499,12 +502,20 @@ class ReportsMixin:
             if dialog is not None:
                 dialog.close()
             return
-        # Added to what is ticked, never instead of it (DECISIONS D1).
+        self._apply_selection(list(self._action_checkboxes), "none")
         self._apply_selection(action_ids, "all")
         self._reveal_actions(action_ids)
-        self.statusBar().showMessage(self._t("recommended_fixes_added").format(count=len(action_ids)), 15000)
         if dialog is not None:
             dialog.close()
+
+    def _add_recommended_selection(self, action_ids: list[str], dialog: QDialog) -> None:
+        """The results dialog's button: added to what is ticked, never
+        instead of it (DECISIONS D1) - and it says so."""
+        if action_ids:
+            self._apply_selection(action_ids, "all")
+            self._reveal_actions(action_ids)
+            self.statusBar().showMessage(self._t("recommended_fixes_added").format(count=len(action_ids)), 15000)
+        dialog.close()
 
     def _make_handoff_diagnostics_checkbox(self) -> QCheckBox:
         # Off by default and never remembered: the reports hold personal

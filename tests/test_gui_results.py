@@ -49,8 +49,12 @@ def test_select_failed_asks_before_it_replaces_what_was_ticked_since(make_window
     assert _ticked(window) == ["one"] and not dialog.isVisible()
 
 
-def test_recommended_fixes_are_added_to_the_selection_not_put_in_its_place(make_window):
+def test_recommended_fixes_are_added_to_the_selection_not_put_in_its_place(make_window, tmp_path, monkeypatch):
     window = make_window(language="en", actions_yaml=_TWO_ACTIONS)
+    monkeypatch.setattr(window, "_recommended_ids", lambda: ["one"])
+    window._batch_results = [("two", 0)]
+    window._show_batch_summary(tmp_path / "report.html")
+    dialog = window._summary_dialog
     window._action_checkboxes["two"].setChecked(True)
-    window._apply_recommended_selection(["one"], None)
-    assert _ticked(window) == ["one", "two"]
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == window._t("recommended_fixes_apply_button")).click()
+    assert _ticked(window) == ["one", "two"] and not dialog.isVisible()
