@@ -1,7 +1,7 @@
 //! Every SAFE action for real, through the elevated gate (P1.3). CI only:
 //! `PFX_SAFE_ORACLE` is the output of `rust_oracle.py safe-live` (Python's
 //! run), the results go to `PFX_SAFE_RESULTS`, and `rust_oracle.py
-//! compare-safe` runs Python once more and compares. The catalog is a copy of
+//! compare-safe` compares and runs once more what differs. The catalog is a copy of
 //! Modules/ signed with a test key and loaded as an elevated process loads it:
 //! this test does not use `allow_elevated_for_tests`.
 #![cfg(windows)]
@@ -89,7 +89,7 @@ fn an_elevated_run_needs_the_signed_catalog() {
 #[test]
 fn every_safe_action_runs_elevated() {
     let Ok(oracle) = std::env::var("PFX_SAFE_ORACLE") else {
-        eprintln!("SKIPPED: set PFX_SAFE_ORACLE and PFX_SAFE_RESULTS (the safe-live job of rust.yml)");
+        eprintln!("SKIPPED: set PFX_SAFE_ORACLE and PFX_SAFE_RESULTS (rust-safe-live.yml)");
         return;
     };
     let results = std::env::var("PFX_SAFE_RESULTS").expect("PFX_SAFE_RESULTS");
@@ -121,8 +121,9 @@ fn every_safe_action_runs_elevated() {
             check: plan::check_plan(action, None).map(Result::unwrap),
             ..Default::default()
         };
+        let started = std::time::Instant::now();
         let out = exec::run(&built, &opts, &CancelHandle::default(), &mut |_| {});
-        println!("{}: exit {}", action.id, out.exit_code);
+        println!("run {}: exit {}, {:.1} s", action.id, out.exit_code, started.elapsed().as_secs_f32());
         cases.push(json!({
             "name": action.id,
             "exit_code": out.exit_code,

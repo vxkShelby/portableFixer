@@ -5,7 +5,7 @@
     rust_oracle.py live <out.json>        runs curated read-only/SAFE plans with Python's executor
     rust_oracle.py safe-live <out.json>   runs every SAFE action with Python's executor (CI only)
     rust_oracle.py compare-safe <python.json> <rust.json>
-                                          runs them again and compares both runs with the Rust one between them
+                                          compares, and runs those that differ once more with Python
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
     rust_oracle.py compare-cli <pfx.exe>  --list-actions / --symptom / --json: main.py and pfx, same bytes and exit code
 
@@ -673,36 +673,38 @@ def run_live(actions: dict, cases: list, state_dir: Path) -> list[dict]:
     return results
 
 
-def safe_live(state_dir: Path) -> dict:
-    """Every SAFE action for real (P1.3). Only on a CI runner: some of them
-    clean caches or write reports."""
+def safe_live(state_dir: Path, only: list[str] | None = None) -> dict:
+    """Every SAFE action (or `only` these) for real (P1.3). Only on a CI
+    runner: some of them clean caches or write reports."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("safe-live runs every SAFE action for real - CI runners only")
     modules, _ = load_all_modules(ROOT / "Modules")
-    actions = {a.id: a for m in modules for a in m.actions if a.risk.value == "SAFE"}
+    actions = {a.id: a for m in modules for a in m.actions if a.risk.value == "SAFE" and (only is None or a.id in only)}
     return {"state_dir": str(state_dir), "cases": run_live(actions, [("run", a) for a in actions], state_dir)}
 
 
 def compare_safe(before_path: Path, rust_path: Path) -> int:
-    """Python ran before Rust and runs again now. Where both Python runs
-    agree, Rust must be the same; where they differ (times, sizes, counters)
-    Rust must give one of the two exit codes and states, and every line
-    both Python runs have."""
-    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
-        after = {c["name"]: c for c in safe_live(Path(state_dir))["cases"]}
+    """Where Rust differs from the Python run before it, Python runs the
+    action again: if both Python runs agree, Rust is wrong; if they differ
+    (times, sizes, counters), Rust must give one of the two exit codes and
+    states, and every line both Python runs have."""
     before = {c["name"]: c for c in json.loads(before_path.read_text(encoding="utf-8"))["cases"]}
     rust = {c["name"]: c for c in json.loads(rust_path.read_text(encoding="utf-8"))["cases"]}
-    failed, same = 0, 0
-    if not before or before.keys() != rust.keys() or before.keys() != after.keys():
+    if not before or before.keys() != rust.keys():
         print("MISMATCH: not the same actions")
-        failed += 1
-    for name in before.keys() & rust.keys() & after.keys():
+        return 1
+    keys = ("exit_code", "check_state", "skipped", "captured")
+    differ = [n for n in before if any(before[n][k] != rust[n][k] for k in keys)]
+    print(f"{len(before)} SAFE actions, {len(before) - len(differ)} the same; again with Python: {', '.join(differ)}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as state_dir:
+        after = {c["name"]: c for c in safe_live(Path(state_dir), differ)["cases"]}
+    failed = 0
+    for name in differ:
         a, r, b = before[name], rust[name], after[name]
         problems = [f"{key}: python {a[key]!r} / {b[key]!r}, rust {r[key]!r}"
                     for key in ("exit_code", "check_state", "skipped") if r[key] not in (a[key], b[key])]
         lines = [collections.Counter(c["captured"]) for c in (a, r, b)]
         if a["captured"] == b["captured"]:
-            same += 1
             if r["captured"] != a["captured"]:
                 problems.append(f"lines: python {a['captured']!r}, rust {r['captured']!r}")
         elif missing := (lines[0] & lines[2]) - lines[1]:
@@ -710,7 +712,7 @@ def compare_safe(before_path: Path, rust_path: Path) -> int:
         if problems:
             failed += 1
             print(f"MISMATCH {name}: " + "; ".join(problems)[:3000])
-    print(f"compare-safe: {len(before)} SAFE actions, {same} with the same lines in both Python runs, {failed} mismatch(es)")
+    print(f"compare-safe: {len(before)} SAFE actions, {failed} mismatch(es)")
     return 1 if failed else 0
 
 

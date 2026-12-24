@@ -228,12 +228,13 @@ the Windows Python wrote. The differential test is skipped when
   of batch profile x probe values - same issues, texts, audit line and probes
   asked - the profile of every catalog action, and 7,800 programs for the panels).
 
-- **every SAFE action, elevated** (CI job `safe-live`, not for a PC of your
-  own: some actions clean caches): `rust_oracle.py safe-live` runs all of
+- **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
+  your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
   them with Python, `safe_live.rs` with Rust through its real gate (a copy of
-  the catalog signed with a test key), and `compare-safe` with Python again.
-  Exit codes, kept lines and check states must agree; where the two Python
-  runs differ (times, counters), every line they share must be there.
+  the catalog signed with a test key), and `compare-safe` runs what differs
+  with Python again. Exit codes, kept lines and check states must agree; where
+  the two Python runs differ (times, counters), every line they share must be
+  there.
   Actions above SAFE never run in CI: their plans, and the command line
   `CreateProcessW` gets, are compared as text for every action.
 
