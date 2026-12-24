@@ -239,7 +239,13 @@ the Windows Python wrote. The differential test is skipped when
   the catalog signed with a test key), and `compare-safe` runs what differs
   with Python again. Exit codes, kept lines and check states must agree; where
   the two Python runs differ (times, counters), every line they share must be
-  there.
+  there. Not compared in that second case, and only there:
+  - DISM's progress bars (`[==  34.6%  ]`, any action): printed at whatever
+    percentage it has reached;
+  - `net_dns_cache_report`: all but its heading, because entries expire and
+    new ones arrive while the test runs. Its exit code still counts;
+  - the number of spaces (any action): `Format-Table` pads a row to its longest
+    cell, and `sec_process_signature_audit` can list the test program itself.
   Actions above SAFE never run in CI: their plans, and the command line
   `CreateProcessW` gets, are compared as text for every action.
 
