@@ -1,10 +1,11 @@
 //! `cli.py --list-actions` and `--symptom` (with `--json`): they read the
 //! catalog and run nothing. Same lines, same JSON bytes, same exit codes;
 //! `scripts/rust_oracle.py compare-cli` runs both programs and compares.
+//! The command line of `--preset` is read here too; `preset.rs` runs it.
 
 use pfx_app::settings::{load_settings, Settings};
 use pfx_app::state::resolve_writable_base_dir;
-use pfx_core::model::{ActionDef, ModuleDef};
+use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::value::Value;
 use pfx_core::{pyjson, symptoms, temp};
 use std::collections::HashMap;
@@ -47,28 +48,33 @@ const OPTIONS: [(&str, usize); 19] = [
 ];
 
 #[derive(Default)]
-struct Query {
+#[cfg_attr(not(windows), allow(dead_code))] // preset.rs is Windows only
+pub struct Query {
     list_actions: bool,
     symptom: Option<String>,
-    language: Option<String>,
-    root: PathBuf,
-    unverified: bool,
+    pub language: Option<String>,
+    pub root: PathBuf,
+    pub unverified: bool,
     /// An option `cli.py` acts on before the query.
     more_than_a_query: bool,
     /// The first option that would do something pfx cannot do yet.
     not_ported: Option<&'static str>,
+    preset: Option<String>,
+    pub live: bool,
+    pub accept_risk: Option<RiskLevel>,
+    pub out: String,
 }
 
 /// What a command prints: the exit code, the JSON fields and the text lines.
-type Answer = (u8, Vec<(Value, Value)>, Vec<String>);
+pub type Answer = (u8, Vec<(Value, Value)>, Vec<String>);
 
 fn text(s: &str) -> Value {
     Value::Str(s.to_owned())
 }
 
-/// `cli.wants_cli` for the two queries; an action id first is a pfx command.
+/// `cli.wants_cli` for the two queries and `--preset`; an action id first is a pfx command.
 pub fn wanted(argv: &[String]) -> bool {
-    let is_query = |a: &String| matches!(a.split('=').next(), Some("--list-actions" | "--symptom"));
+    let is_query = |a: &String| matches!(a.split('=').next(), Some("--list-actions" | "--symptom" | "--preset"));
     argv.first().is_some_and(|a| a.starts_with('-')) && argv.iter().any(is_query)
 }
 
@@ -124,11 +130,22 @@ fn parse(argv: &[String]) -> Result<Query, String> {
             }
             "--language" => query.language = Some(values[0].to_owned()),
             "--root" => query.root = PathBuf::from(values[0]),
-            "--export-preset" | "--visits" | "--purge-client-data" | "--out" => {
-                query.more_than_a_query |= name != "--out";
+            "--preset" => query.preset = Some(values[0].to_owned()),
+            "--live" => query.live = true,
+            "--out" => query.out = values[0].to_owned(),
+            "--accept-risk" => {
+                let choice = pyjson::repr(&text(values[0]));
+                let risk = RiskLevel::parse(values[0])
+                    .filter(|risk| matches!(risk, RiskLevel::Moderate | RiskLevel::Destructive));
+                query.accept_risk = Some(risk.ok_or(format!(
+                    "argument --accept-risk: invalid choice: {choice} (choose from MODERATE, DESTRUCTIVE)"
+                ))?);
+            }
+            "--export-preset" | "--visits" | "--purge-client-data" => {
+                query.more_than_a_query = true;
                 query.not_ported = query.not_ported.or(Some(name));
             }
-            // A query ignores the rest (--live, --preset, ...), as in Python.
+            // The other commands' options and --job-client, which only the report shows.
             _ => {}
         }
     }
@@ -150,6 +167,14 @@ fn refusal(argv: &[String], more_than_a_query: bool, held: impl Fn(&str) -> bool
         return Some("An update is being installed - try again in a minute.");
     }
     (more_than_a_query && held("window")).then_some("PortableFix is already running.")
+}
+
+/// `main._acquire_single_instance_lock`: no window opens beside a batch.
+fn hold_window_mutex() -> bool {
+    #[cfg(windows)]
+    return pfx_core::win::hold_mutex(WINDOW_MUTEX);
+    #[cfg(not(windows))]
+    true
 }
 
 fn mutex_held(what: &str) -> bool {
@@ -233,6 +258,14 @@ fn answer(argv: &[String]) -> Result<Answer, String> {
     if let Some(why) = refusal(argv, query.more_than_a_query, mutex_held) {
         return Err(why.into());
     }
+    let is_query = query.list_actions || query.symptom.is_some();
+    let preset = query.preset.take().filter(|_| !is_query && !query.more_than_a_query);
+    if preset.is_some() && !hold_window_mutex() {
+        return Err("PortableFix is already running.".into());
+    }
+    if is_query && !query.out.is_empty() {
+        query.not_ported = query.not_ported.or(Some("--out"));
+    }
     if let Some(option) = query.not_ported {
         return Err(format!("{option}: pfx does not have this option yet - use PortableFix.exe"));
     }
@@ -241,6 +274,15 @@ fn answer(argv: &[String]) -> Result<Answer, String> {
     if temp::compute_protected_child(&query.root, &raw_temp, temp::resolve(&raw_temp).as_deref()).is_some() {
         let why = "[PortableFix] Refusing to run from the temp folder - copy PortableFix elsewhere first.";
         return Ok((EXIT_FROM_TEMP, vec![], vec![why.into()]));
+    }
+    if let Some(name) = preset {
+        if name.is_empty() {
+            return Err("--preset is required".into());
+        }
+        #[cfg(windows)]
+        return crate::preset::run(&query, &name, argv.iter().any(|a| a == "--json"));
+        #[cfg(not(windows))]
+        return Err(format!("--preset {name}: needs Windows"));
     }
     let (modules, errors) = crate::load_modules(&query.root, !query.unverified);
     let language = query.language.take().unwrap_or_else(|| saved_settings(&query.root).language);
@@ -288,6 +330,7 @@ mod tests {
     #[test]
     fn only_a_query_without_a_command_is_taken() {
         assert!(wanted(&argv(&["--json", "--symptom=x"])));
+        assert!(wanted(&argv(&["--live", "--preset", "quick_clean"])));
         assert!(!wanted(&argv(&["run", "x", "--symptom", "y"])));
         assert!(!wanted(&argv(&["--root", "x"])));
     }
@@ -298,6 +341,10 @@ mod tests {
         assert_eq!(error(&["--symptom", "--json"]), "argument --symptom: expected one argument");
         assert_eq!(error(&["--symptom", "nejde", "internet"]), "unrecognized arguments: internet");
         assert_eq!(error(&["--json=1"]), "argument --json: ignored explicit argument '1'");
+        assert_eq!(
+            error(&["--preset", "x", "--accept-risk", "REQUIRES_REBOOT"]),
+            "argument --accept-risk: invalid choice: 'REQUIRES_REBOOT' (choose from MODERATE, DESTRUCTIVE)"
+        );
         for value in ["-5", "- wifi", "-", ""] {
             assert_eq!(parse(&argv(&["--symptom", value])).unwrap().symptom.as_deref(), Some(value));
         }

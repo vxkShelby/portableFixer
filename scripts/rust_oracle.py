@@ -875,6 +875,10 @@ CLI_CASES = [
     (["--symptom", "nejde", "internet", "--json"], None), (["--list-actions", "--bogus", "x"], None),
     (["--list-actions", "--language", "de", "--json"], None), (["--list-actions=1", "--json"], None),
     (["--list-actions", "--language"], None),
+    # --preset, refused before anything runs (whole runs: rust_batch_oracle.py).
+    (["--preset"], None), (["--preset=", "--json"], None), (["--preset", "nope", "--json"], None),
+    (["--preset", "quick_clean", "--accept-risk", "SAFE", "--json"], None), (["--live", "--preset", "nope", "--accept-risk=DESTRUCTIVE"], None),
+    (["--preset", "full_diagnostic", "--live", "--json"], WINDOW_MUTEX), (["--preset", "full_diagnostic"], UPDATE_MUTEX),
     # An open window: the two queries answer, a switch handled before them is refused.
     (["--list-actions", "--json"], WINDOW_MUTEX), (["--symptom", "nejde internet"], WINDOW_MUTEX),
     (["--list-actions", "--purge-client-data", "--json"], WINDOW_MUTEX),

@@ -70,7 +70,8 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |
 | `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
+| `pfx-app` `batch`, `batch_resume` | `cli._Run`, `cli.load_preset`; `batch_resume.py` | a preset run unattended: the gates, restore point, registry backup, undo.ps1, the stop at a restart; `Data/pending_batch.json` (no caller yet: `cli.py` never writes it either, only the window does) |
+| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --preset`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -108,9 +109,18 @@ pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED 
 pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1 + SHA-256, never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
+    [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --symptom "<text>" [--json] [--language sk|en] [--root DIR] [--unverified]
 ```
+
+`--preset` is `cli.py`'s headless batch: a DRY-RUN unless `--live`, the same
+refusals (above `--accept-risk`, a pre-flight blocker, an action that restarts
+Windows), lines, audit entries, undo.ps1 and exit codes (0, 1 failed or refused,
+2 something skipped or found, 4 a restart is pending, 5 running from %TEMP%).
+It holds the window's mutex while it runs. There is no report yet (P1.8, P1.9),
+so `--job-client`, which only the report shows, has no effect.
 
 `--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
 (`--json`), same exit codes (0, 1 refused, 2 nothing matched or part of the
@@ -172,10 +182,12 @@ python ../scripts/rust_oracle.py oracle %TEMP%\oracle.json     # Windows
 python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs read-only/SAFE plans
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
 python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
+python ../scripts/rust_batch_oracle.py cases %TEMP%\batch.json                   # Windows
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
 set PFX_STATE_ORACLE=%TEMP%\state.json
+set PFX_BATCH_ORACLE=%TEMP%\batch.json
 cargo test --locked -- --nocapture
 ```
 
@@ -232,6 +244,17 @@ the Windows Python wrote. The differential test is skipped when
   snapshots, 400 startup registries, folder walks), and both engines measure the
   same runner: every field equal, except the ten in `CHANGING` (times, free
   space, free memory, the temp folders), which must only be known in both.
+
+- preset batches: `batch_differential.rs` (`rust_batch_oracle.py cases`: 900
+  batches on a made-up catalog, every process, probe, restore point and backup a
+  fake - same lines, calls, audit entries, undo.ps1, exit code - and each of them
+  interrupted at every call; 48 presets; pending_batch.json: same bytes, and
+  about 400 files, the 1.x fixtures among them, offered or dropped the same);
+  `rust_batch_oracle.py live` and a step as a standard user run `full_diagnostic
+  --live` with Python, Rust and Python again, elevated (`batch_live.rs`, a signed
+  copy of the catalog) and not elevated (`main.py` and `pfx.exe`): the same audit
+  entries, equal but for times, the run id and `action_started`; where the output
+  of the two Python runs differs, Rust must have every line that both have.
 
 - **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
   your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
@@ -459,7 +482,7 @@ Phase 1, pre-flight and panels (`preflight.rs`):
 - In an elevated process the disk-health probe answers only when its command
   comes from the signed manifest (always so in a release build); unsigned it
   is unknown. A caller must not start a real batch that stresses a disk while
-  `unknown` holds `disk_health`. The internet, BitLocker and system
+  `unknown` holds `disk_health` (`batch.rs` refuses it). The internet, BitLocker and system
   information scripts are built into the program and also run elevated
   (`exec::run_bounded`).
 - Internet and BitLocker are asked through PowerShell (no COM in Rust), for at
@@ -481,13 +504,31 @@ Phase 1, `pfx-app` (`safety.rs`):
 - The backup's size estimate looks in the real System32, not `%SystemRoot%`.
 - The reason after "Cannot create <folder>:" is worded by Rust.
 
+Phase 1, preset batches (`batch.rs`, `batch_resume.rs`, `pfx/src/preset.rs`):
+
+- A real batch that stresses a disk is refused (exit 1) when the disks' health
+  could not be read, elevated or not; Python runs it. Virtual disks often have none.
+- `action_started` before each real action, as `pfx run` writes it; it must be
+  written or the action does not run. Above SAFE it also holds the accepted risk
+  (`warned`, `warning_text`: `--accept-risk MODERATE`).
+- Ctrl+C ends the batch after the audit entry of the action it stopped, the
+  undo.ps1 and the batch duration are written (Python: only "Interrupted.").
+- A repeated action of a preset saved in the settings runs once: a second run
+  would overwrite the state file the first one's undo needs.
+- Windows is kept from going to sleep while a batch runs, as the window does it.
+- undo.ps1 is not recorded as verified (P1.12), so the window shows it as unverified.
+- pending_batch.json is dropped when its run id is not a plain name (it becomes a
+  folder name), its time is not in the form PortableFix writes, or its version is
+  `true` or `1.0`.
+- The reason after "cannot read preset file" is worded by Rust.
+
 `--list-actions`, `--symptom` (`pfx/src/query.rs`):
 
 - With no writable folder for the settings, the texts are in the default
   language (Python: exit 1, "internal error").
 - `--export-preset`, `--visits`, `--purge-client-data` and `--out` beside a
   query are refused (exit 1): pfx cannot do them yet. Values of the options a
-  query ignores (`--accept-risk`, `--older-than`, ...) are not checked, and
+  query ignores (`--older-than`, ...) are not checked, and
   argparse's shortened options (`--sym`) and `--` are "unrecognized arguments".
 - pfx does not take the single-instance mutex and does not put back a
   `Modules.old` left by an interrupted update; it reports the missing catalog.
@@ -589,13 +630,13 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   (`TokenIsElevated`) or an enabled Administrators group; a failed query
   counts as elevated, which is the strict side: such a process still runs a
   verified catalog. Not an answer for "is this an administrator?" in the
-  pre-flight, which needs a third value (`Probes::is_admin`). UAC switched off and Administrator Protection were not
+  pre-flight, which needs a third value (`win::is_admin`). UAC switched off and Administrator Protection were not
   tested on real machines.
 - Above SAFE: `exec::run` refuses a plan `plan::prepare_plan` built from such
   an action unless `accept_risk` on that plan covers it (`cli._RISK_RANK`:
   REQUIRES_REBOOT counts as MODERATE), elevated or not. The caller writes the
-  answer to the audit log. `pfx run` has no way to accept a risk yet and
-  refuses.
+  answer to the audit log. `pfx run` has no way to accept a risk and
+  refuses; `pfx --preset` takes `--accept-risk`.
 - **The former blockers for a shipped elevated build** (security review of
   P1.3), as they are now:
   - **M1, module path** (fixed): the child gets `PSModulePath` with the
