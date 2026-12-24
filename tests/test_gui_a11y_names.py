@@ -8,7 +8,7 @@ import socket
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QDialog, QLabel, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
+    QAbstractButton, QDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
 )
 
 from reports_page import reports_buttons, reports_page
@@ -186,7 +186,7 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
 
     monkeypatch.setattr(QDialog, "exec", run)
     purge = i18n.translate("purge_title", "en")
-    next(a for a in window._settings_menu.actions() if a.text().startswith(purge)).trigger()
+    next(a for a in reports_page(window).findChild(QMenu).actions() if a.text().startswith(purge)).trigger()
     assert seen == [[]]
     for dialog in dialogs:
         dialog.reject()
