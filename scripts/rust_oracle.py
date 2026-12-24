@@ -698,6 +698,15 @@ CLI_CASES = [
 def compare_cli(pfx: Path) -> int:
     """Same stdout bytes and exit code from both programs. The checkout has
     no signed manifest, so pfx loads the catalog --unverified."""
+    # The cases without --language use the saved one. A checkout has no
+    # settings: English for the comparison (a developer's own file is kept).
+    saved = ROOT / "Data" / "settings.json"
+    if not saved.exists():
+        saved.write_text('{"language": "en"}', encoding="utf-8")
+        try:
+            return compare_cli(pfx)
+        finally:
+            saved.unlink()
     failed = 0
     for args, mutex in CLI_CASES:
         handle = 0

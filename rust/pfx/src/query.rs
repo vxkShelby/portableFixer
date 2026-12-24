@@ -2,6 +2,8 @@
 //! catalog and run nothing. Same lines, same JSON bytes, same exit codes;
 //! `scripts/rust_oracle.py compare-cli` runs both programs and compares.
 
+use pfx_app::settings::{load_settings, Settings};
+use pfx_app::state::resolve_writable_base_dir;
 use pfx_core::catalog::load_catalog;
 use pfx_core::integrity::release_keys;
 use pfx_core::model::{ActionDef, ModuleDef};
@@ -9,7 +11,7 @@ use pfx_core::value::Value;
 use pfx_core::{pyjson, symptoms, temp};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const EXIT_OK: u8 = 0;
@@ -182,11 +184,16 @@ fn list_actions(modules: &[ModuleDef], language: &str, lines: &mut Vec<String>) 
 }
 
 /// `cli.suggest_symptoms`: the exit code and the "symptoms" list.
-fn suggest(complaint: &str, modules: &[ModuleDef], query: &Query, lines: &mut Vec<String>) -> (u8, Value) {
-    let language = language(query);
+fn suggest(
+    complaint: &str,
+    modules: &[ModuleDef],
+    root: &Path,
+    language: &str,
+    lines: &mut Vec<String>,
+) -> (u8, Value) {
     let actions: HashMap<&str, &ActionDef> =
         modules.iter().flat_map(|m| &m.actions).map(|a| (a.id.as_str(), a)).collect();
-    let (table, errors) = symptoms::load(&query.root.join("Modules").join(symptoms::SYMPTOMS_FILE), Some(&actions));
+    let (table, errors) = symptoms::load(&root.join("Modules").join(symptoms::SYMPTOMS_FILE), Some(&actions));
     lines.extend(errors.iter().map(|e| format!("[PortableFix] {e}")));
     let mut found = Vec::new();
     for hit in symptoms::suggest(&table, complaint) {
@@ -214,10 +221,13 @@ fn suggest(complaint: &str, modules: &[ModuleDef], query: &Query, lines: &mut Ve
     (code, Value::Seq(found))
 }
 
-/// shortcut: Python falls back to the language saved in Data/settings.json;
-/// here its default, until settings.py is ported (P1.1).
-fn language(query: &Query) -> &str {
-    query.language.as_deref().unwrap_or("sk")
+/// The language saved in the settings, for a command line without --language.
+/// With no writable folder there are no settings: the default.
+fn saved_language(root: &Path) -> String {
+    // A mistyped --root must not be created by the search for a writable folder.
+    let state_dir =
+        root.is_dir().then(|| resolve_writable_base_dir(root, &|name| std::env::var_os(name)).ok()).flatten();
+    state_dir.map_or_else(Settings::default, |(dir, _)| load_settings(&dir)).language
 }
 
 /// `cli._run_command`; Err is one refusal line with exit code 1.
@@ -236,13 +246,14 @@ fn answer(argv: &[String]) -> Result<Answer, String> {
         return Ok((EXIT_FROM_TEMP, vec![], vec![why.into()]));
     }
     let (modules, errors) = load_catalog(&query.root, !query.unverified, &release_keys());
+    let language = query.language.take().unwrap_or_else(|| saved_language(&query.root));
     let mut lines: Vec<String> = errors.iter().map(|e| format!("[PortableFix] Module not loaded: {e}")).collect();
     let (code, field, value) = match &query.symptom {
         Some(complaint) if !query.list_actions => {
-            let (code, found) = suggest(complaint, &modules, &query, &mut lines);
+            let (code, found) = suggest(complaint, &modules, &query.root, &language, &mut lines);
             (code, "symptoms", found)
         }
-        _ => (EXIT_OK, "actions", list_actions(&modules, language(&query), &mut lines)),
+        _ => (EXIT_OK, "actions", list_actions(&modules, &language, &mut lines)),
     };
     Ok((if errors.is_empty() { code } else { EXIT_WARNING }, vec![(text(field), value)], lines))
 }

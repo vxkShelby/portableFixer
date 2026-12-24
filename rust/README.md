@@ -58,15 +58,18 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
+| `pfx-app` `settings`, `branding` | `settings.py`, the checks of `branding.py` it needs | `Data/settings.json`: the same values and the same saved bytes |
+| `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
+| `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
+| `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
 | `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
-| `pfx-app` | - | empty: what the window and the command line will share (no `unsafe`, no network, processes only through `pfx-core`) |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
 Python modules by `scripts/rust_oracle.py resources`. Both sides therefore
 run the same bytes.
 
-The same command writes `pfx-app/resources/`, for the coming `pfx-app` crate:
+The same command writes `pfx-app/resources/`, for the coming parts of `pfx-app`:
 
 | File | From |
 |---|---|
@@ -161,9 +164,11 @@ cargo clippy --locked --all-targets -- -D warnings
 python ../scripts/rust_oracle.py oracle %TEMP%\oracle.json     # Windows
 python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs read-only/SAFE plans
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
+python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
+set PFX_STATE_ORACLE=%TEMP%\state.json
 cargo test --locked -- --nocapture
 ```
 
@@ -205,7 +210,11 @@ the Windows Python wrote. The differential test is skipped when
   deviations, where Rust must refuse; `phase2b_live.rs` (target-user
   resolution, `detect()` on the runner, the %TEMP% protection on real
   folders with a junction); and a CI step runs `pfx` under a **non-elevated**
-  token (a throwaway standard local user, see the broker document, section 12).
+  token (a throwaway standard local user, see the broker document, section 12);
+- `pfx-app`: `state_differential.rs` (`rust_state_oracle.py`: about 1400
+  settings files - every fixture of `tests/fixtures/state_1x`, each field with
+  each wrong type, odd JSON, 1000 random edits - read and saved by both with
+  the same bytes; the state folder in 15 environments; 108 registry states).
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
@@ -220,7 +229,7 @@ is a Rust bug unless the Python behaviour is clearly wrong.
 
 ## Dependencies
 
-Direct dependencies of `pfx-core` (the `pfx` binary adds only `serde_json`):
+Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only `base64`):
 
 | Crate | Why | Alternatives rejected |
 |---|---|---|
@@ -389,10 +398,19 @@ goes on, and the differential test lists the cases):
 - **Size caps** on the files `update-verify` reads.
 - **Links** in an extracted package are refused (zipfile never makes one).
 
+Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
+
+- An integer beyond 128 bits is read as the largest 128-bit one.
+- More than 128 nested levels (Python: about 3000) make the file damaged,
+  which means the defaults, DRY-RUN on.
+- A lone surrogate is held as U+10D800..U+10DFFF and saved as the surrogate
+  again, so a file that really holds one of those private-use characters
+  changes on the next save.
+
 `--list-actions`, `--symptom` (`pfx/src/query.rs`):
 
-- Without `--language` the texts are Slovak (Python's default); the language
-  saved in `Data/settings.json` is not read until `settings.py` is ported.
+- With no writable folder for the settings, the texts are in the default
+  language (Python: exit 1, "internal error").
 - `--export-preset`, `--visits`, `--purge-client-data` and `--out` beside a
   query are refused (exit 1): pfx cannot do them yet. Values of the options a
   query ignores (`--accept-risk`, `--older-than`, ...) are not checked, and

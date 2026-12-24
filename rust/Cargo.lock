@@ -246,6 +246,7 @@ dependencies = [
 name = "pfx"
 version = "0.1.0"
 dependencies = [
+ "pfx-app",
  "pfx-core",
  "serde_json",
 ]
@@ -254,6 +255,7 @@ dependencies = [
 name = "pfx-app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "pfx-core",
 ]
 

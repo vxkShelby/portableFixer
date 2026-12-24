@@ -82,7 +82,8 @@ fn write_str(out: &mut String, s: &str, ensure_ascii: bool) {
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
-            c if ensure_ascii && !c.is_ascii() => {
+            // DEL too: Python keeps only ' '..'~' as they are.
+            c if ensure_ascii && !(' '..='~').contains(&c) => {
                 let mut units = [0u16; 2];
                 for unit in c.encode_utf16(&mut units) {
                     let _ = write!(out, "\\u{unit:04x}");
@@ -257,7 +258,6 @@ mod tests {
         assert_eq!(
             dumps(&v, true),
             r#"{"a": [1, 2.0, null, true], "s": "\u017e\"\\\n\u0001\u007f\ud83d\ude00", "e": {}, "l": []}"#
-                .replace("\\u007f", "\u{7f}")
         );
         assert_eq!(dumps(&Value::Str("ž😀".into()), false), "\"ž😀\"");
     }

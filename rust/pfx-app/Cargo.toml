@@ -1,12 +1,13 @@
 [package]
 name = "pfx-app"
-description = "What the window and the command line share (Rust port; empty until the phase 1 work packages land)"
+description = "What the window and the command line share: settings, state folder (Rust port, phase 1)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 pfx-core = { path = "../pfx-core" }
 
 [lints]
