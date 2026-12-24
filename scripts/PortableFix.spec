@@ -23,10 +23,7 @@ a = Analysis(
     # Modules/ and Data/ are deliberately NOT bundled: the app reads them
     # from the drive next to App/ (paths.get_base_dir, never sys._MEIPASS).
     # gui/images: the tick and arrows the style sheet draws (gui/style.py).
-    datas=[
-        (os.path.join(root, "portablefix.ico"), "."),
-        (os.path.join(root, "portablefix", "gui", "images"), os.path.join("portablefix", "gui", "images")),
-    ],
+    datas=[(os.path.join(root, "portablefix.ico"), "."), (os.path.join(root, "portablefix", "gui", "images"), os.path.join("portablefix", "gui", "images"))],
     # _cffi_backend: PyNaCl (portablefix/signing.py) loads it only through
     # its cffi bindings; named so the release does not depend on the
     # hooks-contrib nacl/cffi hooks pulling it in.

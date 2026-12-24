@@ -336,6 +336,50 @@ def test_branding_from_settings_is_saved(tmp_path, make_window):
     assert load_settings(tmp_path).branding_company == "Servis s.r.o."
 
 
+def test_forms_dialog_is_slovak(tmp_path, make_window):
+    window = make_window(Settings(language="sk"))
+    window._open_forms_dialog()
+    dialog = window._forms_dialog
+    assert dialog.windowTitle() == "Prevzatie a odovzdanie PC"
+    assert dialog.condition_checkboxes["liquid_damage"].text() == "poškodenie tekutinou"
+    assert dialog.backup_combo.itemText(2) == "Klient zálohu odmieta a riziko straty dát berie na seba"
+    assert dialog.check_combos["display"].itemText(1) == "V poriadku"
+
+
+def _end_batch(qtbot, window, monkeypatch):
+    # A real batch end: the duration is logged and the real report written.
+    monkeypatch.setattr(window, "_take_snapshot", lambda: {})
+    window._batch_active = True
+    window._batch_started_at = time.monotonic() - 60
+    window._queue = []
+    window._run_next()
+    qtbot.waitUntil(lambda: window._report_runner is None, timeout=20000)
+
+
+def _report_json(tmp_path, run_id=RUN_ID):
+    [path] = (tmp_path / "Reports").glob(f"*_{run_id}.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_hand_over_saved_after_the_last_batch_rewrites_the_report(qtbot, tmp_path, monkeypatch, make_window):
+    # Not DRY-RUN: only a real batch's time counts as work time.
+    window = make_window(Settings(language="en", dry_run=False))
+    _end_batch(qtbot, window, monkeypatch)
+    assert "outtake" not in _report_json(tmp_path)
+
+    # The PC is tested and handed over after the repair.
+    window._open_forms_dialog()
+    window._forms_dialog.handed_to_edit.setText("Ján")
+    window._forms_dialog.check_combos["wifi"].setCurrentIndex(window._forms_dialog.check_combos["wifi"].findData("pass"))
+    window._forms_dialog.accept()
+    qtbot.waitUntil(lambda: window._report_runner is None, timeout=20000)
+    data = _report_json(tmp_path)
+    assert data["outtake"]["handed_to"] == "Ján"
+    assert data["outtake"]["checks"][0]["result"] == "pass"
+    assert data["work_time"]["batch_count"] == 1
+    assert window.console.toPlainText().splitlines()[-1] == "[PortableFix] The report was updated (intake / hand-over, work time)."
+
+
 def test_timer_stopped_after_the_last_batch_rewrites_the_report(qtbot, tmp_path, monkeypatch, make_window):
     # Not DRY-RUN: only a real batch's time counts as work time.
     window = make_window(Settings(language="en", dry_run=False))
