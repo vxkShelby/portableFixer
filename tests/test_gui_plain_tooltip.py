@@ -25,9 +25,12 @@ def test_only_text_with_a_tag_is_escaped():
 def test_planted_image_in_an_install_location_is_not_rendered(qtbot, tmp_path, monkeypatch):
     program = replace(_fake_installed_program("Real App", location=f"C:\\{IMG}"), publisher="Acme")
     orphan = _fake_installed_program("Old App", location=f"C:\\{IMG}")
-    _, card = _uninstaller_window(
+    window, card = _uninstaller_window(
         qtbot, tmp_path, monkeypatch, "run_plain_tip", [program], dry_run=True, orphans=[orphan],
     )
+    # The leftovers are listed only after an uninstall; a dry run is enough.
+    _panel_checkbox(card, "Real App").setChecked(True)
+    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
     for name in ("Real App", "Old App"):
         box = _panel_checkbox(card, name)
         assert "<img" not in box.toolTip() and "&lt;img" in box.toolTip()
