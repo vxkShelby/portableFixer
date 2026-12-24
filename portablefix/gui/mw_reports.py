@@ -39,6 +39,7 @@ from ..models import RiskLevel
 from .batch_review import build_review, live_run_lines
 from .confirm_dialog import LARGE, MEDIUM, WARNING, DialogShell
 from .mw_common import _elapsed_text, _thread_running, fit_lines
+from .tool_page import plain_tooltip
 
 
 class PackageDialog(DialogShell):
@@ -731,7 +732,7 @@ class ReportsMixin:
                     artefact.when.astimezone().strftime("%Y-%m-%d %H:%M"), artefact.hostname or "?",
                     str(artefact.path), retention.format_size(artefact.size),
                 ])
-                item.setToolTip(2, str(artefact.path))
+                item.setToolTip(2, plain_tooltip(str(artefact.path)))
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(0, Qt.CheckState.Checked)
                 listing.addTopLevelItem(item)

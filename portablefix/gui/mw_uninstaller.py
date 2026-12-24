@@ -20,7 +20,7 @@ from .. import backup_acl, panel_safety, paths, uninstall_plan, uninstaller
 from ..models import RiskLevel
 from . import confirm_dialog
 from .mw_common import _ignore_deleted
-from .tool_page import ToolPage
+from .tool_page import ToolPage, set_plain_tooltip
 
 
 def _days_since(install_date: str | None) -> int | None:
@@ -257,8 +257,7 @@ class UninstallerPanelMixin:
                 cb = QCheckBox(orphan.name)
                 # Unchecked: every deleted entry is the technician's explicit
                 # pick, not a default they would have to notice and untick.
-                cb.setToolTip(f"{orphan.install_location or ''}\n{uninstaller.registry_key_name(*key)}")
-                cb.setAccessibleDescription(cb.toolTip())
+                set_plain_tooltip(cb, f"{orphan.install_location or ''}\n{uninstaller.registry_key_name(*key)}")
                 orphan_checkboxes[key] = cb
                 orphan_by_key[key] = orphan
                 cleanup_layout.addWidget(cb)

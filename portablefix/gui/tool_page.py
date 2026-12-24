@@ -34,6 +34,22 @@ SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 _CHECKABLE = Qt.ItemFlag.ItemIsUserCheckable
 
 
+def plain_tooltip(text: str) -> str:
+    """`text` as a tooltip that is shown as it is. Qt renders a tooltip that
+    looks like HTML as HTML (images, links), and these texts come from the
+    registry, report files on the stick or another program's output (K2)."""
+    if "<" not in text:
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
+
+
+def set_plain_tooltip(widget: QWidget, text: str) -> None:
+    """The tooltip for the eye, the untouched text for a screen reader
+    (which would otherwise read the escaped tooltip)."""
+    widget.setToolTip(plain_tooltip(text))
+    widget.setAccessibleDescription(text)
+
+
 class _Row(QTreeWidgetItem):
     def __lt__(self, other) -> bool:
         tree = self.treeWidget()
@@ -247,11 +263,7 @@ class ToolPage(QFrame):
         for column, value in (sort_values or {}).items():
             item.setData(column, SORT_ROLE, value)
         if tooltip:
-            # Qt renders a tooltip that looks like HTML as HTML, and this
-            # text can come from the registry or a report file (K2).
-            if "<" in tooltip:
-                tooltip = "<qt>" + html.escape(tooltip).replace("\n", "<br>") + "</qt>"
-            item.setToolTip(0, tooltip)
+            item.setToolTip(0, plain_tooltip(tooltip))
         if checkable:
             item.setFlags(item.flags() | _CHECKABLE)
             item.setCheckState(0, Qt.CheckState.Unchecked)
@@ -367,7 +379,7 @@ class ToolPage(QFrame):
 
     def set_notice(self, text: str, state: str = "ok", detail: str = "") -> None:
         self.notice_label.setText(text)
-        self.notice_label.setToolTip(detail)
+        set_plain_tooltip(self.notice_label, detail)  # another program's words
         self.notice_label.setProperty("state", state)
         self.notice_label.style().unpolish(self.notice_label)
         self.notice_label.style().polish(self.notice_label)

@@ -4531,6 +4531,23 @@ def test_orphan_cleanup_dry_run_starts_unchecked_and_deletes_nothing(qtbot, tmp_
     assert entries[0]["module_id"] == "_uninstaller" and entries[0]["dry_run"] is True
 
 
+def test_orphan_tooltip_with_a_planted_install_location_is_shown_as_text(qtbot, tmp_path, monkeypatch):
+    # InstallLocation is registry text any process of the client could write.
+    planted = "C:\\Gone\\<img src='file://evil/x.png'>"
+    orphan = _fake_installed_program("Old Tool", location=planted)
+    window, card = _uninstaller_window(
+        qtbot, tmp_path, monkeypatch, "run_orphan_tip", [_fake_installed_program("Some App")], dry_run=True,
+        orphans=[orphan],
+    )
+    # The leftovers are listed after a run (here a preview: nothing changes).
+    _panel_checkbox(card, "Some App").setChecked(True)
+    _primary_button(card).click()
+    [box] = [cb for cb in _panel_rows(card) if cb.text() == "Old Tool"]
+    assert "<img" not in box.toolTip() and "&lt;img" in box.toolTip()
+    # A screen reader gets the text as it is.
+    assert box.accessibleDescription().startswith(planted + "\n")
+
+
 def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtbot, tmp_path, monkeypatch):
     from portablefix import restore_point, uninstaller
 
