@@ -207,12 +207,13 @@ class DialogShell(QDialog):
 
 
 class _List(QListWidget):
-    """Asks for the height of its rows (at least three), so the dialog opens
-    as tall as the list needs, up to the screen; then the list scrolls."""
+    """Asks for the height of three to twelve of its rows and scrolls the
+    rest itself, so the arrow keys keep the current row in view. Not a
+    limit: it takes whatever room a taller dialog has."""
 
     def sizeHint(self) -> QSize:
         row = max(self.sizeHintForRow(0), self.fontMetrics().lineSpacing())
-        return QSize(super().sizeHint().width(), row * max(self.count(), 3) + 2 * self.frameWidth())
+        return QSize(super().sizeHint().width(), row * min(max(self.count(), 3), 12) + 2 * self.frameWidth())
 
 
 class ConfirmDialog(DialogShell):
