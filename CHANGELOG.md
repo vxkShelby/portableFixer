@@ -70,6 +70,19 @@ this repository.
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- "Job" is one window with three tabs: the job, the intake and the hand-over.
+  Technician, company and redaction are shown there and changed in Settings;
+  the separate report branding dialog is gone. A hardware test started from
+  the hand-over tab is saved at once.
+- Check boxes show a tick, radio buttons a dot, and lists, number and date
+  fields have arrows in the theme's colours. The calendar uses the app's
+  language and colours.
+- The preview of one action opens with its whole output in a box that scrolls
+  and has a Copy button. Notices use the same dialog as the questions.
+- Deleting a saved preset asks first. Overwriting a preset and exporting
+  diagnostics ask with named buttons instead of Yes / No.
+- On a small screen with two notices every navigation entry still shows: "+1"
+  sits beside the second notice and the list drops the gaps between its groups.
 - Security: running as administrator, PortableFix no longer lets a program or
   PowerShell module planted in one of your own folders run with administrator
   rights. The winget actions start only the App Installer package under

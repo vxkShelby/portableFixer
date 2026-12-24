@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from PySide6.QtWidgets import QCheckBox, QFileDialog
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QLabel
 
 from portablefix import handoff, report
 from portablefix.settings import Settings, load_settings
@@ -22,38 +22,19 @@ def make_window(make_window):
     return functools.partial(make_window, run_id=RUN_ID)
 
 
-def _redact_box(window):
-    window._open_job_dialog()
-    [box] = window._job_dialog.findChildren(QCheckBox, "jobRedact")
-    return box
-
-
-def test_redact_toggle_is_off_by_default_and_persists_on_accept(tmp_path, make_window):
+def test_redaction_is_a_setting_and_the_job_window_only_shows_it(tmp_path, make_window):
     window = make_window()
-    box = _redact_box(window)
-    assert box.text() == "Redact for the client"
-    assert not box.isChecked()
-    assert "audit log is not changed" in box.toolTip()
-    box.setChecked(True)
-    window._job_dialog.accept()
+    assert window.settings.redact_for_client is False
+    window._open_job_dialog()
+    dialog = window._job_dialog
+    assert dialog.findChildren(QCheckBox, "jobRedact") == []
+    assert window._t("job_copies_plain") in [label.text() for label in dialog.findChildren(QLabel)]
+    window._on_setting_changed("redact_for_client", True)
     assert window.settings.redact_for_client is True
     assert load_settings(tmp_path).redact_for_client is True
-    # Shown as it is saved the next time the dialog opens.
-    assert _redact_box(window).isChecked()
-
-
-def test_redact_toggle_is_not_saved_on_cancel(tmp_path, make_window):
-    window = make_window()
-    box = _redact_box(window)
-    box.setChecked(True)
-    window._job_dialog.reject()
-    assert window.settings.redact_for_client is False
-    assert load_settings(tmp_path).redact_for_client is False
-
-
-def test_redact_toggle_is_translated(tmp_path, make_window):
-    window = make_window(Settings(language="sk"))
-    assert _redact_box(window).text() == "Redigovať pre klienta"
+    # Saving the job does not touch it.
+    dialog.accept()
+    assert load_settings(tmp_path).redact_for_client is True
 
 
 def test_report_runner_gets_the_setting(qtbot, tmp_path, monkeypatch, make_window):

@@ -159,8 +159,7 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
     window = make_window(language="en", run_id="run_a11y_dialogs")
     window._open_job_dialog()
     window._open_forms_dialog()
-    window._open_branding_dialog()
-    dialogs = [window._job_dialog, window._forms_dialog, window._branding_dialog]
+    dialogs = [window._job_dialog, window._forms_dialog]
     window._batch_results = [("one", 1)]
     monkeypatch.setattr(window, "_recommended_ids", lambda: ["one"])
     window._show_batch_summary(tmp_path / "report.html")
@@ -173,9 +172,10 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
     for dialog in dialogs:
         dialog.show()
         assert _unnamed(dialog) == [], dialog.windowTitle()
-    forms = window._forms_dialog
-    forms.tabs.setCurrentIndex(1)
-    assert _unnamed(forms) == []
+    for forms in (window._job_dialog, window._forms_dialog):
+        for index in range(forms.tabs.count()):
+            forms.tabs.setCurrentIndex(index)
+            assert _unnamed(forms) == [], forms.tabs.tabText(index)
 
     # Modal, so it is checked from inside exec(). No stick or drive is read.
     monkeypatch.setattr(retention, "find_artefacts", lambda *a, **k: [])

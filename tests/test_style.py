@@ -204,6 +204,17 @@ def test_lists_and_dialog_texts_have_their_own_rules(theme):
         assert selector + " {" in sheet, selector
 
 
+def test_every_image_the_sheets_name_is_shipped_with_its_2x_twin_and_none_is_unused():
+    import re
+
+    named = {name for theme in style.PALETTES for name in re.findall(r"url\(pfimg:([^)]+)\)", style.build_stylesheet(theme))}
+    shipped = {path.name for path in style.IMAGES_DIR.glob("*.png")}
+    assert named and all(name.startswith(("light-", "dark-")) for name in named)
+    assert shipped == named | {name.replace(".png", "@2x.png") for name in named}
+    spec = (style.IMAGES_DIR.parents[2] / "scripts" / "PortableFix.spec").read_text(encoding="utf-8")
+    assert '"portablefix", "gui", "images"' in spec
+
+
 def test_alpha_tokens_pass_through_and_removed_tokens_are_gone():
     for theme, palette in style.PALETTES.items():
         tokens = style._tokens(theme)

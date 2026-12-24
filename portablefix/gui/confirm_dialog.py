@@ -326,6 +326,15 @@ class NoticeDialog(DialogShell):
         self.add_close(close_text)
 
 
+def notify(parent, title: str, text: str, *, language: str, warning: bool = False) -> None:
+    """In place of QMessageBox.warning / information: says it, waits for Close."""
+    dialog = NoticeDialog(title, text, language=language, warning=warning, parent=parent)
+    try:
+        dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
 CONFIRM, SECONDARY, CANCEL = "confirm", "secondary", "cancel"
 
 

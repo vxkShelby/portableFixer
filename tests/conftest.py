@@ -142,6 +142,11 @@ def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", live
     return box(parent, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
 
+def _notify_through_message_box(parent, title, text, *, language, warning=False):
+    """confirm_dialog.notify the same way: the static box tests patch."""
+    (QMessageBox.warning if warning else QMessageBox.information)(parent, title, text)
+
+
 def _choose_through_message_box(parent, title, text, confirm_text, secondary_text, **_options):
     """confirm_dialog.choose the same way: Retry is the third answer
     ("Check again"), Ignore the confirm, anything else Cancel."""
@@ -180,6 +185,8 @@ def _no_blocking_modal_dialogs(monkeypatch):
     monkeypatch.setattr(ItemsDialog, "exec", _refuse("ItemsDialog.exec"))
     monkeypatch.setattr(confirm_dialog, "ask", _ask_through_message_box)
     monkeypatch.setattr(confirm_dialog, "choose", _choose_through_message_box)
+    monkeypatch.setattr(confirm_dialog, "notify", _notify_through_message_box)
+    monkeypatch.setattr(confirm_dialog.NoticeDialog, "exec", _refuse("NoticeDialog.exec"))
     monkeypatch.setattr(confirm_dialog.ConfirmDialog, "exec", _refuse("ConfirmDialog.exec"))
     # The client package dialog; tests that expect it answer PackageDialog.exec.
     monkeypatch.setattr(mw_reports.PackageDialog, "exec", _refuse("PackageDialog.exec"))

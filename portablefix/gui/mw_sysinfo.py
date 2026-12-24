@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -15,6 +14,7 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 import socket
 
+from . import confirm_dialog
 from .. import diagnostics, sysinfo
 from ..version import APP_VERSION
 
@@ -248,14 +248,10 @@ class SysinfoMixin:
     def _on_export_diagnostics_clicked(self) -> None:
         members = [name for name, _ in diagnostics.collect_members(self.state_dir, self.run_id)]
         listing = "\n".join(f"- {name}" for name in members) or self._t("export_diagnostics_confirm_empty")
-        answer = QMessageBox.question(
-            self,
-            self._t("export_diagnostics_button"),
-            self._t("export_diagnostics_confirm").format(members=listing),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
+        if not confirm_dialog.ask(
+            self, self._t("export_diagnostics_button"), self._t("export_diagnostics_confirm").format(members=listing),
+            self._t("export_diagnostics_button"), language=self.settings.language,
+        ):
             return
         default_name = f"PortableFix-diagnostics-{self.run_id}.zip"
         dest, _ = QFileDialog.getSaveFileName(
@@ -272,14 +268,10 @@ class SysinfoMixin:
             return
         # Nothing opens a GitHub issue from here: the user does that with
         # the Report a Bug button, on purpose (the tracker is public).
-        opened = QMessageBox.question(
-            self,
-            self._t("app_title"),
-            self._t("export_diagnostics_saved").format(path=dest),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if opened == QMessageBox.Yes:
+        if confirm_dialog.ask(
+            self, self._t("export_diagnostics_button"), self._t("export_diagnostics_saved").format(path=dest),
+            self._t("open_report_folder"), cancel_text=self._t("dialog_close"), language=self.settings.language,
+        ):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(dest).parent)))
 
     def _on_report_bug_clicked(self) -> None:

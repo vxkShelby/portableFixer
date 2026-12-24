@@ -286,18 +286,17 @@ class MainWindow(
             style.set_theme(self.settings.theme)
             self.setStyleSheet(style.stylesheet())
         if module_load_errors:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self,
                 self._t("app_title"),
                 # Capped: a fully blocked catalog (research G32) also breaks
                 # every symptom entry - one line each outgrew the screen.
-                plain_tooltip(
-                    self._t("module_load_warning") + "\n"
-                    + format_mismatches(module_load_errors, self._t("load_errors_more"))
-                ),
+                self._t("module_load_warning") + "\n"
+                + format_mismatches(module_load_errors, self._t("load_errors_more")),
+                language=self.settings.language, warning=True,
             )
         elif not self.modules:
-            QMessageBox.warning(self, self._t("app_title"), self._t("no_modules_warning"))
+            confirm_dialog.notify(self, self._t("app_title"), self._t("no_modules_warning"), language=self.settings.language, warning=True)
         self._action_checkboxes: dict[str, QCheckBox] = {}
         self._action_rows: dict[str, QWidget] = {}
         # Module groups the technician (or a recommended fix) opened: kept
@@ -318,7 +317,7 @@ class MainWindow(
         # A card's one-shot Preview run (research-design-additions item 6).
         self._preview_runner: ActionRunner | None = None
         self._preview_buttons: dict[str, QPushButton] = {}
-        self._preview_box: QMessageBox | None = None
+        self._preview_box: confirm_dialog.NoticeDialog | None = None
         self._queue_total = 0
         self._queue: list[str] = []
         self._runner: ActionRunner | None = None
@@ -552,6 +551,8 @@ class MainWindow(
             # Back to the page the search was started from (_on_search_changed).
             self.search_box.clear()
             return True
+        if watched is getattr(self, "category_list", None) and event.type() == QEvent.Type.Resize:
+            self._fit_navigation()
         return super().eventFilter(watched, event)
 
     def _on_search_shortcut(self) -> None:
@@ -2208,7 +2209,7 @@ class MainWindow(
             action=self._action_label(self._restart_needed_after), count=count,
         )
         self._append_console(text)
-        QMessageBox.information(self, self._t("app_title"), text)
+        confirm_dialog.notify(self, self._t("app_title"), text, language=self.settings.language)
 
     def _app_dir_intact(self) -> bool:
         # Cheap existence check, not a deep scan - Modules/ is the canary
@@ -2304,7 +2305,7 @@ class MainWindow(
             except OSError:
                 pass
             if not self._closed:
-                QMessageBox.warning(self, self._t("app_title"), self._t("batch_stopped_app_dir_missing"))
+                confirm_dialog.notify(self, self._t("app_title"), self._t("batch_stopped_app_dir_missing"), language=self.settings.language, warning=True)
             self._run_next()
             return
         action_id = self._queue.pop(0)
@@ -2629,7 +2630,7 @@ class MainWindow(
         # rather than risk wiping the app out from under itself.
         action_temp_protect, refusal = action_service.temp_protection(action, paths.get_base_dir())
         if refusal:
-            QMessageBox.warning(self, self._t("app_title"), self._t(refusal))
+            confirm_dialog.notify(self, self._t("app_title"), self._t(refusal), language=self.settings.language, warning=True)
             self._run_next()
             return
         item_ids = self._selected_items.get(action.id, []) if action.items_command else None
@@ -2681,7 +2682,7 @@ class MainWindow(
         _, action = self._find_action(action_id)
         temp_protect, refusal = action_service.temp_protection(action, paths.get_base_dir())
         if refusal:
-            QMessageBox.warning(self, self._t("app_title"), self._t(refusal))
+            confirm_dialog.notify(self, self._t("app_title"), self._t(refusal), language=self.settings.language, warning=True)
             return
         try:
             prepared = action_service.prepare_plan(
@@ -2734,14 +2735,12 @@ class MainWindow(
         if self._preview_box is not None:
             self._preview_box.close()
             self._preview_box.deleteLater()  # G21: closed boxes piled up until exit
-        box = QMessageBox(
-            QMessageBox.Icon.Information if exit_code == 0 else QMessageBox.Icon.Warning,
-            self._t("preview_title").format(action=action.label(self.settings.language)),
-            text, QMessageBox.StandardButton.Ok, self,
+        # The output whole, monospace, with Copy (B14). Not modal: the
+        # technician can read it next to the rows.
+        box = confirm_dialog.NoticeDialog(
+            self._t("preview_title").format(action=action.label(self.settings.language)), self._t("dry_run_batch_note"),
+            language=self.settings.language, output=text, warning=exit_code != 0, parent=self,
         )
-        box.setTextFormat(Qt.TextFormat.PlainText)  # the command's own output
-        # Non-modal: the technician can read it next to the cards.
-        box.setWindowModality(Qt.WindowModality.NonModal)
         box.show()
         self._preview_box = box
 

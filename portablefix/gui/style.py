@@ -12,7 +12,14 @@ Focus is always a 2px accent border with 1px less padding, so nothing moves.
 import ctypes
 import re
 import sys
+from pathlib import Path
 from string import Template
+
+# Tick, radio dot and arrows, "<theme>-<name>.png" with an "@2x" twin that Qt
+# picks on a scaled screen. PNG is read by QtGui itself (no image plugin). The
+# tick and dot are in on_fill, the arrows in muted: draw them again when those
+# two colours change. scripts/PortableFix.spec puts the folder into the exe.
+IMAGES_DIR = Path(__file__).resolve().parent / "images"
 
 # Colour tokens per theme. Every colour in the stylesheet (and every inline
 # colour: risk badges, console tints, the avatar) comes from here; the
@@ -654,19 +661,13 @@ QToolButton#actionDetailToggle:focus {
 }
 
 /* ---- inputs ---- */
-/* QSpinBox keeps the style's frame and arrows (a bordered one loses the
-   arrows, and the build has no image to draw them with): colours only. */
-QSpinBox, QDateTimeEdit {
-    background-color: $inset;
-    color: $text;
-}
 /* Selected text, not the Windows highlight colour. */
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDateTimeEdit {
     selection-background-color: $accent;
     selection-color: $on_fill;
 }
 /* The calendar a date field opens: its bar and the row of day names take
-   the Windows colours. The two arrows are black images, hence the grey. */
+   the Windows colours, its arrows are black images. */
 QCalendarWidget QWidget#qt_calendar_navigationbar {
     background-color: $control;
 }
@@ -674,15 +675,23 @@ QCalendarWidget QToolButton {
     color: $text;
     background-color: transparent;
 }
-QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {
-    background-color: $disabled;
-    border-radius: 4px;
+QCalendarWidget QToolButton#qt_calendar_prevmonth {
+    qproperty-icon: url(pfimg:$theme-left.png);
+}
+QCalendarWidget QToolButton#qt_calendar_nextmonth {
+    qproperty-icon: url(pfimg:$theme-right.png);
+}
+QCalendarWidget QToolButton::menu-indicator {
+    image: url(pfimg:$theme-down.png);
+    subcontrol-position: right center;
+    width: 10px;
+    height: 10px;
 }
 QCalendarWidget QAbstractItemView {
     alternate-background-color: $control;
     border-radius: 0;
 }
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QSpinBox, QDateTimeEdit {
     background-color: $inset;
     border: 1px solid $control_border;
     border-radius: 6px;
@@ -696,14 +705,63 @@ QLineEdit {
 QComboBox {
     min-width: 80px;
 }
-QLineEdit:focus, QComboBox:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateTimeEdit:focus {
     border: 2px solid $accent;
     padding: 2px 7px;
 }
-QLineEdit:disabled, QComboBox:disabled {
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDateTimeEdit:disabled {
     background-color: $bg;
     border: 1px solid $line_strong;
     color: $disabled;
+}
+/* The editor inside a spin box or date field: the frame is the outer one. */
+QAbstractSpinBox QLineEdit, QAbstractSpinBox QLineEdit:focus, QAbstractSpinBox QLineEdit:disabled {
+    background: transparent;
+    border: none;
+    padding: 0;
+    min-height: 0;
+}
+/* Arrows are images (gui/images, one set per theme): a styled box draws none
+   of its own. */
+QComboBox::drop-down, QDateTimeEdit::drop-down {
+    subcontrol-origin: border;
+    subcontrol-position: center right;
+    width: 24px;
+    border: none;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 20px;
+    border: none;
+    background: transparent;
+}
+QSpinBox::up-button {
+    subcontrol-position: top right;
+}
+QSpinBox::down-button {
+    subcontrol-position: bottom right;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background: rgba($overlay_rgb, $veil);
+}
+QComboBox::down-arrow, QDateTimeEdit::down-arrow, QSpinBox::down-arrow {
+    image: url(pfimg:$theme-down.png);
+    width: 10px;
+    height: 10px;
+}
+QSpinBox::up-arrow {
+    image: url(pfimg:$theme-up.png);
+    width: 10px;
+    height: 10px;
+}
+/* A button that opens a menu. */
+QPushButton::menu-indicator {
+    image: url(pfimg:$theme-down.png);
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 8px;
+    width: 10px;
+    height: 10px;
 }
 /* Without these, plain text boxes and lists take the Windows palette: light
    text on white when Windows is light and the app is dark. */
@@ -791,6 +849,10 @@ QMenu::indicator:exclusive {
 QMenu::indicator:checked {
     background: $accent;
     border-color: $accent;
+    image: url(pfimg:$theme-check.png);
+}
+QMenu::indicator:exclusive:checked {
+    image: url(pfimg:$theme-dot.png);
 }
 QMenu::item:selected {
     background-color: rgba($accent_rgb, $tint);
@@ -835,6 +897,10 @@ QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTreeView::indicator:
 QCheckBox::indicator:checked, QRadioButton::indicator:checked, QTreeView::indicator:checked {
     background-color: $accent;
     border-color: $accent;
+    image: url(pfimg:$theme-check.png);
+}
+QRadioButton::indicator:checked {
+    image: url(pfimg:$theme-dot.png);
 }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QTreeView::indicator:disabled {
     border-color: $line_strong;
@@ -946,6 +1012,13 @@ QToolTip {
 QMessageBox QLabel {
     color: $text;
 }
+/* The two rules of the first-run wizard are sunken lines: white on dark.
+   4 is QFrame.HLine; Qt versions differ in which spelling they match. */
+QWizard QFrame[frameShape="4"], QWizard QFrame[frameShape="HLine"] {
+    border: none;
+    background-color: $line_strong;
+    max-height: 1px;
+}
 """
 
 
@@ -954,6 +1027,7 @@ def _tokens(name: str) -> dict:
     tokens = {k: v for k, v in PALETTES[name].items() if isinstance(v, (str, int))}
     for key, value in [(k, v) for k, v in tokens.items() if isinstance(v, str)]:
         tokens[key + "_rgb"] = ", ".join(str(int(value[i:i + 2], 16)) for i in (1, 3, 5))
+    tokens["theme"] = name  # the images' file name prefix
     return tokens
 
 
@@ -1105,4 +1179,14 @@ def stylesheet(high_contrast: bool | None = None) -> str:
     applies after a restart."""
     if high_contrast is None:
         high_contrast = is_high_contrast()
-    return "" if high_contrast else build_stylesheet(_active)
+    if high_contrast:
+        return ""
+    try:
+        from PySide6.QtCore import QDir
+    except ImportError:
+        pass
+    else:
+        # "pfimg:" in the sheet. A prefix, not a path: the folder may hold
+        # spaces, quotes or brackets (a user name under %TEMP% in the exe).
+        QDir.setSearchPaths("pfimg", [str(IMAGES_DIR)])
+    return build_stylesheet(_active)

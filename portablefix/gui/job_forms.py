@@ -1,6 +1,6 @@
-"""Intake / hand-over forms, the manual work timer and the report branding
-(research G20) - reached from the Job details dialog. Everything here is
-optional and never blocks a batch.
+"""The Job window (the job, intake and hand-over forms, the manual work
+timer) and the report branding form of Settings (research G20). Everything
+here is optional and never blocks a batch.
 
 The widgets only collect and show values; main_window writes them (the
 forms and the timer as `_system` audit events, the branding into
@@ -12,14 +12,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QDateTime, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QDateTime, QLocale, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPixmap, QTextCharFormat
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateTimeEdit,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -30,7 +29,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QTabWidget,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -204,15 +202,14 @@ class FormsDialog(DialogShell):
         if job.load_timer_entries is not None and job.log_timer_toggle is not None:
             self.work_timer = WorkTimerWidget(self._language, job.load_timer_entries, job.log_timer_toggle, parent=page)
             grid.addRow(self._t("work_timer_label"), self.work_timer)
-        for label_key, value in (
-            ("job_technician_row", job.technician or self._t("forms_choice_none")),
-            ("job_copies_row", self._t("job_copies_masked" if job.redacted else "job_copies_plain")),
-        ):
+        self._setting_labels = []
+        for label_key in ("job_technician_row", "job_copies_row"):
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            shown = QLabel(value)
+            shown = QLabel()
             shown.setTextFormat(Qt.TextFormat.PlainText)
+            self._setting_labels.append(shown)
             row_layout.addWidget(shown, 1)
             if job.open_settings is not None:
                 link = QPushButton(self._t("job_change_in_settings"))
@@ -222,7 +219,13 @@ class FormsDialog(DialogShell):
                 link.clicked.connect(lambda _checked=False: job.open_settings())
                 row_layout.addWidget(link)
             grid.addRow(self._t(label_key), row)
+        self.show_settings(job.technician, job.redacted)
         return page
+
+    def show_settings(self, technician: str, redacted: bool) -> None:
+        """The two rows Settings owns, again after "Change in Settings…"."""
+        self._setting_labels[0].setText(technician or self._t("forms_choice_none"))
+        self._setting_labels[1].setText(self._t("job_copies_masked" if redacted else "job_copies_plain"))
 
     def job_values(self) -> tuple[str, str]:
         """(client, note) of the Job tab."""
@@ -311,6 +314,15 @@ class FormsDialog(DialogShell):
         self.handed_at_edit = QDateTimeEdit(saved if saved.isValid() else QDateTime.currentDateTime())
         self.handed_at_edit.setDisplayFormat(HANDED_AT_FORMAT)
         self.handed_at_edit.setCalendarPopup(True)
+        # Day names in the app's language and weekends in the text colour:
+        # Qt takes the first from Windows and paints the second red.
+        calendar = self.handed_at_edit.calendarWidget()
+        calendar.setLocale(QLocale(QLocale.Language.Slovak) if self._language == "sk"
+                           else QLocale(QLocale.Language.English, QLocale.Country.UnitedKingdom))
+        weekend = QTextCharFormat()
+        weekend.setForeground(QColor(style.PALETTES[style.active_theme()]["text"]))
+        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            calendar.setWeekdayTextFormat(day, weekend)
         when_layout.addWidget(self.handed_at_edit, 1)
         now_button = QPushButton(self._t("outtake_now_button"))
         now_button.setObjectName("selectionBtn")
@@ -555,28 +567,3 @@ class BrandingForm(QWidget):
             "contact": branding.clean_text(self.contact_edit.toPlainText(), branding.MAX_CONTACT_LENGTH),
             "logo": self.logo,
         }
-
-
-class BrandingDialog(QDialog):
-    """The branding form in a dialog of its own, saved by OK. Settings
-    shows the same form as a section (settings_dialog)."""
-
-    def __init__(self, language: str, values: dict, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(i18n.translate("branding_dialog_title", language))
-        self.setStyleSheet(style.stylesheet())
-        self.setMinimumWidth(440)
-        layout = QVBoxLayout(self)
-        self.form = BrandingForm(language, values, self)
-        layout.addWidget(self.form)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(i18n.translate("dialog_cancel", language))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def __getattr__(self, name: str):
-        # The form's fields and methods, as when the dialog held them itself.
-        if name == "form":
-            raise AttributeError(name)
-        return getattr(self.form, name)
