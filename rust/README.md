@@ -62,6 +62,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
+| `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process: `exec` does not run elevated yet |
 | `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
@@ -218,7 +219,10 @@ the Windows Python wrote. The differential test is skipped when
   the same bytes; the state folder in 15 environments; 108 registry states; the restore-point
   command, 54 outputs, 132 ends of a run; 60 registry backups). No restore
   point is made and no hive is saved: the processes are fakes, and only the
-  read-only end of the command runs in PowerShell, on a made-up list.
+  read-only end of the command runs in PowerShell, on a made-up list;
+  `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
+  of batch profile x probe values - same issues, texts, audit line and probes
+  asked - the profile of every catalog action, and 7,800 programs for the panels).
 
 **Differential test** (`pfx-core/tests/differential.rs`): the Python
 oracle dumps the loaded catalog (all modules and actions, every field), the
@@ -243,7 +247,7 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Console, Diagnostics_ToolHelp, JobObjects, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user) - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; phase 2b: Thread32First/ResumeThread (start inside the job), SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -410,6 +414,25 @@ Phase 1, `pfx-app` (hand-edited settings; `json.rs`):
 - A lone surrogate is held as U+10D800..U+10DFFF and saved as the surrogate
   again, so a file that really holds one of those private-use characters
   changes on the next save.
+
+Phase 1, pre-flight and panels (`preflight.rs`):
+
+- The issues are Python's, but a probe that was asked and could not tell is
+  also named in `PreflightResult::unknown`, and `list_processes` gives None
+  instead of an empty list. Python shows both as "nothing found".
+- **In an elevated process the disk-health, internet and BitLocker probes are
+  always unknown**: they need PowerShell, which `exec::run` refuses there
+  until elevated runs are ported. A caller must not start a real elevated
+  batch that stresses a disk while `unknown` holds `disk_health`.
+- Internet and BitLocker are asked through PowerShell (no COM in Rust), for at
+  most 20 s each instead of 4 s. Output that may be incomplete is unknown.
+- The system drive is the one of the Windows folder, not `%SystemDrive%`.
+- A release build runs the disk-health command only when `m03_disk/actions.yaml`
+  matches the signed manifest; Python also refuses when another file of m03 or
+  a shared file is off.
+- A `PendingFileRenameOperations` value of the wrong type is read as text.
+- Paths: `C:.\a` is read as `C:a`, and a few letters without a Windows
+  lower-case form (Cherokee, Georgian capitals) are folded.
 
 Phase 1, `pfx-app` (`safety.rs`):
 
