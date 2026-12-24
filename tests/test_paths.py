@@ -509,6 +509,27 @@ def test_elevated_environment_names_only_folders_administrators_control():
         capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
     ).stdout.strip()
     assert out == env["PSModulePath"]
+    assert os.path.expanduser("~").casefold() not in out.casefold()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows environment")
+def test_no_code_loading_variable_reaches_a_child_also_under_a_look_alike_name():
+    # In a process of its own: it changes that process's environment.
+    script = (
+        "import ctypes, subprocess\n"
+        "from portablefix import elevation, paths\n"
+        "for n in ('Cor_Profiler', 'COR_PROF\\u0131LER_PATH', 'P\\u017fModulePath', '\\u010cAS', 'complus_x', 'PF_KEPT'):\n"
+        "    ctypes.windll.kernel32.SetEnvironmentVariableW(n, 'x')\n"
+        "elevation.is_admin = lambda: True\n"
+        "elevation.harden_environment()\n"
+        "subprocess.run(paths.powershell_argv('-Command', "
+        "'(Get-ChildItem env: | ForEach-Object { [int[]][char[]]$_.Name -join [char]46 }) -join [char]32'))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parent.parent,
+                            capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    names = {"".join(chr(int(c)) for c in name.split(".")) for name in result.stdout.split()}
+    assert "PF_KEPT" in names, result.stderr
+    assert not [name for name in names if paths.loads_code(name)]
 
 
 def test_rust_and_python_drop_the_same_variables():

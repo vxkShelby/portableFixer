@@ -340,8 +340,36 @@ _CODE_LOADING_NAMES = ("__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODUL
 
 
 def loads_code(name: str) -> bool:
+    # Any non-ASCII name too: Windows matches some to ASCII ones (U+0131 is an
+    # I to it), and Python's upper() does not fold exactly as Windows does.
     upper = name.upper()
-    return upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
+    return not name.isascii() or upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
+
+
+def drop_code_loading_variables() -> None:
+    """Removes them from this process. From Windows' own block, which children
+    inherit, not just from os.environ: that holds upper-cased copies of the names."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetEnvironmentStringsW.restype = ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes = [ctypes.c_void_p]
+    kernel32.SetEnvironmentVariableW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    block = kernel32.GetEnvironmentStringsW()
+    names, at = [], block
+    try:
+        while at and (entry := ctypes.wstring_at(at)):
+            # "=C:=C:\folder" entries start with "=".
+            names.append(entry[: entry.find("=", 1)])
+            at += (len(entry) + 1) * ctypes.sizeof(ctypes.c_wchar)
+    finally:
+        if block:
+            kernel32.FreeEnvironmentStringsW(block)
+    for name in names:
+        if loads_code(name):
+            kernel32.SetEnvironmentVariableW(name, None)
+    for name in [name for name in os.environ if loads_code(name)]:
+        del os.environ[name]
 
 
 def elevated_environment() -> dict[str, str]:

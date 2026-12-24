@@ -21,8 +21,7 @@ def harden_environment() -> None:
     module in a folder a standard user can write (a planted winget.exe), or
     loads code a user's variable names (a .NET profiler)."""
     if is_admin():
-        for name in [name for name in os.environ if paths.loads_code(name)]:
-            del os.environ[name]
+        paths.drop_code_loading_variables()
         os.environ.update(paths.elevated_environment())
 
 
