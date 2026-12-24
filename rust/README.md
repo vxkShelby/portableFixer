@@ -403,8 +403,11 @@ Phase 2a:
   next blank (over-masks a following option); an unquoted assignment value
   ends at ";" or a blank.
 - **Purge**: while it empties a folder, Rust holds it open without delete
-  sharing, so neither it nor a folder above it can be swapped for a junction
-  (Python compares before and after and names the gap that is left). A name with
+  sharing, so neither it nor a folder above it can be renamed or deleted. An
+  empty folder can still be turned into a junction in place, so each entry is
+  opened first, the real path of that handle compared, and the entry deleted
+  through the same handle. Python deletes by path after comparing twice; the
+  short race left there is named in `retention._remove`. A name with
   an impossible date (`20261399T...`) is left out; Python stops with an error.
   The window's own run and open crash log are not known here: that part of
   `retention.py` comes with the window. An interrupted update is not repaired

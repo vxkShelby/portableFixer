@@ -27,12 +27,13 @@
 //!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
 //! * [`local_time`] - `time.localtime` (`visits.py`, `retention.py`).
 //! * [`file_id`] - which file an open handle is (`os.lstat`'s st_dev and st_ino).
+//! * [`final_path`], [`delete_open`] - where an open file really is, and deleting exactly it (the purge).
 //! * [`hold_mutex`] - `main._try_single_instance_lock`.
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
@@ -48,7 +49,8 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    FileDispositionInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
 };
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -143,6 +145,36 @@ pub fn file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((info.dwVolumeSerialNumber, u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+/// The real path of an open file or folder, in the form `std::fs::canonicalize` gives.
+pub fn final_path(file: &std::fs::File) -> io::Result<std::path::PathBuf> {
+    let mut buf = vec![0u16; 32_768]; // the longest path Windows has
+                                      // SAFETY: file is an open handle; buf is writable for the length passed. 0: normalized, with a drive letter.
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0) };
+    match buf.get(..len as usize) {
+        Some(path) if len > 0 => Ok(OsString::from_wide(path).into()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Deletes the open file, link or empty folder itself once its handles are
+/// closed; `file` needs DELETE access. No path is looked up.
+pub fn delete_open(file: &std::fs::File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: file is an open handle; info is a FILE_DISPOSITION_INFO of the size passed.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `time.localtime` as Python has it from the C runtime: Unix time to the

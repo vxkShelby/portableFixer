@@ -7,7 +7,8 @@
 //! followed through a junction or symlink: the link itself goes, never what it
 //! points to. While a folder is emptied it is held open without delete
 //! sharing ([`hold_folder`]), so neither it nor a folder above it can be
-//! swapped for a link in between.
+//! swapped; each entry is deleted through a handle whose real path was checked
+//! ([`open_inside`]), so a folder turned into a junction leads nowhere.
 
 use crate::json;
 use crate::state::os_error;
@@ -16,7 +17,7 @@ use pfx_core::casefold::casefold;
 use pfx_core::exec::{run_bounded, CancelHandle};
 use pfx_core::pystr;
 use pfx_core::value::Value;
-use pfx_core::win::{file_id, system_directory};
+use pfx_core::win::{delete_open, file_id, final_path, system_directory};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
@@ -39,6 +40,9 @@ const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // needed to open a folder
 const FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // the link itself, not its target
 const SHARE_READ_WRITE: u32 = 0x3;
+const SHARE_ALL: u32 = 0x7; // as DeleteFileW
+const GENERIC_READ: u32 = 0x8000_0000;
+const DELETE: u32 = 0x1_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 
@@ -83,14 +87,30 @@ fn id_of(path: &Path) -> io::Result<(u32, u64)> {
     file_id(&open_itself(path, FILE_READ_ATTRIBUTES)?)
 }
 
+/// Opens the entry at `path`, a real path in a held folder, and checks where
+/// the handle really is. The share mode of a held folder keeps it from being
+/// renamed or deleted, but an empty one can still be turned into a junction in
+/// place, and `path` would then lead outside.
+fn open_inside(path: &Path, access: u32, share: u32) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .access_mode(access)
+        .share_mode(share)
+        .custom_flags(FLAG_BACKUP_SEMANTICS | FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let real = final_path(&file)?;
+    // "crash.log" may be stored as "Crash.log".
+    let same_name = real.file_name().zip(path.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    if real == path || (same_name && real.parent() == path.parent()) {
+        Ok(file)
+    } else {
+        Err(io::Error::other("changed while being deleted"))
+    }
+}
+
 /// Opens a real folder so that nobody can rename or delete it, or a folder
 /// above it, until the handle is closed; refuses a link.
 fn hold_folder(path: &Path) -> io::Result<File> {
-    let folder = OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_READ_WRITE)
-        .custom_flags(FLAG_BACKUP_SEMANTICS | FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+    let folder = open_inside(path, GENERIC_READ, SHARE_READ_WRITE)?;
     let meta = folder.metadata()?;
     if is_folder(&meta) && !is_link(&meta) {
         Ok(folder)
@@ -269,37 +289,35 @@ fn identity(a: &Artefact) -> io::Result<Identity> {
     Ok(Identity { root: id_of(&a.root)?, entry: id_of(&a.path)?, real_root: std::fs::canonicalize(&a.root)? })
 }
 
-/// `_remove`: deletes `path`, which is in a held folder, never through a link.
+/// `_remove`: deletes `path`, a real path in a held folder, never through a link.
 fn remove(path: &Path) -> Result<(), String> {
     let failed = |e: io::Error| os_error(&e, path);
     let meta = std::fs::symlink_metadata(path).map_err(failed)?;
     if is_folder(&meta) && !is_link(&meta) {
         let _held = hold_folder(path).map_err(failed)?;
+        // Only names: each entry is checked again when it is opened.
         let entries: Vec<_> = std::fs::read_dir(path).and_then(Iterator::collect).map_err(failed)?;
         for entry in entries {
             remove(&entry.path())?;
         }
     }
-    // Swapped from here on, these two still delete only the link itself.
-    let delete = || if is_folder(&meta) { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
-    delete()
-        .or_else(|error| {
+    // Checked and deleted through one handle.
+    let delete = || {
+        let itself = open_inside(path, DELETE | FILE_READ_ATTRIBUTES, SHARE_ALL)?;
+        delete_open(&itself).or_else(|error| {
             // Read-only: copied from a client PC, or a Windows known folder.
+            let meta = itself.metadata()?;
             if error.kind() != io::ErrorKind::PermissionDenied || meta.file_attributes() & ATTRIBUTE_READONLY == 0 {
                 return Err(error);
             }
-            make_writable(path)?;
-            delete()
+            let mut permissions = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)] // about Unix; this module is Windows only
+            permissions.set_readonly(false);
+            open_inside(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, SHARE_ALL)?.set_permissions(permissions)?;
+            delete_open(&itself)
         })
-        .map_err(failed)
-}
-
-fn make_writable(path: &Path) -> io::Result<()> {
-    let itself = open_itself(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
-    let mut permissions = itself.metadata()?.permissions();
-    #[allow(clippy::permissions_set_readonly_false)] // about Unix; this module is Windows only
-    permissions.set_readonly(false);
-    itself.set_permissions(permissions)
+    };
+    delete().map_err(failed)
 }
 
 /// `purge`: deletes what [`find_artefacts`] listed; the deleted paths, and
@@ -378,13 +396,42 @@ mod tests {
         let top = std::env::temp_dir().join(format!("pfx-held-{}", std::process::id()));
         let folder = top.join("Logs");
         std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
         let held = hold_folder(&folder).unwrap();
         assert!(std::fs::rename(&folder, top.join("swapped")).is_err());
         assert!(std::fs::rename(&top, top.with_extension("swapped")).is_err());
+        assert!(std::fs::remove_dir(&folder).is_err());
         std::fs::write(folder.join("x"), "x").unwrap();
         std::fs::remove_file(folder.join("x")).unwrap();
         drop(held);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// What a purge meets when the folder it is emptying became a link after
+    /// its entries were read: their paths now name files somewhere else.
+    #[test]
+    fn nothing_is_deleted_through_a_folder_that_became_a_link() {
+        let top = std::env::temp_dir().join(format!("pfx-link-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("outside").join("sub")).unwrap();
+        let top = top.canonicalize().unwrap();
+        let (outside, link) = (top.join("outside"), top.join("link"));
+        std::fs::write(outside.join("precious.txt"), "x").unwrap();
+        std::fs::write(outside.join("sub").join("precious.txt"), "x").unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_dir(&outside, &link) {
+            // Needs administrator rights, which the CI runner has.
+            assert!(std::env::var_os("PFX_REQUIRE_ORACLE").is_none(), "{e}");
+        } else {
+            for name in ["precious.txt", "sub"] {
+                assert!(link.join(name).exists());
+                assert!(remove(&link.join(name)).unwrap_err().contains("changed while being deleted"), "{name}");
+            }
+            assert!(hold_folder(&link).is_err());
+            remove(&link).unwrap();
+        }
+        assert!(outside.join("precious.txt").exists() && outside.join("sub").join("precious.txt").exists());
+        assert!(!link.exists());
+        remove(&outside).unwrap();
+        std::fs::remove_dir(&top).unwrap();
     }
 
     #[test]
