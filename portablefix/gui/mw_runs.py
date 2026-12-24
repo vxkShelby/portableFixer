@@ -36,6 +36,8 @@ def build_runs_page(window) -> ToolPage:
     # Nothing is ticked here and nothing runs: no selection bar, no log.
     page.set_checkable(False)
     page.action_widget.setVisible(False)
+    # The window's page header carries the name.
+    page.title_label.setVisible(False)
     page.tree.sortByColumn(0, Qt.SortOrder.DescendingOrder)
     found: dict[tuple[str, str], visits.Visit] = {}
 
@@ -140,5 +142,6 @@ def build_runs_page(window) -> ToolPage:
     page.activated.connect(lambda key: open_report(key) if key in found else None)
     # A run that finished since the page was last looked at.
     page.shown.connect(reload)
+    page.reload = reload  # a run that finished while the page is open
     reload()
     return page

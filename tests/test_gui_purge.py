@@ -1,8 +1,10 @@
-"""Settings menu entry "Purge client data..." (review S8/P1): lists by age and
+"""Reports page, "More" menu entry "Purge client data..." (review S8/P1): lists by age and
 PC, warns without BitLocker, deletes only the ticked items, after the review gate."""
 
 import socket
 from pathlib import Path
+
+from reports_page import reports_action
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QMessageBox, QSpinBox, QTreeWidget
@@ -52,7 +54,7 @@ def _open(window, monkeypatch, answer, untick_last=False):
         return 0
 
     monkeypatch.setattr(QDialog, "exec", run)
-    next(a for a in window._settings_menu.actions() if a.text() == "Purge client data…").trigger()
+    reports_action(window, "Purge client data…").trigger()
     return seen
 
 

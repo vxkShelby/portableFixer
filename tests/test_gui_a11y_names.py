@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QDialog, QLabel, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
 )
 
+from reports_page import reports_buttons, reports_page
 from portablefix import i18n, preflight
 from portablefix.gui.batch_review import BatchReviewDialog, build_review
 from portablefix.models import ActionDef, ModuleDef, RiskLevel
@@ -70,15 +71,16 @@ def test_repeated_dashboard_buttons_name_their_subject(make_window, monkeypatch)
     # The tile frame never takes focus: the verdict rides on its button.
     assert "Bad" in fix_buttons["disk"].accessibleDescription()
 
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 2
-    for row in rows:
-        for button in row.findChildren(QAbstractButton):
-            # "Open report - <run date>": the visible text first, then the run.
-            assert button.accessibleName().startswith(button.text() + " - ")
-    open_names = [b.accessibleName() for row in rows for b in row.findChildren(QAbstractButton)
-                  if b.text() == "Open report"]
-    assert len(set(open_names)) == 2
+    # "Open report - <run date> <PC>": the visible text first, then the run.
+    page = reports_page(window)
+    assert len(page.keys()) == 2
+    open_names = set()
+    for key in page.keys():
+        page.tree.setCurrentItem(page.item(key))
+        for text, button in reports_buttons(window).items():
+            assert button.accessibleName().startswith(text + " - ")
+        open_names.add(reports_buttons(window)["Open report"].accessibleName())
+    assert len(open_names) == 2
 
     symptom_buttons = [b for b in window._symptom_results.findChildren(QAbstractButton)]
     assert symptom_buttons and all(b.accessibleName().endswith("- No internet") for b in symptom_buttons)

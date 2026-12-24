@@ -22,6 +22,7 @@ class ModuleCategory(str, Enum):
     # Pages of the window that no module belongs to.
     ALL = "ALL"
     JOB = "JOB"
+    REPORTS = "REPORTS"
 
 
 @dataclass

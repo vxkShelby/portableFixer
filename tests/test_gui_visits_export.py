@@ -1,4 +1,4 @@
-"""Settings menu entry "Export visits log..." (research N7): asks for a path
+"""Reports page, "More" menu entry "Export visits log..." (research N7): asks for a path
 and writes the CSV of every PC's runs, masked with "Redact for the client"."""
 
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog
 
 from portablefix.settings import Settings
+from reports_page import reports_action
 
 
 def _write_report(tmp_path, host, run_id, client):
@@ -18,7 +19,7 @@ def _write_report(tmp_path, host, run_id, client):
 
 
 def _entry(window):
-    return next(a for a in window._settings_menu.actions() if a.text() == "Export visits log…")
+    return reports_action(window, "Export visits log…")
 
 
 def test_menu_entry_saves_the_visits_csv_of_all_pcs(tmp_path, monkeypatch, make_window):

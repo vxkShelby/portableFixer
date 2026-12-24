@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import hw_tests, icons, style
+from . import hw_tests, icons, mw_runs, style
 from .. import paths, preflight, target_user
 from ..models import ActionDef, ModuleCategory, ModuleDef, RiskLevel
 from ..version import APP_VERSION
@@ -59,6 +58,7 @@ CATEGORY_I18N_KEYS = {
     ModuleCategory.WINGET: "category_winget",
     ModuleCategory.UNINSTALLER: "category_uninstaller",
     ModuleCategory.JOB: "shell_category_job",
+    ModuleCategory.REPORTS: "shell_category_reports",
 }
 # icons.GLYPHS names; a page without one gets a blank of the same size.
 CATEGORY_ICONS = {
@@ -127,8 +127,6 @@ class LayoutMixin:
                 self.category_list.item(row).setIcon(icon)
 
     def _category_label(self, category: ModuleCategory) -> str:
-        if category == ModuleCategory.JOB and self.settings.home_mode:
-            return self._t("shell_category_reports")
         return self._t(CATEGORY_I18N_KEYS[category])
 
     def _goto(self, category: ModuleCategory) -> None:
@@ -459,7 +457,9 @@ class LayoutMixin:
         # the hand-over to the technician and keeps only the list of runs.
         tools = [ModuleCategory.WINGET] + ([] if home_mode else [ModuleCategory.UNINSTALLER])
         self._categories_order: list[ModuleCategory | None] = [
-            ModuleCategory.DASHBOARD, None, ModuleCategory.ALL, *catalog, None, *tools, None, ModuleCategory.JOB,
+            ModuleCategory.DASHBOARD, None, ModuleCategory.ALL, *catalog, None, *tools, None,
+            # Home mode has no job and no hand-over: only the saved runs.
+            *([] if home_mode else [ModuleCategory.JOB]), ModuleCategory.REPORTS,
         ]
 
         panel = QWidget()
@@ -744,10 +744,10 @@ class LayoutMixin:
         return card
 
     def _build_job_card(self) -> QFrame:
-        """S5: the steps of handing a PC back in one place - the job, the
+        """S5: the steps of handing a PC back in one place - the job and the
         hardware tests (both read and write the hand-over form in the run's
-        audit log, P-10) and the runs with their reports and packages. Home
-        mode has no job and no hand-over: only the runs are left."""
+        audit log, P-10). The runs with their reports and packages are the
+        Reports page. Not built in Home mode."""
         card = QFrame()
         card.setObjectName("actionCard")
         card_layout = QVBoxLayout(card)
@@ -785,28 +785,11 @@ class LayoutMixin:
             hint.setObjectName("selectionScope")
             hint.setWordWrap(True)
             card_layout.addWidget(hint)
-            grid = QGridLayout()
-            grid.setColumnStretch(2, 1)
-            for row, check in enumerate(hw_tests.TESTS):
-                grid.addWidget(QLabel(self._t(f"outtake_check_{check}")), row, 0)
-                button = self._make_selection_button(self._t("hw_test_button"), lambda c=check: self._open_hw_test(c))
-                grid.addWidget(button, row, 1)
-                result = QLabel()
-                result.setObjectName("actionStatus")
-                grid.addWidget(result, row, 2)
-                self._hw_test_rows[check] = (button, result)
-            card_layout.addLayout(grid)
+            # The list opens the tests itself; a result goes to the hand-over form.
+            self.hw_checklist = hw_tests.HardwareChecklist(self.settings.language)
+            self.hw_checklist.result_changed.connect(self._save_hw_result)
+            card_layout.addWidget(self.hw_checklist)
             self._refresh_hw_results()
-
-        card_layout.addWidget(heading(self._t("history_heading")))
-        # One choice for every row's "Save client package" button.
-        self._history_handoff_diag_checkbox = self._make_handoff_diagnostics_checkbox()
-        card_layout.addWidget(self._history_handoff_diag_checkbox)
-        history_widget = QWidget()
-        self._history_layout = QVBoxLayout(history_widget)
-        self._history_layout.setContentsMargins(0, 0, 0, 0)
-        self._history_layout.setSpacing(4)
-        card_layout.addWidget(history_widget)
         card_layout.addStretch(1)
         return card
 
@@ -826,7 +809,7 @@ class LayoutMixin:
         self._category_i18n_keys = CATEGORY_I18N_KEYS
         self._health_tiles: dict = {}
         self._module_groups: dict[str, _ModuleGroup] = {}
-        self._hw_test_rows: dict[str, tuple[QPushButton, QLabel]] = {}
+        self.hw_checklist = None
         self._action_risk_badges: dict[str, QLabel] = {}
         self._row_alignment_groups: list[list[str]] = []
         for category in self._categories_order:
@@ -838,6 +821,8 @@ class LayoutMixin:
                 card = self._build_uninstaller_card()
             elif category == ModuleCategory.JOB:
                 card = self._build_job_card()
+            elif category == ModuleCategory.REPORTS:
+                card = mw_runs.build_runs_page(self)
             else:
                 card = self._build_catalog_card(category)
             self._category_action_ids.setdefault(category, [])

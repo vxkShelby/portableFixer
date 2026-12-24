@@ -518,16 +518,6 @@ class ReportsMixin:
             self.statusBar().showMessage(self._t("recommended_fixes_added").format(count=len(action_ids)), 15000)
         dialog.close()
 
-    def _make_handoff_diagnostics_checkbox(self) -> QCheckBox:
-        # Off by default and never remembered: the reports hold personal
-        # data (names, network config), so each package is a fresh choice.
-        checkbox = QCheckBox(self._t("handoff_include_diagnostics"))
-        checkbox.setObjectName("handoffDiagnostics")
-        checkbox.setChecked(False)
-        checkbox.setToolTip(self._t("handoff_include_diagnostics_tip"))
-        checkbox.setAccessibleDescription(self._t("handoff_include_diagnostics_tip"))
-        return checkbox
-
     def _open_package_dialog(self, run_id: str, parent: QWidget | None = None) -> Path | None:
         """The client package of one run: where to save it and whether
         Windows diagnostics go in. With diagnostics the zip is built by a

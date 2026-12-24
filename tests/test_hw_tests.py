@@ -338,22 +338,21 @@ def test_fail_and_close_on_external_tests(qtbot, monkeypatch):
 
 def test_hardware_page_result_lands_in_the_hand_over_form(make_window):
     window = make_window(language="en", run_id="run_hw_page")
-    assert window.category_list.item(window.category_list.count() - 1).text() == "Job and hand-over"
-    assert set(window._hw_test_rows) == set(hw_tests.TESTS)
-    button, result = window._hw_test_rows["keyboard"]
-    button.click()
-    window._hw_dialog.fail_button.click()
-    assert result.text() == "Fail" and button.accessibleName().endswith("Fail")
+    assert window.category_list.item(window.category_list.count() - 2).text() == "Job and hand-over"
+    checklist = window.hw_checklist
+    checklist.open_test("keyboard")
+    checklist.test_dialog.fail_button.click()
+    assert checklist.results() == {"keyboard": intake.CHECK_FAIL}
     # Closed without a result: nothing is saved.
-    window._hw_test_rows["sound"][0].click()
-    window._hw_dialog.reject()
+    checklist.open_test("sound")
+    checklist.test_dialog.reject()
     window._open_forms_dialog()
     forms = window._forms_dialog
     assert forms.outtake_form().checks == {"keyboard": intake.CHECK_FAIL}
     # And back: the form's change shows on the page.
     forms.check_combos["keyboard"].setCurrentIndex(forms.check_combos["keyboard"].findData(intake.CHECK_PASS))
     forms.accept()
-    assert result.text() == "Pass"
+    assert checklist.results() == {"keyboard": intake.CHECK_PASS}
 
 
 def test_every_test_has_its_check_and_texts():

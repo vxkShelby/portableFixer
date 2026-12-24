@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import hw_tests, job_forms, style
+from . import job_forms, style
 from .. import intake, visits
 from ..settings import (
     MAX_CUSTOM_PRESETS,
@@ -92,13 +92,8 @@ class SettingsMixin:
             lambda _checked=False: self._open_job_dialog())
         menu.addAction(self._t("job_branding_button")).triggered.connect(
             lambda _checked=False: self._open_branding_dialog())
-        menu.addSeparator()
-        menu.addAction(self._t("settings_menu_reports")).triggered.connect(
-            lambda _checked=False: self._open_reports_folder())
-        menu.addAction(self._t("settings_menu_visits")).triggered.connect(
-            lambda _checked=False: self._export_visits_log())
-        menu.addAction(self._t("settings_menu_purge")).triggered.connect(
-            lambda _checked=False: self._purge_client_data())
+        # The Reports folder, the visits log and the deletion of old client
+        # data live in the Reports page's "More" menu only (DECISIONS C3).
         menu.addSeparator()
         menu.addAction(self._t("settings_menu_help")).triggered.connect(
             lambda _checked=False: self._show_first_run_hint())
@@ -413,39 +408,28 @@ class SettingsMixin:
             self._refresh_hw_results()
             self._refresh_report()
 
-    def _open_hw_test(self, check: str) -> None:
-        dialog = hw_tests.HwTestDialog(check, self.settings.language, self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._hw_dialog = dialog
-        dialog.finished.connect(lambda _code: self._save_hw_result(check, dialog.outcome))
-        dialog.open()
-
     def _save_hw_result(self, check: str, outcome: str) -> None:
         """A Pass / Fail from the hardware page, saved as the hand-over
         form's check - the form and the report then show it."""
-        if not outcome:
-            return
         entries = self._run_audit_entries()
         saved_intake = intake.latest_intake(entries)
         saved_outtake = intake.latest_outtake(entries)
         outtake_form = saved_outtake[0] if saved_outtake else intake.OuttakeForm()
         self._save_forms(
             saved_intake[0] if saved_intake else intake.IntakeForm(),
-            replace(outtake_form, checks={**outtake_form.checks, check: outcome}),
+            # "" is "Not tested": the check leaves the form.
+            replace(outtake_form, checks={
+                c: v for c, v in {**outtake_form.checks, check: outcome}.items() if v
+            }),
         )
+        # Also when nothing changed, so the list drops an "unsaved" mark.
+        self._refresh_hw_results()
 
     def _refresh_hw_results(self) -> None:
         saved = intake.latest_outtake(self._run_audit_entries())
         checks = saved[0].checks if saved else {}
-        for check, (button, result) in self._hw_test_rows.items():
-            outcome = checks.get(check, "")
-            text = self._t(f"outtake_result_{outcome}") if outcome else ""
-            result.setText(text)
-            result.setProperty("state", {intake.CHECK_PASS: "ok", intake.CHECK_FAIL: "fail"}.get(outcome, ""))
-            result.style().unpolish(result)
-            result.style().polish(result)
-            name = f"{self._t('hw_test_button')} - {self._t(f'outtake_check_{check}')}"
-            button.setAccessibleName(f"{name}, {text}" if text else name)
+        if getattr(self, "hw_checklist", None) is not None:
+            self.hw_checklist.set_results(checks)
 
     def _open_branding_dialog(self, parent: QWidget | None = None) -> None:
         values = {

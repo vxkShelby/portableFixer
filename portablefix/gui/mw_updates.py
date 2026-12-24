@@ -86,10 +86,21 @@ class UpdatesMixin:
             # was refused) - straight to the restart question.
             self._confirm_and_launch_update()
             return
+        # "Details...": what is new, what the update does, what is in its way.
         # Verbs on the buttons, and not red: nothing on the PC is at risk.
+        text = self._t("update_confirm_download").format(version=info.version)
+        # Plain text from the release page, cut to what fits a dialog.
+        notes = (info.notes or "").strip()
+        if notes:
+            text += "\n\n" + self._t("update_notes_heading") + "\n" + notes[:1500]
+        notices = [(confirm_dialog.INFO, self._t("update_steps"))]
+        busy = self._long_running_tasks()
+        if busy:
+            notices.append((confirm_dialog.WARNING, self._t("update_blocked_now").format(tasks=", ".join(busy))))
         if not confirm_dialog.ask(
-            self, self._t("update_dialog_title"), self._t("update_confirm_download").format(version=info.version),
-            self._t("update_download_button"), cancel_text=self._t("update_not_now"), language=self.settings.language,
+            self, self._t("update_dialog_title"), text, self._t("update_download_button"),
+            cancel_text=self._t("update_not_now"), language=self.settings.language, notices=notices,
+            width=confirm_dialog.MEDIUM,
         ):
             return
         self._start_update_download(info)

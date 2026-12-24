@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from portablefix.audit_log import audit_log_path
+from reports_page import reports_buttons, reports_page
 from portablefix.gui import main_window as mw
 from portablefix import i18n
 from portablefix.gui import confirm_dialog
@@ -194,13 +195,16 @@ def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, 
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
     window = _history_window(make_window, tmp_path)
-    buttons = [
-        b for i in range(window._history_layout.count())
-        for b in window._history_layout.itemAt(i).widget().findChildren(QPushButton) if b.text() == window._t("history_undo")
-    ]
-    assert len(buttons) == 1 and "2026-09-01" in buttons[0].accessibleName()
+    page = reports_page(window)
+    host = socket.gethostname()
+    assert set(page.keys()) == {(host, "run_with"), (host, "run_without")}
+    page.tree.setCurrentItem(page.item((host, "run_without")))
+    assert window._t("history_undo") not in reports_buttons(window)
+    page.tree.setCurrentItem(page.item((host, "run_with")))
+    button = reports_buttons(window)[window._t("history_undo")]
+    assert "2026-09-01" in button.accessibleName()
 
-    buttons[0].click()
+    button.click()
 
     dialog = window._undo_dialog
     script = dialog.findChild(QPlainTextEdit)

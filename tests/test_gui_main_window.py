@@ -1141,7 +1141,8 @@ def test_category_list_deduplicates_same_category_across_modules(qtbot, tmp_path
     qtbot.addWidget(window)
     # Overview, All actions, the tools and the Job page are always there.
     assert _nav_labels(window) == [
-        "Dashboard", "All actions", "Diagnostics", "Program updates", "Uninstall programs", "Job and hand-over"]
+        "Dashboard", "All actions", "Diagnostics", "Program updates", "Uninstall programs", "Job and hand-over",
+        "Reports"]
 
 
 def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tmp_path):
@@ -1152,7 +1153,7 @@ def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tm
     qtbot.addWidget(window)
     assert _nav_labels(window) == [
         "Dashboard", "All actions", "Diagnostics", "System repair", "Program updates", "Uninstall programs",
-        "Job and hand-over"]
+        "Job and hand-over", "Reports"]
 
 
 def test_category_click_shows_only_selected_category_group(qtbot, tmp_path):
@@ -3285,9 +3286,13 @@ def test_dashboard_history_lists_past_runs(qtbot, tmp_path):
     (reports / f"{socket.gethostname()}_20260924T100000-abcd.json").write_text(json.dumps(data), encoding="utf-8")
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_hist")
     qtbot.addWidget(window)
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 1
-    assert rows[0].property("failed") is True
+    from reports_page import reports_page
+
+    page = reports_page(window)
+    assert page.keys() == [(socket.gethostname(), "20260924T100000-abcd")]
+    assert page.item(page.current_key()).text(4) == "1"  # failed
+    # The Overview's "last run" line marks it too.
+    assert window._last_run_layout.itemAt(0).widget().property("failed") is True
 
 
 def test_job_details_are_kept_and_technician_persisted(qtbot, tmp_path):
@@ -4102,8 +4107,6 @@ def test_dashboard_history_row_has_handoff_button(qtbot, tmp_path, monkeypatch):
     import socket
     import zipfile
 
-    from PySide6.QtWidgets import QFileDialog
-
     base_dir = _two_action_base_dir(tmp_path)
     run_id = "20260924T100000-abcd"
     host = socket.gethostname()
@@ -4116,13 +4119,14 @@ def test_dashboard_history_row_has_handoff_button(qtbot, tmp_path, monkeypatch):
     (base_dir / "Logs" / f"{run_id}.jsonl").write_text("{}\n", encoding="utf-8")
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_hist_handoff")
     qtbot.addWidget(window)
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 1
-    buttons = _handoff_buttons(rows[0])
-    assert len(buttons) == 1 and buttons[0].property("handoffRunId") == run_id
+    from PySide6.QtWidgets import QDialog
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda parent, title, default, filters: (default, filters))
-    buttons[0].click()
+    from portablefix.gui.mw_reports import PackageDialog
+    from reports_page import reports_buttons, reports_page
+
+    assert reports_page(window).keys() == [(host, run_id)]
+    monkeypatch.setattr(PackageDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
+    reports_buttons(window)["Save client package"].click()
 
     package = reports / f"PortableFix_{host}_{run_id}.zip"
     with zipfile.ZipFile(package) as zf:
@@ -9188,7 +9192,11 @@ def test_settings_menu_opens_the_reports_folder_and_shows_about(qtbot, tmp_path,
     qtbot.addWidget(window)
     opened = []
     monkeypatch.setattr(mw.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
-    _menu_action_named(window, "Open Reports folder").trigger()
+    from reports_page import reports_action
+
+    # C3: the folder opens from the Reports page, not from the gear menu.
+    assert "Open Reports folder" not in [a.text() for a in window._settings_menu.actions()]
+    reports_action(window, "Open Reports folder").trigger()
     assert Path(opened[0]) == base_dir / "Reports" and (base_dir / "Reports").is_dir()
 
     shown = []
