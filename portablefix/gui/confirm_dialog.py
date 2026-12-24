@@ -325,6 +325,20 @@ class NoticeDialog(DialogShell):
         self.add_close(close_text)
 
 
+CONFIRM, SECONDARY, CANCEL = "confirm", "secondary", "cancel"
+
+
+def choose(parent, title: str, text: str, confirm_text: str, secondary_text: str, **options) -> str:
+    """A question with a third answer at the left of the footer, such as
+    "Check again": CONFIRM, SECONDARY or CANCEL (also Esc and the X)."""
+    dialog = ConfirmDialog(title, text, confirm_text, parent=parent, **options)
+    dialog.add_secondary(secondary_text).clicked.connect(lambda: dialog.done(2))
+    try:
+        return {QDialog.DialogCode.Accepted.value: CONFIRM, 2: SECONDARY}.get(dialog.exec(), CANCEL)
+    finally:
+        dialog.deleteLater()
+
+
 def ask(parent, title: str, text: str, confirm_text: str, **options) -> bool:
     dialog = ConfirmDialog(title, text, confirm_text, parent=parent, **options)
     try:

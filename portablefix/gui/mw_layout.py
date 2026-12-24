@@ -361,6 +361,7 @@ class LayoutMixin:
         """The gear's dot and the Overview line for a PortableFix update."""
         info = self._pending_update_info
         version = info.version if available and info is not None else ""
+        self._update_version = version  # the Settings dialog says the same
         name = self._t("settings_button_tooltip")
         if version:
             name = self._t("shell_settings_update").format(name=name, version=version)
@@ -373,8 +374,6 @@ class LayoutMixin:
         )
         self.settings_button.setToolTip(name)
         self.settings_button.setAccessibleName(name)
-        self.update_menu_action.setVisible(bool(version))
-        self.update_menu_action.setText(self._t("shell_update_menu").format(version=version))
         line = getattr(self, "update_line", None)
         if line is not None:
             self.update_line_label.setText(self._t("shell_update_line").format(version=version))

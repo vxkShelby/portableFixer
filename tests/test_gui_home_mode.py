@@ -99,10 +99,13 @@ def test_switching_modes_keeps_the_selection_valid(qtbot, tmp_path, no_winget_sc
 def test_settings_menu_switches_home_mode(qtbot, tmp_path, no_winget_scan):
     window = _window(qtbot, tmp_path)
     _idle(qtbot, window)
-    window._settings_menu.aboutToShow.emit()
-    entry = next(a for a in window._settings_menu.actions() if a.text() == "Home mode (safe actions only)")
-    assert not entry.isChecked()
-    entry.trigger()
+    window.settings_button.click()
+    dialog = window._settings_dialog
+    assert dialog.view_radios[False].isChecked()
+    dialog.view_radios[True].setChecked(True)
+    # The view rebuilds the window, so it changes when the dialog closes.
+    assert window.settings.home_mode is False
+    dialog.reject()
     assert window.settings.home_mode is True
     assert set(window._action_checkboxes) == {"look"}
 

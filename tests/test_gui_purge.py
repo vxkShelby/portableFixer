@@ -37,7 +37,7 @@ def _open(window, monkeypatch, answer):
         return 0
 
     monkeypatch.setattr(QDialog, "exec", run)
-    next(a for a in window._settings_menu.actions() if a.text() == "Purge client data…").trigger()
+    window._purge_client_data()
     return seen
 
 

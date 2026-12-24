@@ -38,8 +38,9 @@ def _toggle_language(qtbot, window):
     window._on_toggle_language()
 
 
-def _menu_action(window, text):
-    return next(a for a in window._settings_menu.actions() if a.text() == text)
+def _settings(window):
+    window.settings_button.click()
+    return window._settings_dialog
 
 
 def test_the_dashboard_opens_with_the_symptom_box_and_one_click_complaints(make_window, monkeypatch):
@@ -82,7 +83,7 @@ def test_help_in_the_gear_menu_brings_the_dismissed_card_back_on_the_dashboard(q
     window._dismiss_first_run_hint()
     window.category_list.setCurrentRow(window.category_list.count() - 1)
     assert window.category_list.currentRow() != 0
-    _menu_action(window, "Help - getting started").trigger()
+    _settings(window).buttons_by_action["show_guide"].click()
     assert window.first_run_banner.isVisibleTo(window)
     assert window.category_list.currentRow() == 0
     # Reopening is not a reset: the next start opens without the card.
@@ -160,30 +161,43 @@ def test_dashboard_tile_columns_follow_the_card_width(qtbot, tmp_path):
         assert max(placed) < columns
 
 
-def test_settings_menu_forwards_to_the_existing_settings(qtbot, tmp_path, monkeypatch):
+def test_settings_dialog_forwards_to_the_existing_settings(qtbot, tmp_path, monkeypatch):
     window = _plain_window(qtbot, tmp_path, redact_for_client=True)
-    window._settings_menu.aboutToShow.emit()
-    # The check marks mirror the live state each time the menu opens.
-    assert _menu_action(window, "Redact for the client").isChecked()
-    assert not _menu_action(window, "Quiet mode (no background network)").isChecked()
+    called = []
+    monkeypatch.setattr(window, "_export_visits_log", lambda: called.append("visits"))
+    monkeypatch.setattr(window, "_purge_client_data", lambda: called.append("purge"))
+    dialog = _settings(window)
+    # The dialog shows the live state each time it opens.
+    assert dialog.redact_checkbox.isChecked() and not dialog.quiet_checkbox.isChecked()
 
-    _menu_action(window, "Quiet mode (no background network)").setChecked(True)
-    assert window.settings.quiet_mode is True and window.quiet_mode_action.isChecked()
+    dialog.quiet_checkbox.setChecked(True)
+    assert window.settings.quiet_mode is True
     assert load_settings(tmp_path).quiet_mode is True
 
-    _menu_action(window, "Redact for the client").setChecked(False)
+    dialog.redact_checkbox.setChecked(False)
     assert load_settings(tmp_path).redact_for_client is False
 
-    _menu_action(window, "Automatic check for program updates (winget)").setChecked(True)
+    dialog.winget_checkbox.setChecked(True)
     assert window.winget_auto_check_checkbox.isChecked()
     assert window.settings.winget_auto_check_minutes == 15
 
-    opened = []
-    monkeypatch.setattr(window, "_open_job_dialog", lambda: opened.append("job"))
-    monkeypatch.setattr(window, "_open_branding_dialog", lambda: opened.append("branding"))
-    _menu_action(window, "Technician and job details…").trigger()
-    _menu_action(window, "Report branding…").trigger()
-    assert opened == ["job", "branding"]
+    dialog.buttons_by_action["export_visits"].click()
+    dialog.buttons_by_action["purge_data"].click()
+    assert called == ["visits", "purge"]
+
+    dialog.technician_edit.setText("Jana Nova")
+    dialog.reject()
+    assert load_settings(tmp_path).technician_name == "Jana Nova"
+    assert _settings(window).quiet_checkbox.isChecked()
+    window._settings_dialog.reject()
+
+
+def test_f1_opens_the_shortcuts_in_the_settings_dialog(qtbot, tmp_path):
+    window = _plain_window(qtbot, tmp_path)
+    window._show_shortcuts_help()
+    dialog = window._settings_dialog
+    assert dialog.sections[dialog.stack.currentIndex()] == "help"
+    dialog.reject()
 
 
 def test_appearance_menu_switches_the_theme_live_and_remembers_it(qtbot, tmp_path):
@@ -191,24 +205,23 @@ def test_appearance_menu_switches_the_theme_live_and_remembers_it(qtbot, tmp_pat
 
     try:
         window = _plain_window(qtbot, tmp_path, theme="dark")
-        window._settings_menu.aboutToShow.emit()
-        theme_menu = _menu_action(window, "Appearance").menu()
-        assert theme_menu is not None
-        by_text = {a.text(): a for a in theme_menu.actions()}
+        dialog = _settings(window)
+        by_text = {radio.text(): radio for radio in dialog.theme_radios.values()}
         assert list(by_text) == ["Follow system", "Light", "Dark"]
         assert by_text["Dark"].isChecked() and not by_text["Light"].isChecked()
 
-        by_text["Light"].trigger()
+        by_text["Light"].setChecked(True)
         assert window.settings.theme == "light"
         assert load_settings(tmp_path).theme == "light"
         assert window.styleSheet() == style.build_stylesheet("light")
-        window._settings_menu.aboutToShow.emit()
-        assert by_text["Light"].isChecked() and not by_text["Dark"].isChecked()
+        # The open dialog changes with the window.
+        assert dialog.styleSheet() == window.styleSheet()
 
         # "auto" has no OS scheme under the offscreen platform: dark.
-        by_text["Follow system"].trigger()
+        by_text["Follow system"].setChecked(True)
         assert window.settings.theme == "auto"
         assert window.styleSheet() == style.build_stylesheet("dark")
+        dialog.reject()
     finally:
         style.set_theme("dark")
 
