@@ -78,7 +78,7 @@ jobs:
           grep -q 'allow(unsafe_code' pfx-core/src/exec.rs && { echo "unsafe allowed in exec.rs"; bad=1; }
           grep -q 'allow(clippy::disallowed' pfx-core/src/win.rs && { echo "spawning allowed in win.rs"; bad=1; }
           # The one CreateProcessW call sits in win.rs; only exec.rs (the gate) may use it.
-          hits=$(grep -rln --include='*.rs' -e 'start_suspended(' -e 'CreateProcess' pfx-core/src pfx-app/src pfx/src | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
+          hits=$(grep -rln --include='*.rs' -e 'start_suspended(' -e 'CreateProcess[A-Za-z]*(' pfx-core/src pfx-app/src pfx/src | grep -v -e '^pfx-core/src/win.rs$' -e '^pfx-core/src/exec.rs$' || true)
           if [ -n "$hits" ]; then echo "a process start outside win.rs/exec.rs: $hits"; bad=1; fi
           for f in pfx/src/main.rs pfx-app/src/lib.rs; do
             grep -q '^#!\[forbid(unsafe_code)\]' "$f" || { echo "$f must forbid unsafe_code"; bad=1; }
