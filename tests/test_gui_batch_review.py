@@ -4,7 +4,7 @@ DECISIONS.md C14, C15, P5, D2)."""
 import re
 
 import pytest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QScrollArea
 
 from portablefix import i18n, preflight
 from portablefix.gui.batch_review import BatchReviewDialog, build_review
@@ -130,6 +130,10 @@ def test_a_long_batch_keeps_the_footer_on_screen_and_the_rows_scroll(qtbot):
     dialog = _dialog(qtbot, items=[(module, action) for action in actions], language="sk")
     dialog.show()
     assert dialog.height() <= dialog.screen().availableGeometry().height()
-    assert dialog.items_view.verticalScrollBar().maximum() > 0
-    for widget in (dialog.confirm_button, dialog.cancel_button, dialog.reason_label, dialog.hive_backup_checkbox):
+    # One scrolling body: the rows, the notices and the options; never the footer.
+    scroll = dialog.findChild(QScrollArea)
+    qtbot.waitUntil(lambda: scroll.verticalScrollBar().maximum() > 0, timeout=5000)
+    assert not scroll.horizontalScrollBar().isVisible()
+    scroll.ensureWidgetVisible(dialog.hive_backup_checkbox)
+    for widget in (dialog.confirm_button, dialog.cancel_button, dialog.reason_label):
         assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget

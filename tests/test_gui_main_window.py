@@ -6690,7 +6690,7 @@ def test_hive_backup_checkbox_follows_the_destructive_tick_and_shows_the_size(qt
         hive_backup_bytes=250 * 1024**2,
     )
     dialog = BatchReviewDialog(review, parent=window)
-    assert "250 MB" in dialog.hive_backup_checkbox.text()
+    assert "250 MB" in dialog.hive_backup_checkbox.accessibleName()
     assert not dialog.hive_backup_checkbox.isEnabled()
     dialog.destructive_checkboxes["wipe"].setChecked(True)
     assert dialog.hive_backup_checkbox.isEnabled() and not dialog.hive_backup_checkbox.isChecked()
