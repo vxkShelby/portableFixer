@@ -16,6 +16,7 @@
 //! * [`windows_directory`] - GetSystemWindowsDirectoryW (`paths._windows_dir`).
 //! * [`Win32Api`] - the calls of `target_user.Win32Api` (phase 2b).
 //! * [`registry_text`], [`set_registry_text`] - one text value (`install_registry.py`).
+//! * [`registry_raw`], [`set_registry_raw`] - any value, to put it back (`restore_point.py`).
 //! * [`stop_handle_inheritance`] - no handle pfx inherited reaches a child.
 #![allow(unsafe_code)]
 
@@ -23,8 +24,8 @@ use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
@@ -41,8 +42,9 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
-    KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -346,8 +348,8 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
 }
 
 /// RegGetValueW: the value's type and bytes (a text with its NUL); `flags`
-/// restricts the type (RRF_RT_*). None: missing, another type or refused.
-fn registry_value(root: HKEY, subkey: &str, value: &str, flags: u32) -> Option<(u32, Vec<u8>)> {
+/// restricts the type (RRF_RT_*). Err: the Windows error code.
+fn registry_value(root: HKEY, subkey: &str, value: &str, flags: u32) -> Result<(u32, Vec<u8>), u32> {
     let (subkey, value) = (wide(subkey), wide(value));
     let mut size = 0u32;
     // SAFETY: a size query: null data pointer, size receives the byte count.
@@ -363,17 +365,18 @@ fn registry_value(root: HKEY, subkey: &str, value: &str, flags: u32) -> Option<(
         )
     };
     if rc != 0 {
-        return None;
+        return Err(rc);
     }
     let (mut data, mut kind) = (vec![0u8; size as usize], 0u32);
     // SAFETY: data has exactly `size` writable bytes; size is updated to what was written.
     let rc = unsafe {
         RegGetValueW(root, subkey.as_ptr(), value.as_ptr(), flags, &mut kind, data.as_mut_ptr().cast(), &mut size)
     };
-    (rc == 0).then(|| {
-        data.truncate(size as usize);
-        (kind, data)
-    })
+    if rc != 0 {
+        return Err(rc);
+    }
+    data.truncate(size as usize);
+    Ok((kind, data))
 }
 
 /// The text of a registry string's bytes, up to its NUL.
@@ -404,28 +407,41 @@ impl Hive {
 /// A value read as text, %VARIABLES% not expanded (`winreg.QueryValueEx`).
 /// None: missing or refused; Some(None): there, but not text.
 pub fn registry_text(hive: Hive, key: &str, name: &str) -> Option<Option<String>> {
-    let (kind, data) = registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND)?;
+    let (kind, data) = registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND).ok()?;
     Some((kind == REG_SZ || kind == REG_EXPAND_SZ).then(|| registry_string(&data)))
+}
+
+/// A value's type and bytes. None: refused; Some(None): no such value (or key).
+pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Vec<u8>)>> {
+    match registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND) {
+        Ok(value) => Some(Some(value)),
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
+        Err(_) => None,
+    }
 }
 
 /// Writes a REG_SZ value into an existing key; false when Windows refused.
 pub fn set_registry_text(hive: Hive, key: &str, name: &str, text: &str) -> bool {
-    let (key, name, text) = (wide(key), wide(name), wide(text));
+    let data: Vec<u8> = wide(text).iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    set_registry_raw(hive, key, name, Some((REG_SZ, &data)))
+}
+
+/// Writes a value (type and bytes) into an existing key, or deletes it (None);
+/// false when Windows refused.
+pub fn set_registry_raw(hive: Hive, key: &str, name: &str, value: Option<(u32, &[u8])>) -> bool {
+    let (key, name) = (wide(key), wide(name));
     let mut handle: HKEY = std::ptr::null_mut();
     // SAFETY: key is NUL-terminated; handle receives a key handle, closed below.
     if unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_SET_VALUE, &mut handle) } != 0 {
         return false;
     }
-    // SAFETY: handle is the open key; text is NUL-terminated and its exact size in bytes is passed.
-    let rc = unsafe {
-        RegSetValueExW(
-            handle,
-            name.as_ptr(),
-            0,
-            REG_SZ,
-            text.as_ptr().cast(),
-            std::mem::size_of_val(text.as_slice()) as u32,
-        )
+    let rc = match value {
+        // SAFETY: handle is the open key, name is NUL-terminated; data is passed with its exact size in bytes.
+        Some((kind, data)) => unsafe {
+            RegSetValueExW(handle, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32)
+        },
+        // SAFETY: handle is the open key, name is NUL-terminated.
+        None => unsafe { RegDeleteValueW(handle, name.as_ptr()) },
     };
     // SAFETY: the key this function opened, closed once.
     unsafe { RegCloseKey(handle) };
@@ -616,7 +632,8 @@ impl crate::target::Api for Win32Api {
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
             "TypeOfAdminApprovalMode",
             RRF_RT_REG_DWORD,
-        )?
+        )
+        .ok()?
         .1;
         Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
     }
@@ -625,7 +642,7 @@ impl crate::target::Api for Win32Api {
         let subkey = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
         // RRF_RT_REG_SZ also returns a REG_EXPAND_SZ value, expanded (ExpandEnvironmentStrings).
         registry_value(HKEY_LOCAL_MACHINE, &subkey, "ProfileImagePath", RRF_RT_REG_SZ)
-            .map_or_else(String::new, |(_, data)| registry_string(&data))
+            .map_or_else(|_| String::new(), |(_, data)| registry_string(&data))
     }
 }
 
@@ -695,9 +712,16 @@ mod tests {
         let missing = registry_text(Hive::CurrentUser, &key, "V");
         let written = set_registry_text(Hive::CurrentUser, &key, "V", "%TEMP% \u{17e}");
         let read = registry_text(Hive::CurrentUser, &key, "V");
+        let number = Some((4, vec![0xa0, 5, 0, 0])); // REG_DWORD 1440
+        let as_slice = number.as_ref().map(|(kind, data)| (*kind, data.as_slice()));
+        let set = set_registry_raw(Hive::CurrentUser, &key, "V", as_slice);
+        let raw = registry_raw(Hive::CurrentUser, &key, "V");
+        let deleted = set_registry_raw(Hive::CurrentUser, &key, "V", None);
+        let after = registry_raw(Hive::CurrentUser, &key, "V");
         // SAFETY: the key this test made, without subkeys.
         assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr()) }, 0);
         assert_eq!((missing, written, read), (None, true, Some(Some("%TEMP% \u{17e}".into()))));
+        assert_eq!((set, raw, deleted, after), (true, Some(number), true, Some(None)));
         let number = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         assert_eq!(registry_text(Hive::LocalMachine, number, "CurrentMajorVersionNumber"), Some(None));
     }
