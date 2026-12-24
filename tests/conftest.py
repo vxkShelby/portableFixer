@@ -20,12 +20,12 @@ try:
     from PySide6.QtCore import QEventLoop, QThread, QTimer
     from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox
 
-    from portablefix.gui import confirm_dialog
+    from portablefix.gui import confirm_dialog, mw_reports
     from portablefix.gui.batch_review import BatchReviewDialog
     from portablefix.gui.items_dialog import ItemsDialog
 except ImportError:  # pragma: no cover - non-GUI environments
     QThread = QMessageBox = QInputDialog = QFileDialog = BatchReviewDialog = ItemsDialog = None
-    confirm_dialog = None
+    confirm_dialog = mw_reports = None
     QEventLoop = QTimer = QMenu = None
 
 # A nested event loop no test should need for longer than this; past it the
@@ -181,6 +181,8 @@ def _no_blocking_modal_dialogs(monkeypatch):
     monkeypatch.setattr(confirm_dialog, "ask", _ask_through_message_box)
     monkeypatch.setattr(confirm_dialog, "choose", _choose_through_message_box)
     monkeypatch.setattr(confirm_dialog.ConfirmDialog, "exec", _refuse("ConfirmDialog.exec"))
+    # The client package dialog; tests that expect it answer PackageDialog.exec.
+    monkeypatch.setattr(mw_reports.PackageDialog, "exec", _refuse("PackageDialog.exec"))
     # And a context menu: QMenu.exec blocks until someone picks an entry.
     monkeypatch.setattr(QMenu, "exec", _refuse("QMenu.exec"))
 

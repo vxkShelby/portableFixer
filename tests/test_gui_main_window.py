@@ -1141,7 +1141,8 @@ def test_category_list_deduplicates_same_category_across_modules(qtbot, tmp_path
     qtbot.addWidget(window)
     # Overview, All actions, the tools and the Job page are always there.
     assert _nav_labels(window) == [
-        "Dashboard", "All actions", "Diagnostics", "Program updates", "Uninstall programs", "Job and hand-over"]
+        "Dashboard", "All actions", "Diagnostics", "Program updates", "Uninstall programs", "Job and hand-over",
+        "Reports"]
 
 
 def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tmp_path):
@@ -1152,7 +1153,7 @@ def test_category_list_shows_distinct_entries_for_different_categories(qtbot, tm
     qtbot.addWidget(window)
     assert _nav_labels(window) == [
         "Dashboard", "All actions", "Diagnostics", "System repair", "Program updates", "Uninstall programs",
-        "Job and hand-over"]
+        "Job and hand-over", "Reports"]
 
 
 def test_category_click_shows_only_selected_category_group(qtbot, tmp_path):
@@ -2950,6 +2951,7 @@ def test_batch_summary_shows_before_after_metrics(qtbot, tmp_path):
 
 
 def test_batch_summary_lists_failed_first_with_a_hint_and_can_rerun_them(qtbot, tmp_path):
+    from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QLabel, QPushButton
 
     from portablefix.executor import TIMEOUT_EXIT_CODE
@@ -2968,7 +2970,10 @@ def test_batch_summary_lists_failed_first_with_a_hint_and_can_rerun_them(qtbot, 
         "[FAILED] Firewall status", window._t("failure_hint_timeout"), "[OK] Temp cleanup",
     ]
     buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
-    assert window._t("open_report_folder") in buttons
+    # One primary, Close, and the rare ones behind "More" (rule R2).
+    assert window._t("open_report_folder") in [a.text() for a in dialog.findChildren(QAction)]
+    assert [b.text() for b in dialog.findChildren(QPushButton) if b.objectName() == "runButton"] == [window._t("open_report")]
+    assert window._t("purge_close") in buttons
 
     buttons[window._t("rerun_failed")].click()
 
@@ -3284,9 +3289,13 @@ def test_dashboard_history_lists_past_runs(qtbot, tmp_path):
     (reports / f"{socket.gethostname()}_20260924T100000-abcd.json").write_text(json.dumps(data), encoding="utf-8")
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_hist")
     qtbot.addWidget(window)
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 1
-    assert rows[0].property("failed") is True
+    from reports_page import reports_page
+
+    page = reports_page(window)
+    assert page.keys() == [(socket.gethostname(), "20260924T100000-abcd")]
+    assert page.item(page.current_key()).text(4) == "1"  # failed
+    # The Overview's "last run" line marks it too.
+    assert window._last_run_layout.itemAt(0).widget().property("failed") is True
 
 
 def test_job_details_are_kept_and_technician_persisted(qtbot, tmp_path):
@@ -4052,7 +4061,9 @@ def test_batch_summary_handoff_button_saves_client_package(qtbot, tmp_path, monk
     import socket
     import zipfile
 
-    from PySide6.QtWidgets import QFileDialog
+    from PySide6.QtWidgets import QDialog
+
+    from portablefix.gui.mw_reports import PackageDialog
 
     base_dir = _make_base_dir(tmp_path)
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_handoff")
@@ -4067,11 +4078,12 @@ def test_batch_summary_handoff_button_saves_client_package(qtbot, tmp_path, monk
     offered = []
     dest = tmp_path / "out" / "package.zip"
 
-    def _fake_save(parent, title, default, filters):
-        offered.append(default)
-        return str(dest), filters
+    def _fake_package_dialog(dialog):
+        offered.append(dialog.path_edit.text())
+        dialog.path_edit.setText(str(dest))
+        return QDialog.DialogCode.Accepted
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_save)
+    monkeypatch.setattr(PackageDialog, "exec", _fake_package_dialog)
     buttons[0].click()
 
     expected_name = f"PortableFix_{socket.gethostname()}_run_handoff.zip"
@@ -4098,8 +4110,6 @@ def test_dashboard_history_row_has_handoff_button(qtbot, tmp_path, monkeypatch):
     import socket
     import zipfile
 
-    from PySide6.QtWidgets import QFileDialog
-
     base_dir = _two_action_base_dir(tmp_path)
     run_id = "20260924T100000-abcd"
     host = socket.gethostname()
@@ -4112,13 +4122,14 @@ def test_dashboard_history_row_has_handoff_button(qtbot, tmp_path, monkeypatch):
     (base_dir / "Logs" / f"{run_id}.jsonl").write_text("{}\n", encoding="utf-8")
     window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_hist_handoff")
     qtbot.addWidget(window)
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 1
-    buttons = _handoff_buttons(rows[0])
-    assert len(buttons) == 1 and buttons[0].property("handoffRunId") == run_id
+    from PySide6.QtWidgets import QDialog
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda parent, title, default, filters: (default, filters))
-    buttons[0].click()
+    from portablefix.gui.mw_reports import PackageDialog
+    from reports_page import reports_buttons, reports_page
+
+    assert reports_page(window).keys() == [(host, run_id)]
+    monkeypatch.setattr(PackageDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
+    reports_buttons(window)["Save client package"].click()
 
     package = reports / f"PortableFix_{host}_{run_id}.zip"
     with zipfile.ZipFile(package) as zf:
@@ -4196,16 +4207,69 @@ def _uninstaller_window(qtbot, tmp_path, monkeypatch, run_id, programs, dry_run,
     return window, window._category_groups[ModuleCategory.UNINSTALLER]
 
 
+class _MenuEntry:
+    """A "More" menu entry, clicked like the button it used to be."""
+
+    def __init__(self, action):
+        self.click = action.trigger
+        self.isEnabled = action.isEnabled
+
+
 def _panel_button(container, text):
+    from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QPushButton
 
-    return next(b for b in container.findChildren(QPushButton) if b.text() == text)
+    for button in container.findChildren(QPushButton):
+        if button.text() == text:
+            return button
+    return _MenuEntry(next(a for a in container.findChildren(QAction) if a.text() == text))
+
+
+class _Row:
+    """A row of a tool page's list, with the calls the tests make on a tick box."""
+
+    def __init__(self, item):
+        self._item = item
+
+    def text(self):
+        return "  ".join(filter(None, (self._item.text(c) for c in range(self._item.columnCount()))))
+
+    def toolTip(self):
+        return self._item.toolTip(0)
+
+    def isChecked(self):
+        return self._item.checkState(0) == Qt.CheckState.Checked
+
+    def setChecked(self, checked):
+        self._item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+    def isEnabled(self):
+        return bool(self._item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+
+
+def _panel_rows(container):
+    """The list rows of a tool page, then the plain tick boxes beside it."""
+    from PySide6.QtWidgets import QCheckBox, QTreeWidget
+
+    rows = [
+        _Row(tree.topLevelItem(i)) for tree in container.findChildren(QTreeWidget)
+        for i in range(tree.topLevelItemCount())
+    ]
+    return rows + container.findChildren(QCheckBox)
+
+
+def _tool_page(card):
+    from portablefix.gui.tool_page import ToolPage
+
+    return card if isinstance(card, ToolPage) else card.findChild(ToolPage)
+
+
+def _primary_button(card):
+    return _tool_page(card).primary_button
 
 
 def _panel_checkbox(container, prefix):
-    from PySide6.QtWidgets import QCheckBox
-
-    return next(cb for cb in container.findChildren(QCheckBox) if cb.text().startswith(prefix))
+    return next(cb for cb in _panel_rows(container) if cb.text().startswith(prefix))
 
 
 def _panel_console_text(container) -> str:
@@ -4231,7 +4295,7 @@ def test_uninstaller_dry_run_previews_the_command_and_logs_without_uninstalling(
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_dry", [program], dry_run=True)
 
     _panel_checkbox(card, "Ghost Tool").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert calls == []
     console_text = _panel_console_text(card)
@@ -4249,7 +4313,6 @@ def test_uninstaller_dry_run_previews_the_command_and_logs_without_uninstalling(
 def test_uninstaller_two_entries_with_one_name_each_get_their_own_row(qtbot, tmp_path, monkeypatch):
     # C2-9: rows were keyed by DisplayName - ticking the first of two
     # same-named entries did nothing.
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import uninstaller
 
@@ -4259,10 +4322,10 @@ def test_uninstaller_two_entries_with_one_name_each_get_their_own_row(qtbot, tmp
     monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_twins", [first, second], dry_run=True)
 
-    boxes = [cb for cb in card.findChildren(QCheckBox) if cb.text().startswith("7-Zip")]
+    boxes = [cb for cb in _panel_rows(card) if cb.text().startswith("7-Zip")]
     assert len(boxes) == 2
     boxes[0].setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     console_text = _panel_console_text(card)
     assert "first.exe /S" in console_text and "second.exe /S" not in console_text
@@ -4282,7 +4345,7 @@ def test_uninstaller_declined_confirmation_uninstalls_nothing_and_logs_the_decli
 
     _panel_checkbox(card, "Silent App").setChecked(True)
     _panel_checkbox(card, "Loud App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert calls == []
     assert len(shown) == 1
@@ -4316,13 +4379,16 @@ def test_uninstaller_confirmed_run_logs_each_program_as_warned_and_irreversible(
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: shown.append(text) or QMessageBox.Yes)
 
     _panel_checkbox(card, "Real App").setChecked(True)
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    button = _primary_button(card)
     button.click()
 
     log_path = audit_log_path(tmp_path, "run_uninst_yes")
 
+    # Idle again. Not the primary button: with nothing left ticked it stays disabled.
+    idle = _tool_page(card).select_shown_button
+
     def uninstall_logged() -> bool:
-        return button.isEnabled() and any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path))
+        return idle.isEnabled() and any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path))
 
     qtbot.waitUntil(uninstall_logged, timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
@@ -4364,7 +4430,7 @@ def test_uninstaller_per_user_entry_is_marked_and_needs_its_own_confirmation(qtb
 
     monkeypatch.setattr(QMessageBox, "warning", answer)
     checkbox.setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert len(shown) == 2
     text, default = shown[1]
@@ -4386,7 +4452,7 @@ def test_uninstaller_dry_run_names_a_refused_per_user_entry(qtbot, tmp_path, mon
     monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_uninst_planted", [entry], dry_run=True)
     _panel_checkbox(card, "Planted").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     assert f"[DRY-RUN] Planted: {window._t('uninstaller_user_entry_refused')}" in _panel_console_text(card)
 
 
@@ -4419,14 +4485,13 @@ def test_uninstall_without_admin_is_refused_before_any_confirmation(qtbot, tmp_p
     )
 
     _panel_checkbox(card, "Real App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert window._t("panel_needs_admin") in _panel_console_text(card)
     assert _audit_entries(audit_log_path(tmp_path, "run_uninst_noadmin")) == []
 
 
 def test_orphan_cleanup_dry_run_starts_unchecked_and_deletes_nothing(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import uninstaller
 
@@ -4448,9 +4513,9 @@ def test_orphan_cleanup_dry_run_starts_unchecked_and_deletes_nothing(qtbot, tmp_
     )
 
     _panel_checkbox(card, "Some App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
-    orphan_boxes = [cb for cb in card.findChildren(QCheckBox) if cb.text() == "Old Tool"]
+    orphan_boxes = [cb for cb in _panel_rows(card) if cb.text() == "Old Tool"]
     assert len(orphan_boxes) == 2
     assert not any(cb.isChecked() for cb in orphan_boxes)
     clean_button = _panel_button(card, window._t("uninstaller_clean_leftovers_button"))
@@ -4467,6 +4532,23 @@ def test_orphan_cleanup_dry_run_starts_unchecked_and_deletes_nothing(qtbot, tmp_
     entries = [e for e in _audit_entries(log_path) if e["action_id"] == "orphan_cleanup:Old Tool"]
     assert len(entries) == 1
     assert entries[0]["module_id"] == "_uninstaller" and entries[0]["dry_run"] is True
+
+
+def test_orphan_tooltip_with_a_planted_install_location_is_shown_as_text(qtbot, tmp_path, monkeypatch):
+    # InstallLocation is registry text any process of the client could write.
+    planted = "C:\\Gone\\<img src='file://evil/x.png'>"
+    orphan = _fake_installed_program("Old Tool", location=planted)
+    window, card = _uninstaller_window(
+        qtbot, tmp_path, monkeypatch, "run_orphan_tip", [_fake_installed_program("Some App")], dry_run=True,
+        orphans=[orphan],
+    )
+    # The leftovers are listed after a run (here a preview: nothing changes).
+    _panel_checkbox(card, "Some App").setChecked(True)
+    _primary_button(card).click()
+    [box] = [cb for cb in _panel_rows(card) if cb.text() == "Old Tool"]
+    assert "<img" not in box.toolTip() and "&lt;img" in box.toolTip()
+    # A screen reader gets the text as it is.
+    assert box.accessibleDescription().startswith(planted + "\n")
 
 
 def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtbot, tmp_path, monkeypatch):
@@ -4498,7 +4580,7 @@ def test_orphan_cleanup_deletes_only_entries_whose_registry_backup_succeeded(qtb
         qtbot, tmp_path, monkeypatch, "run_orphan_real", [program], dry_run=True, orphans=orphans,
     )
     _panel_checkbox(card, "Some App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     window.mode_live_button.click()
     assert window.settings.dry_run is False
     shown = []
@@ -4541,7 +4623,7 @@ def test_orphan_cleanup_without_admin_is_refused_before_any_confirmation(qtbot, 
         qtbot, tmp_path, monkeypatch, "run_orphan_noadmin", [program], dry_run=True, orphans=[orphan], is_admin=False,
     )
     _panel_checkbox(card, "Some App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     window.mode_live_button.click()
     monkeypatch.setattr(QMessageBox, "warning", _refuse_runner("QMessageBox.warning"))
     _panel_checkbox(card, "Tool Gone").setChecked(True)
@@ -4555,7 +4637,6 @@ def test_orphan_cleanup_without_admin_is_refused_before_any_confirmation(qtbot, 
 
 
 def _winget_window(qtbot, tmp_path, monkeypatch, run_id, dry_run, package, is_admin=True, **settings):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import winget_updates
     from portablefix.models import ModuleCategory
@@ -4570,7 +4651,7 @@ def _winget_window(qtbot, tmp_path, monkeypatch, run_id, dry_run, package, is_ad
     card = window._category_groups[ModuleCategory.WINGET]
 
     def package_row():
-        return next((cb for cb in card.findChildren(QCheckBox) if cb.toolTip() == package.id), None)
+        return next((cb for cb in _panel_rows(card) if cb.toolTip() == package.id), None)
 
     qtbot.waitUntil(lambda: package_row() is not None, timeout=10000)
     return window, card, package_row()
@@ -4606,7 +4687,7 @@ def test_winget_update_dry_run_starts_no_runner_and_logs_each_package(qtbot, tmp
     window, card, row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_dry", True, _fake_outdated_package())
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     assert updated == [] and window._winget_update_runner is None
     assert "[DRY-RUN] winget upgrade --id Fake.Editor" in _panel_console_text(card)
@@ -4627,7 +4708,7 @@ def test_winget_update_declined_confirmation_starts_no_runner_and_logs_the_decli
     monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *a: shown.append(text) or QMessageBox.No)
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     assert len(shown) == 1 and "Fake Editor" in shown[0]
     assert window._winget_update_runner is None
@@ -4649,7 +4730,7 @@ def test_winget_update_confirmed_logs_each_package_result(qtbot, tmp_path, monke
     monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *a: shown.append(text) or QMessageBox.Yes)
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_winget_yes")
     qtbot.waitUntil(lambda: any(e["module_id"] == "_winget" for e in _audit_entries(log_path)), timeout=10000)
@@ -4669,7 +4750,7 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     # The maintainer's run: 10 packages, 7 failed, the last output line was
     # one installer's "exit code: 1" - then a rescan silently rebuilt the
     # same list with nothing checked, which read as a queue that had hung.
-    from PySide6.QtWidgets import QCheckBox, QPushButton
+    from PySide6.QtWidgets import QPushButton
 
     from portablefix import winget_updates
     from portablefix.gui.main_window import _thread_running
@@ -4690,14 +4771,14 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [failing, unknown])
 
     def rows():
-        return {cb.toolTip(): cb for cb in card.findChildren(QCheckBox) if cb.toolTip() in results}
+        return {cb.toolTip(): cb for cb in _panel_rows(card) if cb.toolTip() in results}
 
     _panel_button(card, window._t("winget_refresh_button")).click()
     qtbot.waitUntil(lambda: len(rows()) == 2, timeout=10000)
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     for checkbox in rows().values():
         checkbox.setChecked(True)
-    update_btn = _panel_button(card, window._t("winget_update_selected_button"))
+    update_btn = _primary_button(card)
     update_btn.click()
 
     qtbot.waitUntil(lambda: len(attempted) == 2, timeout=10000)
@@ -4708,7 +4789,7 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     # The launcher's installed version is "Unknown": winget lists it again,
     # but it was just installed, so the row stays hidden.
     qtbot.waitUntil(
-        lambda: len(rows()) == 1 and all(" – " in cb.text() for cb in rows().values()), timeout=10000,
+        lambda: len(rows()) == 1 and all(cb.text().endswith(window._t("winget_row_failed")) for cb in rows().values()), timeout=10000,
     )
 
     assert attempted == ["Fake.Editor", "Fake.Launcher"]
@@ -4725,7 +4806,10 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
         b for b in card.findChildren(QPushButton) if b.text() == window._t("winget_manual_update_button")
     ]) == 1, timeout=10000)
     # Nothing is checked after the rescan, so Update is off - but selecting re-arms it.
-    assert not update_btn.isEnabled() and _panel_button(card, window._t("winget_refresh_button")).isEnabled()
+    # Waited for: the scan thread can be over while its result is still
+    # queued for the window, and until then Refresh stays off.
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
+    assert not update_btn.isEnabled()
     after["Fake.Editor"].setChecked(True)
     assert update_btn.isEnabled()
     codes = {e["action_id"]: e["exit_code"] for e in _audit_entries(audit_log_path(tmp_path, "run_winget_mixed"))
@@ -4736,7 +4820,6 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
 def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_offered(qtbot, tmp_path, monkeypatch):
     # Battle.net / FiveM: installed fine, but winget cannot read the installed
     # version and offered the same update again on every scan.
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import winget_updates
     from portablefix.gui.main_window import _thread_running
@@ -4750,11 +4833,11 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
     window, card, row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_unknown", False, unknown)
 
     def rows():
-        return [cb for cb in card.findChildren(QCheckBox) if cb.toolTip() == "Fake.Launcher"]
+        return [cb for cb in _panel_rows(card) if cb.toolTip() == "Fake.Launcher"]
 
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
     summary = window._t("winget_update_summary").format(ok=1, failed=0)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
@@ -4777,7 +4860,6 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
 
 
 def test_winget_failed_unknown_version_package_is_not_hidden(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import winget_updates
     from portablefix.gui.main_window import _thread_running
@@ -4790,12 +4872,12 @@ def test_winget_failed_unknown_version_package_is_not_hidden(qtbot, tmp_path, mo
     window, card, row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_unknown_fail", False, unknown)
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
     summary = window._t("winget_update_summary").format(ok=0, failed=1)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
     qtbot.waitUntil(
-        lambda: any(cb.toolTip() == "Fake.Launcher" and " – " in cb.text() for cb in card.findChildren(QCheckBox)),
+        lambda: any(cb.toolTip() == "Fake.Launcher" and cb.text().endswith(window._t("winget_row_failed")) for cb in _panel_rows(card)),
         timeout=10000,
     )
     assert window.settings.winget_updated_unknown == {}
@@ -4813,7 +4895,7 @@ def test_winget_update_without_admin_is_refused_before_any_confirmation(qtbot, t
     )
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     assert window._t("panel_needs_admin") in _panel_console_text(card)
     assert window._winget_update_runner is None
@@ -4871,13 +4953,12 @@ def test_winget_panel_shows_a_failed_scan_with_its_hex_exit_code(qtbot, tmp_path
 
 
 def test_winget_panel_keeps_rows_listed_before_a_failure(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix.winget_updates import WingetScanError
 
     error = WingetScanError("error", "failed", exit_code=0x8A150001, packages=[_fake_outdated_package()])
     window, card, banner = _winget_failed_window(qtbot, tmp_path, monkeypatch, "run_winget_partial", error)
-    assert any(cb.toolTip() == "Fake.Editor" for cb in card.findChildren(QCheckBox))
+    assert any(cb.toolTip() == "Fake.Editor" for cb in _panel_rows(card))
     assert "0x8A150001" in banner.text() and window._t("winget_scan_partial") in banner.text()
 
 
@@ -4895,13 +4976,12 @@ def test_winget_panel_does_not_point_at_a_list_it_hides(qtbot, tmp_path, monkeyp
 
 
 def test_winget_panel_says_which_rows_were_unreadable(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix.winget_updates import WingetScanError
 
     error = WingetScanError("error", "unparsed", packages=[_fake_outdated_package()])
     window, card, banner = _winget_failed_window(qtbot, tmp_path, monkeypatch, "run_winget_unreadable_rows", error)
-    assert any(cb.toolTip() == "Fake.Editor" for cb in card.findChildren(QCheckBox))
+    assert any(cb.toolTip() == "Fake.Editor" for cb in _panel_rows(card))
     assert banner.text().startswith(window._t("winget_scan_unparsed_rows"))
     assert window._t("winget_scan_unparsed") not in banner.text()
 
@@ -5430,7 +5510,7 @@ def test_winget_update_says_why_it_does_nothing_while_the_app_update_starts(qtbo
     window._update_phase = "launch"
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     assert window._winget_update_runner is None
     assert window.statusBar().currentMessage() == window._t("winget_update_blocked_by_app_update")
@@ -5517,12 +5597,12 @@ def test_language_toggle_during_staging_keeps_the_progress_bar_and_step_text(qtb
 
 
 def test_winget_auto_check_interval_is_saved_at_once(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox, QComboBox
+    from PySide6.QtWidgets import QComboBox
 
     from portablefix.settings import load_settings
 
     window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_persist", True, _fake_outdated_package())
-    checkbox = next(cb for cb in card.findChildren(QCheckBox) if cb.text() == window._t("winget_auto_check_label"))
+    checkbox = next(cb for cb in _panel_rows(card) if cb.text() == window._t("winget_auto_check_label"))
     combo = next(c for c in card.findChildren(QComboBox) if c.itemData(0) == 15)
 
     checkbox.setChecked(True)
@@ -6869,7 +6949,7 @@ def test_uninstall_creates_a_restore_point_before_running(qtbot, tmp_path, monke
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
 
     _panel_checkbox(card, "Real App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_g01_uninst_rp")
     qtbot.waitUntil(lambda: any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path)), timeout=10000)
@@ -6894,7 +6974,7 @@ def test_uninstall_of_several_programs_logs_every_program_its_restore_point_guar
 
     _panel_checkbox(card, "Real App").setChecked(True)
     _panel_checkbox(card, "Other App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_g01_uninst_multi")
     qtbot.waitUntil(
@@ -6942,7 +7022,7 @@ def test_uninstall_with_failed_restore_point_declined_uninstalls_nothing(qtbot, 
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: asked.append(text) or next(answers))
 
     _panel_checkbox(card, "Real App").setChecked(True)
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    button = _primary_button(card)
     button.click()
 
     log_path = audit_log_path(tmp_path, "run_g01_uninst_rp_no")
@@ -6979,7 +7059,7 @@ def test_protected_program_cannot_be_ticked_and_is_refused_even_if_forced(qtbot,
     assert not box.isChecked()
 
     box.setChecked(True)  # programmatically - the refusal must still hold
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert rp_calls == []
     assert len(informed) == 1 and "NVIDIA Grafiktreiber" in informed[0]
@@ -6999,7 +7079,7 @@ def test_protected_program_in_dry_run_is_only_noted_in_the_console(qtbot, tmp_pa
 
     _panel_checkbox(card, "Microsoft Store").setChecked(True)
     _panel_checkbox(card, "Ordinary App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     console = _panel_console_text(card)
     assert "Microsoft Store" in console and "[DRY-RUN] Ordinary App" in console
@@ -7027,7 +7107,7 @@ def test_running_program_cancel_stops_the_uninstall_and_logs_every_decline(qtbot
     monkeypatch.setattr(QMessageBox, "warning", warning)
     _panel_checkbox(card, "Busy App").setChecked(True)
     _panel_checkbox(card, "Idle App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     assert rp_calls == []
     assert "Busy App: busy.exe (PID 4321)" in asked[1] and "Idle App" not in asked[1]
@@ -7051,7 +7131,7 @@ def test_running_program_retry_rechecks_and_continues_once_it_is_closed(qtbot, t
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: next(answers))
 
     _panel_checkbox(card, "Busy App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_g01_retry")
     qtbot.waitUntil(lambda: any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path)), timeout=10000)
@@ -7075,7 +7155,7 @@ def test_running_program_ignore_is_logged_and_the_uninstall_goes_ahead(qtbot, tm
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: next(answers))
 
     _panel_checkbox(card, "Busy App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_g01_ignore")
     qtbot.waitUntil(lambda: any(e["module_id"] == "_uninstaller" for e in _audit_entries(log_path)), timeout=10000)
@@ -7105,7 +7185,7 @@ def test_orphan_cleanup_creates_a_restore_point_before_deleting(qtbot, tmp_path,
         qtbot, tmp_path, monkeypatch, "run_g01_orphan_rp", [program], dry_run=True, orphans=orphans,
     )
     _panel_checkbox(card, "Some App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     assert rp_calls == []  # the DRY-RUN preview made none
     window.mode_live_button.click()
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
@@ -7139,7 +7219,7 @@ def test_winget_update_creates_a_restore_point_and_warns_about_the_running_progr
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: warned.append(text) or QMessageBox.Ignore)
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     log_path = audit_log_path(tmp_path, "run_g01_winget")
     qtbot.waitUntil(lambda: any(e["module_id"] == "_winget" for e in _audit_entries(log_path)), timeout=10000)
@@ -7162,7 +7242,7 @@ def test_winget_dry_run_never_creates_a_restore_point(qtbot, tmp_path, monkeypat
     window, card, row = _winget_window(qtbot, tmp_path, monkeypatch, "run_g01_winget_dry", True, _fake_outdated_package())
 
     row.setChecked(True)
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     assert window._pending_restore_point_runner is None
     assert window._pending_panel_restore_point_runner is None
@@ -7184,7 +7264,7 @@ def test_panel_restore_point_is_refused_while_another_one_is_being_made(qtbot, t
 
     window._pending_panel_restore_point_runner = _Busy()
     _panel_checkbox(card, "Real App").setChecked(True)
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    button = _primary_button(card)
     button.click()
     window._pending_panel_restore_point_runner = None
 
@@ -7207,7 +7287,7 @@ def test_panel_refuses_a_restore_point_and_uninstall_while_a_batch_runs(qtbot, t
 
     window._batch_active = True
     _panel_checkbox(card, "Real App").setChecked(True)
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    button = _primary_button(card)
     button.click()
     window._batch_active = False
 
@@ -7247,7 +7327,7 @@ def test_batch_restore_point_waits_for_a_running_panel_restore_point(qtbot, tmp_
     # The batch's action itself is not the point here - only its restore point.
     monkeypatch.setattr(window, "_dispatch_action", lambda module, action: window._run_next())
     _panel_checkbox(card, "Real App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     panel_runner = window._pending_panel_restore_point_runner
     assert _thread_running(panel_runner)
 
@@ -7286,7 +7366,7 @@ def test_panel_uninstall_is_dropped_when_dry_run_is_switched_on_during_the_resto
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_g01_rp_dry", [program], dry_run=False)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
     _panel_checkbox(card, "Real App").setChecked(True)
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    button = _primary_button(card)
     button.click()
     runner = window._pending_panel_restore_point_runner
     assert _thread_running(runner)
@@ -7316,7 +7396,7 @@ def test_close_waits_for_a_running_panel_restore_point(qtbot, tmp_path, monkeypa
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_g01_rp_close", [program], dry_run=False)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
     _panel_checkbox(card, "Real App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     runner = window._pending_panel_restore_point_runner
     assert _thread_running(runner)
 
@@ -8094,11 +8174,12 @@ def _g15_msi_program(name, guid):
 def _g15_wait_for_uninstall(qtbot, window, card, log_path, count):
     from portablefix.gui.main_window import _thread_running
 
-    button = _panel_button(card, window._t("uninstaller_uninstall_button"))
+    # Idle again. Not the primary button: with nothing left ticked it stays disabled.
+    idle = _tool_page(card).select_shown_button
 
     def done() -> bool:
         entries = [e for e in _audit_entries(log_path) if e["module_id"] == "_uninstaller"]
-        return button.isEnabled() and len(entries) == count
+        return idle.isEnabled() and len(entries) == count
 
     qtbot.waitUntil(done, timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
@@ -8115,7 +8196,7 @@ def test_uninstaller_dry_run_shows_both_queues_and_the_msi_silent_command(qtbot,
 
     _panel_checkbox(card, "Msi App").setChecked(True)
     _panel_checkbox(card, "Loud App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
 
     console_text = _panel_console_text(card)
     assert window._t("uninstaller_queue_interactive_heading").format(count=1, programs="Loud App") in console_text
@@ -8154,7 +8235,7 @@ def test_uninstaller_confirm_names_each_queue_and_runs_interactive_first_without
 
     _panel_checkbox(card, "Inno App").setChecked(True)
     _panel_checkbox(card, "Loud App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     log_path = audit_log_path(tmp_path, "run_g15_queues")
     entries = _g15_wait_for_uninstall(qtbot, window, card, log_path, 2)
 
@@ -8178,7 +8259,6 @@ def test_uninstaller_confirm_names_each_queue_and_runs_interactive_first_without
 
 
 def test_uninstaller_msi_busy_keeps_the_row_and_reboot_required_is_shown(qtbot, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QCheckBox
 
     from portablefix import restore_point, uninstall_plan, uninstaller
 
@@ -8199,7 +8279,7 @@ def test_uninstaller_msi_busy_keeps_the_row_and_reboot_required_is_shown(qtbot, 
 
     _panel_checkbox(card, "Busy App").setChecked(True)
     _panel_checkbox(card, "Reboot App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     entries = _g15_wait_for_uninstall(qtbot, window, card, audit_log_path(tmp_path, "run_g15_codes"), 2)
 
     console_text = _panel_console_text(card)
@@ -8209,8 +8289,8 @@ def test_uninstaller_msi_busy_keeps_the_row_and_reboot_required_is_shown(qtbot, 
     assert by_name["Busy App"]["exit_code"] == 1 and "1618" in by_name["Busy App"]["output"]
     assert by_name["Reboot App"]["exit_code"] == 0 and "3010" in by_name["Reboot App"]["output"]
     # 1618: still installed - the row stays for a retry; 3010: removed.
-    qtbot.waitUntil(lambda: not any(cb.text().startswith("Reboot App") for cb in card.findChildren(QCheckBox)))
-    assert any(cb.text().startswith("Busy App") for cb in card.findChildren(QCheckBox))
+    qtbot.waitUntil(lambda: not any(cb.text().startswith("Reboot App") for cb in _panel_rows(card)))
+    assert any(cb.text().startswith("Busy App") for cb in _panel_rows(card))
 
 
 def test_uninstaller_unsafe_batch_command_is_named_and_never_runs(qtbot, tmp_path, monkeypatch):
@@ -8223,7 +8303,7 @@ def test_uninstaller_unsafe_batch_command_is_named_and_never_runs(qtbot, tmp_pat
     monkeypatch.setattr(uninstaller, "UninstallRunner", _refuse_runner("UninstallRunner"))
     window, card = _uninstaller_window(qtbot, tmp_path, monkeypatch, "run_g15_unsafe_dry", [unsafe], dry_run=True)
     _panel_checkbox(card, "Bat App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     assert f"[DRY-RUN] Bat App: {window._t('uninstaller_unsafe_command')}" in _panel_console_text(card)
 
 
@@ -8243,7 +8323,7 @@ def test_uninstaller_unsafe_batch_command_is_refused_in_the_confirmation_and_the
     shown = []
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: shown.append(text) or QMessageBox.Yes)
     _panel_checkbox(card, "Bat App").setChecked(True)
-    _panel_button(card, window._t("uninstaller_uninstall_button")).click()
+    _primary_button(card).click()
     [entry] = _g15_wait_for_uninstall(qtbot, window, card, audit_log_path(tmp_path, "run_g15_unsafe"), 1)
     assert any("Bat App" in line and window._t("uninstaller_unsafe_command") in line for line in shown[0].splitlines())
     assert entry["exit_code"] == 1 and entry["command"] == "" and started == []
@@ -8587,7 +8667,7 @@ def test_arrow_keys_on_the_mode_switch_never_turn_on_live_mode(qtbot, tmp_path):
 
 
 def test_batch_summary_copy_button_puts_the_results_on_the_clipboard(qtbot, tmp_path):
-    from PySide6.QtWidgets import QPushButton
+    from PySide6.QtGui import QAction
 
     _write_module(tmp_path, "m01_diagnostics", "DIAGNOSTICS", "a1")
     window = MainWindow(assets_dir=tmp_path, state_dir=tmp_path, settings=Settings(language="en", dry_run=True), is_admin=True, run_id="run_copy")
@@ -8597,8 +8677,9 @@ def test_batch_summary_copy_button_puts_the_results_on_the_clipboard(qtbot, tmp_
 
     window.run_selected_actions()
     qtbot.waitUntil(lambda: window._summary_dialog is not None, timeout=15000)
-    copy_button = next(b for b in window._summary_dialog.findChildren(QPushButton) if b.text() == "Copy summary")
-    copy_button.click()
+    # In the dialog's "More" menu since the redesign.
+    copy_button = next(a for a in window._summary_dialog.findChildren(QAction) if a.text() == "Copy summary")
+    copy_button.trigger()
 
     copied = QApplication.clipboard().text()
     assert copied.splitlines()[0] == "OK: 1    FAILED: 0"
@@ -9287,8 +9368,6 @@ def _cancel_button(card, window):
 def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_cancelled(qtbot, tmp_path, monkeypatch):
     import time
 
-    from PySide6.QtWidgets import QCheckBox
-
     from portablefix import winget_updates
     from portablefix.gui.main_window import _thread_running
 
@@ -9311,7 +9390,7 @@ def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_can
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [first, second])
 
     def rows():
-        return {cb.toolTip(): cb for cb in card.findChildren(QCheckBox) if cb.toolTip() in ("Fake.Editor", "Fake.Launcher")}
+        return {cb.toolTip(): cb for cb in _panel_rows(card) if cb.toolTip() in ("Fake.Editor", "Fake.Launcher")}
 
     _panel_button(card, window._t("winget_refresh_button")).click()
     qtbot.waitUntil(lambda: len(rows()) == 2, timeout=10000)
@@ -9321,7 +9400,7 @@ def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_can
     cancel_btn = _cancel_button(card, window)
     assert cancel_btn.isHidden()
 
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
     qtbot.waitUntil(lambda: attempted == ["Fake.Editor"], timeout=10000)
     assert not cancel_btn.isHidden() and cancel_btn.isEnabled()
 
@@ -9339,7 +9418,8 @@ def test_winget_cancel_stops_the_running_package_skips_the_queue_and_reports_can
     assert window._t("status_failed") not in console_text  # cancelled is not failed
     assert attempted == ["Fake.Editor"]  # the queued package never started
     assert cancel_btn.isHidden()
-    assert _panel_button(card, window._t("winget_refresh_button")).isEnabled()
+    # Waited for: the rescan's result can still be queued for the window.
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
     log_path = audit_log_path(tmp_path, "run_winget_cancel")
     entries = [e for e in _audit_entries(log_path) if e["module_id"] == "_winget"]
     assert [e["action_id"] for e in entries] == ["Fake.Editor"] and "Cancelled" in entries[0]["output"]
@@ -9373,7 +9453,7 @@ def test_winget_cancel_during_the_restore_point_starts_nothing_and_asks_no_quest
     row.setChecked(True)
     cancel_btn = _cancel_button(card, window)
 
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
     qtbot.waitUntil(lambda: bool(started) and not cancel_btn.isHidden(), timeout=10000)
     cancel_btn.click()
 
@@ -9400,7 +9480,7 @@ def test_failed_restore_point_says_plainly_why_before_asking_to_continue(qtbot, 
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a: asked.append(text) or QMessageBox.No)
     row.setChecked(True)
 
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     qtbot.waitUntil(lambda: len(asked) == 1, timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._pending_panel_restore_point_runner), timeout=10000)
@@ -9423,7 +9503,7 @@ def test_restore_point_wait_shows_an_elapsed_seconds_counter(qtbot, tmp_path, mo
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     row.setChecked(True)
 
-    _panel_button(card, window._t("winget_update_selected_button")).click()
+    _primary_button(card).click()
 
     expected = window._t("restore_point_elapsed").format(seconds=1, limit=restore_point.RESTORE_POINT_TIMEOUT_SEC)
     qtbot.waitUntil(lambda: window.statusBar().currentMessage().startswith(expected.split("1")[0]), timeout=10000)

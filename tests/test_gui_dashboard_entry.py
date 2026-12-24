@@ -163,9 +163,6 @@ def test_dashboard_tile_columns_follow_the_card_width(qtbot, tmp_path):
 
 def test_settings_dialog_forwards_to_the_existing_settings(qtbot, tmp_path, monkeypatch):
     window = _plain_window(qtbot, tmp_path, redact_for_client=True)
-    called = []
-    monkeypatch.setattr(window, "_export_visits_log", lambda: called.append("visits"))
-    monkeypatch.setattr(window, "_purge_client_data", lambda: called.append("purge"))
     dialog = _settings(window)
     # The dialog shows the live state each time it opens.
     assert dialog.redact_checkbox.isChecked() and not dialog.quiet_checkbox.isChecked()
@@ -181,9 +178,9 @@ def test_settings_dialog_forwards_to_the_existing_settings(qtbot, tmp_path, monk
     assert window.winget_auto_check_checkbox.isChecked()
     assert window.settings.winget_auto_check_minutes == 15
 
-    dialog.buttons_by_action["export_visits"].click()
-    dialog.buttons_by_action["purge_data"].click()
-    assert called == ["visits", "purge"]
+    # C3: export and deletion are on the Reports page; Settings leads there.
+    assert not {"export_visits", "purge_data"} & set(dialog.buttons_by_action)
+    assert "open_reports_page" in dialog.buttons_by_action
 
     dialog.technician_edit.setText("Jana Nova")
     dialog.reject()

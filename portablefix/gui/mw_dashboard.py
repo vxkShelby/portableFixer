@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (
 )
 
 from . import confirm_dialog, style
-from .. import health, history, pfjson, symptoms, undo
+from .. import health, history, pfjson, symptoms
 from ..models import ModuleCategory, RiskLevel
 from ..settings import PRESETS
 from .flow_layout import FlowLayout
-from .mw_common import DASHBOARD_SYMPTOM_CHIPS, HISTORY_MAX_ROWS
+from .mw_common import DASHBOARD_SYMPTOM_CHIPS
 
 
 # One tile column per this many pixels of dashboard width (2 to 4 columns).
@@ -269,10 +269,9 @@ class DashboardMixin:
                 force_real=bool(checked) and all(self._find_action(aid)[1].risk == RiskLevel.SAFE for aid in checked)
             )
 
-    def _history_row(self, run, compact: bool) -> QFrame:
-        """One run: when, how many actions, how many failed; its report, its
-        undo script and its client package. compact (the Overview's "last
-        run") keeps the report and points at the full list."""
+    def _last_run_row(self, run) -> QFrame:
+        """The Overview's "last run": when, how many actions, how many
+        failed, its report - and the way to the Reports page for the rest."""
         row = QFrame()
         row.setObjectName("historyRow")
         row.setProperty("failed", run.failed_count > 0)
@@ -296,47 +295,29 @@ class DashboardMixin:
             )
             open_button.setAccessibleName(f"{self._t('history_open')} - {run.display_date()}")
             row_layout.addWidget(open_button)
-        if compact:
-            row_layout.addWidget(self._make_selection_button(
-                self._t("shell_all_runs"), lambda: self._goto(ModuleCategory.JOB)))
-            return row
-        if undo.read_run_script(self.state_dir, run.run_id) is not None:
-            undo_button = self._make_selection_button(
-                self._t("history_undo"), lambda rid=run.run_id: self._show_undo_dialog(rid)
-            )
-            undo_button.setAccessibleName(f"{self._t('history_undo')} - {run.display_date()}")
-            row_layout.addWidget(undo_button)
-        handoff_button = self._make_selection_button(
-            self._t("handoff_button"),
-            lambda rid=run.run_id: self._save_handoff_package(
-                rid, include_diagnostics=self._history_handoff_diag_checkbox.isChecked()
-            ),
-        )
-        handoff_button.setProperty("handoffRunId", run.run_id)
-        handoff_button.setAccessibleName(f"{self._t('handoff_button')} - {run.display_date()}")
-        row_layout.addWidget(handoff_button)
+        row_layout.addWidget(self._make_selection_button(
+            self._t("shell_all_runs"), lambda: self._goto(ModuleCategory.REPORTS)))
         return row
 
     def _refresh_history(self) -> None:
-        """The runs on the Job page and the Overview's "last run" line."""
-        layouts = [getattr(self, name, None) for name in ("_history_layout", "_last_run_layout")]
-        if None in layouts:
+        """The Overview's "last run" line and the Reports page."""
+        layout = getattr(self, "_last_run_layout", None)
+        if layout is None:
             return
-        for layout in layouts:
-            while layout.count():
-                widget = layout.takeAt(0).widget()
-                if widget is not None:
-                    widget.deleteLater()
-        runs = history.recent_runs(self.state_dir / "Reports", socket.gethostname(), limit=HISTORY_MAX_ROWS)
-        for layout, shown, empty_key in (
-            (layouts[0], runs, "history_empty"), (layouts[1], runs[:1], "shell_last_run_none"),
-        ):
-            if not shown:
-                empty = QLabel(self._t(empty_key))
-                empty.setObjectName("selectionScope")
-                layout.addWidget(empty)
-            for run in shown:
-                layout.addWidget(self._history_row(run, compact=layout is layouts[1]))
+        while layout.count():
+            widget = layout.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        runs = history.recent_runs(self.state_dir / "Reports", socket.gethostname(), limit=1)
+        if runs:
+            layout.addWidget(self._last_run_row(runs[0]))
+        else:
+            empty = QLabel(self._t("shell_last_run_none"))
+            empty.setObjectName("selectionScope")
+            layout.addWidget(empty)
+        reports_page = getattr(self, "_category_groups", {}).get(ModuleCategory.REPORTS)
+        if reports_page is not None:
+            reports_page.reload()
 
     def _recommended_ids(self) -> list[str]:
         """Fixes of the open problems the findings reported (research G02)."""

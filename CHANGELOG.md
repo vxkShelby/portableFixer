@@ -12,6 +12,31 @@ this repository.
 
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
+- Hardware tests: every test has a "Not tested" button, the keyboard test can
+  be left with the keyboard (hold Esc for one second), and pressed keys and
+  finished touchpad targets get a check mark and a count, not only a colour.
+- Hardware tests: a checklist of all nine checks with their results, ready to
+  be placed on the job page.
+- Uninstaller and program updates are real lists: sortable columns, a details
+  line for the focused row, a count of what is ticked, and the result of each
+  item in its row. Uninstalling asks for a tick before the red button works;
+  a per-user uninstall command is confirmed one entry at a time.
+- Batch results: one sentence says what happened, failed actions come first,
+  "Open report" is the one main button. "Select the failed ones" replaces the
+  selection and asks first if you ticked something else since; recommended
+  fixes are added to the selection.
+- Client package: a dialog with the path, the Windows diagnostics tick (off
+  every time) and whether the copy is redacted.
+- Undo view: lists what the script reverts and what it cannot, then the
+  script, then numbered steps to run it.
+- Delete old client data: a checklist, so single items can be kept, and a
+  confirmation with a tick; the result stays in the dialog.
+- New Reports page in the navigation: saved runs as a list with report, undo
+  and client package for the focused run. The Reports folder, the visits log
+  and "Purge client data" moved from the settings menu to its "More" menu.
+  The Job page shows the hardware tests as a checklist.
+- PortableFix update: the questions have "Download update" / "Restart and
+  update" buttons, and work that blocks the restart is named before the click.
 - A bar at the bottom always shows what is selected (count, highest risk,
   actions without an undo script, restarts) next to the Run button. While a
   batch runs it shows the progress and Cancel; afterwards the result, with

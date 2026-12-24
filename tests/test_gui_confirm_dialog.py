@@ -9,10 +9,11 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QApplication, QDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
 )
 
 from portablefix.audit_log import audit_log_path
+from reports_page import reports_buttons, reports_page
 from portablefix.gui import main_window as mw
 from portablefix import i18n
 from portablefix.gui import confirm_dialog
@@ -221,17 +222,27 @@ def test_history_offers_undo_only_for_a_run_with_something_to_undo(make_window, 
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
     window = _history_window(make_window, tmp_path)
-    buttons = [
-        b for i in range(window._history_layout.count())
-        for b in window._history_layout.itemAt(i).widget().findChildren(QPushButton) if b.text() == window._t("history_undo")
-    ]
-    assert len(buttons) == 1 and "2026-09-01" in buttons[0].accessibleName()
+    page = reports_page(window)
+    host = socket.gethostname()
+    assert set(page.keys()) == {(host, "run_with"), (host, "run_without")}
+    page.tree.setCurrentItem(page.item((host, "run_without")))
+    assert window._t("history_undo") not in reports_buttons(window)
+    page.tree.setCurrentItem(page.item((host, "run_with")))
+    button = reports_buttons(window)[window._t("history_undo")]
+    assert "2026-09-01" in button.accessibleName()
 
-    buttons[0].click()
+    button.click()
 
     dialog = window._undo_dialog
     script = dialog.findChild(QPlainTextEdit)
     assert script.isReadOnly() and "Undo-One" in script.toPlainText() and "Gone for good" in script.toPlainText()
+    # "What it does": the steps and what cannot be reverted, without reading PowerShell.
+    outline = dialog.findChild(QListWidget)
+    lines = [outline.item(i).text().strip() for i in range(outline.count())]
+    assert lines == [
+        window._t("undo_view_reverted").format(count=1), "1. Undo-One",
+        window._t("undo_view_not_reverted").format(count=1), "Gone for good",
+    ]
     path = tmp_path / "Backups" / "run_with" / "undo.ps1"
     command = dialog.findChild(QLineEdit).text()
     assert str(path) in command and hashlib.sha256(path.read_bytes()).hexdigest() in command
@@ -249,6 +260,9 @@ def test_a_script_changed_since_the_run_is_shown_without_a_command(make_window, 
     window._show_undo_dialog("run_with")
     dialog = window._undo_dialog
     assert "Planted" in dialog.findChild(QPlainTextEdit).toPlainText()
+    # No outline of a file that may have been changed: only the script itself.
+    outline = dialog.findChild(QListWidget)
+    assert [outline.item(i).text() for i in range(outline.count())] == [window._t("undo_view_no_outline")]
     assert window._t("undo_dialog_unverified") in [label.text() for label in dialog.findChildren(QLabel)]
     assert dialog.findChild(QLineEdit) is None
     assert window._t("undo_dialog_copy") not in [b.text() for b in dialog.findChildren(QPushButton)]

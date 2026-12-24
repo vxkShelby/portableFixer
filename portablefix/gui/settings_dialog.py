@@ -211,7 +211,7 @@ class SettingsDialog(DialogShell):
             path=self._values.get("data_dir", ""), size=self._values.get("data_size", ""),
         ).removesuffix(" · "))
         if "export_visits" in self._actions or "purge_data" in self._actions:
-            # shortcut: here while no page lists what they touch, drop the handlers once the Reports page has them.
+            # Only for a caller without a Reports page; the main window passes neither.
             self._action_row(layout, [
                 ("export_visits", self._t("settings_menu_visits")), ("purge_data", self._t("settings_menu_purge")),
             ])

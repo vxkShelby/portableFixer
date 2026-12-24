@@ -1,4 +1,4 @@
-"""Settings menu entry "Export visits log..." (research N7): asks for a path
+"""Reports page, "More" menu entry "Export visits log..." (research N7): asks for a path
 and writes the CSV of every PC's runs, masked with "Redact for the client"."""
 
 import json
