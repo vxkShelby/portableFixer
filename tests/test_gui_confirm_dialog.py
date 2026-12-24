@@ -117,7 +117,9 @@ def test_the_footer_stays_on_screen_with_200_rows_and_the_list_can_be_refilled(q
     available = dialog.screen().availableGeometry()
     assert dialog.height() <= available.height() and confirm_dialog.MEDIUM <= dialog.width() <= 1040
     # As tall as the screen lets it be, and the list scrolls the rest.
-    assert dialog.height() == dialog.maximumHeight() and dialog.items_view.verticalScrollBar().maximum() > 0
+    assert dialog.height() == dialog.maximumHeight()
+    qtbot.waitUntil(lambda: dialog.items_view.verticalScrollBar().maximum() > 0, timeout=5000)
+    assert dialog.findChild(QScrollArea).verticalScrollBar().maximum() == 0
     assert dialog.items_view.count() == 200
     for widget in (dialog.confirm_button, dialog.cancel_button, dialog.ack_checkbox, dialog.reason_label):
         assert dialog.rect().contains(widget.mapTo(dialog, widget.rect().bottomRight())), widget
