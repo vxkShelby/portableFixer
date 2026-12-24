@@ -124,7 +124,7 @@ fn parse_iso(text: &str) -> Option<i64> {
     let mut fields = [number(0..4)?, number(month)?, number(day)?, 0, 0, 0];
     let mut micros = 0;
     let mut zone = None;
-    if bytes.len() > date_end + 1 {
+    if bytes.len() > date_end {
         // Any one character separates the date from the time.
         let start = date_end + text[date_end..].chars().next()?.len_utf8();
         let end = bytes.len();
@@ -184,7 +184,10 @@ pub fn parse_since(text: &str) -> Result<String, String> {
     let parts = || {
         let year = text.get(..4).filter(|y| y.bytes().all(|b| b.is_ascii_digit()))?;
         let (month, rest) = field(text[4..].strip_prefix('-')?, 12)?;
-        let (day, rest) = field(rest.strip_prefix('-')?, 31)?;
+        let rest = rest.strip_prefix('-')?;
+        // Only a one-digit day may have a space before it.
+        let spaced = || field(rest.strip_prefix(' ')?.get(..1)?, 9).map(|(day, _)| (day, &rest[2..]));
+        let (day, rest) = field(rest, 31).or_else(spaced)?;
         Some((year.parse::<i64>().ok()?, month, day, rest))
     };
     let Some((year, month, day, rest)) = parts() else {
@@ -375,6 +378,7 @@ mod tests {
             ("2026-09-24T10:00:00+24:00", None),
             ("2026-09-24T24:00Z", None),
             ("2026-02-29T10:00Z", None),
+            ("202609244", None),
             ("2026-9-24T10:00Z", None),
             ("None", None),
         ] {
@@ -385,6 +389,7 @@ mod tests {
     #[test]
     fn since_is_read_like_strptime() {
         assert_eq!(parse_since("2026-9-4").as_deref(), Ok("2026-09-04"));
+        assert_eq!(parse_since("2026-09- 4").as_deref(), Ok("2026-09-04"));
         for (text, error) in [
             ("2026-13-01", "time data '2026-13-01' does not match format '%Y-%m-%d'"),
             ("2026-01-32", "unconverted data remains: 2"),

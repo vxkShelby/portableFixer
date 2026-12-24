@@ -20,7 +20,7 @@ use pfx_core::value::Value;
 use pfx_core::win::{delete_open, file_id, final_path, system_directory};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -202,11 +202,25 @@ fn run_hosts(state_dir: &Path) -> HashMap<String, String> {
     hosts
 }
 
+/// Python reads the log in blocks of 8 KiB, and a byte that is not UTF-8 in a
+/// block it read hides the name, also behind the first line. The same here,
+/// so that both delete the same with `--pc`.
 fn first_line_host(log: &Path) -> Option<String> {
-    let mut line = String::new();
+    let mut file = File::open(log).ok()?;
+    let mut bytes = Vec::new();
     // Bounded: a log without a line break would be read whole.
-    BufReader::new(File::open(log).ok()?.take(4 * 65_536)).read_line(&mut line).ok()?;
-    let line: String = line.chars().take(65_536).collect();
+    while !bytes.contains(&b'\n') && bytes.len() < 4 * 65_536 {
+        if file.by_ref().take(8192).read_to_end(&mut bytes).ok()? == 0 {
+            break;
+        }
+    }
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        // A character cut in two by the end of the block.
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    let line: String = text.split('\n').next()?.chars().take(65_536).collect();
     json::loads(&line).ok()?.get("hostname").and_then(Value::as_str).map(str::to_owned)
 }
 
