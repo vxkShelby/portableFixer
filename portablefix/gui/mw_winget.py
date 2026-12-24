@@ -363,7 +363,9 @@ class WingetPanelMixin:
             if error.exit_code is not None:
                 code = self._t("winget_exit_code_suffix").format(code=error.exit_code_hex)
             if error.kind == "unavailable":
-                key = "winget_unavailable_not_found" if error.reason == "not_found" else "winget_unavailable_cannot_start"
+                key = {
+                    "not_found": "winget_unavailable_not_found", "unsafe": "winget_unavailable_unsafe",
+                }.get(error.reason, "winget_unavailable_cannot_start")
                 return self._t(key).format(code=code)
             if error.reason == "timeout":
                 return self._t("winget_scan_timeout").format(seconds=winget_updates._SCAN_TIMEOUT_SEC)

@@ -10,6 +10,11 @@ this repository.
 
 ## Unreleased
 
+- Security: running as administrator, PortableFix no longer lets a program or
+  PowerShell module planted in one of your own folders run with administrator
+  rights. The winget actions start only the App Installer package under
+  Program Files, after checking that nobody but administrators can change it,
+  and say why when they cannot.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
   cleanups could delete them. Data already in the old folder stays there,

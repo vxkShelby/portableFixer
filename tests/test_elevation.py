@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from portablefix import elevation
 from portablefix.elevation import is_admin, relaunch_as_admin
 
 
@@ -158,3 +159,14 @@ def test_must_verify_elevated_only_for_a_frozen_elevated_unprotected_install(tmp
     monkeypatch.setattr(elevation, "is_admin", lambda: True)
     monkeypatch.delattr(sys, "frozen")
     assert elevation.must_verify_elevated(tmp_path) is False
+
+
+def test_harden_environment_changes_only_an_elevated_process(monkeypatch):
+    monkeypatch.setattr(elevation.os, "environ", {"PATH": "user"})
+    monkeypatch.setattr(elevation.paths, "elevated_environment", lambda path: {"PATH": "safe, was " + path})
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)
+    elevation.harden_environment()
+    assert elevation.os.environ == {"PATH": "user"}
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    elevation.harden_environment()
+    assert elevation.os.environ == {"PATH": "safe, was user"}

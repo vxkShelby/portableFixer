@@ -267,6 +267,101 @@ def is_protected_install(directory: Path) -> bool:
     return False
 
 
+# SYSTEM, Administrators, TrustedInstaller, and the owner aliases (the owner is checked).
+_ADMIN_SIDS = {
+    "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "S-1-3-0", "S-1-3-4",
+}
+# Write/append data, write attributes, delete (child), change DACL/owner, GENERIC_WRITE/ALL.
+# The same mask and SIDs as Get-PfWinget in ps_helpers.py.
+_WRITE_MASK = 0x500D0156
+_INHERIT_ONLY_ACE = 0x08
+_ACCESS_DENIED_ACE_TYPES = (1, 10)
+_ACCESS_ALLOWED_ACE_TYPES = (0, 9)
+
+
+def admin_only(path: str) -> bool:
+    """True when the ACL of path lets only administrators and Windows itself
+    change it. Fails closed: False when the ACL cannot be read."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32")
+    kernel32 = ctypes.WinDLL("kernel32")
+    void_p = ctypes.c_void_p
+    advapi32.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD] + [ctypes.POINTER(void_p)] * 5
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [void_p, wintypes.DWORD, ctypes.POINTER(void_p)]
+    advapi32.ConvertSidToStringSidW.argtypes = [void_p, ctypes.POINTER(void_p)]
+    kernel32.LocalFree.argtypes = [void_p]
+
+    def sid_text(sid) -> str:
+        text = void_p()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return ""
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel32.LocalFree(text)
+
+    owner, dacl, descriptor = void_p(), void_p(), void_p()
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    if advapi32.GetNamedSecurityInfoW(
+        str(path), 1, 0x5, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor),
+    ):
+        return False
+    try:
+        # No DACL at all means everyone has full access.
+        if not dacl.value or sid_text(owner) not in _ADMIN_SIDS:
+            return False
+        for index in range(ctypes.c_uint16.from_address(dacl.value + 4).value):  # ACL.AceCount
+            ace = void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                return False
+            ace_type, flags = ctypes.c_ubyte.from_address(ace.value).value, ctypes.c_ubyte.from_address(ace.value + 1).value
+            if flags & _INHERIT_ONLY_ACE or ace_type in _ACCESS_DENIED_ACE_TYPES:
+                continue
+            if ace_type not in _ACCESS_ALLOWED_ACE_TYPES:
+                return False
+            mask = wintypes.DWORD.from_address(ace.value + 4).value
+            if mask & _WRITE_MASK and sid_text(void_p(ace.value + 8)) not in _ADMIN_SIDS:
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _admin_only_path_entry(entry: str) -> bool:
+    # The text is compared first, so a dead network drive on PATH is never touched.
+    text = os.path.normpath(entry).casefold()
+    if not any(text.startswith(root.rstrip("\\").casefold() + "\\") for root in _program_files_dirs()):
+        return False
+    return is_protected_install(Path(entry)) and admin_only(os.path.realpath(entry))
+
+
+def elevated_environment(path: str) -> dict[str, str]:
+    """The variables an elevated process must not take from the user's own
+    environment, because they decide which program or module a bare name
+    starts. PATH: the Windows folders, then those Program Files entries of
+    `path` only administrators can write. {} off Windows."""
+    system32, windows = _system32_dir(), _windows_dir()
+    if os.name != "nt" or not system32 or not windows:
+        return {}
+    powershell_dir = os.path.join(system32, "WindowsPowerShell", "v1.0")
+    entries = [system32, windows, os.path.join(system32, "Wbem"), powershell_dir, os.path.join(system32, "OpenSSH")]
+    entries += [entry for entry in (e.strip().strip('"') for e in path.split(os.pathsep)) if _admin_only_path_entry(entry)]
+    # Not Documents\WindowsPowerShell\Modules, which PowerShell searches first:
+    # a module there can replace any cmdlet. Windows' own folder leads, since
+    # 5.1 puts Documents back when the value equals the machine-wide default.
+    modules = [os.path.join(powershell_dir, "Modules")]
+    modules += [os.path.join(root, "WindowsPowerShell", "Modules") for root in _program_files_dirs()[:1]]
+    return {
+        "PATH": os.pathsep.join(entries), "PSModulePath": os.pathsep.join(modules),
+        "SystemRoot": windows, "windir": windows, "ComSpec": os.path.join(system32, "cmd.exe"),
+    }
+
+
 def system_tool(name: str) -> str:
     """Absolute path of a Windows tool in System32 ("ping" -> the full path
     of System32's ping.exe). Never a bare name: CreateProcess

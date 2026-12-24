@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import HELPERS
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m20_software_updates" / "actions.yaml"
 
@@ -50,7 +52,82 @@ def test_m20_catalog_every_action_guards_missing_winget():
     for action in module.actions:
         if action.id in ("winget_app_installer_repair", "runtime_vcredist_directx_report"):
             continue  # the repair for a missing winget / a file-only report
-        assert "Get-Command winget" in action.command, action.id
+        assert "$wg = Get-PfWinget; if ($wg -" in action.command, action.id
+
+
+def test_no_catalog_command_starts_winget_by_bare_name():
+    # Commands run as administrator: a bare name takes the first winget.exe on PATH.
+    bare = re.compile(r"(?:^|[;{(|&=])\s*&?\s*winget(?:\.exe)?\s", re.IGNORECASE)
+    for path in CATALOG_PATH.parent.parent.glob("*/actions.yaml"):
+        for action in load_module(path).actions:
+            for command in (action.command, action.preview_command, action.check_command, action.undo_command,
+                            action.items_command, action.cleanup_command):
+                assert not bare.search(command or ""), action.id
+
+
+# --- Get-PfWinget ------------------------------------------------------------------
+
+USERS, ADMINS = "S-1-5-32-545", "S-1-5-32-544"
+
+
+def _find_winget(tmp_path, *, writer=ADMINS, right="FullControl", versions=("1.9.0.0", "1.25.0.0"), start_exit=0):
+    """Get-PfWinget as administrator, over a fake Program Files whose ACLs are
+    objects like Get-Acl's; winget.exe itself is a stub function."""
+    exe = shutil.which("powershell")
+    if not exe:
+        pytest.skip("Windows PowerShell not available")
+    root = tmp_path / "WindowsApps"
+    root.mkdir(parents=True)
+    for version in versions:
+        folder = root / f"Microsoft.DesktopAppInstaller_{version}_x64__8wekyb3d8bbwe"
+        folder.mkdir()
+        (folder / "winget.exe").write_text("", encoding="ascii")
+    body = HELPERS["Get-PfWinget"]
+    for old, new in (
+        (".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)", ".Equals($null) -and $false"),
+        ("[string]$k.GetValue('ProgramFilesDir')", f"'{tmp_path}'"),
+        ("& $exe --version", "Start-Stub"),
+    ):
+        assert body.count(old) == 1, old
+        body = body.replace(old, new)
+    stubs = (
+        "function Get-Acl { [CmdletBinding()] param($LiteralPath) $a = New-Object Security.AccessControl.DirectorySecurity; "
+        f"$a.SetOwner([Security.Principal.SecurityIdentifier]'{ADMINS}'); "
+        "$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule("
+        f"[Security.Principal.SecurityIdentifier]'{USERS}', 'ReadAndExecute', 'Allow'))); "
+        "$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule("
+        f"[Security.Principal.SecurityIdentifier]'{writer}', '{right}', 'Allow'))); $a }}; "
+        f"function Start-Stub {{ $global:LASTEXITCODE = {start_exit} }}; "
+    )
+    result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", stubs + body + "; Get-PfWinget"],
+                            capture_output=True, text=True, timeout=120,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert not result.stderr, result.stderr
+    return result.stdout.strip()
+
+
+def test_get_pfwinget_returns_the_newest_package_only_administrators_can_change(tmp_path):
+    assert _find_winget(tmp_path).endswith("Microsoft.DesktopAppInstaller_1.25.0.0_x64__8wekyb3d8bbwe\\winget.exe")
+
+
+@pytest.mark.parametrize("right", ["Modify", "WriteData", "ChangePermissions"])
+def test_get_pfwinget_refuses_a_package_others_can_change(tmp_path, right):
+    said = _find_winget(tmp_path, writer=USERS, right=right)
+    assert said.startswith("winget was not started:") and USERS in said and not said.endswith(".exe")
+
+
+def test_get_pfwinget_says_why_there_is_no_winget(tmp_path):
+    assert "no App Installer package in" in _find_winget(tmp_path / "a", versions=())
+    said = _find_winget(tmp_path / "b", start_exit=-1073741515)
+    assert "exit code 0xC0000135" in said and "not registered for this account" in said
+
+
+def test_get_pfwinget_and_python_agree_on_who_is_trusted():
+    from portablefix import paths
+
+    body = HELPERS["Get-PfWinget"]
+    assert set(re.findall(r"'(S-1-[0-9-]+)'", body)) == paths._ADMIN_SIDS
+    assert f"0x{paths._WRITE_MASK:X}" in body
 
 
 def test_m20_catalog_covers_expected_ids():
@@ -85,7 +162,8 @@ def _run_repair(tmp_path, *, user_sid=ME, installed=True, winget_exit=0):
         f"$__pfUserSid = '{user_sid}'; "
         f"function Get-AppxPackage {{ [CmdletBinding()] param([string]$Name, [switch]$AllUsers) Add-Content -Path '{log}' -Value ('get ' + $AllUsers); {rows} }}; "
         f"function Add-AppxPackage {{ [CmdletBinding()] param([switch]$DisableDevelopmentMode, [string]$Register) Add-Content -Path '{log}' -Value ('register ' + $Register) }}; "
-        f"function winget.exe {{ Add-Content -Path '{log}' -Value 'winget'; 'v1.9.25200'; $global:LASTEXITCODE = {winget_exit} }}; "
+        f"function winget.exe {{ Add-Content -Path '{log}' -Value 'winget'; 'v1.9.25200' }}; "
+        f"function Get-PfWinget {{ if ({winget_exit}) {{ 'winget cannot start.' }} else {{ 'winget.exe' }} }}; "
         "function Start-Sleep { }; "
         "foreach ($n in 'Get-AppxPackage', 'Add-AppxPackage', 'winget.exe', 'Start-Sleep') { "
         "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
@@ -184,7 +262,7 @@ def test_vcredist_install_is_skipped_by_its_check_when_the_runtime_is_present(tm
     assert action.needs_internet and action.undo_command is None
     assert "No undo" in action.description_en
     for package in ("Microsoft.VCRedist.2015+.x64", "Microsoft.VCRedist.2015+.x86"):
-        assert "winget install --id $id" in action.command and package in action.command
+        assert "& $wg install --id $id" in action.command and package in action.command
     assert _run_vc(_fake_windir(tmp_path), action.check_command).stdout.strip() == "APPLIED"
 
 

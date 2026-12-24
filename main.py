@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from portablefix import batch_resume, i18n, install_registry, update_swap, updater
 from portablefix.audit_log import append_entry, make_entry
 from portablefix.diagnostics import install_excepthook, install_native_logging, set_gui_notifier, write_crash_log
-from portablefix.elevation import is_admin
+from portablefix.elevation import harden_environment, is_admin
 from portablefix.gui import first_run, style
 from portablefix.gui.main_window import _ORPHANED_RUNNERS, CLOSING_MUTEX_NAME, MainWindow
 from portablefix.integrity import IntegrityCheckRunner, check_integrity, format_mismatches
@@ -328,6 +328,7 @@ def _main_cli() -> int:
 def main() -> int:
     from portablefix.cli import wants_cli
 
+    harden_environment()
     if wants_cli(sys.argv):
         return _main_cli()
     args = _parse_startup_args(sys.argv)

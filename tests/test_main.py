@@ -106,6 +106,8 @@ def _fake_main_env(monkeypatch, base_dir, events):
     monkeypatch.setattr(main_module, "install_native_logging", lambda *a: None)
     monkeypatch.setattr(main_module.install_registry, "sync_display_version", lambda *a: 0)
     monkeypatch.setattr(main_module, "is_admin", lambda: False)
+    # Would change this test process's own PATH on an elevated runner.
+    monkeypatch.setattr(main_module, "harden_environment", lambda: None)
     monkeypatch.setattr(main_module, "MainWindow", MagicMock())
     monkeypatch.setattr(main_module, "IntegrityCheckRunner", MagicMock(return_value=runner))
     # A real wizard would wait for a click (U4); tests opt in.
@@ -856,3 +858,11 @@ def test_exit_gives_up_on_a_stuck_thread_without_letting_qt_abort(tmp_path, monk
     with pytest.raises(SystemExit) as exc:
         main_module.main()
     assert exc.value.code == ("os._exit", 0) and stuck.wait.called
+
+
+def test_main_hardens_the_environment_before_anything_starts_a_process(tmp_path, monkeypatch):
+    events = []
+    _fake_main_env(monkeypatch, tmp_path, events)
+    monkeypatch.setattr(main_module, "harden_environment", lambda: events.append("hardened"))
+    main_module.main()
+    assert events[0] == "hardened"

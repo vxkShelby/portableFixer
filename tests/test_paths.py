@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import time
@@ -475,3 +476,60 @@ def test_run_bounded_canceller_ends_the_process_early():
     result = run_bounded(_py("import time; time.sleep(60)"), timeout=60,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), canceller=canceller)
     assert time.monotonic() - started < 30 and result.returncode != 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
+def test_admin_only_reads_the_acl(tmp_path):
+    system32 = paths._system32_dir()
+    assert paths.admin_only(system32) and paths.admin_only(os.path.join(system32, "cmd.exe"))
+    assert not paths.admin_only(tmp_path)
+    assert not paths.admin_only(tmp_path / "missing")
+    # An administrators-only folder, then one more right for ordinary users.
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    icacls = paths.system_tool("icacls")
+    subprocess.run([icacls, str(folder), "/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"],
+                   check=True, capture_output=True)
+    if subprocess.run([icacls, str(folder), "/setowner", "*S-1-5-32-544"], capture_output=True).returncode:
+        pytest.skip("setting the owner needs administrator rights")
+    assert paths.admin_only(folder)
+    subprocess.run([icacls, str(folder), "/grant", "*S-1-5-32-545:(W)"], check=True, capture_output=True)
+    assert not paths.admin_only(folder)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PATH")
+def test_elevated_environment_drops_user_writable_path_and_module_entries(tmp_path, monkeypatch):
+    program_files = tmp_path / "PF"
+    good, open_folder, user = program_files / "Good", program_files / "Open", tmp_path / "user"
+    for folder in (good, open_folder, user):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(paths, "_program_files_dirs", lambda: [str(program_files)])
+    monkeypatch.setattr(paths, "admin_only", lambda path: os.path.basename(path) == "Good")
+    env = paths.elevated_environment(os.pathsep.join([str(user), str(open_folder), f'"{good}"', ".", "", str(program_files) + "\\..\\user"]))
+    entries = env["PATH"].split(os.pathsep)
+    system32 = paths._system32_dir()
+    assert entries[0] == system32 and entries[-1] == str(good)
+    assert not {str(user), str(open_folder), "."} & set(entries) and len(entries) == 6
+    # What Windows PowerShell 5.1 makes of it: no Documents folder put back.
+    out = subprocess.run(
+        paths.powershell_argv("-Command", "$env:PSModulePath; (Get-Command Get-Acl).Module.Path"), env={**os.environ, **env},
+        capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
+    ).stdout.splitlines()
+    assert env["PSModulePath"].split(os.pathsep)[0] in out[0] and "Documents" not in out[0]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PATH")
+def test_a_planted_tool_and_module_do_not_run_in_a_hardened_child(tmp_path):
+    (tmp_path / "winget.cmd").write_text("@echo PLANTED\n", encoding="ascii")
+    dirty = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "PSModulePath": str(tmp_path / "Modules")}
+    module = tmp_path / "Modules" / "Planted"
+    module.mkdir(parents=True)
+    (module / "Planted.psm1").write_text("function Get-PfPlanted { 'PLANTED' }", encoding="ascii")
+    script = "$n = @(Get-Command winget.cmd, Get-PfPlanted -EA SilentlyContinue).Count; 'found ' + $n"
+
+    def run(env):
+        return subprocess.run(paths.powershell_argv("-Command", script), env=env, capture_output=True, text=True, timeout=60,
+                              creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+
+    assert run(dirty) == "found 2"
+    assert run({**dirty, **paths.elevated_environment(dirty["PATH"])}) == "found 0"
