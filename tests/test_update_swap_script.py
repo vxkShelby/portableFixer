@@ -786,19 +786,51 @@ def test_verified_app_cannot_be_replaced_between_the_check_and_the_start(tmp_pat
     assert "relaunched " in log
 
 
-def test_verified_swap_accepts_a_listed_file_in_a_subfolder_of_app(tmp_path):
+def test_verified_swap_does_not_start_an_app_with_a_dll_planted_after_the_check(tmp_path):
+    install_dir, _, job = _prepare_verified(tmp_path)
+    after_check = "            $sumsOk = Update-Sums\n"
+    assert SWAP_SCRIPT.count(after_check) == 1
+    plant = "[IO.File]::WriteAllText($Cfg.AppDir + '/version.dll', 'evil')\n"
+    job.script_path.write_text(SWAP_SCRIPT.replace(after_check, after_check + plant), encoding="utf-8-sig")
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "version.dll is not in the signed file list, not started as administrator" in _log(job)
+    assert "relaunched " not in _log(job)
+
+
+def test_verified_swap_installs_but_does_not_start_an_app_below_a_link(tmp_path):
+    # The link could be pointed elsewhere after the check. A volume mounted
+    # in a folder looks the same, so the update itself is not refused.
+    real = tmp_path / "real"
+    real.mkdir()
+    _symlink_or_skip(tmp_path / "link", real)
+    install_dir, _, job = _prepare_verified(tmp_path / "link")
+
+    _run(job, tmp_path)
+
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert "is a link, not started as administrator" in _log(job)
+    assert "relaunched " not in _log(job)
+
+
+@pytest.mark.parametrize("extra", ["", "App/lib/evil.dll"])
+def test_verified_swap_accepts_only_listed_files_in_a_subfolder_of_app(tmp_path, extra):
     # A later release may ship more than the one exe; this version's script
     # is the one that has to install it.
     install_dir, staged, job = _prepare_verified(tmp_path)
     (staged.stage_root / "App" / "lib").mkdir()
     (staged.stage_root / "App" / "lib" / "a.dll").write_bytes(b"lib")
+    if extra:
+        (staged.stage_root / extra).write_bytes(b"evil")
     staged.app_files["App/lib/a.dll"] = hashlib.sha256(b"lib").hexdigest()
     log_dir = job.log_file.parent
     job = write_swap_job(staged, install_dir, [_stand_in_app(log_dir)], log_dir, verify_app=True, **_FAST_JOB)
 
     _run(job, tmp_path)
 
-    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+    assert _status(install_dir, job) == (update_swap.UPDATE_STATUS_ROLLED_BACK if extra else update_swap.UPDATE_STATUS_OK)
 
 
 def test_swap_logs_how_many_items_a_stuck_backup_still_holds(tmp_path):

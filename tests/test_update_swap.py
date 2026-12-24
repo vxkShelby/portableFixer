@@ -734,12 +734,21 @@ def test_launch_swap_keeps_script_and_logs_in_one_private_folder_when_elevated(t
     assert result.diagnostics_path.parent == result.log_dir
     assert not user_temp.exists()
 
-    # No such folder: the update still runs, as it did before.
+    # No such folder: a protected install still updates, as it did before.
     monkeypatch.setattr(update_swap, "resolve_windir_temp_root", lambda: tmp_path / "missing")
     result = launch_swap(staged, tmp_path / "install", pids=[os.getpid()])
     assert result.ok is True
     assert result.log_dir == user_temp
     assert Path(fake_popen.calls[1][0][-1]).parent == staged.stage_dir
+
+    # On a user-writable install the fallback is not safe: nothing is started, or written to %TEMP%.
+    shutil.rmtree(user_temp)
+    monkeypatch.setattr(update_swap.elevation, "must_verify_elevated", lambda d: True)
+    result = launch_swap(staged, tmp_path / "install", pids=[os.getpid()])
+    assert result.ok is False and result.reason == update_swap.REASON_SPAWN_ERROR
+    assert "administrator-only folder" in result.detail
+    assert len(fake_popen.calls) == 2
+    assert not user_temp.exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not update_swap.elevation.is_admin(), reason="needs administrator rights")

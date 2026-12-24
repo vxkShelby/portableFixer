@@ -1014,9 +1014,9 @@ def launch_swap(
     if pids is None:
         pids = [own_pid] + ([parent_pid] if parent_pid else [])
     elevated = sys.platform == "win32" and elevation.is_admin()
-    work_dir = elevated_work_dir() if elevated and log_dir is None else None
+    default_dirs = log_dir is None
+    work_dir = elevated_work_dir() if elevated and default_dirs else None
     if log_dir is None:
-        # Without the admin-only folder an update still beats none.
         log_dir = work_dir or update_log_dir()
     diagnostics_path = log_dir / f"launch_{own_pid}.txt" if log_dir is not None else None
     diag: dict = {
@@ -1048,16 +1048,23 @@ def launch_swap(
 
     if log_dir is None:
         return finish(LaunchResult(ok=False, reason=REASON_SPAWN_ERROR, detail="no usable temp folder for the updater"))
+    verify_app = elevation.must_verify_elevated(install_dir)
+    if verify_app and work_dir is None and default_dirs:
+        # The stage and %TEMP% are both open to the user's other processes:
+        # better no update (the app stays open and says why) than that.
+        return LaunchResult(
+            ok=False, reason=REASON_SPAWN_ERROR, detail="could not create an administrator-only folder in the Windows Temp folder",
+        )
     # Elevated, the script and its job must not sit in %TEMP%, which every
     # non-elevated process of the same user can write: swapping either there
     # would have the elevated PowerShell run anything. The stage is only as
-    # safe as the install folder, hence just the fallback.
+    # safe as the install folder, hence just the fallback for a protected one.
     # Non-elevated nothing is gained, and the ASCII %TEMP% path stays the
     # safer -File argument for PowerShell 5.1 (see short_path).
     options = dict(job_options or {})
     if elevated:
         options.setdefault("script_dir", work_dir or staged.stage_dir)
-    options.setdefault("verify_app", elevation.must_verify_elevated(install_dir))
+    options.setdefault("verify_app", verify_app)
     try:
         job = write_swap_job(staged, install_dir, pids, log_dir, **options)
     except OSError as exc:

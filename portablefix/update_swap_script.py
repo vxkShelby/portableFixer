@@ -299,13 +299,68 @@ function Get-Sha256([string]$Path) {
 # until this script ends - and with them App\ cannot be renamed either.
 # Modules\ and Vendor\ are not hashed here: the elevated app checks them
 # itself before it uses them.
+# What this cannot stop: a DLL dropped into App\ between the last listing and
+# the start (a folder cannot be closed to new files without an ACL, and FAT
+# has none), and links swapped in and out around each check below. It cuts a
+# window of minutes to moments; only not starting the exe as administrator
+# would remove it.
 $appLocks = New-Object System.Collections.Generic.List[System.IO.FileStream]
 function Unlock-App {
     foreach ($s in $appLocks) { $s.Dispose() }
     $appLocks.Clear()
 }
+# LinkType, not the reparse attribute: OneDrive and deduplicated files carry
+# that one too.
+function Test-Link([string]$Path) {
+    return (@('Junction', 'SymbolicLink') -contains [string](Get-Item -LiteralPath $Path -Force -ErrorAction Stop).LinkType)
+}
+# A link above App\ can be pointed elsewhere whatever is locked below it; a
+# real folder cannot be renamed while a file in it is open. Never a reason to
+# refuse the update (a volume mounted in a folder looks the same), only to
+# start the app as administrator.
+function Get-LinkAbove {
+    $d = New-Object System.IO.DirectoryInfo -ArgumentList ([string]$Cfg.InstallDir)
+    while ($d) {
+        try {
+            if (Test-Link $d.FullName) { return ($d.FullName + ' is a link') }
+        } catch {
+            return ('could not check ' + $d.FullName + ': ' + $_.Exception.Message)
+        }
+        $d = $d.Parent
+    }
+    return ''
+}
+# '' when App\, at any depth, holds nothing but $Files and no link. A DLL
+# next to the exe would be loaded by it.
+function Get-AppExtra($Files) {
+    try {
+        $todo = New-Object System.Collections.Generic.Stack[string]
+        $todo.Push([string]$Cfg.AppDir)
+        while ($todo.Count -gt 0) {
+            $d = $todo.Pop()
+            if (Test-Link $d) { return ($d + ' is a link') }
+            foreach ($e in [System.IO.Directory]::GetFileSystemEntries($d)) {
+                $inside = $e + [System.IO.Path]::DirectorySeparatorChar
+                if ($Files | Where-Object { $_.Path -eq $e }) {
+                    if (Test-Link $e) { return ($e + ' is a link') }
+                } elseif ($Files | Where-Object { $_.Path.StartsWith($inside, 'OrdinalIgnoreCase') }) {
+                    $todo.Push($e)
+                } else {
+                    return ($e + ' is not in the signed file list')
+                }
+            }
+        }
+    } catch {
+        return ('could not check ' + $Cfg.AppDir + ': ' + $_.Exception.Message)
+    }
+    return ''
+}
+$lockedFiles = @()
+$linkAbove = ''
 function Lock-App($Files) {
     Unlock-App
+    $script:lockedFiles = $Files
+    $script:linkAbove = Get-LinkAbove
     $problem = ''
     if ($Files.Count -eq 0) { $problem = 'no signed file list' }
     foreach ($f in $Files) {
@@ -332,23 +387,7 @@ function Lock-App($Files) {
         }
         if ($problem) { break }
     }
-    if (-not $problem) {
-        try {
-            # A DLL next to the exe would be loaded by it. A folder is fine
-            # when a listed file is in it.
-            foreach ($e in [System.IO.Directory]::GetFileSystemEntries($Cfg.AppDir)) {
-                $inside = $e + '\'
-                if (-not ($Files | Where-Object { ($_.Path -eq $e) -or $_.Path.StartsWith($inside, 'OrdinalIgnoreCase') })) { $problem = $e + ' is not in the signed file list' }
-            }
-            # LinkType, not the reparse attribute: OneDrive and deduplicated
-            # files carry that one too.
-            foreach ($p in @($Cfg.AppDir) + @($Files | ForEach-Object { $_.Path })) {
-                if (@('Junction', 'SymbolicLink') -contains [string](Get-Item -LiteralPath $p -Force -ErrorAction Stop).LinkType) { $problem = $p + ' is a link' }
-            }
-        } catch {
-            $problem = 'could not check ' + $Cfg.AppDir + ': ' + $_.Exception.Message
-        }
-    }
+    if (-not $problem) { $problem = Get-AppExtra $Files }
     if ($problem) {
         Log ('App check FAILED: ' + $problem)
         Unlock-App
@@ -483,8 +522,8 @@ Set-UpdateStatus $outcome
 # The old process has exited in every outcome that gets here, so the app is
 # relaunched even after an abort or a rollback - otherwise the user is left
 # with nothing running at all. The one exception: as administrator, an exe
-# that does not match a signed manifest is not started; the user can still
-# start it by hand, without those rights.
+# that does not match a signed manifest, or that a link leads to, is not
+# started; the user can still start it by hand, without those rights.
 $relaunch = $true
 if ($Cfg.VerifyApp -and ($appLocks.Count -eq 0)) { $relaunch = Lock-App $OldAppFiles }
 if ($updateMutex) {
@@ -504,6 +543,12 @@ foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys)) {
 # renameable for the next update).
 try {
     if (-not $relaunch) { throw 'it does not match a signed manifest, not started as administrator' }
+    if ($Cfg.VerifyApp) {
+        # Again, as late as possible: the check above was before the copies.
+        foreach ($why in @($linkAbove, (Get-LinkAbove), (Get-AppExtra $lockedFiles))) {
+            if ($why) { throw ($why + ', not started as administrator') }
+        }
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = [string]$Cfg.AppExe
     $psi.Arguments = '--post-update'
