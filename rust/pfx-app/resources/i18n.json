@@ -862,7 +862,8 @@
   "module_title_m23_antivirus": "Microsoft Defender",
   "module_title_m24_scanners": "Skenery na druhý názor",
   "module_title_m25_power_sleep": "Spánok a zobudenie",
-  "module_title_m26_repair_tools": "Opravné nástroje"
+  "module_title_m26_repair_tools": "Opravné nástroje",
+  "winget_unavailable_unsafe": "winget sa nespustil – súbory Inštalátora aplikácií (App Installer) sa dajú zmeniť aj bez oprávnení správcu, takže podvrhnutý súbor by bežal ako správca. Preinštalujte ho z Microsoft Store alebo obnovte oprávnenia priečinka a kliknite na Obnoviť."
  },
  "en": {
   "app_title": "PortableFix",
@@ -1727,6 +1728,7 @@
   "module_title_m23_antivirus": "Microsoft Defender",
   "module_title_m24_scanners": "Second-opinion scanners",
   "module_title_m25_power_sleep": "Sleep and wake",
-  "module_title_m26_repair_tools": "Repair tools"
+  "module_title_m26_repair_tools": "Repair tools",
+  "winget_unavailable_unsafe": "winget was not started - the App Installer files can be changed without administrator rights, so a planted file would run as administrator. Reinstall it from the Microsoft Store or restore the permissions of the folder, then click Refresh."
  }
 }
