@@ -911,6 +911,15 @@ _STRINGS = {
         "items_col_name": "Názov",
         "items_col_detail": "Podrobnosti",
         "items_col_note": "Poznámka",
+        "dialog_close": "Zavrieť",
+        "notice_copy": "Kopírovať",
+        "confirm_run_this_action": "Spustiť túto akciu",
+        "confirm_skip_it": "Preskočiť ju",
+        "confirm_without_restore_point": "Pokračovať bez bodu obnovenia",
+        "confirm_stop_change_nothing": "Zastaviť, nič nemeniť",
+        "confirm_without_backup": "Pokračovať bez zálohy",
+        "confirm_check_again": "Skontrolovať znova",
+        "confirm_continue_anyway": "Pokračovať aj tak",
         # --- end of package C ---
     },
     "en": {
@@ -1825,6 +1834,15 @@ _STRINGS = {
         "items_col_name": "Name",
         "items_col_detail": "Detail",
         "items_col_note": "Note",
+        "dialog_close": "Close",
+        "notice_copy": "Copy",
+        "confirm_run_this_action": "Run this action",
+        "confirm_skip_it": "Skip it",
+        "confirm_without_restore_point": "Continue without a restore point",
+        "confirm_stop_change_nothing": "Stop, change nothing",
+        "confirm_without_backup": "Continue without the backup",
+        "confirm_check_again": "Check again",
+        "confirm_continue_anyway": "Continue anyway",
         # --- end of package C ---
     },
 }

@@ -172,6 +172,33 @@ def test_a_body_taller_than_the_screen_scrolls_and_the_footer_does_not(qtbot):
     assert scroll.viewport().rect().contains(dialog.ack_checkbox.mapTo(scroll.viewport(), dialog.ack_checkbox.rect().center()))
 
 
+def test_a_notice_decides_nothing_and_shows_its_output_whole(qtbot):
+    from portablefix.gui.confirm_dialog import NoticeDialog
+
+    output = "\n".join(f"line {n} " + "x" * 300 for n in range(400))
+    dialog = NoticeDialog("Preview: Flush DNS", "Nothing was changed.", language="en", output=output, parent=None)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.confirm_button is None and dialog.cancel_button.text() == i18n.translate("dialog_close", "en")
+    assert dialog.cancel_button.isDefault()
+    assert dialog.output_view.isReadOnly() and dialog.output_view.toPlainText() == output
+    assert dialog.height() <= dialog.screen().availableGeometry().height()
+    assert dialog.rect().contains(dialog.cancel_button.mapTo(dialog, dialog.cancel_button.rect().bottomRight()))
+    dialog.copy_button.click()
+    assert QApplication.clipboard().text() == output and dialog.isVisible()
+    # Enter and accept() close nothing as "yes": there is no yes.
+    dialog.accept()
+    assert dialog.isVisible()
+    qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+    assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Rejected
+
+    plain = NoticeDialog("Restart needed", "Restart the PC to continue.", language="sk", warning=True)
+    qtbot.addWidget(plain)
+    assert plain.output_view is None and plain.cancel_button.text() == i18n.translate("dialog_close", "sk")
+    labels = {w.text(): w for w in plain.findChildren(QLabel)}
+    assert labels["Restart the PC to continue."].property("kind") == "warning"
+
+
 def _history_window(make_window, tmp_path):
     files = {}
     for run_id, day in (("run_with", 1), ("run_without", 2)):
