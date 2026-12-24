@@ -640,10 +640,10 @@ fn has_battery() -> Option<bool> {
 /// the working folder (the stick's root).
 fn system_tool(name: &str) -> String {
     #[cfg(windows)]
-    let system32 = pfx_core::win::system_directory();
-    #[cfg(not(windows))]
-    let system32: Option<String> = None;
-    win_join(&system32.unwrap_or_else(|| r"C:\Windows\System32".to_owned()), &[&format!("{name}.exe")])
+    if let Some(system32) = pfx_core::win::system_directory() {
+        return win_join(&system32, &[&format!("{name}.exe")]);
+    }
+    win_join(r"C:\Windows\System32", &[&format!("{name}.exe")])
 }
 
 const NO_WINGET: &str = "PF_NO_WINGET";
