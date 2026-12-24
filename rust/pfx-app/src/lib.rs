@@ -8,5 +8,6 @@ pub mod branding;
 pub mod install_registry;
 pub mod json;
 pub mod preflight;
+pub mod safety;
 pub mod settings;
 pub mod state;

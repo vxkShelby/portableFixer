@@ -19,6 +19,7 @@
 //! * [`registry_key_exists`], [`registry_multi_text`], [`power_status`], [`free_bytes`]
 //!   - the pre-flight probes (`preflight.py`); None always means "cannot tell".
 //! * [`process_images`] - `panel_safety.list_processes`.
+//! * [`registry_raw`], [`set_registry_raw`] - any value, to put it back (`restore_point.py`).
 //! * [`stop_handle_inheritance`] - no handle pfx inherited reaches a child.
 #![allow(unsafe_code)]
 
@@ -47,8 +48,9 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
-    KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -353,7 +355,7 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
 }
 
 /// RegGetValueW: the value's type and bytes (a text with its NUL); `flags`
-/// restricts the type (RRF_RT_*). Err: the Win32 code (missing, another type, refused).
+/// restricts the type (RRF_RT_*). Err: the Windows error code.
 fn registry_value(root: HKEY, subkey: &str, value: &str, flags: u32) -> Result<(u32, Vec<u8>), u32> {
     let (subkey, value) = (wide(subkey), wide(value));
     let mut size = 0u32;
@@ -435,12 +437,16 @@ pub fn registry_key_exists(hive: Hive, key: &str) -> Option<bool> {
 /// The non-empty texts of a REG_MULTI_SZ value (another type is read as
 /// one, too), none when it is missing. None: cannot tell (refused, ...).
 pub fn registry_multi_text(hive: Hive, key: &str, name: &str) -> Option<Vec<String>> {
+    let Some((_, data)) = registry_raw(hive, key, name)? else { return Some(Vec::new()) };
+    let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    Some(units.split(|&u| u == 0).filter(|t| !t.is_empty()).map(String::from_utf16_lossy).collect())
+}
+
+/// A value's type and bytes. None: refused; Some(None): no such value (or key).
+pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Vec<u8>)>> {
     match registry_value(hive.key(), key, name, RRF_RT_ANY | RRF_NOEXPAND) {
-        Ok((_, data)) => {
-            let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-            Some(units.split(|&u| u == 0).filter(|t| !t.is_empty()).map(String::from_utf16_lossy).collect())
-        }
-        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(Vec::new()),
+        Ok(value) => Some(Some(value)),
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
         Err(_) => None,
     }
 }
@@ -505,22 +511,26 @@ pub fn process_images() -> Option<Vec<(u32, String)>> {
 
 /// Writes a REG_SZ value into an existing key; false when Windows refused.
 pub fn set_registry_text(hive: Hive, key: &str, name: &str, text: &str) -> bool {
-    let (key, name, text) = (wide(key), wide(name), wide(text));
+    let data: Vec<u8> = wide(text).iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    set_registry_raw(hive, key, name, Some((REG_SZ, &data)))
+}
+
+/// Writes a value (type and bytes) into an existing key, or deletes it (None);
+/// false when Windows refused.
+pub fn set_registry_raw(hive: Hive, key: &str, name: &str, value: Option<(u32, &[u8])>) -> bool {
+    let (key, name) = (wide(key), wide(name));
     let mut handle: HKEY = std::ptr::null_mut();
     // SAFETY: key is NUL-terminated; handle receives a key handle, closed below.
     if unsafe { RegOpenKeyExW(hive.key(), key.as_ptr(), 0, KEY_SET_VALUE, &mut handle) } != 0 {
         return false;
     }
-    // SAFETY: handle is the open key; text is NUL-terminated and its exact size in bytes is passed.
-    let rc = unsafe {
-        RegSetValueExW(
-            handle,
-            name.as_ptr(),
-            0,
-            REG_SZ,
-            text.as_ptr().cast(),
-            std::mem::size_of_val(text.as_slice()) as u32,
-        )
+    let rc = match value {
+        // SAFETY: handle is the open key, name is NUL-terminated; data is passed with its exact size in bytes.
+        Some((kind, data)) => unsafe {
+            RegSetValueExW(handle, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32)
+        },
+        // SAFETY: handle is the open key, name is NUL-terminated.
+        None => unsafe { RegDeleteValueW(handle, name.as_ptr()) },
     };
     // SAFETY: the key this function opened, closed once.
     unsafe { RegCloseKey(handle) };
@@ -721,8 +731,7 @@ impl crate::target::Api for Win32Api {
         let subkey = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
         // RRF_RT_REG_SZ also returns a REG_EXPAND_SZ value, expanded (ExpandEnvironmentStrings).
         registry_value(HKEY_LOCAL_MACHINE, &subkey, "ProfileImagePath", RRF_RT_REG_SZ)
-            .map(|(_, data)| registry_string(&data))
-            .unwrap_or_default()
+            .map_or_else(|_| String::new(), |(_, data)| registry_string(&data))
     }
 }
 
@@ -780,7 +789,7 @@ mod tests {
 
     #[test]
     fn registry_text_is_written_and_read_back() {
-        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteKeyW, RegSetKeyValueW, REG_MULTI_SZ};
+        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteKeyW, REG_MULTI_SZ};
         let key = format!(r"Software\pfx-core-test-{}", std::process::id());
         assert!(!set_registry_text(Hive::CurrentUser, &key, "V", "x"), "a missing key is not created");
         let mut handle: HKEY = std::ptr::null_mut();
@@ -792,28 +801,23 @@ mod tests {
         let missing = registry_text(Hive::CurrentUser, &key, "V");
         let written = set_registry_text(Hive::CurrentUser, &key, "V", "%TEMP% \u{17e}");
         let read = registry_text(Hive::CurrentUser, &key, "V");
+        let number = Some((4, vec![0xa0, 5, 0, 0])); // REG_DWORD 1440
+        let as_slice = number.as_ref().map(|(kind, data)| (*kind, data.as_slice()));
+        let set = set_registry_raw(Hive::CurrentUser, &key, "V", as_slice);
+        let raw = registry_raw(Hive::CurrentUser, &key, "V");
+        let deleted = set_registry_raw(Hive::CurrentUser, &key, "V", None);
+        let after = registry_raw(Hive::CurrentUser, &key, "V");
         let exists = registry_key_exists(Hive::CurrentUser, &key);
-        let texts = ["V", "none"].map(|name| registry_multi_text(Hive::CurrentUser, &key, name));
-        let multi = wide("a\0\0b\0");
-        // SAFETY: NUL-terminated names; the exact size of multi in bytes is passed.
-        let set = unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                wide(&key).as_ptr(),
-                wide("M").as_ptr(),
-                REG_MULTI_SZ,
-                multi.as_ptr().cast(),
-                std::mem::size_of_val(multi.as_slice()) as u32,
-            )
-        };
-        let multi = registry_multi_text(Hive::CurrentUser, &key, "M");
+        let units: Vec<u8> = wide("a\0\0b\0").iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        assert!(set_registry_raw(Hive::CurrentUser, &key, "M", Some((REG_MULTI_SZ, &units))));
+        let texts = ["M", "V"].map(|name| registry_multi_text(Hive::CurrentUser, &key, name));
         // SAFETY: the key this test made, without subkeys.
         assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr()) }, 0);
         assert_eq!((missing, written, read), (None, true, Some(Some("%TEMP% \u{17e}".into()))));
+        assert_eq!((set, raw, deleted, after), (true, Some(number), true, Some(None)));
         assert_eq!((exists, registry_key_exists(Hive::CurrentUser, &key)), (Some(true), Some(false)));
-        assert_eq!(texts, [Some(vec!["%TEMP% \u{17e}".to_owned()]), Some(vec![])]);
-        assert_eq!((set, multi), (0, Some(vec!["a".into(), "b".into()])));
-        assert_eq!(registry_multi_text(Hive::CurrentUser, &key, "V"), Some(vec![]), "a missing key");
+        assert_eq!(texts, [Some(vec!["a".to_owned(), "b".to_owned()]), Some(vec![])]);
+        assert_eq!(registry_multi_text(Hive::CurrentUser, &key, "M"), Some(vec![]), "a missing key");
         let number = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         assert_eq!(registry_text(Hive::LocalMachine, number, "CurrentMajorVersionNumber"), Some(None));
     }

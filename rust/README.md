@@ -63,6 +63,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
 | `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
+| `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process: `exec` does not run elevated yet |
 | `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
@@ -215,7 +216,10 @@ the Windows Python wrote. The differential test is skipped when
 - `pfx-app`: `state_differential.rs` (`rust_state_oracle.py`: about 1400
   settings files - every fixture of `tests/fixtures/state_1x`, each field with
   each wrong type, odd JSON, 1000 random edits - read and saved by both with
-  the same bytes; the state folder in 15 environments; 108 registry states);
+  the same bytes; the state folder in 15 environments; 108 registry states; the restore-point
+  command, 54 outputs, 132 ends of a run; 60 registry backups). No restore
+  point is made and no hive is saved: the processes are fakes, and only the
+  read-only end of the command runs in PowerShell, on a made-up list;
   `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
   of batch profile x probe values - same issues, texts, audit line and probes
   asked - the profile of every catalog action, and 7,800 programs for the panels).
@@ -429,6 +433,15 @@ Phase 1, pre-flight and panels (`preflight.rs`):
 - A `PendingFileRenameOperations` value of the wrong type is read as text.
 - Paths: `C:.\a` is read as `C:a`, and a few letters without a Windows
   lower-case form (Cherokee, Georgian capitals) are folded.
+
+Phase 1, `pfx-app` (`safety.rs`):
+
+- Without System32's PowerShell the restore point fails with "PowerShell was
+  not found on this system."; Python tries the bare name.
+- A sequence number beyond 64 bits counts as not recorded (the command writes
+  a `[long]`).
+- The backup's size estimate looks in the real System32, not `%SystemRoot%`.
+- The reason after "Cannot create <folder>:" is worded by Rust.
 
 `--list-actions`, `--symptom` (`pfx/src/query.rs`):
 
