@@ -83,6 +83,9 @@ pub enum Backup {
     Done,
     /// Not made, and a person chose to go on.
     Declined,
+    /// Not made (or only one of the two), and a person who was told so confirmed
+    /// going on without it: the only way past "no backup" for DESTRUCTIVE.
+    DeclinedConfirmed,
 }
 
 impl Backup {
@@ -90,6 +93,7 @@ impl Backup {
         match self {
             Backup::Done => "done",
             Backup::Declined => "declined",
+            Backup::DeclinedConfirmed => "declined_confirmed",
         }
     }
 }
@@ -456,6 +460,7 @@ mod tests {
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":true}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","backup":"no"}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","backup":true}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","backup":"confirmed"}"#, Some(1)),
             // Repeated and unknown keys, and what a request may never carry.
             (r#"{"type":"run","seq":1,"action":"a","action":"b"}"#, Some(1)),
             (r#"{"type":"check","type":"run","seq":1,"action":"a"}"#, Some(1)),

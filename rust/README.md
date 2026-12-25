@@ -3,8 +3,9 @@
 The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
 `research/fable-2026-12/RUST_REWRITE_PROPOSAL.md` section 4, row 3). `release.yml` builds `pfx.exe` with
-`cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3); the
-Python app does not start it yet.
+`cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3). The
+window runs its actions through it when `"rust_engine": true` is in
+`Data/settings.json` (P2.2, off by default; see "The window as the parent").
 
 Phase 1 is pure: it loads and checks the catalog, verifies the signed
 manifest, and builds the exact PowerShell a run would start.
@@ -204,7 +205,7 @@ file is missing (exit -4).
 ## pfx engine
 
 One long-lived child that runs actions for the program that started it (plan
-P2.1; the window will use it from P2.2 on). Requests are JSON lines on its
+P2.1; the window uses it, P2.2). Requests are JSON lines on its
 standard input, replies are JSON lines on its standard output. There is no
 pipe name and no pairing: only the parent holds the two ends. The message
 shapes are those of section 5 of the broker document, without `catalog`,
@@ -230,7 +231,7 @@ A caller that knows another `protocol` must not go on.
 | `check` | `action` | the action's state check |
 | `items` | `action` | the action's item listing |
 | `preview` | `action`, `items`? | `pfx run`: the DRY-RUN |
-| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `backup`? (`done`, `declined`) | `pfx run --apply` |
+| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `backup`? (`done`, `declined`, `declined_confirmed`) | `pfx run --apply` |
 | `cancel` | `run_id` | ends the run in progress: the whole process tree, then the cleanup command; a second one ends the cleanup too |
 
 Each has a `seq`, a whole number higher than in every accepted request before.
@@ -281,9 +282,11 @@ elevated or in a release build; the %TEMP% protection; items only while they
 are still listed; `action_started` on record before anything changes; the audit
 entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `backup` must say
 what became of the restore point (for DESTRUCTIVE also of the registry backup):
-`done`, or `declined` when a person chose to go on without it. DESTRUCTIVE
-runs only with `done`, which is stricter than the 1.x window: a parent must not
-send such a refusal on to another engine. Both are written into `action_started`. An action that restarts Windows is refused, whatever was accepted.
+`done`, or `declined` when it was not made. DESTRUCTIVE runs with `done`, or with
+`declined_confirmed`: one of the two was not made, and a technician who was told
+so confirmed going on without it. A parent sends that value only after exactly
+that confirmation, never as a default, and never sends a refusal on to another
+engine. `accept_risk` and `backup` are written into `action_started`. An action that restarts Windows is refused, whatever was accepted.
 
 **What stays with the parent**, as `pfx run` does not do it either: asking the technician
 (`accept_risk` and `backup` are the answers, the engine cannot check them),
@@ -298,7 +301,7 @@ parent that keeps one record for a whole session adds the result to it:
 `undo_steps` holds the text for its undo.ps1. Whatever collects the files of a
 run (the hand-over package: scanner logs) must look under the engine's run ids too.
 
-**For the parent (P2.2):**
+**For a parent:**
 
 - Pass `--user` and `--profile` (and `--admin-protection`) of the user the window
   found, so that both work on the same profile. They, the settings and the
@@ -310,7 +313,45 @@ run (the hand-over package: scanner logs) must look under the engine's run ids t
   tree ends with it.
 - Before an update or "Restart as administrator": close the engine's stdin and
   wait until the process has ended. It holds the window's mutex, and
-  `App\pfx.exe` cannot be replaced while it runs.
+  the pfx.exe it runs from cannot be replaced.
+
+### The window as the parent
+
+`portablefix/rust_engine.py`, chosen by `rust_engine` in `Data/settings.json`
+(no switch in the window). It covers what `executor.ActionRunner` runs: the
+actions of a batch, DRY-RUN too, and a card's Preview. The state chips, the
+item list and the restore point stay in Python.
+
+- **Which pfx.exe.** It runs with the window's rights. `App\pfx.exe` is read once
+  and hashed against the signed `Data/SHA256SUMS`; a copy of those same bytes is
+  started from a new folder: below Windows' own Temp folder when elevated, and
+  only when the folder's ACL lets nobody but administrators write. So neither the
+  file nor anything beside it (a DLL, `pfx.exe.manifest`) can be swapped between the
+  check and the start.
+- **When Python runs the action instead**: pfx.exe is missing, not covered by a
+  signed manifest, changed, blocked or gives no valid `hello` of this version
+  within 60 s, or the signed-in user is unknown. The console says why. Nothing
+  was asked of the engine then. From the first byte of a request on there is no way
+  back: a refusal is the result (exit code -5, nothing changed), and an engine that
+  dies or is killed at its deadline is a failed run that may have changed
+  something, listed as such for undo.ps1.
+- **Never sent**: a real run of an action that restarts Windows. The window prepares
+  for the restart and has always run it itself; the engine has no way to do it.
+- **`backup`** is `done` when the restore point (for DESTRUCTIVE also the registry
+  backup) was made in this batch. `declined_confirmed` needs, for each that was not
+  made, the technician's yes to "continue without it", or for the registry backup
+  the confirmed review screen that offered it and was left unticked. Anything else
+  is `declined`, which the engine refuses for DESTRUCTIVE.
+- **Records.** The window writes its own audit entry and undo.ps1 as before, with the
+  engine's `undo_steps`. The logs of a scanner are copied to the window's run, where
+  the hand-over package looks. `recorded` false stops further changes.
+- `UserModules/` and an edited catalog run only where pfx itself trusts them (its
+  gates, above); elsewhere the action is refused, not run in Python.
+
+What a security review must look at: `verified_copy` (read once, the elevated
+folder and its ACL check before the file is written), that `EngineUnavailable` is
+raised nowhere after `send`, and `_engine_backup` with the four places in
+`main_window.py` that set `_backup_states`.
 
 ## Build and test
 
@@ -378,6 +419,9 @@ the Windows Python wrote. The differential test is skipped when
   starts it from `App\` without `--root`: every action of the made-up catalog as
   `preview` and as `run`, with the lines, records, exit code, state and undo steps
   of Python's executor, then the refusals and the parent going away in mid-run;
+- the window's side of it: `tests/test_rust_engine.py` (a stand-in for pfx.exe that
+  dies, lies, refuses, hangs), and the job `gui-engine` of `tests.yml`, which runs the
+  GUI and executor tests a second time through the real one;
 - `query.rs` reads 6,000 random command lines (`rust_oracle.py cli-args`) as
   argparse does: same values or the same refusal;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real

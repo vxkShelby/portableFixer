@@ -444,11 +444,18 @@ class ActionRunner(QThread):
         inactivity_timeout_sec: int | None = None,
         hard_cap_sec: int | None = None,
         check_plan: ExecutionPlan | None = None,
+        engine_job=None,
     ):
+        """engine_job (rust_engine.EngineJob): run the action through pfx.exe;
+        the plan is then only for when that cannot be used."""
         super().__init__(parent)
-        self._core = PlanRun(
-            plan, inactivity_timeout_sec=inactivity_timeout_sec, hard_cap_sec=hard_cap_sec, check_plan=check_plan,
-        )
+        limits = {"inactivity_timeout_sec": inactivity_timeout_sec, "hard_cap_sec": hard_cap_sec}
+        if engine_job is None:
+            self._core = PlanRun(plan, check_plan=check_plan, **limits)
+        else:
+            from .rust_engine import EngineRun  # it imports this module
+
+            self._core = EngineRun(engine_job, plan, check_plan=check_plan, **limits)
         self.finished.connect(self.deleteLater)
 
     @property
@@ -466,6 +473,15 @@ class ActionRunner(QThread):
     @property
     def pfjson(self) -> list[dict]:
         return self._core.pfjson
+
+    @property
+    def undo(self):
+        """The run's UndoOutcome when pfx.exe ran it, else None."""
+        return getattr(self._core, "undo", None)
+
+    @property
+    def recorded(self) -> bool:
+        return getattr(self._core, "recorded", True)
 
     @property
     def _process(self):

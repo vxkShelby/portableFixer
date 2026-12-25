@@ -73,7 +73,7 @@ from .mw_uninstaller import UninstallerPanelMixin
 from .mw_dashboard import DashboardMixin
 from .mw_updates import UpdatesMixin
 from .mw_sysinfo import SysinfoMixin
-from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
+from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, rust_engine, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
 from .. import items as items_mod
 from ..audit_log import append_entry, make_entry
 from ..executor import CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, TIMEOUT_EXIT_CODE, ActionRunner
@@ -333,6 +333,9 @@ class MainWindow(
         # action; every folder made this session is named in undo.ps1.
         self._hive_backup_requested = False
         self._hive_backup_attempted = False
+        # What became of each in this batch: "", "done", or "confirmed" - not
+        # made, and the technician confirmed going on without it.
+        self._backup_states = {"restore_point": "", "hives": ""}
         self._pending_hive_backup_runner: hive_backup.HiveBackupRunner | None = None
         # Disk health probes (G13) still running - a cancelled one is left to
         # finish on its own (PowerShell times out), and closeEvent waits for it.
@@ -823,6 +826,8 @@ class MainWindow(
                 runner.wait()
             except RuntimeError:
                 pass
+        # What it still runs is ended, cleaned up and recorded by the engine itself.
+        rust_engine.stop()
         self._discard_update_download()
         # Normally released with the batch's report; a close mid-batch must
         # not leave this process holding the PC awake while it winds down.
@@ -1864,6 +1869,7 @@ class MainWindow(
         # Per batch, like the restore point: set only by this batch's review.
         self._hive_backup_requested = False
         self._hive_backup_attempted = False
+        self._backup_states = {"restore_point": "", "hives": ""}
         if queue and (not self._batch_dry_run or resuming is not None):
             # A DRY-RUN changes nothing, so it gets neither the pre-flight
             # nor a confirmation - only a real batch is reviewed, once. A
@@ -2235,6 +2241,9 @@ class MainWindow(
             return None
         declined_ids = {item.action_id for item in decision.declined}
         self._hive_backup_requested = decision.hive_backup
+        if review.offers_hive_backup and not decision.hive_backup:
+            # Offered on the screen that was just confirmed, and left out.
+            self._backup_states["hives"] = "confirmed"
         # SAFE actions were reviewed too (with no text to quote).
         self._reviewed_warnings = {
             item.action_id: item.warning_text for item in review.items if item.action_id not in declined_ids
@@ -2481,7 +2490,9 @@ class MainWindow(
         if self._undo_lost:
             self._skip_without_undo(module, action)
             return
-        if not success:
+        if success:
+            self._backup_states["hives"] = "done"
+        else:
             proceed = confirm_dialog.ask(
                 self, self._t("app_title"), self._t("hive_backup_failed_confirm"),
                 self._t("confirm_without_backup"), cancel_text=self._t("confirm_skip_irreversible"),
@@ -2502,6 +2513,7 @@ class MainWindow(
                 ]
                 self._run_next()
                 return
+            self._backup_states["hives"] = "confirmed"
         self._dispatch_action(module, action)
 
     def _on_restore_point_checked(
@@ -2518,7 +2530,9 @@ class MainWindow(
             # _on_cancel_clicked already emptied the queue.
             self._run_next()
             return
-        if not success:
+        if success:
+            self._backup_states["restore_point"] = "done"
+        else:
             self._append_console(self._t("restore_point_failed_hint"))
             proceed = confirm_dialog.ask(
                 self, self._t("facts_restore_point"), self._restore_point_failed_text(),
@@ -2538,6 +2552,7 @@ class MainWindow(
                 self._skip_high_risk_actions_in_queue()
                 self._run_next()
                 return
+            self._backup_states["restore_point"] = "confirmed"
         self._proceed_to_action(module, action)
 
     def _log_restore_point_result(
@@ -2765,6 +2780,9 @@ class MainWindow(
             # Research G09: a real run first asks whether the change is
             # already in place and skips it (on record) when it is.
             check_plan=action_service.check_plan(action, dry_run=self._batch_dry_run, target_user=self.target_user),
+            engine_job=self._engine_job(
+                action, dry_run=self._batch_dry_run, item_ids=item_ids, accepted=bool(warning_text) and confirmed,
+            ),
         )
         self._runner = runner
         runner.output_line.connect(self._append_console)
@@ -2774,6 +2792,34 @@ class MainWindow(
             )
         )
         runner.start()
+
+    def _engine_job(
+        self, action: ActionDef, *, dry_run: bool, item_ids: list[str] | None = None, accepted: bool = False,
+    ) -> rust_engine.EngineJob | None:
+        """The run for pfx.exe, None when Python runs it. `accepted`: the
+        technician confirmed the warning of this very action."""
+        if not self.settings.rust_engine or (action.restarts_pc and not dry_run):
+            # pfx has no way to restart Windows: this window prepares for it
+            # (_prepare_for_restart) and has always run such an action itself.
+            return None
+        return rust_engine.EngineJob(
+            action=action, dry_run=dry_run, base_dir=Path(self.assets_dir), state_dir=Path(self.state_dir),
+            run_id=self.run_id, language=self.settings.language, target_user=self.target_user,
+            allow_modified_modules=self.settings.allow_modified_modules, item_ids=item_ids,
+            accept_risk=("DESTRUCTIVE" if action.risk == RiskLevel.DESTRUCTIVE else "MODERATE") if accepted else "",
+            backup=self._engine_backup(action) if accepted else "",
+        )
+
+    def _engine_backup(self, action: ActionDef) -> str:
+        """What the engine is told, and records, about the restore point and,
+        for DESTRUCTIVE, the registry backup before this action. It runs a
+        DESTRUCTIVE action without one of them only for "declined_confirmed":
+        the technician was told what is missing and confirmed going on."""
+        destructive = action.risk == RiskLevel.DESTRUCTIVE
+        states = [self._backup_states["restore_point"], *([self._backup_states["hives"]] if destructive else [])]
+        if all(state == "done" for state in states):
+            return "done"
+        return "declined_confirmed" if destructive and all(states) else "declined"
 
     def _on_preview_clicked(self, action_id: str) -> None:
         """One card's Preview (research-design-additions item 6): runs the
@@ -2800,6 +2846,7 @@ class MainWindow(
         runner = ActionRunner(
             prepared.plan, parent=self,
             inactivity_timeout_sec=action.inactivity_timeout_sec, hard_cap_sec=action.hard_cap_sec,
+            engine_job=self._engine_job(action, dry_run=True),
         )
         self._preview_runner = runner
         self._preview_label = self._t("shell_preview_running").format(label=action.label(self.settings.language))
@@ -2895,11 +2942,16 @@ class MainWindow(
         if skipped:
             status_text = self._t("status_already_applied")
         self._set_action_status(action_id, "ok" if exit_code == 0 else "fail", status_text)
+        if not getattr(runner, "recorded", True):
+            # pfx.exe could not write its own log or undo.ps1.
+            self._undo_lost = True
+            if not self._closed:
+                self._report_write_failure()
         if not self._batch_dry_run:
             if not skipped:
                 # Shared with the headless CLI (research G21): undo_command,
                 # ops state (G10) and per-item undo (G05) decided in one place.
-                outcome = action_service.undo_outcome(
+                outcome = getattr(runner, "undo", None) or action_service.undo_outcome(
                     action, exit_code, language=self.settings.language, target_user=self.target_user,
                     ops_state=self._ops_state_paths.pop(action.id, None), item_ids=item_ids, payloads=payloads,
                 )

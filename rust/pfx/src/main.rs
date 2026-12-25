@@ -376,7 +376,8 @@ fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>, backup: Option
     if action.risk != RiskLevel::Safe && backup.is_none() {
         return Some(format!("{} is {} - backup must be given: done or declined", action.id, action.risk.as_str()));
     }
-    if action.risk == RiskLevel::Destructive && backup != Some(engine::Backup::Done) {
+    let covered = matches!(backup, Some(engine::Backup::Done | engine::Backup::DeclinedConfirmed));
+    if action.risk == RiskLevel::Destructive && !covered {
         return Some(format!("{} is DESTRUCTIVE - not run without a backup", action.id));
     }
     None
@@ -938,7 +939,7 @@ mod tests {
     #[test]
     fn temp_cleanups_are_no_longer_refused_but_above_safe_still_is() {
         let temp = action(|a| a.id == "user_temp");
-        use engine::Backup::{Declined, Done};
+        use engine::Backup::{Declined, DeclinedConfirmed, Done};
         assert_eq!(apply_refusal(&temp, None, None), None);
         let moderate = action(|a| a.risk == RiskLevel::Moderate && !a.restarts_pc);
         assert!(apply_refusal(&moderate, None, Some(Done)).unwrap().contains("SAFE"));
@@ -948,13 +949,18 @@ mod tests {
         }
         let destructive = action(|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
         assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(Done)).unwrap().contains("MODERATE"));
-        assert_eq!(apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Done)), None);
+        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(DeclinedConfirmed)).is_some());
+        assert!(apply_refusal(&destructive, Some(RiskLevel::Destructive), None).is_some());
+        for backup in [Done, DeclinedConfirmed] {
+            assert_eq!(apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(backup)), None);
+        }
         let without = apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Declined));
         assert!(without.unwrap().contains("not run without a backup"));
         let restarts = action(|a| a.restarts_pc);
-        assert!(apply_refusal(&restarts, Some(RiskLevel::Destructive), Some(Done))
-            .unwrap()
-            .contains("restarts Windows"));
+        for backup in [Done, DeclinedConfirmed] {
+            let refused = apply_refusal(&restarts, Some(RiskLevel::Destructive), Some(backup));
+            assert!(refused.unwrap().contains("restarts Windows"));
+        }
     }
 
     #[test]

@@ -1199,7 +1199,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
     assert not errors and engine.hello["errors"] == [], (errors, engine.hello)
     assert engine.hello["type"] == "hello" and engine.hello["protocol"] == 1, engine.hello
     failed, runs = 0, 0
-    for action_id in [*_ALL[:-1], "t_problem"]:
+    for action_id in [*_ALL, "t_problem"]:
         action = actions[action_id]
         item_ids = ["b2", "a1"] if action.items_command else None
         for kind in ("preview", "run"):
@@ -1217,8 +1217,11 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 "recorded": True, "lines": lines, "findings": pfjson.findings(run.pfjson),
             }
             fields = {"items": item_ids} if item_ids else {}
+            accepted = {
+                "SAFE": {}, "DESTRUCTIVE": {"accept_risk": "DESTRUCTIVE", "backup": "declined_confirmed"},
+            }.get(action.risk.value, {"accept_risk": "MODERATE", "backup": "declined"})
             if not dry_run:
-                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE", "backup": "declined"})
+                fields |= {"language": "sk"} | accepted
             started, *told, result = engine.ask(kind, action=action_id, **fields)
             rust = {k: v for k, v in result.items() if k not in ("type", "seq", "run_id")}
             rust["lines"] = [r["text"] for r in told if r["type"] == "line"]
@@ -1230,7 +1233,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 continue
             log = engine.log(result["run_id"])
             assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
-            assert dry_run or log[0]["warning_text"] == ("" if action.risk.value == "SAFE" else "accept_risk MODERATE, backup declined"), log
+            assert dry_run or log[0]["warning_text"] == ", ".join(" ".join(field) for field in accepted.items()), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
     checked = engine.ask("check", action="t_change")[-1]
@@ -1248,6 +1251,9 @@ def compare_engine(pfx: Path, app: Path) -> int:
         ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
         ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
         ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE", "backup": "declined_confirmed"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "declined_confirmed"}),
         ("unknown_action", "run", {"action": "no_such"}),
     ]:
         reply = engine.ask(kind, **fields)[-1]

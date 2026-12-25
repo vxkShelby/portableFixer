@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -6,6 +8,7 @@ import time
 import traceback
 import types
 import warnings
+from pathlib import Path
 
 # Before any Qt import: test windows and dialogs that show() must not pop up
 # on the developer's desktop and steal focus.
@@ -14,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 from portablefix import disk_health, preflight, signing, undo
-from signing_keys import TEST_PUBLIC_KEY
+from signing_keys import TEST_PUBLIC_KEY, sign_for_tests
 
 try:
     from PySide6.QtCore import QEventLoop, QThread, QTimer
@@ -117,6 +120,100 @@ def make_window(qtbot, tmp_path):
         return window
 
     return build
+
+
+def _give_app_folder_an_engine(base_dir, exe: bytes) -> None:
+    """App\\pfx.exe and a manifest that vouches for it. pfx itself trusts only the
+    release key, so its catalog must be one it takes by the folder: under Program Files."""
+    (base_dir / "App").mkdir(exist_ok=True)
+    (base_dir / "Data").mkdir(exist_ok=True)
+    if not (base_dir / "App" / "pfx.exe").exists():
+        (base_dir / "App" / "pfx.exe").write_bytes(exe)
+    line = f"{hashlib.sha256(exe).hexdigest()}  App/pfx.exe\n"
+    (base_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(line.encode()))
+
+
+@pytest.fixture(autouse=True)
+def _through_the_rust_engine(request, monkeypatch, _trust_the_test_signing_key):
+    """With PFX_TEST_ENGINE=<pfx.exe> every window has `rust_engine` on, and an
+    action that then runs in Python fails its test. For an elevated CI runner
+    with --basetemp under Program Files (tests.yml, gui-engine)."""
+    exe = os.environ.get("PFX_TEST_ENGINE")
+    if not exe or QThread is None or request.node.path.name == "test_rust_engine.py":
+        yield
+        return
+    from portablefix import paths, rust_engine
+    from portablefix.gui.main_window import MainWindow
+
+    data = Path(exe).read_bytes()
+    problems = []
+    start, window_init = rust_engine._engine_for, MainWindow.__init__
+
+    def engine_for(job):
+        if not paths.is_protected_install(job.base_dir):
+            problems.append(f"{job.base_dir} is not under Program Files")
+            raise rust_engine.EngineUnavailable(problems[-1])
+        _give_app_folder_an_engine(job.base_dir, data)
+        # Read by the engine when it starts; the window's own file is put back.
+        settings = job.base_dir / "Data" / "settings.json"
+        saved = settings.read_bytes() if settings.exists() else None
+        settings.write_text('{"allow_modified_modules": true}', encoding="utf-8")
+        try:
+            engine = start(job)
+        except rust_engine.EngineUnavailable as exc:
+            problems.append(str(exc))
+            raise
+        finally:
+            if saved is None:
+                settings.unlink()
+            else:
+                settings.write_bytes(saved)
+        with open(os.environ["PFX_TEST_ENGINE_LOG"], "a", encoding="utf-8") as log:
+            log.write(f"{request.node.nodeid}: {job.action.id}\n")
+        return engine
+
+    def init(self, *args, **kwargs):
+        # A session has one window, and its engine reads the catalog once.
+        rust_engine.stop()
+        window_init(self, *args, **kwargs)
+        self.settings.rust_engine = True
+
+    monkeypatch.setattr(rust_engine, "_engine_for", engine_for)
+    monkeypatch.setattr(MainWindow, "__init__", init)
+    yield
+    rust_engine.stop()
+    rust_engine._failed = None
+    if problems:
+        pytest.fail(f"the Python engine ran instead of pfx.exe: {problems}")
+
+
+@pytest.fixture
+def action_runner(tmp_path):
+    """action_runner(command, dry_run=False, **limits) -> the ActionRunner a window would start for it,
+    in the engine this test session is about (see _through_the_rust_engine)."""
+    from portablefix import rust_engine
+    from portablefix.executor import ActionRunner, build_execution_plan
+    from portablefix.models import ActionDef, RiskLevel
+    from portablefix.rust_engine import EngineJob
+    from portablefix.target_user import detect
+
+    def make(command, dry_run=False, **limits):
+        plan, job = build_execution_plan(command, dry_run=dry_run), None
+        if os.environ.get("PFX_TEST_ENGINE"):
+            entry = {"id": "t", "label_sk": "T", "label_en": "T", "risk": "SAFE", "command": command, **limits}
+            rust_engine.stop()  # the last one holds the catalog of the last call
+            folder = tmp_path / "Modules" / "m01_t"
+            folder.mkdir(parents=True, exist_ok=True)
+            # JSON is YAML.
+            (folder / "actions.yaml").write_text(json.dumps({"module_id": "m01_t", "actions": [entry]}), encoding="utf-8")
+            action = ActionDef(id="t", label_sk="T", label_en="T", risk=RiskLevel.SAFE, command=command, **limits)
+            job = EngineJob(
+                action=action, dry_run=dry_run, base_dir=tmp_path, state_dir=tmp_path, run_id="window", language="en",
+                target_user=detect(), allow_modified_modules=True,
+            )
+        return ActionRunner(plan, engine_job=job, **limits)
+
+    return make
 
 
 @pytest.fixture(autouse=True)
