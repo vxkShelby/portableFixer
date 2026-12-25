@@ -26,6 +26,7 @@ diagnostics/ are not PortableFix's text to rewrite (binary .nfo/.evtx, raw
 console code page), so the README says both plainly.
 """
 
+import codecs
 import json
 import os
 import re
@@ -148,6 +149,17 @@ names are replaced by markers such as <user>, <ip> or <serial>. The
 computer name and what the technician entered (technician, client, note)
 stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
 reports in the diagnostics/ folder (if included) are not redacted.
+"""
+
+# Added when a scanner log could not be read as text, and so not masked.
+LEFT_OUT_README_NOTE = """\
+
+Vynechané súbory / Files left out:
+{files}
+Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+mená. Pôvodné súbory má technik.
+These scanner logs are not readable text, so names in them could not be
+masked. The technician has the originals.
 """
 
 
@@ -588,7 +600,7 @@ def _write_bytes(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
 _HTML_PLACEHOLDERS = {
     p: p.replace("<", "&lt;").replace(">", "&gt;")
     for p in (redaction.USER, redaction.IP, redaction.MAC, redaction.SERIAL, redaction.KEY, redaction.SSID,
-              redaction.DOMAIN, redaction.EMAIL, redaction.SID)
+              redaction.DOMAIN, redaction.EMAIL, redaction.SID, redaction.KEY_ID, redaction.PC, redaction.DUID)
 }
 
 
@@ -598,7 +610,42 @@ _JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 def _unescape_json_text(text: str) -> str:
     # A torn audit line or unparsable report.json is redacted as text, where
     # "Jiří" would leave the \uXXXX tail of a name readable.
-    return _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    text = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    # The two halves of an escaped emoji become one character; half a pair
+    # cannot be written as UTF-8 and would fail the whole package.
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _decode_scanner_log(data: bytes) -> str | None:
+    """The text of a scanner log, or None unless it is surely UTF-8 or
+    UTF-16: in text decoded wrongly, or in part, no pattern matches and names
+    stay readable."""
+    if data.startswith(codecs.BOM_UTF16_LE):
+        encoding, data = "utf-16-le", data[2:]
+    elif data.startswith(codecs.BOM_UTF16_BE):
+        encoding, data = "utf-16-be", data[2:]
+    elif b"\0" in data:
+        # No byte order mark: the NULs of Latin letters are the second bytes
+        # in little endian, the first ones in big endian.
+        first, second = data[::2].count(0), data[1::2].count(0)
+        if max(first, second) * 4 < len(data) // 2:
+            return None
+        encoding = "utf-16-le" if second > first else "utf-16-be"
+    else:
+        encoding = "utf-8-sig"
+    if encoding != "utf-8-sig":
+        first, second = data[::2], data[1::2]
+        # A NUL on the wrong side: shifted by a byte, or the other byte order.
+        # (Also a real U+xx00, as in some emoji: left out rather than guessed.)
+        # Two ASCII letters in one unit: 8-bit text in between.
+        if 0 in (first if encoding == "utf-16-le" else second) or any(
+            32 <= a < 127 and 32 <= b < 127 for a, b in zip(first, second)
+        ):
+            return None
+    try:
+        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return None
 
 
 def _load_report_json(path: Path | None) -> dict | None:
@@ -674,7 +721,8 @@ def _redacted_report_html(redacted_report: dict | None, html_source: Path, keep:
     return text.encode("utf-8")
 
 
-def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str) -> None:
+def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str,
+                            logs: dict[str, str | None]) -> None:
     paths = dict(sources)
     report_data = _load_report_json(paths.get(ARC_REPORT_JSON))
     job = report_data.get("job") if report_data is not None and isinstance(report_data.get("job"), dict) else {}
@@ -699,9 +747,11 @@ def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]]
             _write_bytes(zf, arcname, _redacted_report_html(redacted_report, source, keep, mask, hosts))
         elif arcname == ARC_AUDIT_LOG:
             _write_bytes(zf, arcname, _redacted_audit_log(source, keep, mask, hosts))
-        elif arcname.startswith(ARC_SCANNERS_DIR + "/"):
+        elif arcname in logs:
             # Scanner logs list file paths - user names included.
-            text = source.read_text(encoding="utf-8-sig", errors="replace")
+            text = logs[arcname]
+            if text is None:
+                continue  # Named in README.txt.
             _write_bytes(zf, arcname, redaction.redact_text(text, keep, mask, hosts).encode("utf-8"))
         else:
             zf.write(source, arcname=arcname)
@@ -750,9 +800,14 @@ def build_handoff_zip(
                 readme = README_TEXT.format(hostname=shown, run_id=run_id)
                 if redact:
                     readme += REDACTED_README_NOTE
+                    logs = {arcname: _decode_scanner_log(source.read_bytes()) for arcname, source in sources
+                            if arcname.startswith(ARC_SCANNERS_DIR + "/")}
+                    left_out = [arcname for arcname, text in logs.items() if text is None]
+                    if left_out:
+                        readme += LEFT_OUT_README_NOTE.format(files="\n".join(f"  {name}" for name in left_out))
                 _write_text(zf, ARC_README, readme)
                 if redact:
-                    _write_redacted_sources(zf, sources, hostname)
+                    _write_redacted_sources(zf, sources, hostname, logs)
                 else:
                     for arcname, source in sources:
                         zf.write(source, arcname=arcname)

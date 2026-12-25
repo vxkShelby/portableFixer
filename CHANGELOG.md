@@ -14,6 +14,10 @@ this repository.
   the system are skipped, and an action that restarts Windows does not run.
   Uninstalling, leftover cleanup and program updates stop the same way. A
   message names what was skipped.
+- A client package with "Redact for the client" also masks names in scanner logs
+  saved as UTF-16. A scanner log that is not readable text is left out, and the
+  package's README names it. Such a package is no longer refused when an
+  unfinished audit line holds an emoji.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can

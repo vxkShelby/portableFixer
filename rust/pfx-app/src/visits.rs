@@ -1,17 +1,14 @@
 //! `portablefix/visits.py`: one row per past run of every PC, read from
 //! `Reports/<host>_<run_id>.json`, written as CSV or HTML - the same bytes.
 
-use crate::json;
 use crate::preflight::translate;
+use crate::report::data::{from_iso, read_json, seconds_of, split_name, str_of, CLIENT_SUFFIX};
 use pfx_core::audit::iso_utc;
 use pfx_core::value::Value;
 use pfx_core::win::local_time;
 use pfx_core::{pyjson, pystr, redaction};
 use std::path::Path;
 
-/// `history._MAX_REPORT_BYTES`, `history.CLIENT_SUFFIX`.
-const MAX_REPORT_BYTES: u64 = 10 * 1024 * 1024;
-pub(crate) const CLIENT_SUFFIX: &str = "_client";
 const CLIENT_MASK: &str = "<client>";
 const COLUMNS: [&str; 10] =
     ["date", "computer", "technician", "client", "actions", "failed", "dry_run", "work", "timer", "run_id"];
@@ -33,27 +30,6 @@ pub struct Visit {
 
 // --- Dates --------------------------------------------------------------------
 
-/// Seconds from 1970 to a date and time of day; None when there is no such date.
-pub(crate) fn seconds_of([year, month, day, hour, minute, second]: [i64; 6]) -> Option<i64> {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days_in_month = match month {
-        2 => 28 + i64::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    let valid = (1..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && (1..=days_in_month).contains(&day)
-        && (0..24).contains(&hour)
-        && (0..60).contains(&minute)
-        && (0..60).contains(&second);
-    // Howard Hinnant's days_from_civil, for years from 0 on.
-    let y = if month <= 2 { year - 1 } else { year };
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + day_of_year - 719_468;
-    valid.then_some(days * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
 /// `datetime.astimezone()` on a time without a zone: the local wall clock to
 /// Unix time, CPython's `local_to_seconds` for `fold=0`.
 pub(crate) fn local_to_unix(wall: i64) -> Option<i64> {
@@ -71,93 +47,12 @@ pub(crate) fn local_to_unix(wall: i64) -> Option<i64> {
     Some(if local_time(second)? == wall { second } else { first.max(second) })
 }
 
-/// Two-digit fields of `text` from `pos` on: CPython's `parse_hh_mm_ss_ff`,
-/// oddities included. Hours, minutes, seconds, microseconds, and whether
-/// something follows them.
-fn clock_fields(text: &[u8], start: usize, end: usize) -> Option<([i64; 4], bool)> {
-    let at = |pos: usize| text.get(pos).copied().unwrap_or(0);
-    let digits = |pos: usize, count: usize| {
-        (pos..pos + count).try_fold(0, |n, p| at(p).is_ascii_digit().then(|| n * 10 + i64::from(at(p) - b'0')))
-    };
-    let mut fields = [0; 4];
-    let mut pos = start;
-    let mut separated = true;
-    for i in 0..3 {
-        fields[i] = digits(pos, 2)?;
-        let next = at(pos + 2);
-        pos += 3;
-        if i == 0 {
-            separated = next == b':';
-        }
-        if pos >= end {
-            return Some((fields, next != 0));
-        }
-        match next {
-            b':' if separated => {}
-            b'.' | b',' => break,
-            _ if !separated => pos -= 1,
-            _ => return None,
-        }
+/// `datetime.fromisoformat(text).astimezone()` as Unix time.
+pub(crate) fn parse_iso(text: &str) -> Option<i64> {
+    match from_iso(text)? {
+        (wall, Some(offset)) => Some((wall - offset).div_euclid(1_000_000)),
+        (wall, None) => local_to_unix(wall.div_euclid(1_000_000)),
     }
-    let count = (end - pos).min(6);
-    fields[3] = digits(pos, count)? * 10_i64.pow(6 - count as u32);
-    pos += count;
-    while at(pos).is_ascii_digit() {
-        pos += 1;
-    }
-    Some((fields, at(pos) != 0))
-}
-
-/// `datetime.fromisoformat(text).astimezone()` as Unix time. shortcut: week
-/// dates (2026-W51-4) are not read; no version ever wrote one.
-fn parse_iso(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    let number = |range: std::ops::Range<usize>| {
-        let part = text.get(range).filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?;
-        part.parse::<i64>().ok()
-    };
-    let dashes = bytes.get(4) == Some(&b'-');
-    let (month, day, date_end) = if dashes { (5..7, 8..10, 10) } else { (4..6, 6..8, 8) };
-    if dashes && bytes.get(7) != Some(&b'-') {
-        return None;
-    }
-    let mut fields = [number(0..4)?, number(month)?, number(day)?, 0, 0, 0];
-    let mut micros = 0;
-    let mut zone = None;
-    if bytes.len() > date_end {
-        // Any one character separates the date from the time.
-        let start = date_end + text[date_end..].chars().next()?.len_utf8();
-        let end = bytes.len();
-        // CPython looks at the first byte even when there is none.
-        let sign = (start..end).find(|p| matches!(bytes[*p], b'+' | b'-' | b'Z')).unwrap_or(end);
-        let ([hour, minute, second, fraction], more) = clock_fields(bytes, start, sign)?;
-        fields[3..].copy_from_slice(&[hour, minute, second]);
-        micros = fraction;
-        match bytes.get(sign) {
-            None if more => return None,
-            None => {}
-            Some(b'Z') if sign + 1 < end => return None,
-            Some(b'Z') => zone = Some(0),
-            Some(sign_char) => {
-                let ([h, m, s, us], more) = clock_fields(bytes, sign + 1, end)?;
-                let offset = ((h * 60 + m) * 60 + s) * 1_000_000 + us;
-                if more || offset >= 86_400_000_000 {
-                    return None;
-                }
-                zone = Some(if *sign_char == b'-' { -offset } else { offset });
-            }
-        }
-    }
-    let wall = seconds_of(fields)?;
-    match zone {
-        Some(offset) => Some((wall * 1_000_000 + micros - offset).div_euclid(1_000_000)),
-        None => local_to_unix(wall),
-    }
-}
-
-/// `str(value)` of a JSON value.
-fn str_of(value: &Value) -> String {
-    value.as_str().map_or_else(|| pyjson::repr(value), str::to_owned)
 }
 
 /// Unix time as the local `YYYY-MM-DDTHH:MM:SS+00:00`.
@@ -205,14 +100,6 @@ pub fn parse_since(text: &str) -> Result<String, String> {
 
 // --- Reading ------------------------------------------------------------------
 
-/// `Path.stem` and `Path.suffix` of a file name.
-pub(crate) fn split_name(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && dot + 1 < name.len() => name.split_at(dot),
-        _ => (name, ""),
-    }
-}
-
 fn seconds(value: Option<&Value>) -> Option<i128> {
     match value? {
         Value::Int(i) if *i >= 0 => Some(*i),
@@ -223,10 +110,7 @@ fn seconds(value: Option<&Value>) -> Option<i128> {
 
 /// `_read_visit`.
 pub(crate) fn read_visit(path: &Path) -> Option<Visit> {
-    if std::fs::metadata(path).ok()?.len() > MAX_REPORT_BYTES {
-        return None;
-    }
-    let data = json::loads(&std::fs::read_to_string(path).ok()?).ok()?;
+    let data = read_json(path)?;
     let Some(Value::Seq(actions)) = data.get("actions") else { return None };
     let actions: Vec<&Value> = actions.iter().filter(|a| matches!(a, Value::Map(_))).collect();
     let name = path.file_name()?.to_string_lossy();

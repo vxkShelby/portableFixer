@@ -70,9 +70,12 @@ deny = [
 # Build scripts run on CI and developer machines; only these may have one
 # (Cargo.lock as of this change). A new one fails the job until reviewed.
 allow-build-scripts = [
+    "constant_time_eq", # zip: compiler version only
     "cpufeatures",
+    "crc32fast", # zip: asks rustc for its version
     "curve25519-dalek",
     "encoding_rs",
+    "getrandom", # zip: one cfg for memory sanitizers
     "libc",
     "num-traits",
     "proc-macro2",
