@@ -10076,7 +10076,7 @@ def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_pat
     window.settings.rust_engine = True
 
     def run(self, emit):
-        self.captured_output = ["from the engine"]
+        self.captured_output, self.engine_run_id = ["from the engine"], "engine-1"
         self.undo = action_service.UndoOutcome(steps=["Write-Output 'engine-undo'"])
         self.recorded = self._job.action.id != "tweak_one"
         return 0
@@ -10094,6 +10094,7 @@ def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_pat
     # tweak_one was not recorded by the engine: nothing more is changed after it.
     assert _executed_action_ids(audit_log_path(tmp_path, "run_engine_record")) == ["tweak_one"]
     assert failures
+    assert '"engine_run": "engine-1"' in audit_log_path(tmp_path, "run_engine_record").read_text(encoding="utf-8")
     assert "engine-undo" in (tmp_path / "Backups" / "run_engine_record" / "undo.ps1").read_text(encoding="utf-8-sig")
 
 

@@ -29,6 +29,7 @@ def say(**reply):
 
 
 say(**{**HELLO, **(json.loads(bad) if bad else {})})
+waiting = None
 for line in sys.stdin:
     request = json.loads(line)
     seq, action = request["seq"], request.get("action")

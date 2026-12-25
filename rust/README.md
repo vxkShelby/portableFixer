@@ -343,8 +343,9 @@ item list and the restore point stay in Python.
   the confirmed review screen that offered it and was left unticked. Anything else
   is `declined`, which the engine refuses for DESTRUCTIVE.
 - **Records.** The window writes its own audit entry and undo.ps1 as before, with the
-  engine's `undo_steps`. The logs of a scanner are copied to the window's run, where
-  the hand-over package looks. `recorded` false stops further changes.
+  engine's `undo_steps`. The entry names the engine's run id (`engine_run`); by it
+  the hand-over package, in both programs, finds the logs of a scanner. Nothing is
+  copied between the two runs. `recorded` false stops further changes.
 - `UserModules/` and an edited catalog run only where pfx itself trusts them (its
   gates, above); elsewhere the action is refused, not run in Python.
 

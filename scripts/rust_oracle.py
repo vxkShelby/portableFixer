@@ -385,9 +385,9 @@ def _audit_lines() -> list:
     ]
     entries[0].duration_sec = round(12.3456, 2)
     entries[1].duration_sec = 0.0001
-    lines = [json.dumps(dataclasses.asdict(e)) for e in entries]
+    lines = [audit_log.entry_line(e) for e in entries]
     # An older line without the later fields: read with the defaults.
-    lines.append(json.dumps({k: v for k, v in dataclasses.asdict(entries[0]).items()
+    lines.append(json.dumps({k: v for k, v in json.loads(lines[0]).items()
                              if k not in ("metrics", "duration_sec", "items")}))
     return lines
 

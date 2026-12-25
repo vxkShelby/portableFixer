@@ -570,11 +570,14 @@ def package_sources(state_dir: Path, hostname: str, run_id: str) -> list[tuple[s
     # The raw logs of the m24 scanners (research G28), next to the findings
     # parsed from them - only the logs\ copies, never the tools' data folders
     # (KVRT's holds its databases and quarantine).
-    scanners = root / "Backups" / run_id / "scanners"
-    if scanners.is_dir() and not scanners.is_symlink():
-        for path in sorted(scanners.glob("*/logs/*")):
-            if path.stat().st_size <= MAX_SCANNER_LOG_BYTES:
-                candidates.append((f"{ARC_SCANNERS_DIR}/{path.parent.parent.name}/{path.name}", path))
+    # pfx.exe keeps those of an action it ran under a run id of its own.
+    for run in dict.fromkeys(["", *_engine_runs(_inside(audit_log_path(root, run_id), root))]):
+        scanners = root / "Backups" / (run or run_id) / "scanners"
+        if scanners.is_dir() and not scanners.is_symlink():
+            for path in sorted(scanners.glob("*/logs/*")):
+                if path.stat().st_size <= MAX_SCANNER_LOG_BYTES:
+                    folder = f"{ARC_SCANNERS_DIR}/{run}/" if run else f"{ARC_SCANNERS_DIR}/"
+                    candidates.append((f"{folder}{path.parent.parent.name}/{path.name}", path))
     found: list[tuple[str, Path]] = []
     for arcname, path in candidates:
         resolved = _inside(path, root)
@@ -658,20 +661,34 @@ def _load_report_json(path: Path | None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _audit_target_users(source: Path) -> list[str]:
-    users = []
+def _engine_runs(audit_log: Path | None) -> list[str]:
+    """The run ids of pfx.exe the audit log names. The log lies on the stick:
+    a name that is not a plain folder name is left out."""
+    runs = []
+    for run in _audit_texts(audit_log, "engine_run") if audit_log else []:
+        try:
+            _check_name(run, "run_id")
+        except ValueError:
+            continue
+        runs.append(run)
+    return runs
+
+
+def _audit_texts(source: Path, key: str) -> list[str]:
+    """What the entries of an audit log hold under `key`, where it is text."""
+    texts = []
     try:
         lines = source.read_bytes().splitlines()
     except OSError:
-        return users
+        return texts
     for raw in lines:
         try:
             entry = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             continue
-        if isinstance(entry, dict) and isinstance(entry.get("target_user"), str):
-            users.append(entry["target_user"])
-    return users
+        if isinstance(entry, dict) and isinstance(entry.get(key), str):
+            texts.append(entry[key])
+    return texts
 
 
 def _redacted_audit_log(source: Path, keep: list[str], mask: list[str], hosts: list[str] = ()) -> bytes:
@@ -735,7 +752,7 @@ def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]]
     # Plus every target user (research G25) the audit log recorded: an
     # AzureAD or renamed account need not match its profile folder name.
     if ARC_AUDIT_LOG in paths:
-        mask += redaction.account_names(_audit_target_users(paths[ARC_AUDIT_LOG]))
+        mask += redaction.account_names(_audit_texts(paths[ARC_AUDIT_LOG], "target_user"))
     redacted_report = report.redact_report_data(report_data, mask) if report_data is not None else None
     for arcname, source in sources:
         if arcname == ARC_REPORT_JSON and redacted_report is not None:

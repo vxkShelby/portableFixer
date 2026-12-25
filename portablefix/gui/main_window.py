@@ -2923,6 +2923,7 @@ class MainWindow(
         entry.command = command
         elapsed = time.monotonic() - self._action_start_times.pop(action_id, time.monotonic())
         entry.duration_sec = round(elapsed, 2)
+        entry.engine_run = getattr(runner, "engine_run_id", "")
         try:
             append_entry(self.state_dir, self.run_id, entry)
         except OSError:

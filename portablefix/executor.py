@@ -484,6 +484,10 @@ class ActionRunner(QThread):
         return getattr(self._core, "recorded", True)
 
     @property
+    def engine_run_id(self) -> str:
+        return getattr(self._core, "engine_run_id", "")
+
+    @property
     def _process(self):
         return self._core.process
 

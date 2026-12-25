@@ -226,13 +226,14 @@ class EngineRun(PlanRun):
     """A PlanRun whose action runs in pfx.exe; the plan is for the fallback.
     `undo` is what action_service.undo_outcome is for a run in Python, None
     when Python ran it. recorded False: the engine could not write its own
-    records, so nothing more should be changed."""
+    records, so nothing more should be changed. engine_run_id: whose folder in
+    Backups\\ holds the logs of a scanner, "" when Python ran it."""
 
     def __init__(self, job: EngineJob, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._job = job
         self._engine: _Engine | None = None
-        self._engine_run_id = ""
+        self.engine_run_id = ""
         self._cancel_lock = threading.Lock()
         self.undo: action_service.UndoOutcome | None = None
         self.recorded = True
@@ -244,9 +245,9 @@ class EngineRun(PlanRun):
 
     def _forward_cancel(self) -> None:
         # Once per click: a second one ends the cleanup too.
-        if self._engine_run_id:
+        if self.engine_run_id:
             try:
-                self._engine.send("cancel", run_id=self._engine_run_id)
+                self._engine.send("cancel", run_id=self.engine_run_id)
             except (OSError, ValueError):
                 pass  # the engine is gone, and its processes with it
 
@@ -268,7 +269,6 @@ class EngineRun(PlanRun):
             return self._lost("The Rust engine stopped answering")
         finally:
             self._engine.busy = False
-            self._collect_scanner_logs()
 
     def _ask(self, emit) -> int:
         job, action = self._job, self._job.action
@@ -298,10 +298,10 @@ class EngineRun(PlanRun):
             kind = reply["type"]
             if kind == "started":
                 with self._cancel_lock:
-                    self._engine_run_id = reply["run_id"]
+                    self.engine_run_id = reply["run_id"]
                     if self.cancel_requested:
                         self._forward_cancel()
-                emit(f"[PortableFix] Rust engine, run {self._engine_run_id}")
+                emit(f"[PortableFix] Rust engine, run {self.engine_run_id}")
             elif kind == "line":
                 self.captured_output.append(reply["text"])
                 emit(reply["text"])
@@ -332,28 +332,9 @@ class EngineRun(PlanRun):
         self.undo = action_service.UndoOutcome()
         if not job.dry_run:
             # One action per run id, so at most one file.
-            saved = [*(job.state_dir / "Backups" / self._engine_run_id / "state").glob("*.json")] if self._engine_run_id else []
+            saved = [*(job.state_dir / "Backups" / self.engine_run_id / "state").glob("*.json")] if self.engine_run_id else []
             self.undo = action_service.undo_outcome(
                 job.action, -1, language=job.language, target_user=job.target_user, item_ids=job.item_ids,
                 ops_state=saved[0] if saved else None,
             )
         return -1
-
-    def _collect_scanner_logs(self) -> None:
-        """The engine keeps them under its own run id; the hand-over package looks under the window's."""
-        if not self._engine_run_id:
-            return
-        try:
-            root = Path(self._job.state_dir).resolve()
-            source, target = (
-                action_service.scanner_job_dir(root, run_id, self._job.action.id) / "logs"
-                for run_id in (self._engine_run_id, self._job.run_id)
-            )
-            for path in source.glob("*"):
-                # Neither from nor to where a link leads.
-                if path.is_file() and path.resolve() == path:
-                    target.mkdir(parents=True, exist_ok=True)
-                    if target.resolve() == target:
-                        shutil.copyfile(path, target / path.name)
-        except OSError:
-            pass  # the originals stay where the engine put them

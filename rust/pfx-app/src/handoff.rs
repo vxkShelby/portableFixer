@@ -378,7 +378,21 @@ pub fn package_sources(state_dir: &Path, hostname: &str, run_id: &str) -> Result
         (AUDIT_LOG.to_owned(), audit::audit_log_path(&root, run_id)),
         (UNDO.to_owned(), backups.join("undo.ps1")),
     ];
-    candidates.extend(scanner_logs(&backups.join("scanners")));
+    candidates.extend(scanner_logs(&backups.join(SCANNERS_DIR)));
+    // An action the window ran through `pfx engine` has a run id of its own.
+    let log = inside(&audit::audit_log_path(&root, run_id), &root).and_then(|path| fs::read(path).ok());
+    let mut seen = Vec::new();
+    for entry in audit_entries(&log.unwrap_or_default()).iter().flatten() {
+        // The log lies on the stick: only a plain folder name.
+        let Some(run) = entry.get("engine_run").and_then(Value::as_str) else { continue };
+        if check_name(run, "run_id").is_err() || seen.iter().any(|s| s == run) {
+            continue;
+        }
+        seen.push(run.to_owned());
+        let logs = scanner_logs(&root.join("Backups").join(run).join(SCANNERS_DIR));
+        let named = |name: String| name.replacen(SCANNERS_DIR, &format!("{SCANNERS_DIR}/{run}"), 1);
+        candidates.extend(logs.into_iter().map(|(name, path)| (named(name), path)));
+    }
     Ok(candidates.into_iter().filter_map(|(name, path)| Some((name, inside(&path, &root)?))).collect())
 }
 
@@ -1012,6 +1026,23 @@ mod tests {
     fn build(folder: &Path, run_id: &str, options: &Options, cancel: &CancelHandle) -> Result<(), HandoffError> {
         let (state, dest) = (folder.join("state"), folder.join("out.zip"));
         build_handoff_zip(&state, "PC-1", run_id, &dest, options, cancel, &mut |_, _, _| {})
+    }
+
+    #[test]
+    fn the_scanner_logs_of_the_engines_runs_are_found_by_the_audit_log() {
+        let folder = run_folder();
+        let state = folder.join("state");
+        for run in [RUN, "engine-1", "other"] {
+            let logs = state.join("Backups").join(run).join("scanners/kvrt_scan/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("scan.log"), run).unwrap();
+        }
+        let line = |run: &str| format!("{{\"engine_run\": \"{run}\"}}\n");
+        let log = [line("engine-1"), line("../Backups/other"), "torn\n".to_owned(), line("engine-1")].concat();
+        fs::write(state.join(format!("Logs/{RUN}.jsonl")), log).unwrap();
+        let names: Vec<_> = package_sources(&state, "PC-1", RUN).unwrap().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names[2..], ["scanners/kvrt_scan/scan.log", "scanners/engine-1/kvrt_scan/scan.log"]);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

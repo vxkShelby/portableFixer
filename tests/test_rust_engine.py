@@ -84,8 +84,9 @@ def test_a_run_goes_through_the_engine(engine):
     [args] = [json.loads(line) for line in (engine.state / "starts.txt").read_text().splitlines()]
     assert args == ["--root", str(engine.base), "--state-dir", str(engine.state), "--language", "en", "--user", SID,
                     "--profile", "C:\\Users\\k"]
-    # Where the hand-over package looks.
-    assert (engine.state / "Backups" / "window" / "scanners" / "ok" / "logs" / "scan.txt").read_text() == "engine-1"
+    # The audit log names it for the hand-over package; no file is copied to the window's run.
+    assert core.engine_run_id == "engine-1"
+    assert not (engine.state / "Backups" / "window").exists()
 
 
 def test_nothing_is_said_about_risk_or_backup_that_was_not_confirmed(engine):

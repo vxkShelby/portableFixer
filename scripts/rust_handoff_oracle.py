@@ -26,6 +26,7 @@ FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
 REPORTS = sorted(FIXTURES.glob("current/Reports/*.json")) + sorted(FIXTURES.glob("v1.*/Reports/*.json"))
 RUN = "20260924T100000-abcd1234"
 HOST = "PC-KLIENT"
+ENGINE_RUN = "20260924T100001-ffff1111"
 NAMES = {"profiles": ["Jan Novak", "eva.kovacova"], "accounts": ["servis-old"], "hosts": ["DESKTOP-AB12C", "pc-klient"]}
 SECRETS = [
     "SerialNumber : 5CD1234XYZ\nCleaned C:\\Users\\jnovak\\AppData\\Local\\Temp",
@@ -75,6 +76,8 @@ def report_data():
 def audit_line():
     entry = {"run_id": RUN, "hostname": HOST, "output": text(), "metrics": metrics(),
              "target_user": rng.choice(["AzureAD\\JanNovak", "PC-KLIENT\\eva", "", None])}
+    if rng.random() < 0.5:
+        entry["engine_run"] = rng.choice([ENGINE_RUN, ENGINE_RUN, "", None, "../x", f"../Backups/{ENGINE_RUN}"])
     line = json.dumps(entry)
     roll = rng.random()
     if roll < 0.2:
@@ -122,6 +125,9 @@ def made_up_state(state: Path) -> None:
         write(logs / "sub" / "x.log", b"x")
         write(logs.parent / "kvrt_data" / "base.dat", b"x")
         write(logs.parents[1] / "loose.log", b"x")
+    if rng.random() < 0.5:
+        logs = state / "Backups" / ENGINE_RUN / "scanners" / "msert_scan" / "logs"
+        write(logs / "b.log", b"Threat in C:\\Users\\jnovak\\b.exe\r\n")
     write(state / "Data" / "settings.json", b"{}")
     write(state / "Logs" / "20260901T080000-ffff0000.jsonl", b"another run\n")
 
