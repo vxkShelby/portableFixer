@@ -1,4 +1,4 @@
-"""Settings menu, appearance, job/branding dialogs and presets."""
+"""Settings dialog, appearance, the Job window and presets."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -6,17 +6,10 @@ from pathlib import Path
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QInputDialog,
-    QLineEdit,
     QMenu,
-    QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QToolButton,
     QWidget,
@@ -33,11 +26,11 @@ from ..settings import (
     save_settings,
 )
 from ..version import APP_VERSION
-from .mw_common import CUSTOM_PRESET_PREFIX, VISIBLE_CUSTOM_PRESETS, _thread_running, fit_lines
+from .mw_common import CUSTOM_PRESET_PREFIX, VISIBLE_CUSTOM_PRESETS, _thread_running
 
 
 class SettingsMixin:
-    """Settings menu, appearance, job/branding dialogs and presets.
+    """Settings dialog, appearance, the Job window and presets.
 
     Methods moved verbatim out of MainWindow, which inherits them."""
 
@@ -302,75 +295,47 @@ class SettingsMixin:
         self._persist_settings()
 
     def _open_job_dialog(self) -> None:
-        dialog = QDialog(self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(self._t("job_dialog_title"))
-        dialog.setStyleSheet(style.stylesheet())
-        dialog.setMinimumWidth(420)
-        form = QFormLayout(dialog)
-        technician_edit = QLineEdit(self.settings.technician_name)
-        technician_edit.setObjectName("searchBox")
-        technician_edit.setMaxLength(MAX_TECHNICIAN_NAME_LENGTH)
-        client_edit = QLineEdit(self._job_client)
-        client_edit.setObjectName("searchBox")
-        client_edit.setMaxLength(120)
-        note_edit = QPlainTextEdit(self._job_note)
-        note_edit.setObjectName("actionDetailCommand")
-        fit_lines(note_edit, 4)
-        note_edit.setTabChangesFocus(True)
-        form.addRow(self._t("job_technician_label"), technician_edit)
-        form.addRow(self._t("job_client_label"), client_edit)
-        form.addRow(self._t("job_note_label"), note_edit)
-        # Research G20: a setting, not part of the job - remembered like the
-        # technician's name, since it is the same choice on every visit.
-        redact_checkbox = QCheckBox(self._t("job_redact_label"))
-        redact_checkbox.setObjectName("jobRedact")
-        redact_checkbox.setChecked(self.settings.redact_for_client)
-        redact_checkbox.setToolTip(self._t("job_redact_tooltip"))
-        redact_checkbox.setAccessibleDescription(self._t("job_redact_tooltip"))
-        form.addRow("", redact_checkbox)
-        # Research G20: the manual work timer acts at once (it is a clock,
-        # not a field), the forms and the branding have dialogs of their own.
-        self._work_timer_widget = job_forms.WorkTimerWidget(
-            self.settings.language, self._run_audit_entries, self._log_work_timer, parent=dialog,
-        )
-        form.addRow(self._t("work_timer_label"), self._work_timer_widget)
-        extras = QHBoxLayout()
-        # Opened over the Job details window, not beside it.
-        forms_button = self._make_selection_button(self._t("job_forms_button"), lambda: self._open_forms_dialog(dialog))
-        forms_button.setToolTip(self._t("job_forms_tooltip"))
-        extras.addWidget(forms_button)
-        extras.addWidget(self._make_selection_button(self._t("job_branding_button"), lambda: self._open_branding_dialog(dialog)))
-        extras.addStretch(1)
-        form.addRow(extras)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        # Qt ships no Slovak translations for standard buttons - label it ourselves.
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self._t("dialog_cancel"))
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        (client_edit if self.settings.technician_name else technician_edit).setFocus()
-        self._job_dialog = dialog
-        dialog.accepted.connect(
-            lambda: (
-                self._set_job(technician_edit.text(), client_edit.text(), note_edit.toPlainText()),
-                self._set_redact_for_client(redact_checkbox.isChecked()),
-            )
-        )
-        dialog.open()
+        self._open_forms_dialog(job=True)
 
-    def _open_forms_dialog(self, parent: QWidget | None = None) -> None:
+    def _job_settings(self) -> tuple[str, bool]:
+        """(technician and company, redacted) as the Job tab shows them."""
+        names = [name for name in (self.settings.technician_name, self.settings.branding_company) if name]
+        return " · ".join(names), self.settings.redact_for_client
+
+    def _open_forms_dialog(self, parent: QWidget | None = None, *, job: bool = False) -> None:
+        """Intake and hand-over; with `job`, the Job window (PAGES.md B6),
+        which has the job's own tab before them. Technician, company and
+        redaction are settings (P3): shown there, changed in Settings."""
         entries = self._run_audit_entries()
         saved_intake = intake.latest_intake(entries)
         saved_outtake = intake.latest_outtake(entries)
+
+        def change_in_settings() -> None:
+            self._open_settings_dialog("technician")
+            self._settings_dialog.finished.connect(lambda _code: dialog.show_settings(*self._job_settings()))
+
+        fields = None
+        if job:
+            fields = job_forms.JobFields(
+                self._job_client, self._job_note, *self._job_settings(),
+                load_timer_entries=self._run_audit_entries, log_timer_toggle=self._log_work_timer,
+                open_settings=change_in_settings,
+            )
         dialog = job_forms.FormsDialog(
             self.settings.language,
             saved_intake[0] if saved_intake else None,
             saved_outtake[0] if saved_outtake else None,
-            parent=parent or self,
+            parent=parent or self, job=fields, save_check=self._save_hw_result,
         )
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._forms_dialog = dialog
+        if job:
+            self._job_dialog = dialog
+            # The manual work timer acts at once: it is a clock, not a field.
+            self._work_timer_widget = dialog.work_timer
+            dialog.client_edit.setFocus()
+            dialog.accepted.connect(lambda: self._set_job(self.settings.technician_name, *dialog.job_values()))
+        else:
+            self._forms_dialog = dialog
         dialog.accepted.connect(lambda: self._save_forms(dialog.intake_form(), dialog.outtake_form()))
         dialog.open()
 
@@ -417,19 +382,6 @@ class SettingsMixin:
         checks = saved[0].checks if saved else {}
         if getattr(self, "hw_checklist", None) is not None:
             self.hw_checklist.set_results(checks)
-
-    def _open_branding_dialog(self, parent: QWidget | None = None) -> None:
-        values = {
-            "company": self.settings.branding_company,
-            "company_id": self.settings.branding_company_id,
-            "contact": self.settings.branding_contact,
-            "logo": self.settings.branding_logo,
-        }
-        dialog = job_forms.BrandingDialog(self.settings.language, values, parent=parent or self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._branding_dialog = dialog
-        dialog.accepted.connect(lambda: self._set_branding(dialog.values()))
-        dialog.open()
 
     def _set_branding(self, values: dict) -> None:
         self.settings.branding_company = values.get("company", "")
@@ -514,15 +466,15 @@ class SettingsMixin:
             return False
         presets = self.settings.custom_presets
         if name in presets:
-            answer = QMessageBox.question(
+            if not confirm_dialog.ask(
                 self, self._t("preset_save_title"), self._t("preset_overwrite_confirm").format(name=name),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+                self._t("preset_overwrite_verb"), language=self.settings.language,
+            ):
                 return False
         elif len(presets) >= MAX_CUSTOM_PRESETS:
-            QMessageBox.warning(
-                self, self._t("preset_save_title"), self._t("preset_limit_reached").format(max=MAX_CUSTOM_PRESETS)
+            confirm_dialog.notify(
+                self, self._t("preset_save_title"), self._t("preset_limit_reached").format(max=MAX_CUSTOM_PRESETS),
+                language=self.settings.language, warning=True,
             )
             return False
         presets[name] = list(action_ids)
@@ -545,8 +497,13 @@ class SettingsMixin:
             self._delete_custom_preset(name)
 
     def _delete_custom_preset(self, name: str) -> None:
-        if self.settings.custom_presets.pop(name, None) is None:
+        # One slip in a menu would lose a selection made by hand.
+        if name not in self.settings.custom_presets or not confirm_dialog.ask(
+            self, self._t("preset_delete").format(name=name), self._t("preset_delete_confirm").format(name=name),
+            self._t("preset_delete_verb"), language=self.settings.language,
+        ):
             return
+        del self.settings.custom_presets[name]
         self._persist_settings()
         self._rebuild_custom_preset_buttons()
 

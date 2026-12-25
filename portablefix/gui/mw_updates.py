@@ -5,14 +5,13 @@ import shutil
 import sys
 import tempfile
 
-from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 
 from . import confirm_dialog
 from .. import elevation, paths, update_swap, updater
 from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
-from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, plain_tooltip, set_plain_tooltip
+from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, set_plain_tooltip
 
 
 class UpdatesMixin:
@@ -228,11 +227,10 @@ class UpdatesMixin:
             self._end_update_step()
             self.update_banner_label.setText(self._t("update_stage_failed"))
             set_plain_tooltip(self.update_banner_label, error)
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self, self._t("app_title"),
-                plain_tooltip(
-                    self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL)
-                ),
+                self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL),
+                language=self.settings.language, warning=True,
             )
             return
         self._staged_update = staged
@@ -275,9 +273,10 @@ class UpdatesMixin:
             busy = self._long_running_tasks()
             if busy:
                 self._show_update_available()
-                QMessageBox.warning(
+                confirm_dialog.notify(
                     self, self._t("app_title"),
                     self._t("update_busy_tasks").format(tasks="\n".join(f"• {task}" for task in busy)),
+                    language=self.settings.language, warning=True,
                 )
             return bool(busy)
 
@@ -318,14 +317,15 @@ class UpdatesMixin:
             # The full launch-log tail is in the diagnostics file.
             detail = "..." + detail[-800:]
         log_dir = result.log_dir or updater.update_log_dir() or "%TEMP%\\PortableFixUpdate"
-        QMessageBox.warning(
+        confirm_dialog.notify(
             self, self._t("app_title"),
-            plain_tooltip(self._t("update_launch_failed_detail").format(
+            (self._t("update_launch_failed_detail").format(
                 reason=self._t(f"update_reason_{result.reason}"),
                 detail=detail,
                 log_dir=log_dir,
                 url=updater.RELEASES_PAGE_URL,
             )),
+            language=self.settings.language, warning=True,
         )
 
     def _on_restart_as_admin(self) -> None:
@@ -349,11 +349,12 @@ class UpdatesMixin:
     def _restart_as_admin_verified(self, blockers: list) -> None:
         self.statusBar().clearMessage()
         if blockers:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self, self._t("app_title"),
-                plain_tooltip(self._t("elevation_refused_integrity").format(
+                (self._t("elevation_refused_integrity").format(
                     files=format_mismatches(blockers, self._t("integrity_more"))
                 )),
+                language=self.settings.language, warning=True,
             )
             return
         if self._long_running_tasks():  # a batch may have started during the check
@@ -372,10 +373,11 @@ class UpdatesMixin:
             wait_pids.append(parent_pid)
         result = elevation.relaunch_as_admin(sys.executable, args, wait_pids=wait_pids)
         if result <= 32:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self,
                 self._t("app_title"),
                 self._t("elevation_failed"),
+                language=self.settings.language, warning=True,
             )
         else:
             self.close()

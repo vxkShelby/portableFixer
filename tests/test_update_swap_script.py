@@ -323,6 +323,19 @@ def test_swap_runs_to_the_end_from_a_script_inside_the_stage_it_deletes(tmp_path
     _assert_relaunch_attempted(install_dir, job)
 
 
+def test_swap_records_its_outcome_while_another_program_reads_the_status_file(tmp_path):
+    # Set-Content failed here and left the old status, or an empty file.
+    install_dir, _, job = _prepare(tmp_path)
+    status_file = install_dir / "Data" / "update_status.txt"
+    status_file.write_text("handed_off\n", encoding="ascii")
+
+    with status_file.open("rb"):
+        result = _run(job, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+
+
 def test_swap_waits_for_the_app_process_before_touching_anything(tmp_path):
     helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     try:

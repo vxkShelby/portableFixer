@@ -3238,6 +3238,12 @@ def test_custom_preset_save_apply_delete_persists(qtbot, tmp_path, monkeypatch):
     assert window._action_checkboxes["two"].isChecked()
     assert not window._action_checkboxes["one"].isChecked()
 
+    # Deleting asks first; "No" keeps the preset.
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda p, t, text, *a: asked.append(text) or QMessageBox.No))
+    window._delete_custom_preset("Môj servis")
+    assert "Môj servis" in asked[0] and "custom:Môj servis" in window._preset_buttons
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: QMessageBox.Yes))
     window._delete_custom_preset("Môj servis")
     assert "custom:Môj servis" not in window._preset_buttons
     assert load_settings(base_dir).custom_presets == {}
@@ -3319,17 +3325,15 @@ def test_job_details_are_kept_and_technician_persisted(qtbot, tmp_path):
 
 
 def test_job_dialog_accept_applies_values(qtbot, tmp_path):
-    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
-
     base_dir = _two_action_base_dir(tmp_path)
-    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(), is_admin=True, run_id="run_job2")
+    window = MainWindow(
+        assets_dir=base_dir, state_dir=base_dir, settings=Settings(technician_name="Eva"), is_admin=True, run_id="run_job2",
+    )
     qtbot.addWidget(window)
     window._open_job_dialog()
     dialog = window._job_dialog
-    edits = dialog.findChildren(QLineEdit)
-    edits[0].setText("Eva")
-    edits[1].setText("Klient X")
-    dialog.findChild(QPlainTextEdit).setPlainText("poznámka")
+    dialog.client_edit.setText("Klient X")
+    dialog.note_edit.setPlainText("poznámka")
     dialog.accept()
     assert window._job_info() == {"technician": "Eva", "client": "Klient X", "note": "poznámka"}
 
@@ -4810,7 +4814,7 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     # queued for the window, and until then Refresh stays off.
     qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
     assert not update_btn.isEnabled()
-    after["Fake.Editor"].setChecked(True)
+    rows()["Fake.Editor"].setChecked(True)  # fetched again: the queued rescan result rebuilds the rows
     assert update_btn.isEnabled()
     codes = {e["action_id"]: e["exit_code"] for e in _audit_entries(audit_log_path(tmp_path, "run_winget_mixed"))
              if e["module_id"] == "_winget"}
@@ -5619,8 +5623,7 @@ def test_job_and_summary_dialogs_delete_themselves_on_close(qtbot, tmp_path):
     qtbot.addWidget(window)
     window._open_job_dialog()
     window._open_forms_dialog()
-    window._open_branding_dialog()
-    for dialog in (window._job_dialog, window._forms_dialog, window._branding_dialog):
+    for dialog in (window._job_dialog, window._forms_dialog):
         assert dialog.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.close()
 
@@ -8739,7 +8742,8 @@ def test_preview_button_runs_only_the_preview_command_even_with_dry_run_off(qtbo
     assert not window.run_button.isEnabled()
 
     qtbot.waitUntil(lambda: window._preview_box is not None, timeout=15000)
-    assert "destructive-preview" in window._preview_box.text()
+    assert "destructive-preview" in window._preview_box.output_view.toPlainText()
+    assert not window._preview_box.isModal()
     assert window._preview_box.windowTitle() == "Preview – Risky thing"
     assert "destructive-preview" in window.console.toPlainText()
     assert "destructive-ran" not in window.console.toPlainText()

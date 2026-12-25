@@ -3,8 +3,9 @@ technician's name, how PortableFix keeps the PC safe. main.py runs it once,
 before the main window is built, so the window starts in the chosen
 language and view without a rebuild."""
 
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWizard, QWizardPage,
+    QButtonGroup, QDialog, QLabel, QLineEdit, QRadioButton, QVBoxLayout, QWidget, QWizard, QWizardPage,
 )
 
 from . import style
@@ -21,7 +22,8 @@ def build(settings: Settings) -> QWizard:
     wizard.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
     wizard.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)
     style.set_theme(settings.theme)
-    wizard.setStyleSheet(style.stylesheet())
+    sheet = style.stylesheet()
+    wizard.setStyleSheet(sheet)
     pages, bodies = [], []
     for _ in _STEPS:
         page = QWizardPage(wizard)
@@ -99,6 +101,18 @@ def build(settings: Settings) -> QWizard:
 
     wizard.lang_sk.toggled.connect(lambda _checked: retranslate())
     retranslate()
+    if sheet:
+        # The two rule lines are painted from the palette's mid, light and base:
+        # white on the dark theme. A style sheet stops palettes from being
+        # inherited, so each plain inner widget gets the colours itself.
+        wizard.restart()  # builds the rule lines now, as showing would
+        line = QColor(style.PALETTES[style.active_theme()]["line_strong"])
+        for inner in wizard.findChildren(QWidget):
+            if type(inner) is QWidget:
+                palette = inner.palette()
+                for role in (QPalette.ColorRole.Light, QPalette.ColorRole.Mid, QPalette.ColorRole.Base):
+                    palette.setColor(role, line)
+                inner.setPalette(palette)
     return wizard
 
 

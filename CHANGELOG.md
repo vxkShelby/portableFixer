@@ -70,6 +70,19 @@ this repository.
   row appears only when the signed-in user could not be told for sure or
   under Administrator Protection.
 - An internal error shows as a notice with "Open log" until dismissed.
+- "Job" is one window with three tabs: the job, the intake and the hand-over.
+  Technician, company and redaction are shown there and changed in Settings;
+  the separate report branding dialog is gone. A hardware test started from
+  the hand-over tab is saved at once.
+- Check boxes show a tick, radio buttons a dot, and lists, number and date
+  fields have arrows in the theme's colours. The calendar uses the app's
+  language and colours.
+- The preview of one action opens with its whole output in a box that scrolls
+  and has a Copy button. Notices use the same dialog as the questions.
+- Deleting a saved preset asks first. Overwriting a preset and exporting
+  diagnostics ask with named buttons instead of Yes / No.
+- On a small screen with two notices every navigation entry still shows: "+1"
+  sits beside the second notice and the list drops the gaps between its groups.
 - The HTML report is headed "Service report" with the client, the device and
   the date, and has two parts: the customer's page (what to do, what was found
   and fixed, the state of the PC, intake and hand-over side by side with two
@@ -82,6 +95,12 @@ this repository.
   rights. The winget actions start only the App Installer package under
   Program Files, after checking that nobody but administrators can change it,
   and say why when they cannot.
+- Security: an action for chosen items stops, before it changes anything, when
+  the saved list of those items was changed or cannot be read. `undo.ps1` uses
+  programs from the Windows folders and PowerShell modules from Windows and
+  Program Files only, also when you start it yourself; that window gets its own
+  paths back at the end. Undo commands of your own actions must name other
+  programs by full path.
 - Program names, folders, package ids and command output with HTML in them are
   shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
@@ -161,6 +180,10 @@ this repository.
   `App` against the signed file list once more before it starts the new
   version, and puts the old one back if a file was changed in between. Its
   script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
+- Saving a report, writing a crash log or opening a bug report no longer asks WMI
+  for the Windows version, which could crash the whole app.
+- An update no longer loses its outcome, or its "ready" signal, when another
+  program such as an antivirus reads that file at the same moment.
 
 ## 1.25.0 - 2026-12-23
 

@@ -2,7 +2,6 @@ import base64
 import hashlib
 import html
 import json
-import platform
 import re
 import socket
 import sys
@@ -16,6 +15,7 @@ from . import health, history, intake, redaction
 from .audit_log import audit_log_path
 from .i18n import translate
 from .models import ActionDef, ModuleDef
+from .paths import os_version_text
 from .snapshot import compare_snapshots, new_autostart_entries
 from .version import APP_VERSION
 
@@ -417,7 +417,7 @@ def build_report_data(
         "language": language,
         "hostname": hostname,
         "generated_at": generated_at.isoformat(),
-        "os": platform.platform(),
+        "os": os_version_text(),
         "snapshot_before": snapshot_before,
         "snapshot_after": snapshot_after,
         "actions": actions,

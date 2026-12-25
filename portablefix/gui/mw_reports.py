@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMenu,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -537,7 +536,7 @@ class ReportsMixin:
         finally:
             dialog.deleteLater()
         if include_diagnostics and _thread_running(self._handoff_runner):
-            QMessageBox.information(parent or self, self._t("handoff_button"), self._t("handoff_diag_busy"))
+            confirm_dialog.notify(parent or self, self._t("handoff_button"), self._t("handoff_diag_busy"), language=self.settings.language)
             return None
         return self._write_handoff_package(hostname, run_id, dest, parent, include_diagnostics)
 
@@ -550,7 +549,7 @@ class ReportsMixin:
         With diagnostics the zip is built by a worker thread and this returns
         None at once - the result arrives in _on_handoff_result."""
         if include_diagnostics and _thread_running(self._handoff_runner):
-            QMessageBox.information(parent or self, self._t("app_title"), self._t("handoff_diag_busy"))
+            confirm_dialog.notify(parent or self, self._t("app_title"), self._t("handoff_diag_busy"), language=self.settings.language)
             return None
         hostname = socket.gethostname()
         default_path = self.state_dir / "Reports" / handoff.default_package_name(hostname, run_id, redact=self.settings.redact_for_client)
@@ -572,7 +571,7 @@ class ReportsMixin:
                 self.state_dir, hostname, run_id, dest, redact=self.settings.redact_for_client,
             )
         except ValueError:
-            QMessageBox.warning(parent or self, self._t("app_title"), self._t("handoff_no_files"))
+            confirm_dialog.notify(parent or self, self._t("app_title"), self._t("handoff_no_files"), language=self.settings.language, warning=True)
             return None
         except OSError as exc:
             self._append_console(self._t("handoff_failed"))
@@ -619,7 +618,7 @@ class ReportsMixin:
                 parent = None
         self.statusBar().clearMessage()
         if error == "no_files":
-            QMessageBox.warning(parent or self, self._t("app_title"), self._t("handoff_no_files"))
+            confirm_dialog.notify(parent or self, self._t("app_title"), self._t("handoff_no_files"), language=self.settings.language, warning=True)
             return
         if error:
             self._append_console(self._t("handoff_failed"))

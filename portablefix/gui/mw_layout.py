@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -242,9 +243,10 @@ class LayoutMixin:
         self.live_mode_banner.setWordWrap(True)
         column.addWidget(self.live_mode_banner)
         rows = QWidget()
-        rows_layout = QVBoxLayout(rows)
+        rows_layout = self._notice_grid = QGridLayout(rows)
         rows_layout.setContentsMargins(10, 0, 10, 0)
         rows_layout.setSpacing(4)
+        rows_layout.setColumnStretch(0, 1)
 
         def box(name: str) -> tuple[_NoticeBox, QHBoxLayout]:
             notice = _NoticeBox()
@@ -315,11 +317,11 @@ class LayoutMixin:
             self.write_banner, self.target_user_banner, self.internal_error_banner,
             self.readonly_banner, self.update_banner,
         ]
-        for notice in self._notices:
-            rows_layout.addWidget(notice)
+        for row, notice in enumerate(self._notices):
+            rows_layout.addWidget(notice, row, 0)
         self._notices_expanded = False
         self.notices_more_button = self._make_selection_button("", self._expand_notices)
-        rows_layout.addWidget(self.notices_more_button, 0, Qt.AlignmentFlag.AlignRight)
+        rows_layout.addWidget(self.notices_more_button, 0, 1, Qt.AlignmentFlag.AlignVCenter)
         column.addWidget(rows)
         self._notice_rows = rows
         self._refresh_write_banner()
@@ -351,6 +353,12 @@ class LayoutMixin:
         for notice in self._notices:
             notice.place(notice in shown)
         hidden = len(wanted) - len(shown)
+        if hidden:
+            # Beside the last row shown: a row of its own costs the navigation
+            # an entry at 1093 x 614.
+            self._notice_grid.addWidget(
+                self.notices_more_button, self._notices.index(shown[-1]), 1, Qt.AlignmentFlag.AlignVCenter
+            )
         self.notices_more_button.setVisible(hidden > 0)
         self.notices_more_button.setText(f"+{hidden}")
         self.notices_more_button.setAccessibleName(self._t("shell_notices_more").format(count=hidden))
@@ -513,7 +521,21 @@ class LayoutMixin:
         widest_label = int(widest_label * style.text_scale())
         panel.setFixedWidth(min(max(widest_label + 64 + 24 + 28, 190), 300))
         column.addWidget(self.category_list, 1)
+        # _fit_navigation on resize. The viewport, not the list: the list's
+        # own resize event comes before its viewport has the new height.
+        self._nav_viewport = self.category_list.viewport()
+        self._nav_viewport.installEventFilter(self)
         return panel
+
+    def _fit_navigation(self) -> None:
+        """A list too short for every entry (1093 x 614 with two notices)
+        gives up the gaps between its groups before it scrolls."""
+        nav = self.category_list
+        gaps = [row for row, category in enumerate(self._categories_order) if category is None]
+        entries = sum(nav.sizeHintForRow(row) for row in range(nav.count()) if row not in gaps)
+        tight = entries + sum(nav.item(row).sizeHint().height() for row in gaps) > nav.viewport().height()
+        for row in gaps:
+            nav.item(row).setHidden(tight)
 
     def _refresh_nav_counts(self) -> None:
         """S2: an entry shows how many actions are ticked on its page."""

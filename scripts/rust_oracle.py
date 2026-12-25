@@ -82,8 +82,7 @@ def _json_text(data) -> str:
 def report_head() -> str:
     """The report's constant HTML: the <head> lines before <title>, with the
     CSP hash of report.js. Unpacking fails if they ever depend on the language."""
-    # platform.platform() asks WMI: slow, and it can crash Python 3.12 when WMI does not answer in time.
-    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp, mock.patch("platform.platform", return_value=""):
+    with tempfile.TemporaryDirectory(prefix="pf-oracle-") as tmp:
         [head] = {
             report.render_report_html(report.build_report_data(Path(tmp), "run", [], language, {}, {}))
             .split("<head>", 1)[1].split("<title>", 1)[0]
@@ -108,6 +107,9 @@ def ps_text() -> dict:
     return {
         "helpers": [[name, body] for name, body in ps_helpers.HELPERS.items()],
         "harden_ps": backup_acl.HARDEN_PS,
+        "undo_save_paths": undo.SAVE_PATHS_PS,
+        "undo_safe_paths": undo.SAFE_PATHS_PS,
+        "undo_restore_paths": undo.RESTORE_PATHS_PS,
         "ops_engine": ops._ENGINE,
         "ops_apply": ops._APPLY,
         "ops_hive_funcs": ops._HIVE_FUNCS,
@@ -558,6 +560,18 @@ def elevated_catalog(tmp: Path) -> dict:
     }
 
 
+def elevated_environment() -> dict:
+    """What an elevated child gets, and which inherited names it must not."""
+    names = [prefix + "x" for prefix in paths._CODE_LOADING_PREFIXES] + list(paths._CODE_LOADING_NAMES)
+    names += [name.lower() for name in names] + ["COR", "CORE", "MY_COR_X", "TEMP", "COR_PROF\u0131LER", "P\u017fX", "\u010cAS"]
+    return {
+        "system32": paths._system32_dir(), "windows": paths._windows_dir(),
+        "program_files": next(iter(paths._program_files_dirs()), None),
+        "dropped": [[name, paths.loads_code(name)] for name in names],
+        "values": {name.upper(): value for name, value in paths.elevated_environment().items()},
+    }
+
+
 def oracle(state_dir: Path) -> dict:
     modules, errors = load_all_modules(ROOT / "Modules")
     actions = {a.id: a for m in modules for a in m.actions}
@@ -595,6 +609,7 @@ def oracle(state_dir: Path) -> dict:
         },
         "plans": plan_cases(modules, state_dir),
         "elevated_catalog": elevated_catalog(state_dir),
+        "elevated_environment": elevated_environment(),
         "ops_synthetic": synthetic,
         "ps_str": [[s, ops.ps_str(s)] for s in PS_STR_SAMPLES],
         "helpers_for": [[s, ps_helpers.helpers_for(s)] for s in HELPER_SAMPLES],
@@ -872,6 +887,65 @@ CLI_CASES = [
 ]
 
 
+# --visits and --purge-client-data: {state} is a new copy of a fixture state folder for each program, {pc} the
+# computer name in it, made up for this run: --yes never goes without it, since the purge also covers the root of
+# the drive the checkout is on.
+STATE_CASES = [
+    (["--visits", "--out", "{state}"], None), (["--visits", "--out={state}", "--language", "sk", "--json"], None),
+    (["--visits", "--out", "{state}", "--since", "2026-12-07"], WINDOW_MUTEX), (["--visits", "--out", "{state}"], UPDATE_MUTEX),
+    (["--visits", "--out", "{state}", "--csv", "{state}/a/../only.csv", "--since", ""], None),
+    (["--visits", "--out", "{state}", "--csv", "{state}/v.csv", "--html", "{state}/no/such/folder.html", "--json"], None),
+    (["--visits", "--out", "{state}", "--since", "2026-02-30"], None), (["--visits", "--out", "{state}", "--since", "24.9.2026", "--json"], None),
+    (["--visits", "--list-actions", "--purge-client-data", "--yes", "--pc", "{pc}", "--out", "{state}"], None),
+    (["--visits", "--csv"], None), (["--list-actions", "--language", "en", "--out", "{state}/new/folder"], None),
+    (["--purge-client-data", "--out", "{state}"], None), (["--purge-client-data", "--out", "{state}", "--older-than", "0", "--json"], None),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}"], WINDOW_MUTEX),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes"], WINDOW_MUTEX),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes"], UPDATE_MUTEX),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes"], None),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes", "--older-than", "0", "--json"], None),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes", "--older-than", "99999"], None),
+    (["--purge-client-data", "--older-than", "-1"], None), (["--purge-client-data", "--older-than", "x", "--json"], None),
+    (["--purge-client-data", "--older-than", "1.5"], None), (["--purge-client-data", "--pc"], None),
+]
+
+
+def state_copy(state: Path, pc: str) -> None:
+    """The fixture state folder with another computer name, so that no --yes case can match real data."""
+    shutil.rmtree(state, ignore_errors=True)
+    shutil.copytree(ROOT / "tests" / "fixtures" / "state_1x" / "current", state)
+    for path in [p for p in state.rglob("*") if p.is_file()]:
+        path.write_bytes(path.read_bytes().replace(b"DIELNA-PC01", pc.encode()))
+        path.rename(path.with_name(path.name.replace("DIELNA-PC01", pc)))
+
+
+def compare_state_cli(pfx: Path) -> int:
+    """Same stdout, exit code, and files left behind (names and bytes)."""
+    failed = 0
+    pc = f"PF-TEST-{os.urandom(8).hex()}"
+    with tempfile.TemporaryDirectory(prefix="pf-state-") as folder:
+        state = Path(folder).resolve() / "state"
+        for template, mutex in STATE_CASES:
+            args = [a.replace("{state}", str(state)).replace("{pc}", pc) for a in template]
+            assert "--yes" not in args or pc in args
+            handle = update_swap.create_mutex(mutex)[0] if mutex else 0
+            results = []
+            for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"]):
+                state_copy(state, pc)
+                run = subprocess.run([*cmd, *args], stdout=subprocess.PIPE, cwd=ROOT, timeout=120)
+                left = {str(p.relative_to(state)): p.read_bytes() if p.is_file() else None for p in state.rglob("*")}
+                results.append((run.returncode, run.stdout, left))
+            update_swap.close_handle(handle)
+            python, rust = results
+            if python != rust:
+                failed += 1
+                print(f"MISMATCH {template} ({mutex}): exit {python[0]} / {rust[0]}")
+                print(f"  python: {python[1][:1500]!r}\n  rust:   {rust[1][:1500]!r}")
+                print("  files:", sorted(k for k in python[2].keys() | rust[2].keys() if python[2].get(k, 0) != rust[2].get(k, 0)))
+    print(f"compare-cli: {len(STATE_CASES)} command lines on a state folder, {failed} mismatch(es)")
+    return failed
+
+
 def compare_cli(pfx: Path) -> int:
     """Same stdout bytes and exit code from both programs. The checkout has
     no signed manifest, so pfx loads the catalog --unverified."""
@@ -904,6 +978,7 @@ def compare_cli(pfx: Path) -> int:
             for name, run in (("python", python), ("rust", rust)):
                 print(f"  {name}: {run.stdout[:600]!r}")
     print(f"compare-cli: {len(CLI_CASES)} command lines, {failed} mismatch(es)")
+    failed += compare_state_cli(pfx)
     return 1 if failed else 0
 
 

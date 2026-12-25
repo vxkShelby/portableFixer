@@ -1008,7 +1008,7 @@ def test_hp_plan_file_is_wrapped_by_the_central_backup_folder_hardening(tmp_path
     assert script.startswith(HARDEN_PS) and script.count(HARDEN_PS) == 1
     path = undo.create_undo_script(tmp_path, "run1", steps=[action.undo_command])
     text = path.read_text(encoding="utf-8-sig")
-    assert HARDEN_PS.rstrip() in text and text.index(HARDEN_PS.rstrip()) < text.index(action.undo_command)
+    assert undo.SECURE_BACKUP_DIR_PS in text and text.index(undo.SECURE_BACKUP_DIR_PS) < text.index(action.undo_command)
 
 
 def _junction(link: Path, target: Path) -> bool:

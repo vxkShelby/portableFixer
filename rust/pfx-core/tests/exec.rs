@@ -9,7 +9,7 @@ use pfx_core::exec::{
     TIMEOUT_EXIT_CODE,
 };
 use pfx_core::model::RiskLevel;
-use pfx_core::plan::ExecutionPlan;
+use pfx_core::plan::{build_execution_plan, ExecutionPlan, PlanInputs};
 use std::time::{Duration, Instant};
 
 /// (program, args) running `script` in the platform shell. cmd.exe takes the
@@ -27,7 +27,7 @@ fn shell(script: &str) -> (String, Vec<String>) {
 
 fn plan(script: &str) -> (ExecutionPlan, String) {
     let (program, args) = shell(script);
-    (ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() }, program)
+    (ExecutionPlan::stub(script, args, None), program)
 }
 
 fn run_with(script: &str, opts: RunOptions, cancel: &CancelHandle) -> (exec::RunOutcome, Vec<String>, Duration) {
@@ -60,10 +60,7 @@ fn output_pfjson_and_exit_code() {
     let lines = "echo one; echo 'PFJSON:{\"undo\":{\"id\":\"A\"}}'; echo PFJSON:not-json; echo two; exit 3";
     let (plan, program) = if cfg!(windows) {
         let args = ["-NoProfile", "-NonInteractive", "-Command", lines].map(String::from).to_vec();
-        (
-            ExecutionPlan { mode: "run", display_command: lines.into(), args: Some(args), ..Default::default() },
-            exec::powershell_executable().expect("System32 PowerShell"),
-        )
+        (ExecutionPlan::stub(lines, args, None), exec::powershell_executable().expect("System32 PowerShell"))
     } else {
         plan(lines)
     };
@@ -80,7 +77,7 @@ fn output_pfjson_and_exit_code() {
 
 #[test]
 fn dry_run_runs_nothing() {
-    let plan = ExecutionPlan { mode: "dry_run", display_command: "Remove-Item x".into(), ..Default::default() };
+    let plan = build_execution_plan("Remove-Item x", true, &PlanInputs::default()).unwrap();
     let mut shown = Vec::new();
     let out = exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |l| shown.push(l.to_owned()));
     assert_eq!((out.exit_code, shown), (0, vec!["[DRY-RUN] Remove-Item x".to_owned()]));
@@ -210,6 +207,7 @@ fn the_redaction_hook_masks_what_is_shown_only() {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use pfx_core::plan::ItemsFile;
 
     #[test]
     fn exit_codes_are_unsigned_like_python() {
@@ -238,8 +236,10 @@ mod windows {
     fn cancel_ends_the_tree_and_runs_the_cleanup() {
         let marker = std::env::temp_dir().join(format!("pfx-cleanup-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&marker);
-        let (mut plan, program) = plan("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1");
-        plan.cleanup_args = Some(shell(&format!("echo cleaned> {}", marker.display())).1);
+        let script = "start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1";
+        let (program, args) = shell(script);
+        let cleanup = shell(&format!("echo cleaned> {}", marker.display())).1;
+        let plan = ExecutionPlan::stub(script, args, Some(cleanup));
         let cancel = CancelHandle::default();
         let canceller = cancel.clone();
         std::thread::spawn(move || {
@@ -288,14 +288,43 @@ mod windows {
         let exe = exec::powershell_executable().unwrap();
         let script = "$h = @{ Name = 1; name = 2 }; Write-Output reached";
         let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec();
-        let plan =
-            ExecutionPlan { mode: "run", display_command: script.into(), args: Some(args), ..Default::default() };
+        let plan = ExecutionPlan::stub(script, args, None);
         let opts = RunOptions { program: Some(exe), ..Default::default() };
         exec::allow_elevated_for_tests();
         let out = exec::run(&plan, &opts, &CancelHandle::default(), &mut |_| {});
         assert_ne!(out.exit_code, 0);
         assert!(!out.captured_output.iter().any(|l| l == "reached"), "{:?}", out.captured_output);
         assert!(out.captured_output.iter().any(|l| l.contains("Duplicate keys")), "{:?}", out.captured_output);
+    }
+
+    fn run_items(command: &str, path: &std::path::Path) -> exec::RunOutcome {
+        let items = ItemsFile { path: path.display().to_string(), ids: vec!["a b".into(), "{G}".into()] };
+        let inputs = PlanInputs { items: Some(&items), ..Default::default() };
+        let plan = build_execution_plan(command, false, &inputs).unwrap();
+        exec::allow_elevated_for_tests();
+        exec::run(&plan, &RunOptions::default(), &CancelHandle::default(), &mut |_| {})
+    }
+
+    #[test]
+    fn a_swapped_items_file_stops_the_command() {
+        let path = std::env::temp_dir().join(format!("pfx-items-\u{17e}\u{161}-{}.txt", std::process::id()));
+        let command = "Write-Output ('RAN ' + ($__pfItems -join '|'))";
+        std::fs::write(&path, "a b\n{G}\n").unwrap();
+        let out = run_items(command, &path);
+        assert_eq!((out.exit_code, out.captured_output), (0, vec!["RAN a b|{G}".to_owned()]));
+        std::fs::write(&path, "a b\nother\n").unwrap();
+        let swapped = run_items(command, &path);
+        std::fs::remove_file(&path).unwrap();
+        // The refusal names the file, whatever letters the folder has.
+        let shown = path.display().to_string();
+        for out in [swapped, run_items(command, &path)] {
+            assert_eq!(out.exit_code, 1);
+            assert!(
+                matches!(&out.captured_output[..], [line] if line.contains("the action was not run") && line.contains(&*shown)),
+                "{:?}",
+                out.captured_output
+            );
+        }
     }
 
     fn tool(name: &str, args: &[&str]) -> Vec<String> {

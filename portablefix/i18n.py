@@ -1151,6 +1151,11 @@ _STRINGS = {
         "update_blocked_now": "Reštart počká, kým neskončí: {tasks}. Stiahnuť môžete už teraz.",
         # --- end of package B ---
         "winget_unavailable_unsafe": "winget sa nespustil – súbory Inštalátora aplikácií (App Installer) sa dajú zmeniť aj bez oprávnení správcu, takže podvrhnutý súbor by bežal ako správca. Preinštalujte ho z Microsoft Store alebo obnovte oprávnenia priečinka a kliknite na Obnoviť.",
+        # --- redesign: finish ---
+        "preset_overwrite_verb": "Prepísať",
+        "preset_delete_confirm": "Odstrániť uloženú predvoľbu „{name}“? Akcie v katalógu zostanú, zmizne len tento uložený výber.",
+        "preset_delete_verb": "Odstrániť",
+        # --- end of redesign: finish ---
         # --- redesign package R (report) ---
         "report_title": "Servisný protokol",
         "report_device": "Zariadenie",
@@ -2316,6 +2321,11 @@ _STRINGS = {
         "update_blocked_now": "The restart waits until this finishes: {tasks}. You can download now.",
         # --- end of package B ---
         "winget_unavailable_unsafe": "winget was not started - the App Installer files can be changed without administrator rights, so a planted file would run as administrator. Reinstall it from the Microsoft Store or restore the permissions of the folder, then click Refresh.",
+        # --- redesign: finish ---
+        "preset_overwrite_verb": "Overwrite",
+        "preset_delete_confirm": "Delete the saved preset \"{name}\"? The actions stay in the catalog; only this saved selection goes.",
+        "preset_delete_verb": "Delete",
+        # --- end of redesign: finish ---
         # --- redesign package R (report) ---
         "report_title": "Service report",
         "report_device": "Device",

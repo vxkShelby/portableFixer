@@ -29,9 +29,9 @@ def test_each_step_runs_in_its_own_try_catch_and_the_script_ends_with_a_summary(
         "# undo step 2 of 2\n& { try {\nStep-Two\nmore\n"
         "} catch { $script:__pfUndoFailed++; Write-Output ('FAILED: undo step 2 of 2: ' + $_.Exception.Message) } }\n"
         "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
-        " + ' failure(s) - see the FAILED lines above.'); exit 1 }\n"
+        " + ' failure(s) - see the FAILED lines above.'); $env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 1 }\n"
         "Write-Output 'Undo finished: all 2 step(s) ran without a failure.'\n"
-        "exit 0\n"
+        "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 0\n"
     )
 
 
@@ -44,7 +44,7 @@ def test_a_failing_middle_step_does_not_skip_the_later_steps_and_the_script_exit
     import pytest
 
     from portablefix import items as items_mod
-    from portablefix.backup_acl import HARDEN_PS
+    from portablefix.undo import SECURE_BACKUP_DIR_PS
     from portablefix.module_engine import load_module
 
     exe = shutil.which("powershell.exe") or shutil.which("powershell")
@@ -66,7 +66,7 @@ def test_a_failing_middle_step_does_not_skip_the_later_steps_and_the_script_exit
         "Write-Output 'STEP 5 RAN'",
     ])
     # The ACL step needs an administrator and is not what is tested here.
-    path.write_text(path.read_text(encoding="utf-8-sig").replace(HARDEN_PS.rstrip(), ""), encoding="utf-8-sig")
+    path.write_text(path.read_text(encoding="utf-8-sig").replace(SECURE_BACKUP_DIR_PS, ""), encoding="utf-8-sig")
     env = dict(os.environ)
     env["PROGRAMDATA"] = str(tmp_path)
     result = subprocess.run(
@@ -228,6 +228,65 @@ def test_run_command_runs_only_the_reviewed_bytes_and_keeps_the_failure_count(tm
     path = create_undo_script(folder, "run_bad", steps=["throw 'boom'", "Write-Output 'LATER RAN'"])
     failed = run(run_command(path, read_run_script(folder, "run_bad")[1]))
     assert failed.returncode == 1 and "LATER RAN" in failed.stdout and "1 failure(s)" in failed.stdout, failed
+
+
+def test_undo_ps1_run_directly_ignores_the_windows_own_path_and_modules(tmp_path):
+    import os
+    import subprocess
+
+    import pytest
+
+    from portablefix.paths import powershell_executable
+
+    if os.name != "nt":
+        pytest.skip("Windows PATH")
+    planted = tmp_path / "Modules" / "Planted"
+    planted.mkdir(parents=True)
+    (planted / "Planted.psm1").write_text("function Get-PfPlanted { 'PLANTED' }", encoding="ascii")
+    (tmp_path / "pfplanted.cmd").write_text("@echo PLANTED\n", encoding="ascii")
+    step = (
+        "'planted ' + @(Get-Command pfplanted.cmd, Get-PfPlanted -EA SilentlyContinue).Count; "
+        # What catalog undo commands need is still found: programs and script modules.
+        "'windows ' + @(Get-Command reg.exe, sc.exe, netsh.exe, bcdedit.exe, robocopy.exe, powercfg.exe, reagentc.exe, "
+        "Enable-ScheduledTask, Set-NetFirewallProfile, Set-MpPreference, Get-FileHash -EA SilentlyContinue).Count"
+    )
+    path = create_undo_script(tmp_path, "run_p", steps=[step], verified=False)
+    assert create_undo_script(tmp_path, "run_n").read_text(encoding="utf-8-sig").count("$env:PATH") == 0
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "PSModulePath": str(tmp_path / "Modules")}
+
+    def run(*args):
+        return subprocess.run([powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", *args], env=env,
+                              capture_output=True, text=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+
+    assert "planted 2" in run("-Command", step)
+    out = run("-File", str(path))
+    assert "planted 0" in out and "windows 11" in out and "without a failure" in out, out
+
+
+def test_undo_ps1_uses_program_files_modules_and_gives_the_window_its_paths_back(tmp_path):
+    import os
+    import subprocess
+
+    import pytest
+
+    from portablefix.paths import elevated_environment, powershell_executable
+
+    if os.name != "nt":
+        pytest.skip("Windows PATH")
+    ok = create_undo_script(tmp_path, "run_ok", steps=["'modules ' + $env:PSModulePath"], verified=False)
+    bad = create_undo_script(tmp_path, "run_bad", steps=["throw 'boom'"], verified=False)
+    # The value is from HKLM: a planted %ProgramFiles% must not count.
+    env = {**os.environ, "ProgramFiles": str(tmp_path), "ProgramW6432": str(tmp_path)}
+    show = "'after ' + (($env:PATH -eq $p) -and ($env:PSModulePath -eq $m)) + ' ' + $LASTEXITCODE"
+    out = subprocess.run(
+        [powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+         "$env:PATH += ';C:\\Own Tools'; $env:PSModulePath += ';C:\\Own Modules'; $p = $env:PATH; $m = $env:PSModulePath; "
+         f"& '{ok}'; {show}; & '{bad}'; {show}"],
+        env=env, capture_output=True, text=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
+    ).stdout
+    assert "after True 0" in out and "after True 1" in out, out
+    modules = next(line for line in out.splitlines() if line.startswith("modules ")).removeprefix("modules ")
+    assert modules.casefold().endswith(";" + elevated_environment()["PSModulePath"].casefold()), out
 
 
 def test_only_an_unchanged_recorded_script_is_verified(tmp_path):

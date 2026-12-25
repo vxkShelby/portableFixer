@@ -137,10 +137,11 @@ SERVICES = {
 }
 
 
-def _run(command: str, hive, tmp_path: Path, items_file: Path | None = None):
+def _run(command: str, hive, tmp_path: Path, ids: list[str] | None = None):
+    items_file = items.write_items_file(tmp_path / "ids.txt", ids) if ids is not None else None
     log = tmp_path / "calls.log"
     script = _stubs(log, TASKS, SERVICES) + f"; $__pfUserHive = {_q(hive['hive'])}; " + command
-    run = PlanRun(build_execution_plan(script, dry_run=False, items_file=items_file))
+    run = PlanRun(build_execution_plan(script, dry_run=False, items_file=items_file, item_ids=ids))
     code = run.run()
     assert code not in (STUB_GUARD_EXIT, 96), run.captured_output
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -191,12 +192,11 @@ def test_disable_and_undo_round_trip_restores_exactly_what_was_there(hive, tmp_p
     picked = [listed[label].id for label in (
         "Run (user): Contoso Tray", "Run (user): Weird*Name[1]", "Task: \\Contoso\\Updater",
         "Service: Contoso Service (ContosoSvc)")]
-    items_file = items.write_items_file(tmp_path / "ids.txt", picked)
     run_rel = hive["rel"] + "\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
     off_rel = hive["rel"] + "\\Software\\PortableFix\\AutorunsDisabled\\Run"
     before = _values(run_rel)
 
-    code, run, calls = _run(action.command, hive, tmp_path, items_file)
+    code, run, calls = _run(action.command, hive, tmp_path, picked)
     assert code == 0, run.captured_output
     # Moved, with the value type kept - and the wildcard-looking name did
     # not take "Weird" with it.
@@ -219,8 +219,7 @@ def test_disable_and_undo_round_trip_restores_exactly_what_was_there(hive, tmp_p
 
 
 def test_an_item_gone_since_the_list_is_skipped_and_nothing_else_changes(hive, tmp_path):
-    items_file = items.write_items_file(tmp_path / "ids.txt", ["run-000000000000"])
-    code, run, calls = _run(_action().command, hive, tmp_path, items_file)
+    code, run, calls = _run(_action().command, hive, tmp_path, ["run-000000000000"])
     assert code == 0
     assert any("Not found any more" in line for line in run.captured_output)
     assert run.pfjson == [] and calls == []
@@ -230,7 +229,7 @@ def test_undo_refuses_a_record_that_does_not_match_its_item_id(hive, tmp_path):
     action = _action()
     listed = _listed(hive, tmp_path)
     tray = listed["Run (user): Contoso Tray"].id
-    code, run, _ = _run(action.command, hive, tmp_path, items.write_items_file(tmp_path / "ids.txt", [tray]))
+    code, run, _ = _run(action.command, hive, tmp_path, [tray])
     assert code == 0
     # A tampered record pointing the undo at another value.
     forged = [{"undo": {"id": tray, "prior": {"src": "user", "name": "Weird"}}}]

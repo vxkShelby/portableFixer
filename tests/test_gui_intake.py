@@ -46,20 +46,35 @@ def _fill_forms(dialog: job_forms.FormsDialog) -> None:
     dialog.handed_at_edit.setDateTime(QDateTime.fromString("2026-09-25 16:30", job_forms.HANDED_AT_FORMAT))
 
 
-def test_job_dialog_offers_the_forms_branding_and_timer(tmp_path, make_window):
-    window = make_window(Settings(language="sk"))
+def test_job_window_holds_the_job_the_forms_and_the_timer(tmp_path, make_window):
+    window = make_window(Settings(language="sk", technician_name="Ján", branding_company="Servis s.r.o."))
     window._open_job_dialog()
-    texts = {b.text() for b in window._job_dialog.findChildren(job_forms.QPushButton)}
-    assert {"Prevzatie / odovzdanie…", "Branding reportu…", "Spustiť"} <= texts
+    dialog = window._job_dialog
+    assert isinstance(dialog, job_forms.FormsDialog)
+    assert [dialog.tabs.tabText(i) for i in range(3)] == [
+        window._t(key) for key in ("job_tab", "forms_tab_intake", "forms_tab_outtake")
+    ]
     assert window._work_timer_widget.time_label.text() == "0:00:00"
-    # Both open over the Job details window.
-    buttons = {b.text(): b for b in window._job_dialog.findChildren(job_forms.QPushButton)}
-    buttons["Prevzatie / odovzdanie…"].click()
-    assert window._forms_dialog.parent() is window._job_dialog
-    window._forms_dialog.reject()
-    buttons["Branding reportu…"].click()
-    assert window._branding_dialog.parent() is window._job_dialog
-    window._branding_dialog.reject()
+
+    def texts():
+        return [label.text() for label in dialog.findChildren(job_forms.QLabel)]
+
+    # Technician, company and redaction are settings (P3): shown, not edited.
+    assert "Ján · Servis s.r.o." in texts() and window._t("job_copies_plain") in texts()
+    links = [b for b in dialog.findChildren(job_forms.QPushButton) if b.text() == window._t("job_change_in_settings")]
+    links[0].click()
+    assert window._settings_dialog.sections[window._settings_dialog.section_list.currentRow()] == "technician"
+    window._settings_dialog.redact_checkbox.setChecked(True)
+    window._settings_dialog.reject()
+    assert window.settings.redact_for_client is True
+    assert window._t("job_copies_masked") in texts()
+
+    # Save writes the job and the forms; the technician stays as set.
+    dialog.client_edit.setText("Klient X")
+    dialog.problem_edit.setPlainText("Pomalý štart")
+    dialog.accept()
+    assert window._job_info() == {"technician": "Ján", "client": "Klient X", "note": ""}
+    assert len(_system_events(tmp_path, intake.INTAKE_EVENT)) == 1
 
 
 def test_forms_are_saved_as_system_events_and_shown_again(tmp_path, make_window):
@@ -308,45 +323,15 @@ def test_batch_end_logs_its_duration_and_the_report_gets_the_branding(qtbot, tmp
     assert captured["branding"]["logo"] == logo
 
 
-def test_branding_dialog_saves_to_settings_and_validates_the_logo(tmp_path, make_window):
+def test_branding_from_settings_is_saved(tmp_path, make_window):
+    # The form and its logo checks are a section of Settings (test_gui_settings_dialog).
     window = make_window()
-    window._open_branding_dialog()
-    dialog = window._branding_dialog
-    assert dialog.logo_label.text() == "no logo"
-    assert not dialog.remove_logo_button.isEnabled()
-    fake = tmp_path / "logo.png"
-    fake.write_bytes(b"GIF89a" + b"\x00" * 10)
-    assert dialog.load_logo(fake) is False
-    assert dialog.logo_error.text() == "The logo must be a PNG or JPEG image."
-    big = tmp_path / "big.png"
-    big.write_bytes(PNG + b"\x00" * branding.MAX_LOGO_BYTES)
-    assert dialog.load_logo(big) is False
-    assert dialog.logo_error.text() == "The logo is larger than 256 KB."
-    assert dialog.logo == ""
-    good = tmp_path / "good.jpg"
-    good.write_bytes(PNG)
-    assert dialog.load_logo(good) is True
-    assert dialog.logo_error.isHidden()
-    assert dialog.logo_label.text() == "logo set (1 KB)"
-    dialog.company_edit.setText("  Servis s.r.o. ")
-    dialog.company_id_edit.setText("12345678")
-    dialog.contact_edit.setPlainText("0900 123 456")
-    dialog.accept()
-
+    logo = branding.encode_logo(PNG)
+    window._on_setting_changed("branding", {"company": "Servis s.r.o.", "company_id": "12345678", "contact": "0900 123 456", "logo": logo})
     saved = load_settings(tmp_path)
-    assert saved.branding_company == "Servis s.r.o."
-    assert saved.branding_company_id == "12345678"
-    assert saved.branding_contact == "0900 123 456"
+    assert (saved.branding_company, saved.branding_company_id, saved.branding_contact) == ("Servis s.r.o.", "12345678", "0900 123 456")
     assert branding.decode_logo(saved.branding_logo)[0] == "image/png"
-
-    # Remove and cancel: nothing changes; remove and OK: the logo is gone.
-    window._open_branding_dialog()
-    window._branding_dialog.remove_logo()
-    window._branding_dialog.reject()
-    assert load_settings(tmp_path).branding_logo
-    window._open_branding_dialog()
-    window._branding_dialog.remove_logo()
-    window._branding_dialog.accept()
+    window._on_setting_changed("branding", {"company": "Servis s.r.o."})
     assert load_settings(tmp_path).branding_logo == ""
     assert load_settings(tmp_path).branding_company == "Servis s.r.o."
 
