@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod branding;
+pub mod handoff;
 #[cfg(windows)]
 pub mod install_registry;
 pub mod json;
