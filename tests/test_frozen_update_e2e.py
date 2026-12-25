@@ -11,12 +11,14 @@ brackets and diacritics.
 
 Needs the two exes the CI job frozen-update-e2e builds (.github/workflows/
 tests.yml): PF_E2E_V1 and PF_E2E_V2, and with them PF_E2E_OLD (the probe over
-release PF_E2E_OLD_VERSION's code, from before App\\pfx.exe existed) and
+release PF_E2E_OLD_VERSION's code in PF_E2E_OLD_CODE, from before App\\pfx.exe existed) and
 PF_E2E_ENGINE (the pfx.exe in the package); PF_E2E_WORKDIR picks the drive for the
 installs. Skipped everywhere else.
 """
+import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -175,6 +177,10 @@ def test_frozen_app_updates_itself_and_the_new_version_relaunches(work_dir, clie
     print(f"probe launch: {launch!a}")  # !a: the runner console is cp1252, the paths are not
     assert probe.returncode == 0 and launch and launch["ok"], (launch, _logs(launch))
     assert (launch["version"], launch["app_version"]) == (client, version)
+    # The frozen code is the one meant, not another portablefix\ on PyInstaller's path.
+    code = REPO_ROOT if client == "1" else Path(os.environ["PF_E2E_OLD_CODE"])
+    script = runpy.run_path(str(code / "portablefix" / "update_swap_script.py"))["SWAP_SCRIPT"]
+    assert launch["swap_script"] == hashlib.sha256(script.encode("ascii")).hexdigest()
     # The bootloader parent was found, so the swap waited for it too.
     assert launch["parent_pid"], launch
     status = _wait_for_status(install_dir, "ok", 120)

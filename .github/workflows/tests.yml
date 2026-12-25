@@ -403,16 +403,20 @@ jobs:
       - name: Build probe v1, v2 and the old client
         shell: pwsh
         run: |
+          $root = "$PWD"
           foreach ($v in 1, 2, "old") {
-            $code = if ($v -eq "old") { "$PWD\old-client" } else { "$PWD" }
+            $code = if ($v -eq "old") { "$root\old-client" } else { $root }
             Set-Content -LiteralPath probe_version.txt -Value $v -NoNewline -Encoding ascii
-            # Absolute paths: with --specpath, PyInstaller resolves relative
+            # From $code: "python -m" puts the current folder first on the
+            # search path, before --paths. Absolute paths: with --specpath, PyInstaller resolves relative
             # --add-data sources against the spec folder.
+            Push-Location $code
             python -m PyInstaller --onefile --noconsole --noconfirm --name PortableFix `
-              --paths $code --add-data "$PWD\probe_version.txt;." --hidden-import _cffi_backend `
-              --distpath "$PWD\dist$v" --workpath "$PWD\build\probe$v" --specpath "$PWD\build\probe$v" `
-              "$PWD\tests\frozen\probe_app.py"
+              --paths $code --add-data "$root\probe_version.txt;." --hidden-import _cffi_backend `
+              --distpath "$root\dist$v" --workpath "$root\build\probe$v" --specpath "$root\build\probe$v" `
+              "$root\tests\frozen\probe_app.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Pop-Location
           }
 
       # The installs go to runner.temp (the work drive, D: on GitHub's
@@ -424,6 +428,7 @@ jobs:
           PF_E2E_V2: ${{ github.workspace }}\dist2\PortableFix.exe
           PF_E2E_OLD: ${{ github.workspace }}\distold\PortableFix.exe
           PF_E2E_OLD_VERSION: "1.25.0"
+          PF_E2E_OLD_CODE: ${{ github.workspace }}\old-client
           PF_E2E_ENGINE: ${{ github.workspace }}\App\pfx.exe
           PF_E2E_WORKDIR: ${{ runner.temp }}\frozen-e2e
         run: python -m pytest tests/test_frozen_update_e2e.py -m frozen_e2e -s -q --timeout=300

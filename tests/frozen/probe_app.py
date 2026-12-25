@@ -20,6 +20,7 @@ unfrozen test can reach.
 The version (1, 2 or old) comes from probe_version.txt bundled into the exe.
 Built with --noconsole like the app, so it reports only through files.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -51,6 +52,7 @@ def _facts() -> dict:
     return {
         "version": _bundled_version(),
         "app_version": APP_VERSION,
+        "swap_script": hashlib.sha256(update_swap.SWAP_SCRIPT.encode("ascii")).hexdigest(),
         "meipass": getattr(sys, "_MEIPASS", None),
         "pid": os.getpid(),
         "cwd": os.getcwd(),
