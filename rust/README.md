@@ -514,7 +514,9 @@ tests do not exercise at these sizes or inputs):
   `PSModuleAnalysisCachePath`, any name that is not ASCII); `SystemRoot`,
   `windir`, `ComSpec`, `PATHEXT`, `PSModulePath` from the system; `PATH` =
   the Windows folders, and only when not elevated the inherited `PATH` after
-  them (for `winget`). Elevated this is what `elevation.harden_environment`
+  them (for `winget`). Elevated also `SystemDrive`, `ProgramData`, `PUBLIC`
+  and the Program Files variables, from HKLM (`exec::machine_folders`);
+  `TEMP` and `TMP` stay the user's. Elevated this is what `elevation.harden_environment`
   gives Python's children (compared by `tests/differential.rs`); not
   elevated Python passes its environment unchanged. The working
   folder is still inherited: `user_restore_from_other_pc` reads the drive
@@ -856,7 +858,7 @@ Phase 1, hand-over package (`handoff.rs`):
   type-checked and quoted (keys, services and tasks come from the catalog
   only); a state file is used only when it has the hash its run printed;
   undo.ps1 takes programs from the Windows folders and modules from Windows
-  and Program Files only (its first lines set PATH and PSModulePath,
+  and Program Files only (its first lines set PATH, PSModulePath and ProgramData,
   `undo.SAFE_PATHS_PS`; its exits put the window's own values back);
   both files are size-capped and refused when they are a link;
   `pfx undo` shows only a file shaped like the one PortableFix writes

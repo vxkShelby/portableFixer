@@ -7,7 +7,7 @@
 //! so it cannot be skipped by accident there.
 
 use pfx_core::catalog::{load_all_modules, LoadPolicy};
-use pfx_core::exec::child_environment;
+use pfx_core::exec::{child_environment, machine_folders};
 use pfx_core::fold_table::FOLDS;
 use pfx_core::model::ActionDef;
 use pfx_core::ops::{self, ps_str};
@@ -237,7 +237,7 @@ fn rust_matches_python_engine() {
         let names = want["dropped"].as_array().unwrap();
         let current = names.iter().map(|pair| (pair[0].as_str().unwrap().into(), "x".into()));
         let (system32, windows) = (want["system32"].as_str().unwrap(), want["windows"].as_str().unwrap());
-        let env = child_environment(current, system32, windows, want["program_files"].as_str(), true);
+        let env = child_environment(current, system32, windows, &machine_folders(windows), true);
         let mut got: HashMap<String, String> =
             env.into_iter().map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap())).collect();
         for pair in names {

@@ -757,7 +757,7 @@ mod tests {
     fn the_disk_probe_needs_the_signed_command() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let plan = verdict_plan(&root, None).expect("m03 has the verdict action");
-        assert_eq!(plan.risk, Some(RiskLevel::Safe));
+        assert_eq!(plan.risk(), Some(RiskLevel::Safe));
         assert!(plan.args().unwrap().last().unwrap().contains("VERDICT: disk="));
         // The checkout has no signed Data/SHA256SUMS.
         assert_eq!(verdict_plan(&root, Some(&pfx_core::integrity::release_keys())), None);

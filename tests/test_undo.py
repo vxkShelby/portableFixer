@@ -74,9 +74,9 @@ def test_each_step_runs_in_its_own_try_catch_and_the_script_ends_with_a_summary(
         "# undo step 2 of 2\n& { try {\nStep-Two\nmore\n"
         "} catch { $script:__pfUndoFailed++; Write-Output ('FAILED: undo step 2 of 2: ' + $_.Exception.Message) } }\n"
         "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
-        " + ' failure(s) - see the FAILED lines above.'); $env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 1 }\n"
+        " + ' failure(s) - see the FAILED lines above.'); $env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; $env:SystemRoot, $env:windir, $env:SystemDrive, $env:ProgramData = $__pfOldEnv; exit 1 }\n"
         "Write-Output 'Undo finished: all 2 step(s) ran without a failure.'\n"
-        "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 0\n"
+        "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; $env:SystemRoot, $env:windir, $env:SystemDrive, $env:ProgramData = $__pfOldEnv; exit 0\n"
     )
 
 
@@ -89,7 +89,7 @@ def test_a_failing_middle_step_does_not_skip_the_later_steps_and_the_script_exit
     import pytest
 
     from portablefix import items as items_mod
-    from portablefix.undo import SECURE_BACKUP_DIR_PS
+    from portablefix.undo import SAFE_PATHS_PS, SECURE_BACKUP_DIR_PS
     from portablefix.module_engine import load_module
 
     exe = shutil.which("powershell.exe") or shutil.which("powershell")
@@ -111,7 +111,10 @@ def test_a_failing_middle_step_does_not_skip_the_later_steps_and_the_script_exit
         "Write-Output 'STEP 5 RAN'",
     ])
     # The ACL step needs an administrator and is not what is tested here.
-    path.write_text(path.read_text(encoding="utf-8-sig").replace(SECURE_BACKUP_DIR_PS, ""), encoding="utf-8-sig")
+    # Nor are the machine's own paths: ProgramData is a scratch folder below.
+    text = path.read_text(encoding="utf-8-sig")
+    assert SAFE_PATHS_PS.rstrip() in text
+    path.write_text(text.replace(SECURE_BACKUP_DIR_PS, "").replace(SAFE_PATHS_PS.rstrip(), ""), encoding="utf-8-sig")
     env = dict(os.environ)
     env["PROGRAMDATA"] = str(tmp_path)
     result = subprocess.run(
@@ -318,20 +321,44 @@ def test_undo_ps1_uses_program_files_modules_and_gives_the_window_its_paths_back
 
     if os.name != "nt":
         pytest.skip("Windows PATH")
-    ok = create_undo_script(tmp_path, "run_ok", steps=["'modules ' + $env:PSModulePath"], verified=False)
+    ok = create_undo_script(tmp_path, "run_ok", steps=[
+        "'modules ' + $env:PSModulePath; 'folders ' + ($env:ProgramData, $env:SystemDrive, $env:windir, $env:SystemRoot -join '|')",
+    ], verified=False)
     bad = create_undo_script(tmp_path, "run_bad", steps=["throw 'boom'"], verified=False)
-    # The value is from HKLM: a planted %ProgramFiles% must not count.
-    env = {**os.environ, "ProgramFiles": str(tmp_path), "ProgramW6432": str(tmp_path)}
-    show = "'after ' + (($env:PATH -eq $p) -and ($env:PSModulePath -eq $m)) + ' ' + $LASTEXITCODE"
+    # The values are from HKLM: planted %ProgramFiles% and %ProgramData% must not count.
+    planted = {"PROGRAMFILES": str(tmp_path), "PROGRAMW6432": str(tmp_path), "PROGRAMDATA": str(tmp_path)}
+    env = {**os.environ, **planted}
+    show = (
+        "'after ' + (($env:PATH -eq $p) -and ($env:PSModulePath -eq $m) -and ($env:ProgramData -eq $d) "
+        "-and ($env:SystemDrive -eq 'Q:')) + ' ' + $LASTEXITCODE"
+    )
     out = subprocess.run(
         [powershell_executable(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
          "$env:PATH += ';C:\\Own Tools'; $env:PSModulePath += ';C:\\Own Modules'; $p = $env:PATH; $m = $env:PSModulePath; "
+         "$d = $env:ProgramData; $env:SystemDrive = 'Q:'; "
          f"& '{ok}'; {show}; & '{bad}'; {show}"],
         env=env, capture_output=True, text=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
     ).stdout
     assert "after True 0" in out and "after True 1" in out, out
     modules = next(line for line in out.splitlines() if line.startswith("modules ")).removeprefix("modules ")
-    assert modules.casefold().endswith(";" + elevated_environment()["PSModulePath"].casefold()), out
+    safe = elevated_environment()
+    assert modules.casefold().endswith(";" + safe["PSModulePath"].casefold()), out
+    folders = "|".join(safe[name] for name in ("ProgramData", "SystemDrive", "windir", "SystemRoot"))
+    assert f"folders {folders}".casefold() in out.casefold(), out
+
+
+def test_undo_commands_use_no_machine_folder_that_undo_ps1_does_not_set():
+    import re
+    from pathlib import Path
+
+    from portablefix.module_engine import load_all_modules
+    from portablefix.paths import MACHINE_FOLDERS
+    from portablefix.undo import SAFE_PATHS_PS
+
+    modules, _ = load_all_modules(Path(__file__).resolve().parents[1] / "Modules")
+    texts = " ".join(action.undo_command or "" for module in modules for action in module.actions).casefold()
+    used = {row[0] for row in MACHINE_FOLDERS if re.search(rf"env:{re.escape(row[0])}(?!\w|\()".casefold(), texts)}
+    assert used == {"ProgramData"} and "$env:ProgramData = " in SAFE_PATHS_PS
 
 
 def test_only_an_unchanged_recorded_script_is_verified(tmp_path):

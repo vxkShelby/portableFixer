@@ -384,11 +384,56 @@ def drop_code_loading_variables() -> None:
         del os.environ[name]
 
 
+CURRENT_VERSION_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+PROFILE_LIST_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+# Variable, HKLM key and value, and Windows' default below the system drive.
+# The same list as MACHINE_FOLDERS in rust/pfx-core/src/exec.rs.
+MACHINE_FOLDERS = (
+    ("ProgramFiles", CURRENT_VERSION_KEY, "ProgramFilesDir", r"\Program Files"),
+    ("ProgramFiles(x86)", CURRENT_VERSION_KEY, "ProgramFilesDir (x86)", r"\Program Files (x86)"),
+    ("ProgramW6432", CURRENT_VERSION_KEY, "ProgramW6432Dir", r"\Program Files"),
+    ("CommonProgramFiles", CURRENT_VERSION_KEY, "CommonFilesDir", r"\Program Files\Common Files"),
+    ("CommonProgramFiles(x86)", CURRENT_VERSION_KEY, "CommonFilesDir (x86)", r"\Program Files (x86)\Common Files"),
+    ("CommonProgramW6432", CURRENT_VERSION_KEY, "CommonW6432Dir", r"\Program Files\Common Files"),
+    ("ProgramData", PROFILE_LIST_KEY, "ProgramData", r"\ProgramData"),
+    ("ALLUSERSPROFILE", PROFILE_LIST_KEY, "ProgramData", r"\ProgramData"),
+    ("PUBLIC", PROFILE_LIST_KEY, "Public", r"\Users\Public"),
+)
+
+
+def machine_folder(text: str, drive: str, default: str) -> str:
+    """A MACHINE_FOLDERS value as a path. %SystemDrive% is expanded here, not
+    from the environment, which is what must not be trusted."""
+    variable = "%systemdrive%"
+    if text.lower().startswith(variable):
+        text = drive + text[len(variable):]
+    return text if text and "%" not in text else drive + default
+
+
+def _machine_folders(drive: str) -> dict[str, str]:
+    import winreg
+
+    folders = {}
+    for name, key_name, value_name, default in MACHINE_FOLDERS:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, key_name, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+            ) as key:
+                text = str(winreg.QueryValueEx(key, value_name)[0])
+        except OSError:
+            text = ""
+        folders[name] = machine_folder(text, drive, default)
+    return folders
+
+
 def elevated_environment() -> dict[str, str]:
     """The variables an elevated process must not take from the user's own
     environment, because they decide which program or module a bare name
-    starts. PATH is the Windows folders only: winget, the one other program
-    the catalog needs, is started by full path. {} off Windows."""
+    starts, or name the folder actions start programs from (Office's own
+    scripts in %ProgramFiles%) and keep backups in (%ProgramData%). PATH is
+    the Windows folders only: winget, the one other program the catalog
+    needs, is started by full path. {} off Windows.
+    TEMP and TMP stay the user's: user_temp cleans %TEMP%."""
     system32, windows = _system32_dir(), _windows_dir()
     if os.name != "nt" or not system32 or not windows:
         return {}
@@ -396,9 +441,12 @@ def elevated_environment() -> dict[str, str]:
     # Not Documents\WindowsPowerShell\Modules, which PowerShell searches first:
     # a module there can replace any cmdlet. Windows' own folder leads, since
     # 5.1 puts Documents back when the value equals the machine-wide default.
-    modules = [os.path.join(powershell_dir, "Modules")]
-    modules += [os.path.join(root, "WindowsPowerShell", "Modules") for root in _program_files_dirs()[:1]]
+    folders = _machine_folders(windows[:2])
+    modules = [os.path.join(root, "Modules") for root in (
+        powershell_dir, os.path.join(folders["ProgramFiles"], "WindowsPowerShell"),
+    )]
     return {
+        **folders, "SystemDrive": windows[:2],
         "PATH": os.pathsep.join(
             [system32, windows, os.path.join(system32, "Wbem"), powershell_dir, os.path.join(system32, "OpenSSH")]
         ),

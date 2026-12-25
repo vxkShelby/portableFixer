@@ -99,6 +99,7 @@ allow-build-scripts = [
     "getrandom", # zip: one cfg for memory sanitizers
     "libc",
     "num-traits",
+    "pfx", # our own: one linker switch
     "proc-macro2",
     "quote",
     "rustversion",
