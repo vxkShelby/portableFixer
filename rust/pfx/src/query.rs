@@ -25,6 +25,8 @@ const UPDATE_MUTEX: &str = "Global\\PortableFix_UpdateInProgress";
 #[cfg(windows)]
 const WINDOW_MUTEX: &str = "Global\\PortableFix_SingleInstance_Mutex";
 
+const UPDATING: &str = "An update is being installed - try again in a minute.";
+
 /// `cli.__doc__`, written by `scripts/rust_oracle.py resources`.
 const HELP: &str = include_str!("../resources/cli_help.txt");
 
@@ -260,7 +262,7 @@ fn refusal(argv: &[String], runs_nothing: bool, taken: impl Fn(&str) -> bool) ->
         return None;
     }
     if taken("update") {
-        return Some("An update is being installed - try again in a minute.");
+        return Some(UPDATING);
     }
     (!runs_nothing && taken("window")).then_some("PortableFix is already running.")
 }
@@ -279,6 +281,17 @@ fn mutex_taken(what: &str) -> bool {
         let _ = what;
         false
     }
+}
+
+/// For `pfx engine`, whose parent has the window's mutex: the engine holds it
+/// too, so that no window or update starts while it still ends a run after its
+/// parent is gone. The mutex first, then the look at the update.
+pub fn engine_refusal() -> Option<&'static str> {
+    #[cfg(windows)]
+    if !pfx_core::win::share_mutex(WINDOW_MUTEX) {
+        return Some("PortableFix is running with other rights.");
+    }
+    mutex_taken("update").then_some(UPDATING)
 }
 
 /// `cli.list_actions`.

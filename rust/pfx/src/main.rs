@@ -5,13 +5,14 @@
 //!     pfx run <action-id> [--apply] [--user SID ...] [--item ID]... [--state-dir DIR]
 //!     pfx check <action-id> [--user SID ...]
 //!     pfx undo <run-id> [--state-dir DIR]
+//!     pfx engine [--state-dir DIR]     (requests and replies as JSON lines, see engine.rs)
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 //!     pfx --preset | --export-preset | --visits | --purge-client-data | --list-actions | --symptom ...
 //!         the command line of PortableFix.exe, every switch of it (pfx --help); see query.rs
 //!
-//! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (there
-//! is no way to accept a higher risk here yet). An elevated process runs only a
+//! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (a
+//! higher risk is accepted only by `--preset` and by a request to the engine). An elevated process runs only a
 //! verified catalog, dry-run and check included. Every run writes the audit log Python writes; a real run also
 //! writes undo.ps1 like Python. Processes start only in `pfx_core::exec`.
 //! The catalog is the signed one unless `--unverified`, and a release build
@@ -40,6 +41,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod client_data;
+mod engine;
 #[cfg(windows)]
 mod preset;
 mod query;
@@ -53,6 +55,8 @@ const USAGE: &str = "usage:
           [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--unverified]
   pfx check <action-id> [--user SID [--profile PATH] [--admin-protection]] [--root DIR] [--unverified]
   pfx undo <run-id> [--state-dir DIR]
+  pfx engine [--user SID [--profile PATH] [--admin-protection]] [--state-dir DIR] [--language sk|en]
+             [--root DIR] [--unverified]
   pfx verify [--root DIR]
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
   pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
@@ -64,7 +68,8 @@ const USAGE: &str = "usage:
   pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
   pfx --help                                  (the help of PortableFix.exe)
 
---root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
+--root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe,
+or the one above it when pfx.exe is in App\\ (where PortableFix.exe is).
 The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
 bytes that were hashed. --unverified loads every module, UserModules/ too (development); a
 release build then only prints (catalog, plan) and runs nothing (--verified: the default).
@@ -73,6 +78,8 @@ run is a DRY-RUN (the action's preview, if it has one) unless --apply. --apply r
 actions. An elevated process refuses --unverified. Logs/, Backups/ go to --state-dir (default: --root).
 --redact masks personal data in the lines shown (the audit log keeps the full record).
 check prints APPLIED / NOT_APPLIED / UNKNOWN. undo shows a run's undo.ps1; it never runs it.
+engine takes requests (run, check, items, preview, cancel) as JSON lines on its standard input and
+answers as JSON lines, for the program that started it (rust/README.md, \"pfx engine\").
 update-verify runs the updater's checks on files already on disk (no network, no download, no
 swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, optionally the zip
 (--file) and an extracted package folder (--stage, the folder holding App\\).
@@ -83,7 +90,7 @@ covers REQUIRES_REBOOT). A value is a file only when it ends in .json or contain
 --visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
 of --out (default: --root). The purge only lists what it would delete unless --yes.";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Args {
     command: String,
     action: Option<String>,
@@ -99,6 +106,10 @@ struct Args {
     run_id: String,
     script_only: bool,
     apply: bool,
+    /// What the program that drives the engine accepted for this run; no switch sets it.
+    accept_risk: Option<RiskLevel>,
+    /// What it says about the backup before an action above SAFE.
+    backup: Option<engine::Backup>,
     language: String,
     redact: bool,
     positional: Vec<String>,
@@ -158,12 +169,22 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-/// Review M1/L5: the default is pfx.exe's own folder, never the current
-/// one, and every path is absolute before it reaches a script.
+/// The PortableFix folder `exe` belongs to: above `App\`, as `paths.get_base_dir`
+/// has it for PortableFix.exe, else pfx.exe's own folder.
+fn default_root(exe: &Path) -> Option<PathBuf> {
+    let folder = exe.parent()?;
+    let in_app = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("App"));
+    Some(if in_app { folder.parent()? } else { folder }.to_path_buf())
+}
+
+/// Review M1/L5: the default comes from where pfx.exe really is (links
+/// resolved, as in Python), never from the current folder, and every path is
+/// absolute before it reaches a script. It only says where the catalog is
+/// looked for; [`load_modules`] decides whether that one is trusted.
 fn absolute_root(mut root: PathBuf) -> Result<PathBuf, String> {
     if root.as_os_str().is_empty() {
         let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
-        root = exe.parent().ok_or("the folder of pfx.exe")?.to_path_buf();
+        root = pfx_core::temp::resolve(&exe).and_then(|exe| default_root(&exe)).ok_or("the folder of pfx.exe")?;
     }
     let root = std::path::absolute(&root).map_err(|e| format!("--root: {e}"))?;
     if !is_elevated() {
@@ -173,9 +194,12 @@ fn absolute_root(mut root: PathBuf) -> Result<PathBuf, String> {
     pfx_core::temp::resolve(&root).ok_or(format!("--root: {}", root.display()))
 }
 
+/// The modules, and why others did not load.
+type Catalog = (Vec<ModuleDef>, Vec<String>);
+
 /// The catalog a run may use: `module_engine.load_catalog`'s rule in an
 /// elevated process, signed files only in any other, everything with --unverified.
-fn load_modules(root: &Path, verified: bool) -> (Vec<ModuleDef>, Vec<String>) {
+fn load_modules(root: &Path, verified: bool) -> Catalog {
     if verified && is_elevated() {
         return load_catalog_elevated(root, query::saved_settings(root).allow_modified_modules, &release_keys());
     }
@@ -206,12 +230,19 @@ fn catalog(args: &Args) -> ExitCode {
     }
 }
 
-/// The catalog and the (module, action) `args.action` names.
-fn find_action(args: &Args) -> Result<(ModuleDef, ActionDef), String> {
+/// [`load_modules`] for a command that starts PowerShell.
+fn runnable_catalog(args: &Args) -> Result<Catalog, String> {
+    match exec_refusal(is_elevated(), args.verified) {
+        Some(why) => Err(format!("refused: {why}")),
+        None => Ok(load_modules(&args.root, args.verified)),
+    }
+}
+
+/// The (module, action) `args.action` names.
+fn find_action<'a>(args: &Args, (modules, errors): &'a Catalog) -> Result<(&'a ModuleDef, &'a ActionDef), String> {
     let action_id = args.action.as_deref().ok_or(format!("{} needs an action id", args.command))?;
-    let (modules, errors) = load_modules(&args.root, args.verified);
     for module in modules {
-        if let Some(action) = module.actions.iter().find(|a| a.id == action_id).cloned() {
+        if let Some(action) = module.actions.iter().find(|a| a.id == action_id) {
             return Ok((module, action));
         }
     }
@@ -249,7 +280,7 @@ fn run_target(args: &Args) -> Result<(Option<TargetUser>, String, String), Strin
 }
 
 /// Ctrl+C cancels the run in progress (the tree ends, the cleanup runs, the
-/// audit entry is written); pfx runs one action per process.
+/// audit entry is written); `pfx run` and `check` run one action per process.
 fn cancel_handle() -> CancelHandle {
     let cancel = CancelHandle::default();
     #[cfg(windows)]
@@ -261,8 +292,8 @@ fn cancel_handle() -> CancelHandle {
 }
 
 fn plan_cmd(args: &Args) -> Result<(), String> {
-    let (_, action) = find_action(args)?;
-    let action = &action;
+    let catalog = load_modules(&args.root, args.verified);
+    let (_, action) = find_action(args, &catalog)?;
     let user = target_user(args)?;
     let state_dir = args.state_dir.clone().unwrap_or_else(|| args.root.join("Data").display().to_string());
     let app_dir = args.root.display().to_string();
@@ -333,13 +364,20 @@ fn is_elevated() -> bool {
     false
 }
 
-/// Why `--apply` must not run this action, if it must not.
-fn apply_refusal(action: &ActionDef) -> Option<String> {
-    if action.risk != RiskLevel::Safe {
-        return Some(format!("{} is {} - pfx applies SAFE actions only", action.id, action.risk.as_str()));
+/// Why this action must not be applied, if it must not.
+fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>, backup: Option<engine::Backup>) -> Option<String> {
+    let accepted = accepted.unwrap_or(RiskLevel::Safe);
+    if action.risk.rank() > accepted.rank() {
+        return Some(format!("{} is {} - the accepted risk is {}", action.id, action.risk.as_str(), accepted.as_str()));
     }
     if action.restarts_pc {
         return Some(format!("{} restarts Windows - not run headless", action.id));
+    }
+    if action.risk != RiskLevel::Safe && backup.is_none() {
+        return Some(format!("{} is {} - backup must be given: done or declined", action.id, action.risk.as_str()));
+    }
+    if action.risk == RiskLevel::Destructive && backup != Some(engine::Backup::Done) {
+        return Some(format!("{} is DESTRUCTIVE - not run without a backup", action.id));
     }
     None
 }
@@ -387,13 +425,12 @@ fn finding_line(finding: &Value, redact: Option<exec::Redact>) -> String {
     redact.map_or(line.clone(), |r| r(&line))
 }
 
-/// `cli._Run.choose_items` for one action: the given ids still listed now.
-fn listed_items(
+/// `action_service.list_items`: what the action's items_command printed.
+fn list_items(
     action: &ActionDef,
     user: Option<&TargetUser>,
-    wanted: Vec<String>,
     cancel: &CancelHandle,
-) -> Result<Vec<String>, String> {
+) -> Result<exec::RunOutcome, String> {
     let listing =
         plan::items_plan(action, user).ok_or("this action has no items_command")?.map_err(|e| e.to_string())?;
     let opts = RunOptions {
@@ -401,14 +438,25 @@ fn listed_items(
         hard_cap: Some(Duration::from_secs(600)),
         ..Default::default()
     };
-    let listed = exec::run(&listing, &opts, cancel, &mut |_| {});
+    Ok(exec::run(&listing, &opts, cancel, &mut |_| {}))
+}
+
+/// `cli._Run.choose_items` for one action: the given ids still listed now.
+fn listed_items(
+    action: &ActionDef,
+    user: Option<&TargetUser>,
+    wanted: Vec<String>,
+    cancel: &CancelHandle,
+    tell: &mut dyn FnMut(Event),
+) -> Result<Vec<String>, String> {
+    let listed = list_items(action, user, cancel)?;
     if listed.exit_code != 0 {
         return Err(format!("{}: the item list could not be read - skipped.", action.id));
     }
     let present = plan::parse_item_ids(&listed.captured_output);
     let gone: Vec<&str> = wanted.iter().filter(|i| !present.contains(i)).map(String::as_str).collect();
     if !gone.is_empty() {
-        out(&format!("[PortableFix] {}: not listed any more, skipped: {}", action.id, gone.join(", ")));
+        tell(Event::Line(&format!("[PortableFix] {}: not listed any more, skipped: {}", action.id, gone.join(", "))));
     }
     Ok(wanted.into_iter().filter(|i| present.contains(i)).collect())
 }
@@ -421,14 +469,57 @@ fn write_items_file(items: &plan::ItemsFile) -> Result<(), String> {
     std::fs::write(path, plan::items_file_text(&items.ids)).map_err(|e| format!("could not prepare the run: {e}"))
 }
 
-/// One action through the same steps as `cli._Run.run_action`.
+/// What a run tells while it goes on: `pfx run` prints it, `pfx engine` sends it.
+enum Event<'a> {
+    /// A line of the command's output, or what went wrong around it.
+    Line(&'a str),
+    /// For a person at the console: the engine's replies say it in their fields.
+    Heading(&'a str),
+    /// A finding and its console line.
+    Finding(&'a Value, &'a str),
+}
+
+/// A run that was started and has ended.
+struct Ran {
+    outcome: exec::RunOutcome,
+    findings: Vec<Value>,
+    undo: undo::UndoOutcome,
+    /// Its audit entry and undo.ps1 were written.
+    recorded: bool,
+}
+
 fn run_cmd(args: &Args) -> Result<ExitCode, String> {
-    if let Some(why) = exec_refusal(is_elevated(), args.verified) {
-        return Err(format!("refused: {why}"));
-    }
-    let (module, action) = find_action(args)?;
+    let catalog = runnable_catalog(args)?;
+    let mut print = |event: Event| match event {
+        Event::Line(text) | Event::Heading(text) | Event::Finding(_, text) => out(text),
+    };
+    let Some(ran) = run_one(args, &catalog, &new_run_id(), &cancel_handle(), &mut print)? else {
+        out(&format!(
+            "[PortableFix] {}: no item (--item) to work on - skipped.",
+            args.action.as_deref().unwrap_or_default()
+        ));
+        return Ok(ExitCode::from(2));
+    };
+    let problem = ran.findings.iter().any(|f| f.get("severity").and_then(|v| v.as_str()) != Some("ok"));
+    Ok(match (ran.outcome.exit_code != 0 || !ran.recorded, problem) {
+        (true, _) => ExitCode::FAILURE,
+        (false, true) => ExitCode::from(2),
+        _ => ExitCode::SUCCESS,
+    })
+}
+
+/// One action through the same steps as `cli._Run.run_action`. Err: refused,
+/// nothing was changed. None: a real run with none of its items left.
+fn run_one(
+    args: &Args,
+    catalog: &Catalog,
+    run_id: &str,
+    cancel: &CancelHandle,
+    tell: &mut dyn FnMut(Event),
+) -> Result<Option<Ran>, String> {
+    let (module, action) = find_action(args, catalog)?;
     if args.apply {
-        if let Some(why) = apply_refusal(&action) {
+        if let Some(why) = apply_refusal(action, args.accept_risk, args.backup) {
             return Err(format!("refused: {why}"));
         }
     }
@@ -437,51 +528,67 @@ fn run_cmd(args: &Args) -> Result<ExitCode, String> {
         .map_err(|why| format!("refused: {}: {why}", action.id))?
         .map(|p| p.display().to_string());
     let (user, user_name, user_status) = run_target(args)?;
-    let scanners = scanners_copy(&action, args)?;
-    let result = run_action(args, &module, &action, user.as_ref(), (user_name, user_status), temp_protect, &scanners);
+    let scanners = scanners_copy(action, args)?;
+    let audit_user = (user_name, user_status);
+    let result = run_action(
+        args,
+        (module, action),
+        run_id,
+        user.as_ref(),
+        audit_user,
+        temp_protect,
+        scanners.as_deref(),
+        cancel,
+        tell,
+    );
     if let Some(copy) = scanners {
         let _ = std::fs::remove_file(copy);
     }
     result
 }
 
-/// The rest of `cli._Run.run_action`, once every refusal has passed.
+/// The rest of [`run_one`], once every refusal has passed.
+#[allow(clippy::too_many_arguments)]
 fn run_action(
     args: &Args,
-    module: &ModuleDef,
-    action: &ActionDef,
+    (module, action): (&ModuleDef, &ActionDef),
+    run_id: &str,
     user: Option<&TargetUser>,
     (user_name, user_status): (String, String),
     temp_protect: Option<String>,
-    scanners: &Option<PathBuf>,
-) -> Result<ExitCode, String> {
+    scanners: Option<&Path>,
+    cancel: &CancelHandle,
+    tell: &mut dyn FnMut(Event),
+) -> Result<Option<Ran>, String> {
     let dry_run = !args.apply;
     let elevated = is_elevated();
-    let cancel = cancel_handle();
     let state_dir = args.state_dir.as_ref().map_or_else(|| args.root.clone(), PathBuf::from);
     let (state_s, app_s) = (state_dir.display().to_string(), args.root.display().to_string());
-    let run_id = new_run_id();
-    out(&format!("[PortableFix] {} action {}, run {run_id}", if dry_run { "DRY-RUN" } else { "LIVE" }, action.id));
+    let mode = if dry_run { "DRY-RUN" } else { "LIVE" };
+    tell(Event::Heading(&format!("[PortableFix] {mode} action {}, run {run_id}", action.id)));
     let mut item_ids = Vec::new();
     if action.items_command.is_some() {
         let wanted = plan::check_ids(&args.items).map_err(|e| e.to_string())?;
-        item_ids = if dry_run || wanted.is_empty() { wanted } else { listed_items(action, user, wanted, &cancel)? };
+        item_ids =
+            if dry_run || wanted.is_empty() { wanted } else { listed_items(action, user, wanted, cancel, tell)? };
         if !dry_run && item_ids.is_empty() {
-            out(&format!("[PortableFix] {}: no item (--item) to work on - skipped.", action.id));
-            return Ok(ExitCode::from(2));
+            return Ok(None);
         }
     }
-    let scanners_lib = scanners.as_ref().map(|p| p.display().to_string());
+    let scanners_lib = scanners.map(|p| p.display().to_string());
     let ctx = RunContext {
         app_dir: &app_s,
         state_dir: &state_s,
-        run_id: &run_id,
+        run_id,
         target_user: user,
         temp_protect: temp_protect.as_deref(),
         item_ids: &item_ids,
         scanners_lib: scanners_lib.as_deref(),
     };
-    let prepared = plan::prepare_plan(action, dry_run, &ctx).map_err(|e| e.to_string())?;
+    let mut prepared = plan::prepare_plan(action, dry_run, &ctx).map_err(|e| e.to_string())?;
+    if let Some(accepted) = args.accept_risk.filter(|_| !dry_run) {
+        prepared = prepared.accept_risk(accepted);
+    }
     if let Some(items) = &prepared.items {
         write_items_file(items)?;
     }
@@ -518,17 +625,23 @@ fn run_action(
             &format!("{} started; its own entry follows when it ends.", action.id),
         );
         begun.dry_run = false;
-        begun.run_id = run_id.clone();
+        begun.run_id = run_id.to_owned();
         begun.subject = format!("{}/{}", module.module_id, action.id);
         begun.risk = action.risk.as_str().into();
         begun.elevated = elevated;
-        audit::append_entry(&state_dir, &run_id, &begun)
+        if let Some(accepted) = args.accept_risk.filter(|_| action.risk != RiskLevel::Safe) {
+            begun.decision = "proceed".into();
+            begun.warned = true;
+            let backup = args.backup.map_or("not given", engine::Backup::as_str);
+            begun.warning_text = format!("accept_risk {}, backup {backup}", accepted.as_str());
+        }
+        audit::append_entry(&state_dir, run_id, &begun)
             .map_err(|e| format!("refused: the audit log could not be written, nothing was changed: {e}"))?;
     }
-    out(&format!("[PortableFix] {} ...", action.id));
+    tell(Event::Heading(&format!("[PortableFix] {} ...", action.id)));
     let started = Instant::now();
-    let result = exec::run(&prepared, &opts, &cancel, &mut |line| out(line));
-    let mut failed = result.exit_code != 0;
+    let result = exec::run(&prepared, &opts, cancel, &mut |line| tell(Event::Line(line)));
+    let mut recorded = true;
 
     let mut entry = AuditEntry::new(
         &module.module_id,
@@ -538,7 +651,7 @@ fn run_action(
         &result.captured_output.join("\n"),
     );
     entry.dry_run = dry_run;
-    entry.run_id = run_id.clone();
+    entry.run_id = run_id.to_owned();
     entry.risk = action.risk.as_str().into();
     entry.elevated = elevated;
     entry.decision = if result.skipped_applied { "already_applied".into() } else { String::new() };
@@ -551,16 +664,17 @@ fn run_action(
     entry.target_user = user_name;
     entry.target_user_status = user_status;
     entry.duration_sec = Some(audit::round2(started.elapsed().as_secs_f64()));
-    if audit::append_entry(&state_dir, &run_id, &entry).is_err() {
-        out("[PortableFix] Could not write the audit log.");
-        failed = true;
+    if audit::append_entry(&state_dir, run_id, &entry).is_err() {
+        tell(Event::Line("[PortableFix] Could not write the audit log."));
+        recorded = false;
     }
     for finding in &entry.findings {
-        out(&finding_line(finding, opts.redact));
+        tell(Event::Finding(finding, &finding_line(finding, opts.redact)));
     }
+    let mut undo = undo::UndoOutcome::default();
     if !dry_run && !result.skipped_applied {
         let ops_state =
-            (!action.ops.is_empty()).then(|| PathBuf::from(plan::ops_state_path(&state_s, &run_id, &action.id)));
+            (!action.ops.is_empty()).then(|| PathBuf::from(plan::ops_state_path(&state_s, run_id, &action.id)));
         let run = undo::RunResult {
             exit_code: result.exit_code,
             target_user: user,
@@ -568,12 +682,13 @@ fn run_action(
             item_ids: &item_ids,
             payloads: &result.pfjson,
         };
-        let outcome = undo::undo_outcome(action, &run, &args.language);
-        if !outcome.steps.is_empty() || !outcome.irreversible.is_empty() {
-            let irreversible: Vec<String> = Some(outcome.irreversible).into_iter().filter(|i| !i.is_empty()).collect();
-            if undo::create_undo_script(&state_dir, &run_id, &outcome.steps, &irreversible, &[]).is_err() {
-                out("[PortableFix] Could not write undo.ps1.");
-                failed = true;
+        undo = undo::undo_outcome(action, &run, &args.language);
+        if !undo.steps.is_empty() || !undo.irreversible.is_empty() {
+            let irreversible: Vec<String> =
+                Some(undo.irreversible.clone()).filter(|i| !i.is_empty()).into_iter().collect();
+            if undo::create_undo_script(&state_dir, run_id, &undo.steps, &irreversible, &[]).is_err() {
+                tell(Event::Line("[PortableFix] Could not write undo.ps1."));
+                recorded = false;
             }
         }
     }
@@ -584,31 +699,30 @@ fn run_action(
     } else {
         format!("FAILED (exit {})", result.exit_code)
     };
-    out(&format!("[PortableFix] {}: {status}", action.id));
-    let problem = entry.findings.iter().any(|f| f.get("severity").and_then(|v| v.as_str()) != Some("ok"));
-    Ok(match (failed, problem) {
-        (true, _) => ExitCode::FAILURE,
-        (false, true) => ExitCode::from(2),
-        _ => ExitCode::SUCCESS,
-    })
+    tell(Event::Heading(&format!("[PortableFix] {}: {status}", action.id)));
+    Ok(Some(Ran { outcome: result, findings: entry.findings, undo, recorded }))
 }
 
-/// `action_service.check_state`: APPLIED / NOT_APPLIED / UNKNOWN.
-fn check_cmd(args: &Args) -> Result<ExitCode, String> {
-    if let Some(why) = exec_refusal(is_elevated(), args.verified) {
-        return Err(format!("refused: {why}"));
-    }
-    let (_, action) = find_action(args)?;
+/// `action_service.check_state`: `check_state` is APPLIED / NOT_APPLIED / UNKNOWN.
+fn check_state(args: &Args, catalog: &Catalog, cancel: &CancelHandle) -> Result<exec::RunOutcome, String> {
+    let (_, action) = find_action(args, catalog)?;
     let (user, _, _) = run_target(args)?;
-    let check = plan::check_plan(&action, user.as_ref()).ok_or("this action has no check_command")?;
+    let check = plan::check_plan(action, user.as_ref()).ok_or("this action has no check_command")?;
     let check = check.map_err(|e| e.to_string())?;
     let opts = RunOptions {
         inactivity: Some(exec::CHECK_INACTIVITY),
         hard_cap: Some(exec::CHECK_HARD_CAP),
         ..Default::default()
     };
-    let result = exec::run(&check, &opts, &cancel_handle(), &mut |_| {});
-    out(if result.exit_code == 0 { output::parse_check_state(&result.captured_output) } else { "UNKNOWN" });
+    let mut result = exec::run(&check, &opts, cancel, &mut |_| {});
+    let state = if result.exit_code == 0 { output::parse_check_state(&result.captured_output) } else { "UNKNOWN" };
+    result.check_state = Some(state);
+    Ok(result)
+}
+
+fn check_cmd(args: &Args) -> Result<ExitCode, String> {
+    let checked = check_state(args, &runnable_catalog(args)?, &cancel_handle())?;
+    out(checked.check_state.unwrap_or("UNKNOWN"));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -733,6 +847,10 @@ fn on_panic(info: &std::panic::PanicHookInfo) {
             .and_then(|mut log| log.write_all(entry.as_bytes()));
     }
     let line = format!("[PortableFix] internal error: {}", info.to_string().replace('\n', " "));
+    if std::env::args_os().nth(1).is_some_and(|command| command == "engine") {
+        engine::send(&engine::error(None, "internal_error", &line));
+        std::process::exit(query::EXIT_ERROR.into());
+    }
     let json = std::env::args_os().any(|a| a == "--json");
     query::print(&query::output(json, query::EXIT_ERROR, vec![], &[line]));
     std::process::exit(query::EXIT_ERROR.into());
@@ -758,11 +876,12 @@ fn main() -> ExitCode {
             eprintln!("pfx update-verify: {e}");
             ExitCode::FAILURE
         }),
-        "plan" | "run" | "check" | "undo" => {
+        "plan" | "run" | "check" | "undo" | "engine" => {
             let result = match args.command.as_str() {
                 "plan" => plan_cmd(&args).map(|()| ExitCode::SUCCESS),
                 "run" => run_cmd(&args),
                 "check" => check_cmd(&args),
+                "engine" => engine::run(&args),
                 _ => undo_cmd(&args),
             };
             result.unwrap_or_else(|e| {
@@ -804,7 +923,7 @@ mod tests {
         let args = parse_args(["run", "x"].map(String::from).into_iter()).unwrap();
         assert!(args.verified);
         let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
-        assert_eq!(args.root, exe_dir);
+        assert_eq!(args.root, pfx_core::temp::resolve(&exe_dir).unwrap());
         let args = parse_args(
             ["run", "x", "--unverified", "--root", "rel", "--state-dir", "st"].map(String::from).into_iter(),
         )
@@ -819,9 +938,32 @@ mod tests {
     #[test]
     fn temp_cleanups_are_no_longer_refused_but_above_safe_still_is() {
         let temp = action(|a| a.id == "user_temp");
-        assert_eq!(apply_refusal(&temp), None);
-        let moderate = action(|a| a.risk != RiskLevel::Safe);
-        assert!(apply_refusal(&moderate).unwrap().contains("SAFE"));
+        use engine::Backup::{Declined, Done};
+        assert_eq!(apply_refusal(&temp, None, None), None);
+        let moderate = action(|a| a.risk == RiskLevel::Moderate && !a.restarts_pc);
+        assert!(apply_refusal(&moderate, None, Some(Done)).unwrap().contains("SAFE"));
+        assert!(apply_refusal(&moderate, Some(RiskLevel::Moderate), None).unwrap().contains("backup must be given"));
+        for backup in [Done, Declined] {
+            assert_eq!(apply_refusal(&moderate, Some(RiskLevel::Moderate), Some(backup)), None);
+        }
+        let destructive = action(|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
+        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(Done)).unwrap().contains("MODERATE"));
+        assert_eq!(apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Done)), None);
+        let without = apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Declined));
+        assert!(without.unwrap().contains("not run without a backup"));
+        let restarts = action(|a| a.restarts_pc);
+        assert!(apply_refusal(&restarts, Some(RiskLevel::Destructive), Some(Done))
+            .unwrap()
+            .contains("restarts Windows"));
+    }
+
+    #[test]
+    fn in_app_the_root_is_the_folder_above() {
+        let root = |exe: &str| default_root(Path::new(exe)).unwrap();
+        assert_eq!(root("/stick/PortableFix/App/pfx.exe"), Path::new("/stick/PortableFix"));
+        assert_eq!(root("/stick/PortableFix/app/pfx.exe"), Path::new("/stick/PortableFix"));
+        assert_eq!(root("/repo/rust/target/debug/pfx.exe"), Path::new("/repo/rust/target/debug"));
+        assert_eq!(root("/x/MyApp/pfx.exe"), Path::new("/x/MyApp"));
     }
 
     #[test]

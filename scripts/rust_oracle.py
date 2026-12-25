@@ -8,7 +8,8 @@
                                           compares, and runs those that differ once more with Python
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
     rust_oracle.py cli-args <out.json>    what argparse makes of random command lines
-    rust_oracle.py compare-cli <pfx.exe>  a table of command lines through main.py and pfx: same bytes, exit code and files
+    rust_oracle.py compare-cli <pfx.exe>  a table of command lines through main.py and pfx: same bytes, exit code and files;
+                                          then `pfx engine` (its JSON lines) against Python's executor
 
 `resources` writes the constant texts (PowerShell fragments, the SK/EN table,
 the report's fixed head, CSS and script, the update swap script) once, so the
@@ -33,6 +34,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unicodedata
@@ -1119,8 +1121,207 @@ def compare_run_cli(pfx: Path) -> int:
         print(f"compare-cli: {len(cases)} preset command lines, {failed} mismatch(es), exit codes {sorted(codes)}")
         # 3 needs an older Windows.
         assert codes == {0, 1, 2, 4, 5}, codes
+        failed += compare_engine(pfx, app)
     finally:
         shutil.rmtree(app, ignore_errors=True)
+    return failed
+
+
+# Runs until it is ended.
+ENGINE_MODULE = """module_id: m93_engine
+category: DIAGNOSTICS
+actions:
+  - {id: t_wait, label_sk: \u010cakaj, label_en: Wait, risk: SAFE, command: "Write-Output 'going'; Start-Sleep 600", cleanup_command: "Start-Sleep 4"}
+  - {id: t_slow, label_sk: Pomaly, label_en: Slow, risk: SAFE, hard_cap_sec: 25, command: "Write-Output 'going'; Start-Sleep 600", cleanup_command: "Start-Sleep 4"}
+  - {id: t_tick, label_sk: Tik, label_en: Tick, risk: SAFE, command: "Write-Output 'going'; while (1) { Start-Sleep 1; Write-Output 'tick' }"}
+"""
+
+
+class Engine:
+    """`pfx engine` started from App\\, as the app starts it: no --root."""
+
+    def __init__(self, folder: Path, pfx: Path):
+        (folder / "App").mkdir(exist_ok=True)
+        exe = folder / "App" / "pfx.exe"
+        shutil.copy(pfx, exe)
+        self.state, self.seq = folder / "engine-state", 0
+        self.process = subprocess.Popen([str(exe), "engine", "--state-dir", str(self.state)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        # A reply that never comes must not hang the job.
+        self.guard = threading.Timer(300, self.process.kill)
+        self.guard.start()
+        self.hello = self.read()
+
+    def read(self) -> dict:
+        return json.loads(self.process.stdout.readline().decode("ascii"))
+
+    def send(self, kind: str, **fields) -> int:
+        self.seq += 1
+        self.process.stdin.write(json.dumps({"type": kind, "seq": self.seq, **fields}).encode() + b"\n")
+        self.process.stdin.flush()
+        return self.seq
+
+    def replies(self, seq: int) -> list[dict]:
+        """Up to the last reply to `seq`."""
+        found = []
+        while not found or found[-1]["type"] not in ("result", "error"):
+            reply = self.read()
+            assert reply["seq"] == seq, reply
+            found.append(reply)
+        return found
+
+    def ask(self, kind: str, **fields) -> list[dict]:
+        return self.replies(self.send(kind, **fields))
+
+    def log(self, run_id: str) -> list[dict]:
+        path = self.state / "Logs" / f"{run_id}.jsonl"
+        assert check_audit(path) == 0
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def close(self) -> list[dict]:
+        self.process.stdin.close()
+        rest = [json.loads(line) for line in self.process.stdout]
+        code = self.process.wait(60)
+        self.guard.cancel()
+        assert code == 0, code
+        return rest
+
+
+def compare_engine(pfx: Path, app: Path) -> int:
+    """Every made-up action through `pfx engine` and through Python's executor: same lines, records,
+    exit code, state and undo steps. Then the refusals, Cancel and the end of its input."""
+    for broken in (app / "Modules").glob("m92_broken*"):
+        shutil.rmtree(broken)
+    (app / "Modules" / "m93_engine").mkdir()
+    (app / "Modules" / "m93_engine" / "actions.yaml").write_text(ENGINE_MODULE, encoding="utf-8")
+    modules, errors = load_all_modules(app / "Modules")
+    actions = {a.id: a for m in modules for a in m.actions}
+    engine = Engine(app, pfx)
+    assert not errors and engine.hello["errors"] == [], (errors, engine.hello)
+    assert engine.hello["type"] == "hello" and engine.hello["protocol"] == 1, engine.hello
+    failed, runs = 0, 0
+    for action_id in [*_ALL[:-1], "t_problem"]:
+        action = actions[action_id]
+        item_ids = ["b2", "a1"] if action.items_command else None
+        for kind in ("preview", "run"):
+            dry_run = kind == "preview"
+            prepared = action_service.prepare_plan(
+                action, dry_run=dry_run, state_dir=app / "python-state", run_id="R", target_user=None, item_ids=item_ids)
+            run, lines = executor.PlanRun(prepared.plan, check_plan=action_service.check_plan(action, dry_run=dry_run, target_user=None)), []
+            code = run.run(lines.append)
+            undone = action_service.UndoOutcome()
+            if not dry_run and not run.skipped_applied:
+                undone = action_service.undo_outcome(action, code, language="sk", item_ids=item_ids, payloads=run.pfjson)
+            python = {
+                "exit_code": code, "output": run.captured_output, "pfjson": run.pfjson, "check_state": run.check_state,
+                "already_applied": run.skipped_applied, "undo_steps": undone.steps, "irreversible": undone.irreversible,
+                "recorded": True, "lines": lines, "findings": pfjson.findings(run.pfjson),
+            }
+            fields = {"items": item_ids} if item_ids else {}
+            if not dry_run:
+                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE", "backup": "declined"})
+            started, *told, result = engine.ask(kind, action=action_id, **fields)
+            rust = {k: v for k, v in result.items() if k not in ("type", "seq", "run_id")}
+            rust["lines"] = [r["text"] for r in told if r["type"] == "line"]
+            rust["findings"] = [r["finding"] for r in told if r["type"] == "finding"]
+            runs += 1
+            if python != rust or started["type"] != "started" or started["run_id"] != result.get("run_id"):
+                failed += 1
+                print(f"MISMATCH engine {kind} {action_id}\n  python: {python}\n  rust:   {started} {rust}")
+                continue
+            log = engine.log(result["run_id"])
+            assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
+            assert dry_run or log[0]["warning_text"] == ("" if action.risk.value == "SAFE" else "accept_risk MODERATE, backup declined"), log
+            undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
+            assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
+    checked = engine.ask("check", action="t_change")[-1]
+    assert (checked["check_state"], checked["output"]) == ("NOT_APPLIED", ["NOT_APPLIED"]), checked
+    listed = engine.ask("items", action="t_pick")[-1]
+    assert listed["items"] == [i.id for i in items_mod.parse_items(listed["output"])] == ["a1", "b2"], listed
+
+    # Refused: nothing runs and nothing is recorded.
+    before = sorted(engine.state.rglob("*"))
+    for code, kind, fields in [
+        ("refused", "run", {"action": "t_change"}), ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done"}), ("refused", "check", {"action": "t_read"}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done", "items": ["gone"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
+        ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
+        ("unknown_action", "run", {"action": "no_such"}),
+    ]:
+        reply = engine.ask(kind, **fields)[-1]
+        assert (reply["type"], reply.get("code")) == ("error", code), (kind, fields, reply)
+    [bad] = engine.ask("run", action="t_read", command="calc")
+    assert bad["code"] == "bad_request", bad
+    assert sorted(engine.state.rglob("*")) == before, "a refused request left a file"
+
+    def start_waiting(action_id="t_wait") -> tuple[int, str]:
+        seq = engine.send("run", action=action_id)
+        started, going = engine.read(), engine.read()
+        assert going["text"] == "going", going
+        return seq, started["run_id"]
+
+    seq, run_id = start_waiting()
+    assert engine.ask("check", action="t_change")[-1]["code"] == "busy"
+    cancel = engine.send("cancel", run_id=run_id)
+    last = {}
+    while last.keys() != {seq, cancel}:
+        reply = engine.read()
+        if reply["type"] == "result":
+            last[reply["seq"]] = reply
+    assert last[seq]["exit_code"] == executor.CANCELLED_EXIT_CODE, last
+    # The parent goes away: the run is ended, cleaned up and on record.
+    _, run_id = start_waiting()
+    rest = engine.close()
+    assert [rest[0].get("text"), rest[-2].get("text")] == [
+        "[PortableFix] Action cancelled by user.", "[PortableFix] Cleanup after termination finished (exit 0)."], rest
+    assert rest[-1]["exit_code"] == executor.CANCELLED_EXIT_CODE, rest
+    assert [(e["action_id"], e["exit_code"]) for e in engine.log(run_id)] == [("action_started", None), ("t_wait", -3)]
+    # It goes away while the cleanup of a cancelled or timed-out run is at work: that one is finished.
+    for action_id, code in (("t_wait", executor.CANCELLED_EXIT_CODE), ("t_slow", executor.TIMEOUT_EXIT_CODE)):
+        engine = Engine(app, pfx)
+        _, run_id = start_waiting(action_id)
+        if action_id == "t_wait":
+            engine.send("cancel", run_id=run_id)
+        while not engine.read().get("text", "").startswith("[PortableFix] Cleaning up"):
+            pass
+        rest = [r for r in engine.close() if r["type"] != "result" or "exit_code" in r]
+        assert rest[0]["text"] == "[PortableFix] Cleanup after termination finished (exit 0).", rest
+        assert rest[-1]["exit_code"] == code, rest
+    # Nobody reads the replies any more, stdin is still open: the run is ended. No window can open meanwhile.
+    engine = Engine(app, pfx)
+    _, run_id = start_waiting("t_tick")
+    engine.process.stdout.close()
+    until = time.monotonic() + 60
+    while len(engine.log(run_id)) < 2 and time.monotonic() < until:
+        time.sleep(1)
+    assert [e["exit_code"] for e in engine.log(run_id)] == [None, executor.CANCELLED_EXIT_CODE]
+    assert update_swap.mutex_present(WINDOW_MUTEX)
+    engine.process.stdin.close()
+    assert engine.process.wait(60) == 0
+    engine.guard.cancel()
+    assert not update_swap.mutex_present(WINDOW_MUTEX)
+    # During an update it does not start; beside its parent's window it does.
+    for mutex, code in ((UPDATE_MUTEX, 1), (WINDOW_MUTEX, 0)):
+        handle, _ = update_swap.create_mutex(mutex)
+        try:
+            done = subprocess.run([str(app / "App" / "pfx.exe"), "engine"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60)
+        finally:
+            update_swap.close_handle(handle)
+        assert (done.returncode, bool(done.stdout)) == (code, code == 0), (mutex, done)
+
+    # The same catalog in a folder anyone can write, without a signed manifest: the folder above App\\ is
+    # found, and nothing of it is trusted.
+    with tempfile.TemporaryDirectory(prefix="pf-engine-") as folder:
+        shutil.copytree(app / "Modules", Path(folder) / "Modules")
+        engine = Engine(Path(folder), pfx)
+        assert engine.hello["errors"], engine.hello
+        assert engine.ask("preview", action="t_read")[-1]["code"] == "unknown_action"
+        assert engine.close() == []
+    refused = subprocess.run([str(pfx.resolve()), "engine", "--root", str(app), "--unverified"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    assert (refused.returncode, refused.stdout) == (1, b""), refused
+    print(f"compare-cli: {runs} runs through pfx engine, {failed} mismatch(es)")
     return failed
 
 

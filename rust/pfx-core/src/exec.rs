@@ -4,8 +4,8 @@
 //! the cleanup command after a kill, and the state check before and after.
 //!
 //! The same rules as Python, in the same order:
-//! * stdout and stderr share one pipe; stdin is inherited (the cleanup gets
-//!   none); no console window (CREATE_NO_WINDOW);
+//! * stdout and stderr share one pipe; stdin is empty (of `pfx engine` it holds
+//!   the requests, and nobody answers a question here); no console window (CREATE_NO_WINDOW);
 //! * output is decoded and split by [`crate::output::Segmenter`]; progress
 //!   redraws are shown but not kept; `PFJSON:` lines are parsed, never shown;
 //! * no new line for `inactivity` or a run longer than `hard_cap` = timeout
@@ -35,7 +35,7 @@
 //! * the child gets System32's powershell.exe or nothing (no bare-name
 //!   search), no code-loading CLR/compat variables, PowerShell modules and
 //!   (elevated) programs from folders only an administrator can write, and
-//!   no handle of pfx but its own stdin and output pipe.
+//!   no handle of pfx but its output pipe.
 // The one module that starts processes; std's Command only off Windows (the tests on Linux).
 #![cfg_attr(not(windows), allow(clippy::disallowed_types, clippy::disallowed_methods))]
 
@@ -44,7 +44,7 @@ use crate::plan::ExecutionPlan;
 use crate::value::Value;
 use std::ffi::OsString;
 use std::io::{PipeWriter, Read};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,7 +82,7 @@ pub fn powershell_executable() -> Option<String> {
 }
 
 #[cfg(feature = "elevated-tests")]
-static ALLOW_ELEVATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ALLOW_ELEVATED: AtomicBool = AtomicBool::new(false);
 
 /// Test-only opt-out of the elevation refusal: hosted CI runners are
 /// elevated, and the tests that run stub plans must still run there. Exists only with
@@ -241,17 +241,26 @@ pub fn child_environment(
 /// Lets another thread end the run (`ProcessCanceller`): a cancel before the
 /// process starts is remembered, so a click can never be lost to that race.
 #[derive(Clone, Default)]
-pub struct CancelHandle(Arc<AtomicU32>);
+pub struct CancelHandle {
+    cancels: Arc<AtomicU32>,
+    stopped: Arc<AtomicBool>,
+}
 
 impl CancelHandle {
+    /// A person's Cancel. One more during the cleanup command ends that too.
     pub fn cancel(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+    /// Nobody waits for the run any more: ends the action, never its cleanup.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.count() > 0
+        self.count() > 0 || self.stopped.load(Ordering::SeqCst)
     }
+    /// Only of [`CancelHandle::cancel`].
     fn count(&self) -> u32 {
-        self.0.load(Ordering::SeqCst)
+        self.cancels.load(Ordering::SeqCst)
     }
 }
 
@@ -367,14 +376,14 @@ use std::process::Child;
 /// Where a child's stdout and stderr go.
 enum Output {
     Nowhere,
-    /// Both into one pipe; stdin is pfx's own.
+    /// Both into one pipe.
     Joined(PipeWriter),
     /// stdout, stderr.
     Separate(PipeWriter, PipeWriter),
 }
 
 /// Starts `program`, on Windows suspended ([`Killer::attach`] resumes it).
-/// stdin is empty except for [`Output::Joined`]. Our copies of the pipes'
+/// stdin is empty. Our copies of the pipes'
 /// write ends close here, or EOF would never come.
 #[cfg(windows)]
 fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
@@ -386,11 +395,10 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
     let elevated = crate::win::is_elevated();
     let env = child_environment(std::env::vars_os(), &system32, &windows, &machine_folders(&windows), elevated);
     let line = command_line(program, args);
-    let stdin = std::io::stdin();
     let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
     let stdio = match &output {
         Output::Nowhere => [nul.as_handle(); 3],
-        Output::Joined(both) => [stdin.as_handle(), both.as_handle(), both.as_handle()],
+        Output::Joined(both) => [nul.as_handle(), both.as_handle(), both.as_handle()],
         Output::Separate(out, err) => [nul.as_handle(), out.as_handle(), err.as_handle()],
     };
     crate::win::start_suspended(program, &line, &env, stdio)
@@ -400,11 +408,11 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
 fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args).stdin(Stdio::null());
     match output {
         Output::Joined(both) => cmd.stdout(both.try_clone()?).stderr(both),
-        Output::Separate(out, err) => cmd.stdin(Stdio::null()).stdout(out).stderr(err),
-        Output::Nowhere => cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
+        Output::Separate(out, err) => cmd.stdout(out).stderr(err),
+        Output::Nowhere => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
     cmd.spawn()
 }
@@ -488,11 +496,11 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
             sink.say("[PortableFix] Already applied - nothing to do (state check: APPLIED). Skipped.", true);
             return sink.out;
         }
-        if cancel.count() > 0 {
-            sink.say("[PortableFix] Action cancelled by user.", false);
-            sink.out.exit_code = CANCELLED_EXIT_CODE;
-            return sink.out;
-        }
+    }
+    if cancel.is_cancelled() {
+        sink.say("[PortableFix] Action cancelled by user.", false);
+        sink.out.exit_code = CANCELLED_EXIT_CODE;
+        return sink.out;
     }
     let inactivity = opts.inactivity.unwrap_or(INACTIVITY_TIMEOUT);
     let hard_cap = opts.hard_cap.unwrap_or(HARD_CAP);
@@ -509,7 +517,7 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
             cleanup(plan, &program, cancel, &mut |l| sink.say(l, false));
             TIMEOUT_EXIT_CODE
         }
-        End::Exited(_) if cancel.count() > 0 => {
+        End::Exited(_) if cancel.is_cancelled() => {
             sink.say("[PortableFix] Action cancelled by user.", false);
             cleanup(plan, &program, cancel, &mut |l| sink.say(l, false));
             CANCELLED_EXIT_CODE
@@ -627,7 +635,7 @@ fn run_process(
             std::thread::sleep(POLL);
         }
         let now = Instant::now();
-        if !killed && cancel.count() > 0 {
+        if !killed && cancel.is_cancelled() {
             killer.kill(&mut child);
             killed = true;
         }
@@ -724,7 +732,7 @@ pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) ->
                 break -1;
             }
         }
-        if !killed && cancel.count() > 0 {
+        if !killed && cancel.is_cancelled() {
             killer.kill(&mut child);
             killed = true;
         }
@@ -737,7 +745,7 @@ pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) ->
     // One PIPE_DRAIN for both: a grandchild may hold them open.
     let until = Instant::now() + PIPE_DRAIN;
     let (stdout, stderr) = (stdout.take(until), stderr.take(until));
-    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.count() > 0 })
+    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.is_cancelled() })
 }
 
 /// A pipe read on its own thread, as the output arrives.
