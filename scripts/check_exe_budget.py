@@ -29,7 +29,7 @@ import zlib
 # returning opengl32sw.dll does not.
 MAX_EXE_BYTES = 31_000_000
 MAX_UNPACKED_BYTES = 74_000_000
-# pfx.exe: 2,547,200 bytes on 2026-12-25 (static C runtime, crate list included).
+# pfx.exe: 2,739,712 bytes in CI on 2026-12-25 (static C runtime, crate list included).
 MAX_ENGINE_BYTES = 3_000_000
 
 # Archive names, lower case with "/" separators, fnmatch patterns. Nothing in
