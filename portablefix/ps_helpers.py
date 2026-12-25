@@ -96,6 +96,22 @@ HELPERS: dict[str, str] = {
         "function Test-PfFresh([string]$p) { $t = [IO.File]::GetLastWriteTimeUtc($p); $u = [DateTime]::UtcNow; "
         "($t -le $u) -and ($t -gt $u.AddHours(-12)) }"
     ),
+    # Add-Type for C# source. Windows PowerShell compiles it in %TEMP% and loads the
+    # DLL from there, so elevated that must not be the user's own folder: it is a new
+    # one directly in the Windows folder (not Windows\Temp, whose ACL varies), open to
+    # SYSTEM and Administrators only from the moment it exists. S-1-3-4 (owner rights)
+    # is needed: the files can belong to the user's own account, and an owner may
+    # otherwise change the ACL. Not elevated, %TEMP% is fine.
+    "Add-PfType": (
+        "function Add-PfType([string]$Code) { $old = $env:TMP, $env:TEMP; $d = ''; try { "
+        "if ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { "
+        "$acl = New-Object Security.AccessControl.DirectorySecurity; "
+        "$acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;S-1-3-4)'); "
+        "$d = [IO.Path]::GetDirectoryName([Environment]::SystemDirectory) + '\\PortableFix-' + [guid]::NewGuid().ToString('N'); "
+        "$null = [IO.Directory]::CreateDirectory($d, $acl); $env:TMP = $env:TEMP = $d }; "
+        "Add-Type -TypeDefinition $Code -EA Stop } "
+        "finally { $env:TMP, $env:TEMP = $old; if ($d) { try { [IO.Directory]::Delete($d, $true) } catch { } } } }"
+    ),
     # The full path of a winget.exe that starts, else a sentence saying why not.
     # Elevated: only the App Installer package under Program Files (from HKLM), and
     # only when its ACL lets nobody but administrators change it - never PATH or the

@@ -396,7 +396,7 @@ def test_m08_catalog_autologon_clears_the_lsa_secret_too():
     assert "[PfLsa]::Clear('DefaultPassword')" in action.command
     # STATUS_OBJECT_NAME_NOT_FOUND counts as cleared; other failures warn, never fail.
     assert "-1073741772" in action.command
-    lsa_part = action.command[action.command.index("Add-Type"):]
+    lsa_part = action.command[action.command.index("Add-PfType"):]
     assert "exit 1" not in lsa_part and "WARNING" in lsa_part
     assert "LSA" in action.description_en and "LSA" in action.description_sk
 
