@@ -127,15 +127,14 @@ def made_up_state(state: Path) -> None:
 
 
 def package(state: Path, host: str, run: str, dest: Path, redact: bool, names=None, **options) -> dict:
-    """What Python packs; `rendered`: what it gave the page renderer, and the page."""
+    """What Python packs; `rendered`: whether it could render the report page again."""
     rendered = []
     render = report.render_report_html
 
     def recorded(data):
-        call = {"data": json.dumps(data), "html": None}
-        rendered.append(call)
-        call["html"] = render(data)
-        return call["html"]
+        page = render(data)
+        rendered.append(page)
+        return page
 
     patches = [mock.patch.object(report, "render_report_html", recorded)]
     if names is not None:
@@ -153,7 +152,7 @@ def package(state: Path, host: str, run: str, dest: Path, redact: bool, names=No
     finally:
         for patch in patches:
             patch.stop()
-    case["rendered"] = rendered[0] if rendered else None
+    case["rendered"] = bool(rendered)
     return case
 
 
@@ -242,8 +241,8 @@ def main() -> None:
     out.write_text(json.dumps(result), encoding="utf-8")
     print({name: len(cases) for name, cases in result.items()})
     packages = result["packages"]
-    print(sum(1 for c in packages if c["rendered"] and c["rendered"]["html"]), "pages rendered again,",
-          sum(1 for c in packages if c["redact"] and not (c["rendered"] and c["rendered"]["html"])), "masked as text")
+    print(sum(1 for c in packages if c["rendered"]), "pages rendered again,",
+          sum(1 for c in packages if c["redact"] and not c["rendered"]), "masked as text")
 
 
 if __name__ == "__main__":

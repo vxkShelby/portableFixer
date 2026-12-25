@@ -9,6 +9,7 @@
 
 use crate::json;
 use crate::preflight::built_in_argv;
+use crate::report::html::render_report_html;
 use pfx_core::exec::{run_bounded, CancelHandle, RunError, MAX_CAPTURED_BYTES};
 use pfx_core::integrity::sha256_hex;
 use pfx_core::ops::ps_str;
@@ -296,22 +297,14 @@ impl LocalNames {
     }
 }
 
-/// "Redact for the client".
-#[derive(Clone, Copy)]
-pub struct Redaction<'a> {
-    pub names: &'a LocalNames,
-    /// `report.render_report_html` for the redacted report. None: the data is
-    /// not a report it can render, and the saved page is masked as text.
-    pub render_report: &'a dyn Fn(&Value) -> Option<String>,
-}
-
 #[derive(Clone, Copy, Default)]
 pub struct Options<'a> {
     /// The Windows reports to add ([`DIAGNOSTIC_REPORTS`]: minutes); empty: none.
     pub diagnostics: &'a [DiagnosticSpec],
     /// Whether the run was a DRY-RUN (said in diagnostics/README.txt).
     pub dry_run: bool,
-    pub redact: Option<Redaction<'a>>,
+    /// "Redact for the client": the names to mask.
+    pub redact: Option<&'a LocalNames>,
 }
 
 /// (index from 1, total, report file name).
@@ -591,7 +584,7 @@ fn write_redacted_sources(
     package: &mut Package,
     sources: &[(String, PathBuf)],
     hostname: &str,
-    redact: &Redaction,
+    names: &LocalNames,
     logs: &ScannerLogs,
 ) -> io::Result<()> {
     let source = |name: &str| sources.iter().find(|(arcname, _)| arcname == name).map(|(_, path)| path);
@@ -603,15 +596,15 @@ fn write_redacted_sources(
 
     // What the technician typed in stays readable; the computer name does not.
     let keep = values(report.as_ref().and_then(|data| data.get("job")));
-    let mut hosts = redact.names.hosts.clone();
+    let mut hosts = names.hosts.clone();
     hosts.push(hostname.to_owned());
-    let mut people = redact.names.people.clone();
+    let mut people = names.people.clone();
     // Every target user on record: an AzureAD or renamed account need not
     // match its profile folder.
     let targets: Vec<&str> = log.iter().flatten().filter_map(|e| e.get("target_user")?.as_str()).collect();
     people.extend(redaction::account_names(&targets));
 
-    let report = report.map(|data| redact_report_data(&data, &people, &redact.names.hosts));
+    let report = report.map(|data| redact_report_data(&data, &people, &names.hosts));
     let (keep, people, hosts) = (refs(&keep), refs(&people), refs(&hosts));
     let masked = |text: &str| redact_text(text, &keep, &people, &hosts);
     let mut log = Some(log);
@@ -620,7 +613,8 @@ fn write_redacted_sources(
         let text = match (name.as_str(), &report) {
             (REPORT_JSON, Some(report)) => dumps_indented_unicode(report),
             (REPORT_JSON, None) => masked(&unescape_json_text(&read()?)),
-            (REPORT_HTML, _) => match report.as_ref().and_then(redact.render_report) {
+            // No whole report: the saved page is masked as text.
+            (REPORT_HTML, _) => match report.as_ref().and_then(render_report_html) {
                 Some(html) => html,
                 None => escape_placeholders(masked(&read()?)),
             },
