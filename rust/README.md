@@ -393,7 +393,8 @@ every CI cargo call uses `--locked`.
 
 - licenses: only MIT / Apache-2.0 / BSD-3-Clause / Unicode-3.0;
 - advisories: any RUSTSEC advisory, unmaintained or unsound notice, or a
-  yanked version fails, also in the crates of the pinned `cargo-auditable`;
+  yanked version fails, also in the crates of the pinned `cargo-auditable`
+  (`deny-cargo-auditable.toml`, with its own exceptions);
 - bans: async runtimes, OpenSSL/native-tls/rustls, every HTTP and socket
   crate (reqwest, hyper, h2, ureq, curl, isahc, attohttpc, minreq, surf,
   socket2, mio), process crates (duct, subprocess, command-group),

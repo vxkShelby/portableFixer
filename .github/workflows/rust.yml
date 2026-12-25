@@ -116,7 +116,7 @@ jobs:
           rust-version: "1.100.1"  # rust/rust-toolchain.toml
 
       # release.yml compiles and runs it next to the engine it ships, so its own
-      # Cargo.lock is held to the same advisories. Outside rust/: not in that workspace.
+      # Cargo.lock is checked for advisories too. Outside rust/: not in that workspace.
       - name: Get the source of the pinned cargo-auditable
         if: runner.os == 'Linux'
         working-directory: .
@@ -129,13 +129,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/auditable.crate" -C cargo-auditable-src --strip-components=1
           test -f cargo-auditable-src/Cargo.lock
 
-      - name: Advisories for cargo-auditable's own crates (rust/deny.toml)
+      - name: Advisories for cargo-auditable's own crates (rust/deny-cargo-auditable.toml)
         if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
         with:
           manifest-path: cargo-auditable-src/Cargo.toml
           # cargo install builds no dev-dependencies.
-          arguments: --locked --exclude-dev --config rust/deny.toml
+          arguments: --locked --exclude-dev --config rust/deny-cargo-auditable.toml
           command: check
           command-arguments: advisories
           rust-version: "1.100.1"  # rust/rust-toolchain.toml

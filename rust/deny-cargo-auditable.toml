@@ -1,0 +1,17 @@
+# cargo-deny for the pinned cargo-auditable's own Cargo.lock (rust.yml, advisories only).
+# As strict as deny.toml, but its exceptions must not cover the crates pfx.exe ships.
+# On a new cargo-auditable release: raise the pin, then drop what is fixed here.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# cargo-auditable 0.7.8 (the newest on 2026-12-25) locks serde_json 1.0.145; fixed in 1.0.157.
+ignore = [
+    { id = "RUSTSEC-2026-0649", reason = "RawValue only: no crate in this graph turns on serde_json's raw_value feature" },
+    { id = "RUSTSEC-2026-0650", reason = "RawValue only: no crate in this graph turns on serde_json's raw_value feature" },
+    { id = "RUSTSEC-2026-0659", reason = "maps with bool keys only: neither cargo-auditable nor cargo_metadata reads one" },
+]
