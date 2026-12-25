@@ -8027,7 +8027,7 @@ def _ops_window(qtbot, tmp_path, monkeypatch, run_id, state: str | None, exit_co
     monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
     _, action = window._find_action("ops_tweak")
     # pfx.exe reads the action from its file and would not see the stand-in
-    # (its ops: rust_oracle.py compare-cli).
+    # (ops in Rust: the differential tests of pfx-core).
     monkeypatch.setattr(window, "_engine_job", lambda *args, **kwargs: None)
     save = ""
     if state is not None:
