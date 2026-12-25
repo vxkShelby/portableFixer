@@ -1168,6 +1168,7 @@ _STRINGS = {
         "report_run_facts": "Údaje o behu",
         "report_actions_counts": "spolu {total}: hotové {ok}, zlyhané {failed}, náhľad {dry}",
         # --- end of package R ---
+        "undo_lost_skipped": "Súbor undo.ps1 sa nepodarilo zapísať, preto boli zvyšné akcie, ktoré menia systém, vynechané: {actions}. Skontrolujte, či je na disku miesto a či sa naň dá zapisovať, a spustite ich znova.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -2338,6 +2339,7 @@ _STRINGS = {
         "report_run_facts": "Run facts",
         "report_actions_counts": "{total} in total: {ok} done, {failed} failed, {dry} preview",
         # --- end of package R ---
+        "undo_lost_skipped": "undo.ps1 could not be written, so the remaining actions that change the system were skipped: {actions}. Check that the drive has free space and can be written to, then run them again.",
     },
 }
 

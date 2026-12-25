@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from portablefix import backup_acl, elevation, undo
 from portablefix.audit_log import audit_log_path
+from portablefix.gui import confirm_dialog
 from portablefix.gui.main_window import MainWindow
 from portablefix.models import ModuleCategory
 from portablefix.settings import Settings
@@ -9622,3 +9623,226 @@ def test_run_and_cancel_never_show_together(qtbot, tmp_path):
         window._batch_active = False
     window._sync_run_bar()
     assert window.run_button.isVisible() and not window.cancel_button.isVisible()
+
+
+# --- undo.ps1 cannot be written: nothing more changes the system ---------------
+
+
+def _break_undo(monkeypatch, number: int) -> tuple[list, list]:
+    """undo.ps1 cannot be written from write `number` on. Returns the writes
+    and the notices shown to the technician."""
+    real, writes, notices = undo.create_undo_script, [], []
+
+    def write(*args, **kwargs):
+        writes.append(1)
+        if len(writes) >= number:
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(undo, "create_undo_script", write)
+    monkeypatch.setattr(confirm_dialog, "notify", lambda parent, title, text, **k: notices.append(text))
+    return writes, notices
+
+
+UNDO_LOST_YAML = """
+module_id: m02_cleanup
+category: CLEANUP
+actions:
+  - {id: change_thing, label_sk: Z, label_en: Change thing, risk: MODERATE, command: "Write-Output 1", undo_command: "Write-Output 2"}
+  - {id: tweak_thing, label_sk: U, label_en: Tweak thing, risk: MODERATE, command: "Write-Output 1"}
+  - {id: look_thing, label_sk: P, label_en: Look thing, risk: SAFE, command: "Write-Output 1"}
+  - {id: wipe_thing, label_sk: V, label_en: Wipe thing, risk: DESTRUCTIVE, command: "Write-Output 1"}
+"""
+
+
+@pytest.mark.parametrize("number, executed, skipped", [
+    # Before the first change; the undo step of the first change.
+    (1, ["look_thing"], ["Change thing", "Tweak thing", "Wipe thing"]),
+    (2, ["change_thing", "look_thing"], ["Tweak thing", "Wipe thing"]),
+])
+def test_batch_changes_nothing_more_once_undo_cannot_be_written(qtbot, tmp_path, monkeypatch, number, executed, skipped):
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_lost", yaml=UNDO_LOST_YAML)
+    monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
+    points = _stub_restore_point(monkeypatch)
+    _, notices = _break_undo(monkeypatch, number)
+    _answer_review(monkeypatch)
+    _check(window, "change_thing", "tweak_thing", "look_thing", "wipe_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    log_path = audit_log_path(tmp_path, "run_undo_lost")
+    assert _executed_action_ids(log_path) == executed
+    assert len(points) == number - 1
+    assert notices == [window._t("undo_lost_skipped").format(actions=", ".join(skipped))]
+    assert notices[0] in window.console.toPlainText()
+    [event] = _system_events(log_path, "undo_decision")
+    assert event["decision"] == "skip" and "undo.ps1 could not be written" in event["output"]
+
+
+def test_batch_after_a_lost_undo_runs_again_once_it_can_be_written(qtbot, tmp_path, monkeypatch):
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_back", yaml=UNDO_LOST_YAML)
+    monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
+    real = undo.create_undo_script
+    _break_undo(monkeypatch, 1)
+    _answer_review(monkeypatch)
+    _check(window, "change_thing")
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+    log_path = audit_log_path(tmp_path, "run_undo_back")
+    assert _executed_action_ids(log_path) == []
+
+    monkeypatch.setattr(undo, "create_undo_script", real)
+    _check(window, "change_thing")
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+    assert _executed_action_ids(log_path) == ["change_thing"]
+
+
+def test_a_failed_rewrite_of_an_unchanged_undo_script_is_not_taken_for_written(qtbot, tmp_path, monkeypatch):
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_cut", yaml=UNDO_LOST_YAML)
+    assert window._write_undo_script() is True
+    path = window._undo_script_path
+    path.unlink()
+
+    def cut_short(*args, **kwargs):
+        path.write_bytes(b"")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(undo, "create_undo_script", cut_short)
+    assert window._write_undo_script() is False
+    assert window._write_undo_script() is False
+
+
+def test_destructive_action_is_skipped_when_undo_is_lost_after_the_hive_backup(qtbot, tmp_path, monkeypatch):
+    from portablefix import hive_backup
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_hive")
+    monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
+    backups = []
+    monkeypatch.setattr(hive_backup, "save_hives", _fake_save_hives(backups))
+    _, notices = _break_undo(monkeypatch, 2)
+    _answer_review_with_hive_backup(monkeypatch)
+    _check(window, "wipe_thing", "tweak_one", "look_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    assert len(backups) == 1
+    assert _executed_action_ids(audit_log_path(tmp_path, "run_undo_hive")) == ["look_thing"]
+    assert notices == [window._t("undo_lost_skipped").format(actions="Wipe thing, Tweak one")]
+
+
+def test_action_that_restarts_windows_is_held_back_without_undo(qtbot, tmp_path, monkeypatch):
+    from portablefix import batch_resume
+
+    window = _restart_window(qtbot, tmp_path, monkeypatch, "run_undo_restart")
+    _, notices = _break_undo(monkeypatch, 1)
+    _answer_review(monkeypatch)
+    _check(window, "offline_thing", "look_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    log_path = audit_log_path(tmp_path, "run_undo_restart")
+    assert _executed_action_ids(log_path) == ["look_thing"]
+    assert notices == [window._t("undo_lost_skipped").format(actions="Offline scan")]
+    # No restart comes, so nothing says one does.
+    assert _system_events(log_path, "restart_pending") == []
+    assert batch_resume.load_pending(tmp_path) is None
+
+
+@pytest.mark.parametrize("number, count", [(1, 0), (2, 1)])
+def test_uninstall_stops_once_undo_cannot_be_written(qtbot, tmp_path, monkeypatch, number, count):
+    from portablefix import uninstaller
+    from portablefix.gui.main_window import _thread_running
+
+    names = ["App One", "App Two"]
+    ran = []
+    monkeypatch.setattr(uninstaller, "uninstall_program", lambda p, *a, **k: ran.append(p.name) or (True, "ok"))
+    window, card = _uninstaller_window(
+        qtbot, tmp_path, monkeypatch, "run_undo_uninst", [_fake_installed_program(n) for n in names], dry_run=False,
+    )
+    points = _stub_restore_point(monkeypatch)
+    _, notices = _break_undo(monkeypatch, number)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
+    for name in names:
+        _panel_checkbox(card, name).setChecked(True)
+
+    _primary_button(card).click()
+    qtbot.waitUntil(lambda: bool(notices), timeout=10000)
+    qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
+    qtbot.waitUntil(_tool_page(card).select_shown_button.isEnabled, timeout=10000)
+
+    assert len(ran) == count and len(points) == number - 1
+    left = [name for name in names if name not in ran]
+    assert len(notices) == 1 and all(name in notices[0] for name in left)
+    # What was not uninstalled stays in the list.
+    assert sorted(n for n in names if any(r.text().startswith(n) for r in _panel_rows(card))) == left
+    [event] = _system_events(audit_log_path(tmp_path, "run_undo_uninst"), "undo_decision")
+    assert event["decision"] == "skip" and all(name in event["output"] for name in left)
+
+
+@pytest.mark.parametrize("number, count", [(1, 0), (2, 1)])
+def test_leftover_cleanup_stops_once_undo_cannot_be_written(qtbot, tmp_path, monkeypatch, number, count):
+    from portablefix import uninstaller
+
+    orphans = [_fake_installed_program(f"Tool {n}", location=rf"C:\Gone\{n}") for n in ("One", "Two")]
+    removed = []
+    monkeypatch.setattr(backup_acl, "secured_backup_dir", lambda: tmp_path / "Secured")
+    monkeypatch.setattr(uninstaller, "backup_registry_key", lambda *a: True)
+    monkeypatch.setattr(uninstaller, "remove_registry_key", lambda hive, path: removed.append(path) or True)
+    window, card = _uninstaller_window(
+        qtbot, tmp_path, monkeypatch, "run_undo_orphan", [_fake_installed_program("Some App")], dry_run=True, orphans=orphans,
+    )
+    points = _stub_restore_point(monkeypatch)
+    _panel_checkbox(card, "Some App").setChecked(True)
+    _primary_button(card).click()
+    window.mode_live_button.click()
+    _, notices = _break_undo(monkeypatch, number)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
+    for orphan in orphans:
+        _panel_checkbox(card, orphan.name).setChecked(True)
+
+    _panel_button(card, window._t("uninstaller_clean_leftovers_button")).click()
+    qtbot.waitUntil(lambda: bool(notices), timeout=10000)
+
+    assert removed == [o.registry_path for o in orphans[:count]] and len(points) == number - 1
+    assert notices == [window._t("undo_lost_skipped").format(actions=", ".join(o.name for o in orphans[count:]))]
+
+
+@pytest.mark.parametrize("number, count", [(1, 0), (2, 1)])
+def test_program_updates_stop_once_undo_cannot_be_written(qtbot, tmp_path, monkeypatch, number, count):
+    from portablefix import winget_updates
+    from portablefix.gui.main_window import _thread_running
+
+    first = _fake_outdated_package()
+    second = winget_updates.OutdatedPackage(
+        name="Fake Player", id="Fake.Player", installed_version="1.0", available_version="2.0", source="winget",
+    )
+    ran = []
+    monkeypatch.setattr(winget_updates, "update_package", lambda p, *a, **k: ran.append(p.id) or (True, "ok", 0))
+    window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_undo_winget", False, first)
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [first, second])
+
+    def rows():
+        return [cb for cb in _panel_rows(card) if cb.toolTip() in (first.id, second.id)]
+
+    _panel_button(card, window._t("winget_refresh_button")).click()
+    qtbot.waitUntil(lambda: len(rows()) == 2, timeout=10000)
+    points = _stub_restore_point(monkeypatch)
+    _, notices = _break_undo(monkeypatch, number)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    for row in rows():
+        row.setChecked(True)
+
+    _primary_button(card).click()
+    qtbot.waitUntil(lambda: bool(notices), timeout=10000)
+    qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
+
+    assert len(ran) == count and len(points) == number - 1
+    [event] = _system_events(audit_log_path(tmp_path, "run_undo_winget"), "undo_decision")
+    left = {first.id, second.id} - set(ran)
+    assert len(notices) == 1 and all(f"_winget/{pid}" in event["output"] for pid in left)
+    assert not any(f"_winget/{pid}" in event["output"] for pid in ran)

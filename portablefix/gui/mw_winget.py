@@ -1,5 +1,6 @@
 """The program updates (winget) page."""
 
+import threading
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
@@ -629,7 +630,12 @@ class WingetPanelMixin:
             self._show_console()
             console.appendPlainText(self._t("winget_std_installing" if install else "winget_updating"))
             runner = winget_updates.WingetUpdateRunner(selected_packages, parent=self, install=install)
+            # The next package starts only once this one is in undo.ps1.
+            runner.recorded = threading.Semaphore(0)
             self._winget_update_runner = runner
+            # What has not run yet, and whether undo.ps1 was lost on the way.
+            waiting = dict(run_packages)
+            undo_state = {"lost": False}
 
             # A single winget call can legitimately take minutes with only a
             # busy/indeterminate bar to show for it - a ticking elapsed-time
@@ -660,6 +666,13 @@ class WingetPanelMixin:
                 elapsed_timer.start(1000)
 
             def on_package_finished(package_id: str, ok: bool, output: str, code=None) -> None:
+                try:
+                    record_package(package_id, ok, output, code)
+                finally:
+                    runner.recorded.release()
+
+            def record_package(package_id: str, ok: bool, output: str, code) -> None:
+                waiting.pop(package_id, None)
                 package = run_packages.get(package_id)
                 name = package.name if package is not None else package_id
                 # Recorded before any widget is touched, so a console error
@@ -676,7 +689,9 @@ class WingetPanelMixin:
                 if not ok:
                     irreversible += " - exit 1"
                 self._irreversible_actions.append(irreversible)
-                self._write_undo_script()
+                if not self._write_undo_script():
+                    undo_state["lost"] = True
+                    runner.request_stop()
                 elapsed_timer.stop()
                 elapsed_state["package_id"] = None
                 status = self._t("status_ok") if ok else self._t("status_failed")
@@ -710,6 +725,7 @@ class WingetPanelMixin:
                     show_details()
 
             def on_package_cancelled(package_id: str, output: str, started: bool) -> None:
+                waiting.pop(package_id, None)
                 package = run_packages.get(package_id)
                 name = package.name if package is not None else package_id
                 counts["cancelled"] += 1
@@ -741,6 +757,11 @@ class WingetPanelMixin:
                     console.appendPlainText(output)
 
             def on_all_finished() -> None:
+                if undo_state["lost"] and waiting:
+                    self._report_skipped_without_undo(
+                        [f"_winget/{package_id}" for package_id in waiting], [p.name for p in waiting.values()],
+                        console.appendPlainText,
+                    )
                 cancel_btn.setVisible(False)
                 cancel_state["cancelled"] = False
                 set_controls_enabled(True)

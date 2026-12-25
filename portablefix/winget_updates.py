@@ -810,6 +810,9 @@ class WingetUpdateRunner(QThread):
         self._stop_requested = False
         self._cancel_requested = False
         self._canceller = ProcessCanceller()
+        # A semaphore the panel releases once a finished package is on record;
+        # the next one waits for it. None: no waiting.
+        self.recorded = None
         self.finished.connect(self.deleteLater)
 
     def request_stop(self) -> None:
@@ -842,6 +845,9 @@ class WingetUpdateRunner(QThread):
                 self._emit_cancelled(self._packages[index + 1:])
                 break
             self.package_finished.emit(package.id, ok, output, code)
+            if self.recorded is not None:
+                while not self.recorded.acquire(timeout=0.2) and not self._stop_requested:
+                    pass
         self.all_finished.emit()
 
     def _emit_cancelled(self, packages: list[OutdatedPackage]) -> None:

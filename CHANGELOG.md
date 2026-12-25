@@ -10,6 +10,10 @@ this repository.
 
 ## Unreleased
 
+- Window: when undo.ps1 cannot be written, the remaining actions that change
+  the system are skipped, and an action that restarts Windows does not run.
+  Uninstalling, leftover cleanup and program updates stop the same way. A
+  message names what was skipped.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can

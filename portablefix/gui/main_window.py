@@ -463,6 +463,9 @@ class MainWindow(
         # last written to undo.ps1 - the lists only ever grow, so the lengths
         # identify it.
         self._undo_written_state: tuple[int, int, int] | None = None
+        # undo.ps1 could not be written in this batch - from then on nothing
+        # more in it may change the system.
+        self._undo_lost = False
         # Batches across a restart (research G03). The PC stays awake while a
         # batch runs; tests swap in a recording KeepAwake.
         self._keep_awake = batch_resume.KeepAwake()
@@ -1453,7 +1456,8 @@ class MainWindow(
         the same way, with the same "continue without it?" question when it
         fails. on_done(proceed) is called once it is settled - never after
         the window started closing. False when it could not be started (a
-        restore point is already being made); the caller then does nothing.
+        restore point is already being made, or undo.ps1 cannot be written);
+        the caller then does nothing.
         subjects: every program/package this one point guards - all of them
         are logged, so the report does not read as if only the first had
         a way back."""
@@ -1479,6 +1483,11 @@ class MainWindow(
             return False
         console.setVisible(True)
         self._show_console()
+        if not self._write_undo_script():
+            self._report_skipped_without_undo(
+                subjects, [s.split("/", 1)[-1].removeprefix("orphan_cleanup:") for s in subjects], console.appendPlainText,
+            )
+            return False
         console.appendPlainText(self._t("panel_restore_point_running"))
         runner = restore_point.RestorePointRunner(f"PortableFix {self.run_id}", parent=self)
         runner.result_ready.connect(
@@ -1667,6 +1676,35 @@ class MainWindow(
 
         self._queue = [aid for aid in self._queue if not _is_high_risk(aid)]
 
+    @staticmethod
+    def _needs_undo_script(module: ModuleDef, action: ActionDef) -> bool:
+        return preflight.needs_restore_point(module, action) or action.restarts_pc
+
+    def _skip_without_undo(self, module: ModuleDef, action: ActionDef) -> None:
+        """Without undo.ps1 nothing more in this batch may change the system
+        or restart it: skips `action` and every such one still queued."""
+        queued = [(aid, *self._find_action(aid)) for aid in self._queue]
+        skipped = [(module, action)] + [(m, a) for _, m, a in queued if self._needs_undo_script(m, a)]
+        self._queue = [aid for aid, m, a in queued if not self._needs_undo_script(m, a)]
+        self._report_skipped_without_undo(
+            [f"{m.module_id}/{a.id}" for m, a in skipped], [a.label(self.settings.language) for _, a in skipped],
+            self._append_console,
+        )
+        self._run_next()
+
+    def _report_skipped_without_undo(self, subjects: list[str], names: list[str], append_console) -> None:
+        self._log_system_event(
+            "undo_decision", 0,
+            "undo.ps1 could not be written, so the remaining actions that change the system were skipped: "
+            f"{', '.join(subjects)}.",
+            subject=subjects[0], subjects=subjects if len(subjects) > 1 else None, decision="skip",
+        )
+        if self._closed:
+            return
+        text = self._t("undo_lost_skipped").format(actions=", ".join(names))
+        append_console(text)
+        confirm_dialog.notify(self, self._t("app_title"), text, language=self.settings.language, warning=True)
+
     def _take_snapshot(self) -> dict:
         # GUI thread, at batch start and end - snapshot.py keeps it bounded
         # (time-budgeted folder walks, no process spawns) and never raises.
@@ -1816,6 +1854,7 @@ class MainWindow(
         self._queue = queue
         self._queue_total = len(self._queue)
         self._restore_point_attempted = False
+        self._undo_lost = False
         self._batch_results = []
         self._failure_hints = {}
         self._action_durations = {}
@@ -2322,6 +2361,9 @@ class MainWindow(
             self.progress_bar.setValue(position - 1)
             self._update_progress_eta([action_id, *self._queue])
 
+        if self._undo_lost and not self._batch_dry_run and self._needs_undo_script(module, action):
+            self._skip_without_undo(module, action)
+            return
         needs_restore_point = preflight.needs_restore_point(module, action)
         if needs_restore_point and not self._restore_point_attempted and not self._batch_dry_run:
             panel_runner = self._pending_panel_restore_point_runner
@@ -2335,7 +2377,9 @@ class MainWindow(
                 QTimer.singleShot(500, self._run_next)
                 return
             self._restore_point_attempted = True
-            self._write_undo_script()
+            if not self._write_undo_script():
+                self._skip_without_undo(module, action)
+                return
             rp_runner = restore_point.RestorePointRunner(f"PortableFix {self.run_id}", parent=self)
             rp_runner.result_ready.connect(
                 lambda success, detail, info, m=module, a=action: self._on_restore_point_checked(success, detail, m, a, info)
@@ -2399,6 +2443,9 @@ class MainWindow(
             self._append_console(
                 self._t("hive_backup_done").format(path=dest) if success else self._t("hive_backup_failed_console")
             )
+        if self._undo_lost:
+            self._skip_without_undo(module, action)
+            return
         if not success:
             proceed = confirm_dialog.ask(
                 self, self._t("app_title"), self._t("hive_backup_failed_confirm"),
@@ -2538,16 +2585,19 @@ class MainWindow(
         )
 
     def _prepare_for_restart(self, module: ModuleDef, action: ActionDef) -> None:
-        """Before an action that restarts Windows at once (G03): what is still
-        queued goes to the resume file, then undo.ps1, the audit record and
-        the report are written - the action runs only once they exist."""
+        """Before an action that restarts Windows at once (G03): undo.ps1 is
+        written first - without it the action does not run. Then what is still
+        queued goes to the resume file, and the audit record and the report
+        are written."""
+        if not self._write_undo_script():
+            self._skip_without_undo(module, action)
+            return
         self._pre_restart_prepared.add(action.id)
         saved = self._save_resume(action.id) if self._queue else False
         self._log_restart_pending(module, action, saved, immediate=True)
         # The PC may not come back to this process: the time so far goes in
         # the report written now.
         self._log_batch_duration()
-        self._write_undo_script()
         self._append_console(self._t("restart_writing_report").format(action=action.label(self.settings.language)))
         # Everything up to this point, snapshot included - the PC may not
         # come back to this process.
@@ -2833,7 +2883,9 @@ class MainWindow(
                 self._restart_needed_after = action.id
             self._queue = []
 
-    def _write_undo_script(self) -> None:
+    def _write_undo_script(self) -> bool:
+        """False when undo.ps1 could not be written: the caller must not
+        change the system any further."""
         # LIFO order puts the newest step at the top, so each change is a
         # rewrite - but only an actual change: every later batch's
         # pre-restore-point write used to rewrite an identical file. The
@@ -2844,7 +2896,8 @@ class MainWindow(
             and self._undo_script_path is not None
             and self._undo_script_path.exists()
         ):
-            return
+            return True
+        written = True
         try:
             self._undo_script_path = undo.create_undo_script(
                 self.state_dir, self.run_id, steps=list(reversed(self._undo_steps)),
@@ -2853,6 +2906,10 @@ class MainWindow(
             )
             self._undo_written_state = state
         except OSError:
+            written = False
+            self._undo_lost = True
+            # The file may be cut short now, so the next call writes it again.
+            self._undo_written_state = None
             if not self._closed:
                 self._report_write_failure()
         # A batch saved for after a restart under this run_id rewrites
@@ -2866,6 +2923,7 @@ class MainWindow(
         except OSError:
             if not self._closed:
                 self._report_write_failure()
+        return written
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
