@@ -564,7 +564,8 @@ PowerShell.
   (`restarts_pc: true` in `actions.yaml`, today Defender's *Offline
   scan*) always runs last in a batch. Before it the audit log
   (`restart_pending` event), `undo.ps1` and the HTML report are
-  written, so the record survives the immediate restart. An action
+  written, so the record survives the immediate restart; if one of
+  them cannot be written, the action does not run. An action
   whose change only a restart completes, and which later actions would
   otherwise run against half-way (`restart_before_next: true`: *Full
   disk check at restart* and *Uninstall last update*), stops the batch

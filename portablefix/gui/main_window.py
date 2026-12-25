@@ -1693,15 +1693,39 @@ class MainWindow(
         self._run_next()
 
     def _report_skipped_without_undo(self, subjects: list[str], names: list[str], append_console) -> None:
+        self._report_skipped(
+            "undo_decision", "undo.ps1 could not be written, so the remaining actions that change the system were skipped",
+            "undo_lost_skipped", subjects, names, append_console,
+        )
+
+    def _skip_restart_without_record(self, module: ModuleDef, action: ActionDef) -> None:
+        """Without the report and the audit record nothing restarts Windows:
+        skips `action` and every such one still queued."""
+        if self._resume_saved_for == action.id:
+            # No restart comes, so there is nothing to continue after it.
+            batch_resume.discard_pending(self.state_dir)
+            self._resume_saved_for = ""
+        queued = [(aid, *self._find_action(aid)) for aid in self._queue]
+        skipped = [(module, action)] + [(m, a) for _, m, a in queued if a.restarts_pc]
+        self._queue = [aid for aid, _, a in queued if not a.restarts_pc]
+        self._report_skipped(
+            "restart_decision",
+            "The report or the audit record could not be written, so the actions that restart Windows were skipped",
+            "restart_record_lost_skipped", [f"{m.module_id}/{a.id}" for m, a in skipped],
+            [a.label(self.settings.language) for _, a in skipped], self._append_console,
+        )
+        self._run_next()
+
+    def _report_skipped(
+        self, kind: str, why: str, text_key: str, subjects: list[str], names: list[str], append_console,
+    ) -> None:
         self._log_system_event(
-            "undo_decision", 0,
-            "undo.ps1 could not be written, so the remaining actions that change the system were skipped: "
-            f"{', '.join(subjects)}.",
+            kind, 0, f"{why}: {', '.join(subjects)}.",
             subject=subjects[0], subjects=subjects if len(subjects) > 1 else None, decision="skip",
         )
         if self._closed:
             return
-        text = self._t("undo_lost_skipped").format(actions=", ".join(names))
+        text = self._t(text_key).format(actions=", ".join(names))
         append_console(text)
         confirm_dialog.notify(self, self._t("app_title"), text, language=self.settings.language, warning=True)
 
@@ -2526,6 +2550,9 @@ class MainWindow(
         )
 
     def _log_system_event(self, action_id: str, exit_code: int | None, output: str, **fields) -> None:
+        self._append_system_entry(self._system_entry(action_id, exit_code, output, **fields))
+
+    def _system_entry(self, action_id: str, exit_code: int | None, output: str, **fields):
         # Safety facts about the run (restore point, the technician's answers
         # to safety prompts) go in the same audit log as the actions, under
         # the "_system" module report.py lists in its safety section.
@@ -2533,16 +2560,20 @@ class MainWindow(
         # runs for real in DRY-RUN mode (G1). The review screen, before
         # _batch_active is set, passes dry_run itself.
         dry_run = fields.pop("dry_run", self._batch_dry_run if self._batch_active else self.settings.dry_run)
-        entry = make_entry(
+        return make_entry(
             "_system", action_id, fields.pop("command", ""), exit_code, output,
             dry_run, self.run_id, elevated=self.is_admin,
             **{**self.target_user.audit_fields(), **fields},
         )
+
+    def _append_system_entry(self, entry) -> bool:
         try:
             append_entry(self.state_dir, self.run_id, entry)
         except OSError:
             if not self._closed:
                 self._report_write_failure()
+            return False
+        return True
 
     def _save_resume(self, restart_action_id: str) -> bool:
         """Saves what is still queued to the resume file (G03). False when
@@ -2569,7 +2600,7 @@ class MainWindow(
         self._resume_saved_for = restart_action_id
         return True
 
-    def _log_restart_pending(self, module: ModuleDef, action: ActionDef, saved: bool, immediate: bool) -> None:
+    def _restart_pending_entry(self, module: ModuleDef, action: ActionDef, saved: bool, immediate: bool):
         waiting = ", ".join(self._queue)
         if immediate:
             output = f"{action.id} restarts Windows immediately - report and undo.ps1 written before it runs."
@@ -2580,21 +2611,22 @@ class MainWindow(
                 f" Saved to continue after the restart: {waiting}." if saved
                 else f" Could not save the rest of the batch ({waiting}) - start it again by hand after the restart."
             )
-        self._log_system_event(
+        return self._system_entry(
             "restart_pending", 0, output, risk=action.risk.value, subject=f"{module.module_id}/{action.id}",
         )
 
     def _prepare_for_restart(self, module: ModuleDef, action: ActionDef) -> None:
         """Before an action that restarts Windows at once (G03): undo.ps1 is
-        written first - without it the action does not run. Then what is still
-        queued goes to the resume file, and the audit record and the report
-        are written."""
+        written first, then what is still queued goes to the resume file, and
+        the report and the audit record are written. The action does not run
+        when undo.ps1, the report or the audit record could not be written."""
         if not self._write_undo_script(force=True):
             self._skip_without_undo(module, action)
             return
         self._pre_restart_prepared.add(action.id)
         saved = self._save_resume(action.id) if self._queue else False
-        self._log_restart_pending(module, action, saved, immediate=True)
+        # In the report already, in the audit log only once that is written.
+        entry = self._restart_pending_entry(module, action, saved, immediate=True)
         # The PC may not come back to this process: the time so far goes in
         # the report written now.
         self._log_batch_duration()
@@ -2607,14 +2639,19 @@ class MainWindow(
             self._snapshot_before, self._snapshot_after,
             job=self._job_info(), storage_fallback=self._storage_fallback,
             redact=self.settings.redact_for_client, branding=self.settings.branding_info(), parent=self,
+            pending_entry=dataclasses.asdict(entry),
         )
         runner.result_ready.connect(
-            lambda html_path, write_failed, m=module, a=action: self._on_pre_restart_report_ready(html_path, write_failed, m, a)
+            lambda html_path, write_failed, m=module, a=action, e=entry: self._on_pre_restart_report_ready(
+                html_path, write_failed, m, a, e,
+            )
         )
         self._report_runner = runner
         runner.start()
 
-    def _on_pre_restart_report_ready(self, html_path, write_failed: bool, module: ModuleDef, action: ActionDef) -> None:
+    def _on_pre_restart_report_ready(
+        self, html_path, write_failed: bool, module: ModuleDef, action: ActionDef, entry,
+    ) -> None:
         self._report_runner = None
         if write_failed and not self._closed:
             self._report_write_failure()
@@ -2625,6 +2662,11 @@ class MainWindow(
                 batch_resume.discard_pending(self.state_dir)
                 self._resume_saved_for = ""
             self._run_next()
+            return
+        # The report of a restart that is skipped here is written again at the
+        # end of the batch, without it.
+        if html_path is None or not self._append_system_entry(entry):
+            self._skip_restart_without_record(module, action)
             return
         self._restart_report_path = html_path
         self._dispatch_action(module, action)
@@ -2878,7 +2920,7 @@ class MainWindow(
         if action.restart_before_next and exit_code == 0 and self._queue and not self._cancel_requested:
             module, _ = self._find_action(action.id)
             saved = self._save_resume(action.id)
-            self._log_restart_pending(module, action, saved, immediate=False)
+            self._append_system_entry(self._restart_pending_entry(module, action, saved, immediate=False))
             if saved:
                 self._restart_needed_after = action.id
             self._queue = []

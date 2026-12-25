@@ -11,9 +11,10 @@ this repository.
 ## Unreleased
 
 - Window: when undo.ps1 cannot be written, the remaining actions that change
-  the system are skipped, and an action that restarts Windows does not run.
-  Uninstalling, leftover cleanup and program updates stop the same way. A
-  message names what was skipped.
+  the system are skipped. Uninstalling, leftover cleanup and program updates
+  stop the same way. An action that restarts Windows does not run when
+  undo.ps1, the report or the audit log cannot be written. A message names
+  what was skipped. A failed write no longer destroys the previous undo.ps1.
 - A client package with "Redact for the client" also masks names in scanner logs
   saved as UTF-16. A scanner log that is not readable text is left out, and the
   package's README names it. Such a package is no longer refused when an

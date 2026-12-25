@@ -361,8 +361,13 @@ def build_report_data(
     job: dict | None = None,
     storage_fallback: bool = False,
     branding: dict | None = None,
+    pending_entry: dict | None = None,
 ) -> dict:
+    """`pending_entry`: an audit entry that is logged only once this report
+    is written (the restart that is about to come)."""
     entries = _read_audit_entries(base_dir, run_id)
+    if pending_entry is not None:
+        entries.append(pending_entry)
     actions = []
     events = []
     for entry in entries:
@@ -1861,10 +1866,11 @@ def generate_report(
     storage_fallback: bool = False,
     redact: bool = False,
     branding: dict | None = None,
+    pending_entry: dict | None = None,
 ) -> tuple[Path, Path]:
     data = build_report_data(
         base_dir, run_id, modules, language, snapshot_before, snapshot_after, job,
-        storage_fallback=storage_fallback, branding=branding,
+        storage_fallback=storage_fallback, branding=branding, pending_entry=pending_entry,
     )
     # The file name keeps the real computer name - the history is looked up by it.
     # That technician copy is always the full, unredacted report; with
@@ -1960,10 +1966,13 @@ class ReportRunner(QThread):
     def __init__(self, base_dir: Path, run_id: str, modules: list[ModuleDef], language: str,
                  snapshot_before: dict, snapshot_after: dict, job: dict | None = None,
                  storage_fallback: bool = False, redact: bool = False, branding: dict | None = None,
-                 parent=None):
+                 parent=None, pending_entry: dict | None = None):
         super().__init__(parent)
         self._args = (base_dir, run_id, modules, language, snapshot_before, snapshot_after)
-        self._kwargs = {"job": job, "storage_fallback": storage_fallback, "redact": redact, "branding": branding}
+        self._kwargs = {
+            "job": job, "storage_fallback": storage_fallback, "redact": redact, "branding": branding,
+            "pending_entry": pending_entry,
+        }
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:

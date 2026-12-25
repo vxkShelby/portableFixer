@@ -549,7 +549,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   (`restarts_pc: true` v `actions.yaml`, dnes *Offline sken* Defendera),
   beží v dávke vždy posledná. Pred ňou sa zapíše audit log (udalosť
   `restart_pending`), `undo.ps1` aj HTML report, takže záznam ostane,
-  aj keď sa PC hneď reštartuje. Akcia, ktorej zmenu dokončí až reštart
+  aj keď sa PC hneď reštartuje; ak sa niečo z toho zapísať nedá,
+  akcia sa nespustí. Akcia, ktorej zmenu dokončí až reštart
   a ďalšie akcie by bežali proti rozpracovanému stavu
   (`restart_before_next: true`: *Plná kontrola disku pri reštarte* a
   *Odinštalovanie poslednej aktualizácie*), po úspechu dávku zastaví.

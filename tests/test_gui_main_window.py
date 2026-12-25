@@ -7657,6 +7657,8 @@ def test_restarting_action_runs_last_after_the_report_and_undo_are_written(qtbot
     assert "undo-tweak" in seen_at_dispatch["undo"]
     kinds = [(e["module_id"], e["action_id"]) for e in _audit_entries(log_path)]
     assert kinds.index(("_system", "restart_pending")) < kinds.index(("m02_cleanup", "offline_thing"))
+    [html] = (tmp_path / "Reports").glob("*.html")
+    assert window._t("report_restart_immediate") in html.read_text(encoding="utf-8")
     [pending] = _system_events(log_path, "restart_pending")
     assert pending["subject"] == "m02_cleanup/offline_thing"
     # The review screen said so.
@@ -9754,7 +9756,8 @@ def _start_two_uninstalls(qtbot, tmp_path, monkeypatch, run_id, names):
     ran = []
     monkeypatch.setattr(uninstaller, "uninstall_program", lambda p, *a, **k: ran.append(p.name) or (True, "ok"))
     window, card = _uninstaller_window(
-        qtbot, tmp_path, monkeypatch, run_id, [_fake_installed_program(n) for n in names], dry_run=False,
+        qtbot, tmp_path, monkeypatch, run_id, [_fake_installed_program(n, registry_path=rf"SOFTWARE\Uninstall\{i}") for i, n in enumerate(names)],
+        dry_run=False,
     )
     _stub_restore_point(monkeypatch)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
@@ -9844,6 +9847,57 @@ def test_action_that_restarts_windows_is_held_back_without_undo(qtbot, tmp_path,
     # No restart comes, so nothing says one does.
     assert _system_events(log_path, "restart_pending") == []
     assert batch_resume.load_pending(tmp_path) is None
+
+
+@pytest.mark.parametrize("broken", ["report", "audit"])
+def test_action_that_restarts_windows_is_held_back_without_report_or_audit_record(qtbot, tmp_path, monkeypatch, broken):
+    from portablefix import batch_resume, report
+    from portablefix.gui import main_window as main_window_module
+
+    window = _restart_window(
+        qtbot, tmp_path, monkeypatch, "run_record_lost", yaml=RESTART_YAML.replace("offline_thing", "offline_one") + """
+  - {id: offline_two, label_sk: D, label_en: Second scan, risk: REQUIRES_REBOOT, restarts_pc: true, changes_system: false, command: "Write-Output 1"}
+""",
+    )
+    _, notices = _break_undo(monkeypatch, 99)
+    _answer_review(monkeypatch)
+    failures = []
+    if broken == "report":
+        real_report = report.generate_report
+
+        def generate(*args, **kwargs):
+            if kwargs.get("pending_entry") is not None:
+                failures.append(1)
+                raise OSError("disk full")
+            return real_report(*args, **kwargs)
+
+        monkeypatch.setattr(report, "generate_report", generate)
+    else:
+        real_append = main_window_module.append_entry
+
+        def append(base_dir, run_id, entry):
+            if entry.action_id == "restart_pending":
+                failures.append(1)
+                raise OSError("disk full")
+            real_append(base_dir, run_id, entry)
+
+        monkeypatch.setattr(main_window_module, "append_entry", append)
+    _check(window, "offline_one", "offline_two", "look_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    log_path = audit_log_path(tmp_path, "run_record_lost")
+    assert failures == [1]
+    assert _executed_action_ids(log_path) == ["look_thing"]
+    assert notices == [window._t("restart_record_lost_skipped").format(actions="Offline scan, Second scan")]
+    assert _system_events(log_path, "restart_pending") == []
+    [event] = _system_events(log_path, "restart_decision")
+    assert event["decision"] == "skip"
+    assert batch_resume.load_pending(tmp_path) is None
+    # The report written at the end does not speak of a restart either.
+    [html] = (tmp_path / "Reports").glob("*.html")
+    assert window._t("report_restart_immediate") not in html.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("number, count", [(1, 0), (2, 1)])
