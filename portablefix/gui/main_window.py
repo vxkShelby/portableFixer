@@ -1483,7 +1483,7 @@ class MainWindow(
             return False
         console.setVisible(True)
         self._show_console()
-        if not self._write_undo_script():
+        if not self._write_undo_script(force=True):
             self._report_skipped_without_undo(
                 subjects, [s.split("/", 1)[-1].removeprefix("orphan_cleanup:") for s in subjects], console.appendPlainText,
             )
@@ -2377,7 +2377,7 @@ class MainWindow(
                 QTimer.singleShot(500, self._run_next)
                 return
             self._restore_point_attempted = True
-            if not self._write_undo_script():
+            if not self._write_undo_script(force=True):
                 self._skip_without_undo(module, action)
                 return
             rp_runner = restore_point.RestorePointRunner(f"PortableFix {self.run_id}", parent=self)
@@ -2589,7 +2589,7 @@ class MainWindow(
         written first - without it the action does not run. Then what is still
         queued goes to the resume file, and the audit record and the report
         are written."""
-        if not self._write_undo_script():
+        if not self._write_undo_script(force=True):
             self._skip_without_undo(module, action)
             return
         self._pre_restart_prepared.add(action.id)
@@ -2883,16 +2883,18 @@ class MainWindow(
                 self._restart_needed_after = action.id
             self._queue = []
 
-    def _write_undo_script(self) -> bool:
+    def _write_undo_script(self, force: bool = False) -> bool:
         """False when undo.ps1 could not be written: the caller must not
-        change the system any further."""
+        change the system any further. force: write it even when nothing is
+        new - before the first change this shows the drive still takes it."""
         # LIFO order puts the newest step at the top, so each change is a
         # rewrite - but only an actual change: every later batch's
         # pre-restore-point write used to rewrite an identical file. The
         # exists() check keeps a deleted Backups/ from staying missing.
         state = (len(self._undo_steps), len(self._irreversible_actions), len(self._hive_backups))
         if (
-            state == self._undo_written_state
+            not force
+            and state == self._undo_written_state
             and self._undo_script_path is not None
             and self._undo_script_path.exists()
         ):
@@ -2905,10 +2907,10 @@ class MainWindow(
                 verified=self._undo_steps_verified,
             )
             self._undo_written_state = state
-        except OSError:
+        except (OSError, ValueError):
             written = False
             self._undo_lost = True
-            # The file may be cut short now, so the next call writes it again.
+            # The next call tries again.
             self._undo_written_state = None
             if not self._closed:
                 self._report_write_failure()
@@ -2920,7 +2922,7 @@ class MainWindow(
                 self.state_dir, self.run_id, undo_steps=self._undo_steps, irreversible=self._irreversible_actions,
                 hive_backups=batch_resume.saved_hive_paths(self.state_dir, self._hive_backups),
             )
-        except OSError:
+        except (OSError, ValueError):
             if not self._closed:
                 self._report_write_failure()
         return written

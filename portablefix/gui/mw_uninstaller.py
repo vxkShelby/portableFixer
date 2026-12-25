@@ -556,6 +556,11 @@ class UninstallerPanelMixin:
             def on_program_finished(key: str, ok: bool, output: str, outcome: str) -> None:
                 try:
                     record_program(key, ok, output, outcome)
+                except Exception:
+                    # Not on record: the rest must not run.
+                    undo_state["lost"] = True
+                    runner.requestInterruption()
+                    raise
                 finally:
                     runner.recorded.release()
 

@@ -668,6 +668,11 @@ class WingetPanelMixin:
             def on_package_finished(package_id: str, ok: bool, output: str, code=None) -> None:
                 try:
                     record_package(package_id, ok, output, code)
+                except Exception:
+                    # Not on record: the rest must not run.
+                    undo_state["lost"] = True
+                    runner.request_stop()
+                    raise
                 finally:
                     runner.recorded.release()
 

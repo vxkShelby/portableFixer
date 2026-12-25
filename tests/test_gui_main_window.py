@@ -3948,7 +3948,7 @@ def test_undo_script_is_only_rewritten_when_its_content_changes(qtbot, tmp_path,
     assert content.startswith("# PortableFix undo script")
     assert "# full report:" in content
 
-    window._write_undo_script()  # next batch's pre-restore-point write
+    window._write_undo_script()  # nothing new
     assert len(writes) == 3  # unchanged -> skipped
 
     undo_path.unlink()
@@ -9712,6 +9712,100 @@ def test_a_failed_rewrite_of_an_unchanged_undo_script_is_not_taken_for_written(q
     monkeypatch.setattr(undo, "create_undo_script", cut_short)
     assert window._write_undo_script() is False
     assert window._write_undo_script() is False
+
+
+def test_second_batch_does_not_start_when_the_drive_no_longer_takes_undo(qtbot, tmp_path, monkeypatch):
+    # undo.ps1 is there and nothing in it changed - the drive filled up since.
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_second", yaml=UNDO_LOST_YAML)
+    monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
+    points = _stub_restore_point(monkeypatch)
+    assert window._write_undo_script() is True
+    _, notices = _break_undo(monkeypatch, 1)
+    _answer_review(monkeypatch)
+    _check(window, "change_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    assert _executed_action_ids(audit_log_path(tmp_path, "run_undo_second")) == []
+    assert points == [] and len(notices) == 1
+
+
+def test_write_retry_also_writes_the_lost_undo_script(qtbot, tmp_path, monkeypatch):
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_undo_retry", yaml=UNDO_LOST_YAML)
+    real = undo.create_undo_script
+    _break_undo(monkeypatch, 1)
+    window._undo_steps.append("Undo-One")
+    assert window._write_undo_script() is False
+
+    window._on_write_retry()
+    assert window._write_failures > 0
+    assert window.statusBar().currentMessage() == window._t("write_retry_failed")
+
+    monkeypatch.setattr(undo, "create_undo_script", real)
+    window._on_write_retry()
+    assert window._write_failures == 0
+    assert "Undo-One" in window._undo_script_path.read_text(encoding="utf-8-sig")
+
+
+def _start_two_uninstalls(qtbot, tmp_path, monkeypatch, run_id, names):
+    from portablefix import uninstaller
+
+    ran = []
+    monkeypatch.setattr(uninstaller, "uninstall_program", lambda p, *a, **k: ran.append(p.name) or (True, "ok"))
+    window, card = _uninstaller_window(
+        qtbot, tmp_path, monkeypatch, run_id, [_fake_installed_program(n) for n in names], dry_run=False,
+    )
+    _stub_restore_point(monkeypatch)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
+    for row in (r for r in _panel_rows(card) if isinstance(r, _Row)):
+        row.setChecked(True)
+    return window, card, ran
+
+
+def test_program_name_with_half_a_surrogate_pair_still_gets_into_undo(qtbot, tmp_path, monkeypatch):
+    from portablefix.gui.main_window import _thread_running
+
+    window, card, ran = _start_two_uninstalls(qtbot, tmp_path, monkeypatch, "run_undo_surrogate", ["Bad \ud800 App", "Good App"])
+    _primary_button(card).click()
+    qtbot.waitUntil(lambda: len(ran) == 2 and not _thread_running(window._uninstall_runner), timeout=10000)
+    qtbot.waitUntil(_tool_page(card).select_shown_button.isEnabled, timeout=10000)
+
+    text = (tmp_path / "Backups" / "run_undo_surrogate" / "undo.ps1").read_text(encoding="utf-8-sig")
+    assert "Bad ? App" in text and "Good App" in text
+
+
+def test_uninstall_stops_when_recording_a_program_fails_unexpectedly(qtbot, tmp_path, monkeypatch):
+    from portablefix.gui.main_window import _thread_running
+
+    window, card, ran = _start_two_uninstalls(qtbot, tmp_path, monkeypatch, "run_undo_crash", ["App One", "App Two"])
+    _, notices = _break_undo(monkeypatch, 99)
+    monkeypatch.setattr(window, "_log_panel_action", lambda *a, **k: (_ for _ in ()).throw(TypeError("boom")))
+    with qtbot.captureExceptions() as exceptions:
+        _primary_button(card).click()
+        qtbot.waitUntil(lambda: bool(notices), timeout=10000)
+        qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
+    assert len(ran) == 1 and len(notices) == 1
+    assert [kind for kind, *_ in exceptions] == [TypeError]
+
+
+def test_closing_while_the_runner_waits_for_undo_starts_no_further_program(qtbot, tmp_path, monkeypatch):
+    window, card, ran = _start_two_uninstalls(qtbot, tmp_path, monkeypatch, "run_undo_close", ["App One", "App Two"])
+    window.show()
+    real, writes = undo.create_undo_script, []
+
+    def write(*args, **kwargs):
+        writes.append(1)
+        if len(writes) == 2:
+            # The first program ended; its runner waits for this very write.
+            window.close()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(undo, "create_undo_script", write)
+    _primary_button(card).click()
+
+    qtbot.waitUntil(lambda: window._closed, timeout=10000)
+    assert len(ran) == 1 and len(writes) == 2
 
 
 def test_destructive_action_is_skipped_when_undo_is_lost_after_the_hive_backup(qtbot, tmp_path, monkeypatch):

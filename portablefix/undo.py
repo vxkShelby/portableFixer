@@ -250,8 +250,19 @@ def create_undo_script(
     # undo command. The file is always rewritten whole (LIFO puts the newest
     # step on top), so the BOM appears exactly once, at the start.
     # Hashed from memory, never read back from the folder.
-    raw = ("\n".join(lines) + "\n").replace("\n", os.linesep).encode("utf-8-sig")
-    path.write_bytes(raw)
+    # "replace": a program's name in the registry can hold half a surrogate pair.
+    raw = ("\n".join(lines) + "\n").replace("\n", os.linesep).encode("utf-8-sig", errors="replace")
+    # Beside it first: a full disk must not cost the steps already saved.
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     if verified:
         _record_sha256(run_id, hashlib.sha256(raw).hexdigest())
     return path

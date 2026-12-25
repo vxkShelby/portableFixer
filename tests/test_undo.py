@@ -1,3 +1,5 @@
+import pytest
+
 from portablefix.undo import (
     _record_sha256, _recorded_sha256, create_undo_script, read_run_script, run_command, saved_steps_verified,
 )
@@ -9,6 +11,27 @@ def test_create_undo_script_with_no_steps_writes_header_only(tmp_path):
     content = path.read_text(encoding="utf-8")
     assert "run1" in content
     assert "No reversible changes" in content
+
+
+def test_failed_rewrite_keeps_the_steps_already_saved(tmp_path, monkeypatch):
+    path = create_undo_script(tmp_path, "run1", steps=["Undo-One"])
+    before = path.read_bytes()
+
+    def disk_full(self, data):
+        with self.open("wb") as f:
+            f.write(data[:10])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(path), "write_bytes", disk_full)
+    with pytest.raises(OSError):
+        create_undo_script(tmp_path, "run1", steps=["Undo-Two", "Undo-One"])
+    assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == ["undo.ps1"]
+
+
+def test_half_a_surrogate_pair_does_not_stop_the_script(tmp_path):
+    path = create_undo_script(tmp_path, "run1", irreversible=["Bad \ud800 App"])
+    assert "Bad ? App" in path.read_text(encoding="utf-8-sig")
 
 
 def test_create_undo_script_with_steps_includes_them(tmp_path):
