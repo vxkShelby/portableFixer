@@ -847,7 +847,7 @@ gh attestation verify .\PortableFix-Portable.zip --repo vxkShelby/portableFixer
 gh attestation verify .\PortableFix-Setup.exe --repo vxkShelby/portableFixer
 ```
 
-The zip and the installer carry the attestation. The hash of
+The zip, the installer and `App\pfx.exe` carry the attestation. The hash of
 `App\PortableFix.exe` itself is in `Data\SHA256SUMS` after extraction
 (signed with the release key), which the app checks at every start; to
 compare it by hand use `Get-FileHash .\App\PortableFix.exe`.
@@ -869,7 +869,7 @@ releases will state: Free code signing provided by
 [SignPath.io](https://about.signpath.io/), certificate by
 [SignPath Foundation](https://signpath.org/).
 
-- Only `PortableFix.exe` and `PortableFix-Setup.exe` built by the GitHub
+- Only `PortableFix.exe`, `pfx.exe` and `PortableFix-Setup.exe` built by the GitHub
   Actions release workflow from this repository are signed; every signing
   request is approved by hand.
 - Committers and reviewers: [vxkShelby](https://github.com/vxkShelby).
@@ -973,7 +973,10 @@ ordered pipeline that stops at the first failing step:
    leaves out unused Qt DLLs, plugins and translations;
    `scripts/check_exe_budget.py` then stops the build when the exe is over
    its size budget or holds a left-out file; optionally signed
-   (`-SignCommand`);
+   (`-SignCommand`). Before it `App/pfx.exe`, the Rust engine
+   (`cargo auditable build --locked`): it needs rustup, the MSVC linker and
+   `scripts\install_cargo_auditable.ps1`; run a development build without
+   them with `-NoEngine` (not possible with `-Tag`);
 3. `Data/SHA256SUMS` and its ed25519 signature (`scripts/sign_release.py`),
    then `scripts/verify_release.py --tree` (the manifest matches `App/`,
    `Modules/` and `Vendor/` exactly);
@@ -991,7 +994,7 @@ ordered pipeline that stops at the first failing step:
 
 `-Python` picks the interpreter if `python` is not the one with
 `requirements-build.txt` installed. The release workflow runs the pipeline
-in phases (`-Phase build`, `zip`, `installer`) with the two
+in phases (`-Phase engine`, `build`, `zip`, `installer`) with the two
 `sign_release.py` calls as separate steps between them, so the signing key
 is never in the environment of PyInstaller or Inno Setup; with `-Tag` (or
 `-RequirePinnedIscc`) only the pinned Inno Setup, checked by a fingerprint
@@ -1047,9 +1050,11 @@ In this order - each step assumes the previous one passed:
    `’` and `[ ]`, and once while a winget update runs (the app must refuse
    to hand off).
 4. CI must be green for the release commit: the `test` job (including the
-   real PowerShell spawn and hand-off tests) and `frozen-update-e2e` (a
-   PyInstaller-built app updates itself and restarts). Never call an update
-   fix done without both.
+   real PowerShell spawn and hand-off tests), `frozen-update-e2e` (a
+   PyInstaller-built app updates itself and restarts) and the **Rust**
+   workflow (`App\pfx.exe` comes from it; the release build does not start
+   without its green run). Never call an update fix done without the first
+   two.
 5. Fill in the release notes (the version's section of `CHANGELOG.md`) and
    publish the draft (`Publish release`). Do not change or replace the
    assets - the workflow uploaded them under exactly the names auto-update

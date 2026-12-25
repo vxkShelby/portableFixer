@@ -1,7 +1,10 @@
 """scripts/check_exe_budget.py: the onefile exe's size budget and the files
 scripts/PortableFix.spec leaves out of it (proposal P-5)."""
 
+import json
+import struct
 import sys
+import zlib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -96,6 +99,26 @@ def test_main_reports_problems_with_exit_1(monkeypatch, tmp_path):
     assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 1
 
 
+def _engine(crates=("pfx", "serde"), extra: bytes = b"") -> bytes:
+    packed = zlib.compress(json.dumps({"packages": [{"name": name, "version": "1.0"} for name in crates]}).encode())
+    header = b".dep-v0\0" + struct.pack("<4I", len(packed), 0x1000, len(packed) + 9, 64)
+    return header.ljust(64, b"\0") + packed + bytes(9) + extra
+
+
+def test_the_engine_needs_its_crate_list_and_no_vc_runtime(tmp_path):
+    assert check_exe_budget.check_engine(_engine()) == []
+    assert "no crate list" in check_exe_budget.check_engine(b"MZ")[0]
+    assert "no crate list" in check_exe_budget.check_engine(_engine(crates=("serde",)))[0]
+    assert "no crate list" in check_exe_budget.check_engine(_engine()[:70])[0]
+    assert check_exe_budget.check_engine(_engine(extra=b"VCRUNTIME140.dll\0")) == ["needs VCRUNTIME140.dll"]
+    assert "budget" in check_exe_budget.check_engine(_engine(extra=bytes(check_exe_budget.MAX_ENGINE_BYTES)))[0]
+    exe = tmp_path / "pfx.exe"
+    exe.write_bytes(_engine())
+    assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 0
+    exe.write_bytes(b"MZ")
+    assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 1
+
+
 def test_the_build_filters_and_checks_with_this_list():
     spec = (ROOT / "scripts" / "PortableFix.spec").read_text(encoding="utf-8")
     assert "from check_exe_budget import is_banned" in spec
@@ -104,4 +127,4 @@ def test_the_build_filters_and_checks_with_this_list():
     # One file, no UPX (antivirus) - the updater swaps the single exe.
     assert "upx=False" in spec and "COLLECT(" not in spec
     build = (ROOT / "scripts" / "build.ps1").read_text(encoding="utf-8")
-    assert build.index("PortableFix.spec") < build.index("check_exe_budget.py") < build.index("generate_sha256sums.py")
+    assert build.index("PortableFix.spec") < build.index('check_exe_budget.py" "$distStage\\PortableFix.exe"') < build.index("generate_sha256sums.py")

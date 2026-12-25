@@ -10,7 +10,9 @@ on the system drive, in a folder whose name has a typographic quote,
 brackets and diacritics.
 
 Needs the two exes the CI job frozen-update-e2e builds (.github/workflows/
-tests.yml): PF_E2E_V1 and PF_E2E_V2; PF_E2E_WORKDIR picks the drive for the
+tests.yml): PF_E2E_V1 and PF_E2E_V2, and with them PF_E2E_OLD (the probe over
+release PF_E2E_OLD_VERSION's code, from before App\\pfx.exe existed) and
+PF_E2E_ENGINE (the pfx.exe in the package); PF_E2E_WORKDIR picks the drive for the
 installs. Skipped everywhere else.
 """
 import json
@@ -23,6 +25,8 @@ from pathlib import Path
 
 import pytest
 from signing_keys import sign_for_tests
+
+from portablefix.version import APP_VERSION
 
 V1 = os.environ.get("PF_E2E_V1", "")
 V2 = os.environ.get("PF_E2E_V2", "")
@@ -74,6 +78,7 @@ def _release_zip(work: Path) -> Path:
         path.write_bytes(data)
     (tree / "App").mkdir()
     shutil.copyfile(V2, tree / "App" / "PortableFix.exe")
+    shutil.copyfile(os.environ["PF_E2E_ENGINE"], tree / "App" / "pfx.exe")
     shutil.copyfile(REPO_ROOT / "PortableFix.cmd", tree / "PortableFix.cmd")
     shutil.copyfile(REPO_ROOT / "portablefix.ico", tree / "portablefix.ico")
     # The probe is built from this checkout, so its APP_VERSION is the
@@ -94,7 +99,7 @@ def _release_zip(work: Path) -> Path:
     return zip_path
 
 
-def _install(work: Path) -> Path:
+def _install(work: Path, exe: str = V1, version: str = APP_VERSION) -> Path:
     install_dir = work / "install" / HOSTILE_NAME
     for rel, data in {
         "Modules/m00_probe/actions.yaml": b"old-module",
@@ -106,10 +111,10 @@ def _install(work: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     (install_dir / "App").mkdir()
-    shutil.copyfile(V1, install_dir / "App" / "PortableFix.exe")
+    shutil.copyfile(exe, install_dir / "App" / "PortableFix.exe")
     # As every real install has: run as administrator (CI is), the swap starts
     # the old exe again after a rollback only when the signed manifest covers it.
-    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "generate_sha256sums.py"), str(install_dir)],
+    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "generate_sha256sums.py"), str(install_dir), version],
                    env=dict(os.environ, PYTHONIOENCODING="utf-8"), check=True, timeout=120)
     sums = install_dir / "Data" / "SHA256SUMS"
     sums.write_bytes(sign_for_tests(sums.read_bytes()))
@@ -154,10 +159,11 @@ def _logs(launch: dict | None) -> str:
     return "\n".join(texts) or "(no logs)"
 
 
-@pytest.mark.parametrize("start_in", ["install_root", "app_folder"])
-def test_frozen_app_updates_itself_and_the_new_version_relaunches(work_dir, start_in):
+@pytest.mark.parametrize("client, start_in", [("1", "install_root"), ("1", "app_folder"), ("old", "install_root")])
+def test_frozen_app_updates_itself_and_the_new_version_relaunches(work_dir, client, start_in):
     zip_path = _release_zip(work_dir)
-    install_dir = _install(work_dir)
+    exe, version = (V1, APP_VERSION) if client == "1" else (os.environ["PF_E2E_OLD"], os.environ["PF_E2E_OLD_VERSION"])
+    install_dir = _install(work_dir, exe, version)
     # The Start-menu shortcuts of <= 1.11.4 installs start the app in App\.
     cwd = install_dir if start_in == "install_root" else install_dir / "App"
 
@@ -168,12 +174,13 @@ def test_frozen_app_updates_itself_and_the_new_version_relaunches(work_dir, star
     launch = _read_json(install_dir / "Data" / "probe_launch.json", 5)
     print(f"probe launch: {launch!a}")  # !a: the runner console is cp1252, the paths are not
     assert probe.returncode == 0 and launch and launch["ok"], (launch, _logs(launch))
-    assert launch["version"] == "1"
+    assert (launch["version"], launch["app_version"]) == (client, version)
     # The bootloader parent was found, so the swap waited for it too.
     assert launch["parent_pid"], launch
     status = _wait_for_status(install_dir, "ok", 120)
     assert status == "ok", (status, _logs(launch))
     assert (install_dir / "App" / "PortableFix.exe").read_bytes() == Path(V2).read_bytes()
+    assert (install_dir / "App" / "pfx.exe").read_bytes() == Path(os.environ["PF_E2E_ENGINE"]).read_bytes()
     assert (install_dir / "Modules" / "m00_probe" / "actions.yaml").read_bytes() == b"new-module"
     assert (install_dir / "Data" / "settings.json").read_bytes() == b'{"language": "sk"}'
 
@@ -210,6 +217,7 @@ def test_frozen_app_rolls_back_a_failed_swap_and_the_old_version_relaunches(work
     status = _wait_for_status(install_dir, "rolled_back", 120)
     assert status == "rolled_back", (status, _logs(launch))
     assert (install_dir / "App" / "PortableFix.exe").read_bytes() == old_exe
+    assert not (install_dir / "App" / "pfx.exe").exists()  # the old install had none
     assert (install_dir / "Modules" / "m00_probe" / "actions.yaml").read_bytes() == b"old-module"
     assert (install_dir / "Vendor" / "probe.txt").read_bytes() == b"old-vendor"
     assert (install_dir / "PortableFix.cmd").read_bytes() == b"@echo off\r\nold-launcher\r\n"

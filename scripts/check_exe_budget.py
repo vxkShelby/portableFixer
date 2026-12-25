@@ -1,9 +1,13 @@
-"""Size budget and banned-file check for the onefile App\\PortableFix.exe.
+"""Size budget and content check for App\\PortableFix.exe and App\\pfx.exe.
 
-scripts/build.ps1 runs it right after PyInstaller; scripts/PortableFix.spec
+scripts/build.ps1 runs it right after each is built; scripts/PortableFix.spec
 imports is_banned() from here, so the filter and the check share one list.
 
     python scripts/check_exe_budget.py App\\PortableFix.exe
+    python scripts/check_exe_budget.py App\\pfx.exe
+
+pfx.exe (the Rust engine) must also carry cargo-auditable's crate list and
+need no Visual C++ runtime DLL.
 
 Exit 0 when the exe is within budget and holds no banned file, else 1.
 Every start of the onefile exe unpacks the archive to %TEMP%, so the
@@ -11,8 +15,12 @@ unpacked size is what a slow USB stick pays on each launch (proposal P-5).
 """
 
 import fnmatch
+import json
 import os
+import re
+import struct
 import sys
+import zlib
 
 # Measured on the build of 2026-12-22 (PySide6-Essentials 6.12.1, PyInstaller
 # 6.22.3, Python 3.12.10): 45,442,771 bytes exe / 111,988,312 bytes unpacked
@@ -21,6 +29,7 @@ import sys
 # returning opengl32sw.dll does not.
 MAX_EXE_BYTES = 31_000_000
 MAX_UNPACKED_BYTES = 74_000_000
+MAX_ENGINE_BYTES = 3_500_000
 
 # Archive names, lower case with "/" separators, fnmatch patterns. Nothing in
 # main.py or portablefix\ loads these (only QtCore/QtGui/QtWidgets are
@@ -98,11 +107,43 @@ def read_entries(exe_path: str) -> dict[str, int]:
     return entries
 
 
+def engine_crates(data: bytes) -> list[str]:
+    """The crates cargo-auditable listed in the exe's .dep-v0 section
+    (zlib-packed JSON); [] when there is no readable list."""
+    header = data.find(b".dep-v0\0")
+    try:
+        _size, _address, raw_size, offset = struct.unpack_from("<4I", data, header + 8)
+        # decompressobj: the section is padded to the file alignment.
+        audit = json.loads(zlib.decompressobj().decompress(data[offset:offset + raw_size])) if header >= 0 else {}
+        return [f"{package['name']} {package['version']}" for package in audit["packages"]]
+    except (struct.error, zlib.error, ValueError, KeyError):
+        return []
+
+
+def check_engine(data: bytes) -> list[str]:
+    problems = []
+    if len(data) > MAX_ENGINE_BYTES:
+        problems.append(f"exe is {len(data):,} bytes, budget {MAX_ENGINE_BYTES:,}")
+    if not any(crate.startswith("pfx ") for crate in engine_crates(data)):
+        problems.append("no crate list in the exe - build it with cargo auditable")
+    # A client's PC may not have it (rust/.cargo/config.toml links it in).
+    problems += [f"needs {name.decode()}" for name in sorted(set(re.findall(rb"(?i)(?:vcruntime|msvcp)\w+\.dll", data)))]
+    return problems
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: check_exe_budget.py <PortableFix.exe>", file=sys.stderr)
+        print("usage: check_exe_budget.py <PortableFix.exe|pfx.exe>", file=sys.stderr)
         return 2
     exe_path = argv[1]
+    if os.path.basename(exe_path).lower() == "pfx.exe":
+        with open(exe_path, "rb") as f:
+            data = f.read()
+        print(f"{exe_path}: {len(data):,} bytes (budget {MAX_ENGINE_BYTES:,}), {len(engine_crates(data))} crates listed")
+        problems = check_engine(data)
+        for problem in problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        return 1 if problems else 0
     entries = read_entries(exe_path)
     exe_size = os.path.getsize(exe_path)
     print(f"{exe_path}: {exe_size:,} bytes (budget {MAX_EXE_BYTES:,}), "

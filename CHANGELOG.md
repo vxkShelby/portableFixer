@@ -10,6 +10,9 @@ this repository.
 
 ## Unreleased
 
+- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
+  app does not use it yet. It is checked like every other program file (signed
+  `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
 - Window: when undo.ps1 cannot be written, the remaining actions that change
   the system are skipped. Uninstalling, leftover cleanup and program updates
   stop the same way. An action that restarts Windows does not run when
