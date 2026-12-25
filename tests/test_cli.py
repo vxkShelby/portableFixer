@@ -363,6 +363,56 @@ def test_load_preset_missing_json_file_and_unknown_name_list_the_known_ones(tmp_
         cli.load_preset("nope", cli.Settings())
 
 
+def test_a_file_named_like_a_preset_does_not_replace_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("quick_clean", "mine", "other"):
+        (tmp_path / name).write_text(json.dumps({"actions": ["planted"]}), encoding="utf-8")
+    settings = cli.Settings(custom_presets={"mine": ["a"]})
+    assert cli.load_preset("quick_clean", settings).action_ids == list(cli.PRESETS["quick_clean"])
+    assert cli.load_preset("mine", settings).action_ids == ["a"]
+    with pytest.raises(cli.CliError, match="unknown preset"):
+        cli.load_preset("other", settings)
+    assert cli.load_preset("./other", settings).action_ids == ["planted"]
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_nothing_more_changes_the_system_once_undo_cannot_be_written(app, tmp_path, monkeypatch, error):
+    real, writes = cli.undo.create_undo_script, []
+
+    def fails_from(number):
+        def write(*args, **kwargs):
+            writes.append(1)
+            if len(writes) >= number:
+                raise error("not written")
+            return real(*args, **kwargs)
+        return write
+
+    # Before the first change; the undo step of the first change; the registry backup's note.
+    for number, preset, expected in (
+        (1, ["cli_change", "cli_read", "cli_wipe"], ["cli_read"]),
+        (2, ["cli_change", "cli_wipe", "cli_read"], ["cli_change", "cli_read"]),
+        (2, ["cli_wipe", "cli_change", "cli_read"], ["cli_read"]),
+    ):
+        writes.clear()
+        monkeypatch.setattr(cli.undo, "create_undo_script", fails_from(number))
+        code, lines, deps = _run(app, tmp_path, "--preset", _preset(tmp_path, preset), "--live", "--accept-risk", "DESTRUCTIVE")
+        entries = read_audit_entries(tmp_path / "out", _run_id(lines))
+        assert code == cli.EXIT_ERROR
+        assert [e["action_id"] for e in entries if e["module_id"] != "_system"] == expected, lines
+        assert [e["decision"] for e in entries if e["action_id"] == "undo_decision"] == ["skip"]
+        assert len(deps.rp_calls) == (number > 1)
+
+
+def test_a_live_run_without_an_audit_log_does_not_start(app, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(cli, "append_entry", fail)
+    monkeypatch.setattr(cli._Run, "run_action", lambda *args: pytest.fail("an action ran"))
+    code, lines, _ = _run(app, tmp_path, "--preset", _preset(tmp_path, ["cli_read"]), "--live")
+    assert code == cli.EXIT_ERROR
+    assert "[PortableFix] Refused by the pre-flight check - nothing was run." in lines
+
+
 def test_wants_cli_ignores_switches_that_do_not_start_a_headless_run():
     # --live and --out only modify a run; alone they leave the window to open. argv[0] is never a switch.
     assert not cli.wants_cli(["x.exe", "--live", "--out", "d"])

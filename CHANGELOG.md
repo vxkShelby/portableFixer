@@ -15,6 +15,13 @@ this repository.
   stop the same way. An action that restarts Windows does not run when
   undo.ps1, the report or the audit log cannot be written. A message names
   what was skipped. A failed write no longer destroys the previous undo.ps1.
+- Command line: `--preset` takes built-in and saved names first. Before, a file
+  called for example `quick_clean` in the current folder replaced the built-in
+  preset. A preset file must now end in `.json` or be given with a path
+  (`.\myfile`).
+- Command line: when undo.ps1 cannot be written, the remaining actions that
+  change the system are skipped; a live run whose pre-flight result cannot be
+  written to the audit log does not start.
 - A client package with "Redact for the client" also masks names in scanner logs
   saved as UTF-16. A scanner log that is not readable text is left out, and the
   package's README names it. Such a package is no longer refused when an

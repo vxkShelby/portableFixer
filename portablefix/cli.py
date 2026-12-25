@@ -37,7 +37,10 @@ than DAYS and/or of computer NAME, with sizes. It deletes nothing unless
 --yes is given.
 
 DRY-RUN unless --live. A live run refuses up front when the preset holds an
-action above --accept-risk (none given: SAFE only), or a pre-flight blocker.
+action above --accept-risk (none given: SAFE only; MODERATE also covers
+REQUIRES_REBOOT), or a pre-flight blocker.
+--preset takes a built-in name first, then a saved one; a value is a file only
+when it ends in .json or contains \\ or /.
 Every action goes through portablefix/action_service.py like in the window,
 so the audit log, undo.ps1 and the report are the same files.
 
@@ -151,9 +154,14 @@ def _clean_ids(raw, what: str) -> list[str]:
 
 def load_preset(value: str, settings: Settings) -> Preset:
     """A built-in preset, one of the technician's saved presets, or a JSON
-    file (an existing path, or any value ending in .json)."""
-    path = Path(value)
-    if value.lower().endswith(".json") or path.is_file():
+    file. Names first: a file called quick_clean in the current folder must
+    not replace the built-in preset."""
+    if value in PRESETS:
+        return Preset(value, list(PRESETS[value]))
+    if value in settings.custom_presets:
+        return Preset(value, list(settings.custom_presets[value]))
+    if value.lower().endswith(".json") or "/" in value or "\\" in value:
+        path = Path(value)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -169,10 +177,6 @@ def load_preset(value: str, settings: Settings) -> Preset:
             raise CliError(f"{value}: {exc}") from exc
         name = raw.get("name") if isinstance(raw.get("name"), str) else path.stem
         return Preset(name, _clean_ids(raw.get("actions"), f"{value}: \"actions\""), chosen)
-    if value in PRESETS:
-        return Preset(value, list(PRESETS[value]))
-    if value in settings.custom_presets:
-        return Preset(value, list(settings.custom_presets[value]))
     known = ", ".join(list(PRESETS) + list(settings.custom_presets))
     raise CliError(f"unknown preset {value!r} (known: {known})")
 
@@ -228,6 +232,7 @@ class _Run:
         self.target = deps.target_user()
         self.undo_steps: list[str] = []
         self.undo_verified = True
+        self.undo_lost = False
         self.irreversible: list[str] = []
         self.hive_backups: list[Path] = []
         self.checks: dict[str, str] = {}
@@ -247,29 +252,40 @@ class _Run:
     def find(self, action_id: str) -> tuple[ModuleDef, ActionDef]:
         return self._actions[action_id]
 
-    def log_system(self, action_id: str, exit_code, output: str, **fields) -> None:
+    def log_system(self, action_id: str, exit_code, output: str, **fields) -> bool:
         entry = make_entry(
             "_system", action_id, fields.pop("command", ""), exit_code, output, self.dry_run, self.run_id,
             elevated=self.admin, **{**self.target.audit_fields(), **fields},
         )
-        self._append(entry)
+        return self._append(entry)
 
-    def _append(self, entry) -> None:
+    def _append(self, entry) -> bool:
         try:
             append_entry(self.state_dir, self.run_id, entry)
         except OSError:
             self.say("[PortableFix] Could not write the audit log.")
             self.failed = True
+            return False
+        return True
 
-    def write_undo(self) -> None:
+    def write_undo(self) -> bool:
         try:
             undo.create_undo_script(
                 self.state_dir, self.run_id, steps=list(reversed(self.undo_steps)), irreversible=self.irreversible,
                 hive_backups=self.hive_backups, verified=self.undo_verified,
             )
-        except OSError:
+        except (OSError, ValueError):
             self.say("[PortableFix] Could not write undo.ps1.")
-            self.failed = True
+            self.failed = self.undo_lost = True
+        return not self.undo_lost
+
+    def skip_without_undo(self, module: ModuleDef, action: ActionDef, queue: list[str]) -> list[str]:
+        """Without undo.ps1 nothing more may change the system."""
+        why = "Headless run: undo.ps1 could not be written, so the remaining actions that change the system were skipped."
+        self.log_system("undo_decision", 0, why, subject=f"{module.module_id}/{action.id}", decision="skip")
+        self.say(f"[PortableFix] {why}")
+        self.warned = True
+        return [aid for aid in queue if not preflight.needs_restore_point(*self.find(aid))]
 
     # --- before the batch ---
 
@@ -329,13 +345,14 @@ class _Run:
         if self.dry_run:
             return None
         result = preflight.run_preflight(preflight.profile_for([self.find(aid) for aid in queue]), self.deps.probes())
-        self.log_system("preflight", 1 if result.blockers else 0, result.summary())
+        logged = self.log_system("preflight", 1 if result.blockers else 0, result.summary())
         for issue in result.issues:
             self.say(f"[PortableFix] Pre-flight {issue.severity}: {issue.text(self.language)}")
         if result.warnings:
             self.warned = True
         if not result.blockers:
-            return None
+            # A real run that leaves no record must not start.
+            return None if logged else EXIT_ERROR
         if any(issue.code == "pending_reboot" for issue in result.blockers):
             return EXIT_REBOOT_PENDING
         return EXIT_ERROR
@@ -345,7 +362,8 @@ class _Run:
     def take_restore_point(self, module: ModuleDef, action: ActionDef, queue: list[str]) -> list[str]:
         """The one restore point before the first system change. Unattended,
         a failure cannot be asked about: the actions it guarded are skipped."""
-        self.write_undo()
+        if not self.write_undo():
+            return self.skip_without_undo(module, action, queue)
         success, detail = result = self.deps.create_restore_point(f"PortableFix {self.run_id}")
         info = getattr(result, "info", {}) or {}
         sequence = info.get("sequence_number") if success else None
@@ -386,8 +404,7 @@ class _Run:
         self.say(f"[PortableFix] {output}")
         if result.success:
             self.hive_backups.append(Path(dest))
-            self.write_undo()
-            return queue
+            return queue if self.write_undo() else self.skip_without_undo(module, action, queue)
         self.log_system(
             "hive_backup_decision", 0,
             "Headless run: no registry hive backup, so the DESTRUCTIVE actions were skipped.",
@@ -467,6 +484,9 @@ class _Run:
         while queue:
             aid = queue.pop(0)
             module, action = self.find(aid)
+            if self.undo_lost and preflight.needs_restore_point(module, action):
+                queue = self.skip_without_undo(module, action, queue)
+                continue
             if not self.dry_run and not restore_point_done and preflight.needs_restore_point(module, action):
                 restore_point_done = True
                 remaining = self.take_restore_point(module, action, [aid] + queue)

@@ -3,6 +3,8 @@
 //! and processes start only through `pfx_core::exec`.
 #![forbid(unsafe_code)]
 
+pub mod batch;
+pub mod batch_resume;
 pub mod branding;
 pub mod handoff;
 #[cfg(windows)]

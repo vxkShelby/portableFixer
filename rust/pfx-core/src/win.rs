@@ -64,7 +64,9 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Power::{
+    GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
@@ -141,6 +143,13 @@ pub fn hold_mutex(name: &str) -> bool {
     !handle.is_null() && !existed
 }
 
+/// `batch_resume.KeepAwake`: holds off sleep for this thread, or lets go.
+pub fn keep_awake(on: bool) {
+    let required = if on { ES_SYSTEM_REQUIRED } else { 0 };
+    // SAFETY: takes flags only. A refused call changes nothing and must not stop a batch.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | required) };
+}
+
 /// Volume serial number and file index of an open file or folder.
 pub fn file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -208,13 +217,14 @@ pub fn local_time(unix: i64) -> Option<i64> {
 /// True when this process runs with an elevated (administrator) token.
 /// Any failure counts as elevated: the callers refuse to act then.
 pub fn is_elevated() -> bool {
-    token_elevated() || administrators_enabled()
+    token_elevated() || is_admin().unwrap_or(true)
 }
 
+/// `elevation.is_admin`; None when it cannot be told.
 /// Defence in depth (review M3): the Administrators group enabled in this
 /// thread's token. A UAC-filtered token has it deny-only (false); UAC off,
 /// the built-in Administrator and SYSTEM-like tokens have it enabled.
-fn administrators_enabled() -> bool {
+pub fn is_admin() -> Option<bool> {
     // SECURITY_MAX_SID_SIZE (68 bytes), DWORD-aligned as a SID is.
     let mut sid = [0u32; 17];
     let mut size = std::mem::size_of_val(&sid) as u32;
@@ -223,14 +233,14 @@ fn administrators_enabled() -> bool {
         CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut size)
     } == 0
     {
-        return true;
+        return None;
     }
     let mut member: BOOL = 0;
     // SAFETY: a null token means this thread's (impersonation or primary) token; sid is the valid SID built above.
     if unsafe { CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) } == 0 {
-        return true;
+        return None;
     }
-    member != 0
+    Some(member != 0)
 }
 
 fn token_elevated() -> bool {
