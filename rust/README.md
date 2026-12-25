@@ -268,7 +268,7 @@ the Windows Python wrote. The differential test is skipped when
 - preset batches: `batch_differential.rs` (`rust_batch_oracle.py cases`: 900
   batches on a made-up catalog, every process, probe, restore point and backup a
   fake - same lines, calls, audit entries, undo.ps1, exit code - and each of them
-  interrupted at every call; 48 presets; pending_batch.json: same bytes, and
+  interrupted at every call; 54 presets; pending_batch.json: same bytes, and
   about 400 files, the 1.x fixtures among them, offered or dropped the same);
   `rust_batch_oracle.py live` and a step as a standard user run `full_diagnostic
   --live` with Python, Rust and Python again, elevated (`batch_live.rs`, a signed
@@ -543,6 +543,10 @@ Phase 1, preset batches (`batch.rs`, `batch_resume.rs`, `pfx/src/preset.rs`):
 
 - A real batch that stresses a disk is refused (exit 1) when the disks' health
   could not be read, elevated or not; Python runs it. Virtual disks often have none.
+  The same for a batch that services Windows (REPAIR above SAFE, REQUIRES_REBOOT)
+  when it could not be read whether a restart is pending.
+- The audit field `elevated` is `win::is_elevated()`, as in `pfx run`: a failed
+  query is recorded as elevated (Python's `is_admin`: as not).
 - `action_started` before each real action, as `pfx run` writes it; it must be
   written or the action does not run. Above SAFE it also holds the accepted risk
   (`warned`, `warning_text`: `--accept-risk MODERATE`).
@@ -556,6 +560,18 @@ Phase 1, preset batches (`batch.rs`, `batch_resume.rs`, `pfx/src/preset.rs`):
   folder name), its time is not in the form PortableFix writes, or its version is
   `true` or `1.0`.
 - The reason after "cannot read preset file" is worded by Rust.
+
+Blockers for whatever resumes `pending_batch.json` first (security review of
+P1.6, M2). The file lies unsigned on a stick, so nothing in it is an approval:
+
+1. its undo steps enter a script recorded as verified only after Python's
+   `undo.saved_steps_verified` (P1.12) found them in the run's own verified
+   undo.ps1; otherwise the script stays unverified;
+2. its action ids go through the whole gate again - signed catalog, pre-flight,
+   and a new `--accept-risk` or question; the file never carries an accepted risk;
+3. its item ids are listed again and only those still listed run;
+4. its `dry_run` never turns a DRY-RUN into a real run without a person being
+   told, and hive backup paths outside the state folder or missing are reported.
 
 `--list-actions`, `--symptom` (`pfx/src/query.rs`):
 

@@ -3,7 +3,8 @@
 //!
 //! Stricter than Python, on purpose:
 //! * a real batch that stresses a disk is refused when the disks' health
-//!   could not be read (Python goes on);
+//!   could not be read, and one that services Windows when it could not be
+//!   read whether a restart is pending (Python goes on);
 //! * a real action starts only when an `action_started` entry could be written;
 //!   above SAFE that entry also holds the risk the caller accepted;
 //! * Ctrl+C ends the whole batch, with everything done until then on record;
@@ -72,9 +73,17 @@ fn clean_ids(raw: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
 }
 
 /// `load_preset`: a built-in preset, one saved in the settings, or a JSON file.
+/// Names first: a file called quick_clean in the current folder must not
+/// replace the built-in preset.
 pub fn load_preset(value: &str, settings: &Settings) -> Result<Preset, String> {
-    let path = Path::new(value);
-    if value.to_lowercase().ends_with(".json") || path.is_file() {
+    let built_in =
+        PRESETS.iter().find(|(name, _)| *name == value).map(|(_, ids)| ids.iter().map(|id| (*id).to_owned()).collect());
+    let saved = || settings.custom_presets.iter().find(|(name, _)| name == value).map(|(_, ids)| ids.clone());
+    if let Some(ids) = built_in.or_else(saved) {
+        return Ok(Preset { name: value.to_owned(), action_ids: unique(ids), items: Vec::new() });
+    }
+    if value.to_lowercase().ends_with(".json") || value.contains(['/', '\\']) {
+        let path = Path::new(value);
         let raw = std::fs::read(path)
             .map_err(|e| e.to_string())
             .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
@@ -101,17 +110,9 @@ pub fn load_preset(value: &str, settings: &Settings) -> Result<Preset, String> {
             items,
         });
     }
-    let built_in =
-        PRESETS.iter().find(|(name, _)| *name == value).map(|(_, ids)| ids.iter().map(|id| (*id).to_owned()).collect());
-    let saved = || settings.custom_presets.iter().find(|(name, _)| name == value).map(|(_, ids)| ids.clone());
-    match built_in.or_else(saved) {
-        Some(ids) => Ok(Preset { name: value.to_owned(), action_ids: unique(ids), items: Vec::new() }),
-        None => {
-            let saved = settings.custom_presets.iter().map(|(name, _)| name.as_str());
-            let known: Vec<&str> = PRESETS.iter().map(|(name, _)| *name).chain(saved).collect();
-            Err(format!("unknown preset {} (known: {})", repr(&text(value)), known.join(", ")))
-        }
-    }
+    let saved = settings.custom_presets.iter().map(|(name, _)| name.as_str());
+    let known: Vec<&str> = PRESETS.iter().map(|(name, _)| *name).chain(saved).collect();
+    Err(format!("unknown preset {} (known: {})", repr(&text(value)), known.join(", ")))
 }
 
 // --- The run -----------------------------------------------------------------
@@ -120,7 +121,8 @@ pub type Exec<'a> = Box<dyn Fn(&ExecutionPlan, &RunOptions, &CancelHandle, &mut 
 
 /// What the run touches outside its state folder - replaced in the tests.
 pub struct Deps<'a> {
-    pub is_admin: bool,
+    /// For the audit log.
+    pub elevated: bool,
     pub target: Detected,
     pub probes: Probes<'a>,
     /// Given the description.
@@ -140,7 +142,7 @@ impl<'a> Deps<'a> {
         let is_admin = win::is_admin().unwrap_or(false);
         let (for_restore_point, for_hives) = (cancel.clone(), cancel.clone());
         Deps {
-            is_admin,
+            elevated: win::is_elevated(),
             target: target::detect(&win::Win32Api),
             probes: crate::preflight::system_probes(app_dir, move || Some(is_admin), || Some(Vec::new())),
             create_restore_point: Box::new(move |description| {
@@ -188,6 +190,8 @@ struct Run<'a, 'say> {
     selected: HashMap<String, Vec<String>>,
     undo_steps: Vec<String>,
     irreversible: Vec<String>,
+    /// undo.ps1 could not be written.
+    undo_lost: bool,
     hive_backups: Vec<PathBuf>,
     /// The verified copy of scanners.ps1, one per batch.
     scanners: Option<PathBuf>,
@@ -209,6 +213,7 @@ pub fn run_batch(opts: &Options, deps: &Deps, say: &mut dyn FnMut(&str)) -> Batc
         selected: HashMap::new(),
         undo_steps: Vec::new(),
         irreversible: Vec::new(),
+        undo_lost: false,
         hive_backups: Vec::new(),
         scanners: None,
         results: Vec::new(),
@@ -243,27 +248,39 @@ impl<'a> Run<'a, '_> {
     fn append(&mut self, mut entry: AuditEntry) -> std::io::Result<()> {
         entry.dry_run = !self.opts.live;
         entry.run_id = self.opts.run_id.to_owned();
-        entry.elevated = self.deps.is_admin;
+        entry.elevated = self.deps.elevated;
         entry.target_user = self.deps.target.target_user.clone();
         entry.target_user_sid = self.deps.target.target_sid.clone().unwrap_or_default();
         entry.target_user_status = self.deps.target.status.clone();
         audit::append_entry(self.opts.state_dir, self.opts.run_id, &entry)
     }
 
-    fn log(&mut self, entry: AuditEntry) {
-        if self.append(entry).is_err() {
+    fn log(&mut self, entry: AuditEntry) -> bool {
+        let written = self.append(entry).is_ok();
+        if !written {
             self.line("Could not write the audit log.");
             self.failed = true;
         }
+        written
     }
 
-    fn write_undo(&mut self) {
+    fn write_undo(&mut self) -> bool {
         let steps: Vec<String> = self.undo_steps.iter().rev().cloned().collect();
         let (state_dir, run_id) = (self.opts.state_dir, self.opts.run_id);
         if undo::create_undo_script(state_dir, run_id, &steps, &self.irreversible, &self.hive_backups).is_err() {
             self.line("Could not write undo.ps1.");
             self.failed = true;
+            self.undo_lost = true;
         }
+        !self.undo_lost
+    }
+
+    /// Without undo.ps1 nothing more may change the system.
+    fn skip_without_undo(&mut self, module: &ModuleDef, action: &ActionDef) {
+        let why =
+            "Headless run: undo.ps1 could not be written, so the remaining actions that change the system were skipped.";
+        self.log_skip("undo_decision", why, format!("{}/{}", module.module_id, action.id));
+        self.line(why);
     }
 
     // --- before the batch ---
@@ -349,16 +366,23 @@ impl<'a> Run<'a, '_> {
         if !self.opts.live {
             return None;
         }
-        let result = run_preflight(&profile_for(queue.iter().map(|id| self.find(id))), &self.deps.probes);
+        let profile = profile_for(queue.iter().map(|id| self.find(id)));
+        let result = run_preflight(&profile, &self.deps.probes);
         // Asked only for a batch that stresses a disk, which can finish off a
         // failing one: not known is not healthy.
         let disks_unknown = result.unknown.contains(&"disk_health");
+        // DISM and SFC must not run on top of half-applied servicing.
+        let restart_unknown = profile.servicing && result.unknown.contains(&"pending_reboot");
         let mut summary = result.summary();
         if disks_unknown {
             summary += " The health of the disks could not be read - refused.";
         }
-        let blocked = disks_unknown || result.blockers().next().is_some();
-        self.log(AuditEntry::new("_system", "preflight", "", Some(blocked.into()), &summary));
+        if restart_unknown {
+            summary += " Whether a restart is pending could not be read - refused.";
+        }
+        let blocked = disks_unknown || restart_unknown || result.blockers().next().is_some();
+        // A real run that leaves no record must not start.
+        let logged = self.log(AuditEntry::new("_system", "preflight", "", Some(blocked.into()), &summary));
         for issue in &result.issues {
             let severity = if issue.severity == Severity::Blocker { "blocker" } else { "warning" };
             self.line(&format!("Pre-flight {severity}: {}", issue.text(self.opts.language)));
@@ -366,9 +390,12 @@ impl<'a> Run<'a, '_> {
         if disks_unknown {
             self.line("Pre-flight blocker: this preset stresses a disk and the health of the disks could not be read.");
         }
+        if restart_unknown {
+            self.line("Pre-flight blocker: this preset services Windows and it could not be read whether a restart is pending.");
+        }
         self.warned |= result.warnings().next().is_some();
         let reboot = result.blockers().any(|issue| issue.code == "pending_reboot");
-        blocked.then_some(if reboot { EXIT_REBOOT_PENDING } else { EXIT_ERROR })
+        (blocked || !logged).then_some(if reboot { EXIT_REBOOT_PENDING } else { EXIT_ERROR })
     }
 
     // --- the batch ---
@@ -376,7 +403,10 @@ impl<'a> Run<'a, '_> {
     /// The one restore point before the first system change. False: it failed,
     /// and there is no one to ask, so what it guarded must not run.
     fn take_restore_point(&mut self, module: &ModuleDef, action: &ActionDef) -> bool {
-        self.write_undo();
+        if !self.write_undo() {
+            self.skip_without_undo(module, action);
+            return false;
+        }
         let description = format!("PortableFix {}", self.opts.run_id);
         let made = (self.deps.create_restore_point)(&description);
         let point = made.point.as_ref().filter(|_| made.success);
@@ -410,7 +440,8 @@ impl<'a> Run<'a, '_> {
     }
 
     /// The registry backup right before the first DESTRUCTIVE action, after
-    /// the restore point. False: it failed, so none of them may run.
+    /// the restore point. False: it failed, so none of them may run, or it is
+    /// not in undo.ps1 (`undo_lost`), so no system change may.
     fn take_hive_backup(&mut self, module: &ModuleDef, action: &ActionDef) -> bool {
         let dest = safety::backup_dir(self.opts.state_dir, self.opts.run_id, SystemTime::now());
         self.line(&format!("Saving the registry hives to {} ...", dest.display()));
@@ -432,7 +463,10 @@ impl<'a> Run<'a, '_> {
         self.line(&output);
         if saved.success {
             self.hive_backups.push(dest);
-            self.write_undo();
+            if !self.write_undo() {
+                self.skip_without_undo(module, action);
+                return false;
+            }
         } else {
             let why = "Headless run: no registry hive backup, so the DESTRUCTIVE actions were skipped.";
             self.log_skip("hive_backup_decision", why, subject);
@@ -597,6 +631,11 @@ impl<'a> Run<'a, '_> {
         while !queue.is_empty() && !self.interrupted() {
             let id = queue.remove(0);
             let (module, action) = self.find(&id);
+            if self.undo_lost && changes_system(action) {
+                self.skip_without_undo(module, action);
+                queue.retain(|id| !changes_system(self.find(id).1));
+                continue;
+            }
             if self.opts.live && !restore_point_done && changes_system(action) {
                 restore_point_done = true;
                 if !self.take_restore_point(module, action) {
@@ -607,7 +646,14 @@ impl<'a> Run<'a, '_> {
             if self.opts.live && !hive_backup_done && action.risk == RiskLevel::Destructive && !self.interrupted() {
                 hive_backup_done = true;
                 if !self.take_hive_backup(module, action) {
-                    queue.retain(|id| self.find(id).1.risk != RiskLevel::Destructive);
+                    queue.retain(|id| {
+                        let action = self.find(id).1;
+                        if self.undo_lost {
+                            !changes_system(action)
+                        } else {
+                            action.risk != RiskLevel::Destructive
+                        }
+                    });
                     continue;
                 }
             }

@@ -10,6 +10,13 @@ this repository.
 
 ## Unreleased
 
+- Command line: `--preset` takes built-in and saved names first. Before, a file
+  called for example `quick_clean` in the current folder replaced the built-in
+  preset. A preset file must now end in `.json` or be given with a path
+  (`.\myfile`).
+- Command line: when undo.ps1 cannot be written, the remaining actions that
+  change the system are skipped; a live run whose pre-flight result cannot be
+  written to the audit log does not start.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can

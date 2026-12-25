@@ -203,6 +203,12 @@ fn presets_are_read_and_refused_the_same() {
         ..Settings::default()
     };
     let file = dir.join("p1.json").display().to_string();
+    // Files called like presets in the current folder; the other tests use absolute paths.
+    for name in strings(&oracle, "preset_decoys") {
+        std::fs::write(dir.join(name), text(&oracle, "decoy")).unwrap();
+    }
+    let before = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&dir).unwrap();
     for case in list(&oracle, "presets") {
         let value = match case.get("file") {
             Some(Value::Str(data)) => {
@@ -224,6 +230,7 @@ fn presets_are_read_and_refused_the_same() {
             (Some(error), found) => assert_eq!(found, Err(error.replace("<file>", &file)), "{case:?}"),
         }
     }
+    std::env::set_current_dir(before).unwrap();
     // A repeated action of a saved preset runs once (Python: twice).
     let twice = vec![("t".into(), ["a", "b", "a"].map(String::from).to_vec())];
     let settings = Settings { custom_presets: twice, ..Settings::default() };
@@ -303,12 +310,17 @@ fn run_case(case: &Value, modules: &[ModuleDef], cancel: &CancelHandle, on_call:
     let calls = RefCell::new(Vec::new());
     let call = |parts: Vec<Value>| {
         on_call(parts[0].as_str().unwrap());
+        if case.get("undo_breaks_at").and_then(Value::as_int) == Some(calls.borrow().len() as i128) {
+            let undo = dir.join("Backups/R1/undo.ps1");
+            let _ = std::fs::remove_file(&undo);
+            std::fs::create_dir_all(undo).unwrap();
+        }
         calls.borrow_mut().push(Value::Seq(parts));
     };
     let s = |text: &str| Value::Str(text.to_owned());
     let outcomes = case.get("outcomes").unwrap();
     let deps = Deps {
-        is_admin: flag(case, "is_admin"),
+        elevated: flag(case, "is_admin"),
         target: Detected {
             status: text(case, "target_status").into(),
             target_user: text(case, "target_user").into(),
@@ -455,7 +467,7 @@ fn batches_take_the_same_steps() {
         let lines: Vec<&String> =
             ran.lines.iter().filter(|line| !line.starts_with("[PortableFix] No report: ")).collect();
         if flag(case, "rust_refuses") {
-            // Disks whose health is not known: Python goes on, Rust starts nothing.
+            // The disks' health or a pending restart is not known: Python goes on, Rust starts nothing.
             // A restart that Windows waits for keeps its own exit code.
             let code = i64::from(ran.result.exit_code);
             assert!(code == 1 || (code == 4 && int(case, "exit_code") == 4), "case {n}: {case:?}");
@@ -480,7 +492,7 @@ fn batches_take_the_same_steps() {
         assert_eq!(files, python, "case {n}: {case:?}");
         same += 1;
     }
-    println!("batches: {same} the same, {refused} refused by Rust only (unknown disk health)");
+    println!("batches: {same} the same, {refused} refused by Rust only (unknown disk health or pending restart)");
     assert!(same > 300 && refused > 5);
 }
 
@@ -521,7 +533,7 @@ fn nothing_real_runs_without_an_audit_log() {
     std::fs::write(dir.join("Logs"), "a file where the folder should be").unwrap();
     let runs = RefCell::new(0);
     let deps = Deps {
-        is_admin: false,
+        elevated: false,
         target: Detected::default(),
         probes: Probes::default(),
         create_restore_point: Box::new(|_| panic!("a SAFE action needs no restore point")),
@@ -543,7 +555,9 @@ fn nothing_real_runs_without_an_audit_log() {
         live: true,
         accept_risk: None,
     };
-    assert_eq!(run_batch(&options, &deps, &mut |_| {}).exit_code, EXIT_ERROR);
+    // The pre-flight entry cannot be written: the batch does not start.
+    let refused = BatchResult { exit_code: EXIT_ERROR, results: vec![], findings: None };
+    assert_eq!(run_batch(&options, &deps, &mut |_| {}), refused);
     assert_eq!(*runs.borrow(), 0);
     // A DRY-RUN changes nothing: it runs, and says that the log is missing.
     options.live = false;

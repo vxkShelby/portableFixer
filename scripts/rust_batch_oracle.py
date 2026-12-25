@@ -186,6 +186,10 @@ def hive_cases(state: Path, other: Path) -> list[dict]:
 
 # --- load_preset -------------------------------------------------------------
 
+PRESET_DECOYS = ["quick_clean", "shop", "plain"]
+DECOY = '{"actions": ["decoy"]}'
+
+
 def preset_cases(folder: Path) -> list[dict]:
     settings = Settings(custom_presets={"shop": ["a", "b"], "\u017e": ["c"]})
     file = folder / "p1.json"
@@ -209,8 +213,18 @@ def preset_cases(folder: Path) -> list[dict]:
     for content in contents:
         file.write_text(content, encoding="utf-8")
         add(str(file), {"file": b64(file.read_bytes())})
-    for value in ("quick_clean", "full_diagnostic", "privacy_debloat", "shop", "\u017e", "nope", "it's", "missing.JSON"):
-        add(value, {"value": value})
+    # Files in the current folder: a name is never one of them, a path is.
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        for name in PRESET_DECOYS:
+            Path(name).write_text(DECOY, encoding="utf-8")
+        for value in ("quick_clean", "full_diagnostic", "privacy_debloat", "shop", "\u017e", "nope", "it's", "missing.JSON",
+                      "plain", "./plain", ".\\plain", "./quick_clean", "sub/plain", "Quick_Clean"):
+            add(value, {"value": value})
+    finally:
+        os.chdir(before)
+    assert cases[-6]["error"].startswith("unknown preset") and cases[-5]["preset"] == ["plain", ["decoy"], {}]
     return cases
 
 
@@ -291,6 +305,8 @@ def _random_case(actions: list[str], n: int) -> dict:
         "outcomes": outcomes, "probes": probes, "is_admin": probes["is_admin"] is not False,
         "target_sid": sid, "target_user": "PC\\J\u00e1n" if sid else "", "target_status": "different" if sid else "unknown",
         "restore_point": {"success": made, "detail": "" if made else _pick("", "VSS off", "a: ", "timed out."), "sequence": _pick(None, 42) if made else None},
+        # From this call on undo.ps1 cannot be written.
+        "undo_breaks_at": rng.randint(0, 6) if rng.random() < 0.2 else None,
         "hive_ok": rng.random() < 0.75, "hive_detail": _pick("", "reg save failed (exit 1)."),
     }
 
@@ -300,14 +316,26 @@ def _mask(text: str, state: Path) -> str:
     return re.sub(r"hives-2.{14}", "hives-<time>", text)
 
 
+def _break_undo(state: Path) -> None:
+    """A folder where undo.ps1 should be."""
+    path = undo.undo_script_path(state, "R1")
+    path.unlink(missing_ok=True)
+    path.mkdir(parents=True)
+
+
 def _run_batch(case: dict, modules: list, state: Path) -> None:
     """Adds to `case` what cli._Run does with it."""
     calls = case["calls"] = []
 
+    def call(*parts):
+        if len(calls) == case["undo_breaks_at"]:
+            _break_undo(state)
+        calls.append(list(parts))
+
     class FakeRun:
         def __init__(self, plan, inactivity_timeout_sec=None, hard_cap_sec=None, check_plan=None):
             self.plan, self.check_state = plan, None
-            calls.append(["run", plan.display_command, inactivity_timeout_sec, hard_cap_sec, check_plan and check_plan.display_command])
+            call("run", plan.display_command, inactivity_timeout_sec, hard_cap_sec, check_plan and check_plan.display_command)
             marker = plan.display_command.split("pf:")[1].split(" ")[0]
             outcome = case["outcomes"].get(marker, {}) if plan.argv else {}
             self.captured_output, self.pfjson = outcome.get("lines", []), outcome.get("pfjson", [])
@@ -319,13 +347,13 @@ def _run_batch(case: dict, modules: list, state: Path) -> None:
             return self.code
 
     def make_restore_point(description):
-        calls.append(["restore_point", description])
+        call("restore_point", description)
         made = case["restore_point"]
         info = {} if made["sequence"] is None else {"sequence_number": made["sequence"], "creation_time": "20261224"}
         return restore_point.RestorePointResult(made["success"], made["detail"], info)
 
     def save_hives(dest):
-        calls.append(["save_hives", _mask(str(dest), state)])
+        call("save_hives", _mask(str(dest), state))
         return hive_backup.HiveBackupResult(case["hive_ok"], case["hive_detail"], dest)
 
     values = case["probes"]
@@ -342,6 +370,8 @@ def _run_batch(case: dict, modules: list, state: Path) -> None:
     args = SimpleNamespace(live=case["live"], accept_risk=case["accept_risk"], job_client="")
     run = cli._Run(args, cli.Preset("t", case["queue"], case["items"]), modules, state, Settings(), case["language"], deps, False)
     run.run_id = "R1"
+    chosen, choose = [], run.choose_items
+    run.choose_items = lambda queue: chosen.extend(choose(queue)) or list(chosen)
     with mock.patch.object(cli, "PlanRun", FakeRun), mock.patch.object(action_service, "PlanRun", FakeRun), \
             mock.patch.object(cli.report, "generate_report", lambda *a, **k: ("r.html", None)), \
             mock.patch.object(undo, "_record_sha256", lambda *a: None):
@@ -364,10 +394,12 @@ def _run_batch(case: dict, modules: list, state: Path) -> None:
                 entry["output"] = ""
             audit.append(json.dumps(entry))
     case["audit"], case["files"] = audit, files
-    # Rust starts no batch that stresses a disk of unknown health.
-    stresses = any(run.find(aid)[1].stresses_disk for aid in case["queue"] if aid in run._actions)
+    # Rust starts no batch that stresses a disk of unknown health, or services
+    # Windows when it is not known whether a restart is pending.
+    profile = preflight.profile_for([run.find(aid) for aid in chosen])
     known = disk_health.worst(disk_health.gate_disks(probes.disk_health() or [])) != "UNKNOWN"
-    case["rust_refuses"] = case["live"] and stresses and not known and any(json.loads(e)["action_id"] == "preflight" for e in audit)
+    refused = (profile.stresses_disk and not known) or (profile.servicing and values["pending_reboot"] is None)
+    case["rust_refuses"] = case["live"] and refused and any(json.loads(e)["action_id"] == "preflight" for e in audit)
 
 
 def batch_cases(folder: Path) -> tuple[dict, list[dict]]:
@@ -393,7 +425,8 @@ def cases(out: Path) -> int:
             "hives": hive_cases(folder, folder.parent / "other"), "presets": preset_cases(folder), "batches": batches,
         }
         print({name: len(found) for name, found in result.items()})
-        result |= {"hive_state": str(folder), "hive_other": str(folder.parent / "other"), "catalog": catalog}
+        result |= {"hive_state": str(folder), "hive_other": str(folder.parent / "other"), "catalog": catalog,
+                   "preset_decoys": PRESET_DECOYS, "decoy": DECOY}
     out.write_text(json.dumps(result), encoding="utf-8")
     return 0
 

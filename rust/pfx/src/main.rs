@@ -75,7 +75,8 @@ update-verify runs the updater's checks on files already on disk (no network, no
 swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, optionally the zip
 (--file) and an extracted package folder (--stage, the folder holding App\\).
 --preset runs a built-in or saved preset, or a preset file, as PortableFix.exe does: a DRY-RUN
-unless --live, which refuses everything above SAFE that --accept-risk does not cover. No report yet.
+unless --live, which refuses everything above SAFE that --accept-risk does not cover (MODERATE also
+covers REQUIRES_REBOOT). A value is a file only when it ends in .json or contains \\ or /. No report yet.
 --list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.
 --visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
 of --out (default: --root). The purge only lists what it would delete unless --yes.";
