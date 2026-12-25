@@ -16,13 +16,13 @@ Once approved, releases will carry this attribution:
 ## What gets signed
 
 - Only binaries built from this repository's own source
-  (https://github.com/vxkShelby/portableFixer): `App\PortableFix.exe` and
-  the installer `PortableFix-Setup.exe`.
+  (https://github.com/vxkShelby/portableFixer): `App\PortableFix.exe`,
+  `App\pfx.exe` and the installer `PortableFix-Setup.exe`.
 - Only builds made by the GitHub Actions release workflow
   (`.github/workflows/release.yml`) from a commit on this repository. No
   binary built on a developer machine is submitted for signing. The
   workflow already publishes a signed build provenance attestation for the
-  zip and the installer (`gh attestation verify <file> --repo
+  zip, the installer and `App\pfx.exe` (`gh attestation verify <file> --repo
   vxkShelby/portableFixer`), so anyone can check which workflow run and
   commit produced a file.
 - Third-party files shipped in `Vendor\` (LibreHardwareMonitor and the

@@ -4,8 +4,9 @@
 # never sit in Output\ looking finished:
 #    1. portablefix/version.py, installer/PortableFix.iss and -Tag agree
 #    2. the PyInstaller in use is the one pinned in requirements-build.txt
-#    3. PyInstaller -> App\PortableFix.exe
-#    4. optional: sign App\PortableFix.exe
+#    3. cargo auditable -> App\pfx.exe (the Rust engine), then
+#       PyInstaller -> App\PortableFix.exe
+#    4. optional: sign both
 #    5. Data\SHA256SUMS - after signing, which changes the exe's hash -
 #       then its ed25519 signature (sign_release.py, research G32)
 #    6. verify_release.py --tree
@@ -19,6 +20,7 @@
 # environment of PyInstaller, its hooks or Inno Setup (review S4):
 # release.yml also gives the signing its own job, on a machine where neither
 # PyInstaller nor Inno Setup ever ran (review M6).
+#   engine     App\pfx.exe alone (steps 1, 3-4)  (no key; needs Rust, no Python packages)
 #   build      steps 1-5 without the signature  (no key in the environment)
 #   (caller)   sign_release.py Data\SHA256SUMS    (key, nothing else runs)
 #   zip        steps 6-7 without the signature  (no key)
@@ -27,6 +29,10 @@
 # A phase refuses to run while the key is set; -Phase all (the default) is
 # the whole pipeline in one process, signing included, as before.
 # .github/workflows/release.yml runs the phases.
+#
+# The engine needs rustup, the MSVC linker and the pinned cargo-auditable
+# (scripts\install_cargo_auditable.ps1). -NoEngine builds without it, for
+# development only: -Tag refuses it.
 #
 # Release build (from a PowerShell prompt in the repo root):
 #   .\scripts\build.ps1 -Tag v1.12.0
@@ -44,8 +50,10 @@ param(
     [string]$Tag = "",
     [scriptblock]$SignCommand = $null,
     [string]$Python = "python",
-    [ValidateSet("all", "build", "zip", "installer")]
+    [ValidateSet("all", "engine", "build", "zip", "installer")]
     [string]$Phase = "all",
+    # A development build without App\pfx.exe (no Rust toolchain needed).
+    [switch]$NoEngine,
     # Refuse an Inno Setup other than the pinned one (always on with -Tag).
     [switch]$RequirePinnedIscc
 )
@@ -94,6 +102,10 @@ function Invoke-Signing([string]$File) {
     }
 }
 
+if ($NoEngine -and ($Tag -or $Phase -eq "engine")) {
+    throw "-NoEngine is for development builds only - a release ships App\pfx.exe"
+}
+
 # 1. One version everywhere. A release whose exe reports an older version
 # than its tag is offered to its own users as an update forever.
 $versionText = Get-Content -LiteralPath "$root\portablefix\version.py" -Raw
@@ -121,8 +133,8 @@ Write-Host "Building PortableFix $appVersion"
 
 # build_release_zip.ps1 and the installer copy App\, Modules\ and Vendor\ from
 # the working tree wholesale, so an untracked or ignored file there (a stray
-# __pycache__, a scratch copy) would ship signed. App\ holds the built exe and
-# nothing else. A release is built from a clean checkout; a development build
+# __pycache__, a scratch copy) would ship signed. App\ holds the two built exes
+# and nothing else. A release is built from a clean checkout; a development build
 # only gets told.
 $strayFiles = @()
 $gitChecked = $false
@@ -133,7 +145,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
         $gitChecked = ($LASTEXITCODE -eq 0)
         $strayFiles = @($listing | Where-Object { $_ })
         $strayFiles += @(Get-ChildItem -LiteralPath $distStage -Recurse -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -ne "$distStage\PortableFix.exe" } | ForEach-Object { $_.FullName })
+            Where-Object { $_.FullName -notin "$distStage\PortableFix.exe", "$distStage\pfx.exe" } | ForEach-Object { $_.FullName })
     } catch {
         # Windows PowerShell 5.1 turns a native command's stderr into an error.
         $gitChecked = $false
@@ -169,6 +181,7 @@ if ($Phase -ne "all") {
         Write-Warning "PORTABLEFIX_RELEASE_SIGNING_KEY not set: an unsigned development build that no updater will install."
     }
 }
+$runEngine = $Phase -in "all", "engine" -and -not $NoEngine
 $runBuild = $Phase -in "all", "build"
 $runZip = $Phase -in "all", "zip"
 $runInstaller = $Phase -in "all", "installer"
@@ -215,6 +228,40 @@ if ((-not $isccPath) -and ($Tag -or $RequirePinnedIscc) -and $runInstaller) {
 if ($runBuild -and $Tag -and (Test-Path -LiteralPath "$root\Output")) {
     # Nothing from an earlier build may be uploaded next to this one's assets.
     Remove-Item -Path "$root\Output\*" -Recurse -Force
+}
+
+# 3a, 4a. The Rust engine. Its folder decides the compiler
+# (rust-toolchain.toml) and the linker flags (.cargo\config.toml).
+if ($NoEngine) {
+    Write-Warning "-NoEngine: a development build without App\pfx.exe."
+    # One left by an earlier build must not ship as this build's.
+    Remove-Item -LiteralPath "$distStage\pfx.exe" -Force -ErrorAction SilentlyContinue
+}
+if ($runEngine) {
+Push-Location "$root\rust"
+try {
+    $channel = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), 'channel\s*=\s*"([^"]+)"').Groups[1].Value
+    $auditable = [regex]::Match((Get-Content -LiteralPath "$root\scripts\install_cargo_auditable.ps1" -Raw), '\$version = "([^"]+)"').Groups[1].Value
+    if (-not $channel -or -not $auditable) { throw "no pinned Rust or cargo-auditable version found" }
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw "cargo not found - install rustup, or pass -NoEngine for a development build without App\pfx.exe"
+    }
+    $rustc = (& rustc --version | Out-String).Trim()
+    if ($rustc -notlike "rustc $channel *") { throw "'$rustc' is in use, but rust\rust-toolchain.toml pins $channel" }
+    if (-not (& cargo install --list | Where-Object { $_ -match "^cargo-auditable v$([regex]::Escape($auditable))[ :]" })) {
+        throw "cargo-auditable $auditable is not installed - run scripts\install_cargo_auditable.ps1, or pass -NoEngine for a development build"
+    }
+    Remove-Item -LiteralPath "$distStage\pfx.exe" -Force -ErrorAction SilentlyContinue
+    # --target-dir: where the copy below looks, whatever CARGO_TARGET_DIR says.
+    Invoke-Step "Rust engine" { cargo auditable build --locked --release -p pfx --target-dir "$root\rust\target" }
+} finally {
+    Pop-Location
+}
+New-Item -ItemType Directory -Force -Path $distStage | Out-Null
+Copy-Item -LiteralPath "$root\rust\target\release\pfx.exe" -Destination "$distStage\pfx.exe"
+Invoke-Step "Engine size budget" { & $Python "$root\scripts\check_exe_budget.py" "$distStage\pfx.exe" }
+Invoke-Step "The engine starts" { & "$distStage\pfx.exe" --help | Out-Null }
+Invoke-Signing "$distStage\pfx.exe"
 }
 
 if ($runBuild) {
@@ -268,7 +315,8 @@ if ($signRelease) {
 }
 
 if ($runZip) {
-Invoke-Step "Verify the built tree" { & $Python "$root\scripts\verify_release.py" --tree "$root" }
+$engineArgs = @(if ($NoEngine) { "--no-engine" })
+Invoke-Step "Verify the built tree" { & $Python "$root\scripts\verify_release.py" --tree "$root" @engineArgs }
 
 # 7-8. The .sha256 is signed too: it covers the whole zip, including
 # PortableFix.cmd and Data\, which SHA256SUMS does not.

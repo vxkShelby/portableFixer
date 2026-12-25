@@ -86,7 +86,20 @@ the user can replace:
 - `dotnet-maintenance-packages.txt`: `LICENSE` of
   https://github.com/dotnet/maintenance-packages.
 
+- `rust-crates.txt`: the published crates, by `scripts/rust_licenses.py`.
+
 When a version in the tables changes, check whether its text changed too.
+
+## Compiled into `App\pfx.exe`
+
+The Rust engine is statically linked from the crates listed in
+`Vendor\Licenses\rust-crates.txt`, each with its version, licence and licence
+text (MIT, Apache-2.0, BSD-3-Clause or Unicode-3.0 terms apply). Their sources
+are on https://crates.io, at the versions in `rust/Cargo.lock` of the source
+repository. It also contains the Rust standard library (MIT or Apache-2.0,
+Copyright (c) The Rust Project Contributors,
+https://github.com/rust-lang/rust) and the static Microsoft Visual C++
+runtime.
 
 ## Downloaded on request, not shipped
 

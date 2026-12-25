@@ -17,9 +17,10 @@ unfrozen test can reach.
     PortableFix.exe --post-update         (the swap's relaunch) write
                                           Data\\relaunched.json
 
-The version (1 or 2) comes from probe_version.txt bundled into the exe.
+The version (1, 2 or old) comes from probe_version.txt bundled into the exe.
 Built with --noconsole like the app, so it reports only through files.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ from pathlib import Path
 from nacl.signing import SigningKey
 
 from portablefix import signing, update_swap
+from portablefix.version import APP_VERSION
 
 # The test signs its release with tests/signing_keys.TEST_SEED (the real key
 # is a CI secret); the probe trusts that key the way tests/conftest.py does.
@@ -49,6 +51,8 @@ def _bundled_version() -> str:
 def _facts() -> dict:
     return {
         "version": _bundled_version(),
+        "app_version": APP_VERSION,
+        "swap_script": hashlib.sha256(update_swap.SWAP_SCRIPT.encode("ascii")).hexdigest(),
         "meipass": getattr(sys, "_MEIPASS", None),
         "pid": os.getpid(),
         "cwd": os.getcwd(),

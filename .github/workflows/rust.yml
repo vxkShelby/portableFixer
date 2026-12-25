@@ -2,8 +2,8 @@ name: Rust
 
 # The staged Rust port (rust/README.md). NOT a required check yet, but a
 # candidate for one (review M7: until it is, a pull request can merge with
-# clippy or cargo-deny red). It changes nothing in the shipped Python app,
-# its zip or its installer. It proves, on every change, that the Rust engine still
+# clippy or cargo-deny red). release.yml builds App\pfx.exe from this workspace
+# and starts only when this workflow passed for its commit. It proves, on every change, that the Rust engine still
 # builds the same catalog and the same PowerShell plans as Python, reads
 # output, builds undo steps and writes audit lines the same way, and (live,
 # Windows) runs read-only and SAFE plans with the same results.
@@ -17,8 +17,10 @@ on:
 permissions:
   contents: read
 
+# On main a group per commit, as in tests.yml: release.yml looks for this
+# commit's own green run, and a shared group drops the queued one.
 concurrency:
-  group: rust-${{ github.ref }}
+  group: rust-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -58,7 +60,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             rust/target
-          key: rust-${{ matrix.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: rust-${{ matrix.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/rust-toolchain.toml', 'rust/.cargo/config.toml') }}
 
       - name: Format
         run: cargo fmt --check
@@ -97,6 +99,14 @@ jobs:
           if ! diff <(grep -v '^#' pfx-core/allowed-crates.txt) "$RUNNER_TEMP/crates.txt"; then
             echo "pfx-core's crates changed (> new, < gone): review them, then edit rust/pfx-core/allowed-crates.txt"; exit 1
           fi
+
+      # They ship with App\pfx.exe.
+      - name: Licence texts of the crates (Vendor/Licenses/rust-crates.txt)
+        if: runner.os == 'Linux'
+        run: |
+          python3 ../scripts/rust_licenses.py
+          git diff --exit-code --stat -- ../Vendor/Licenses/rust-crates.txt || {
+            echo "::error::Stale: run 'python scripts/rust_licenses.py' and commit Vendor/Licenses/rust-crates.txt"; exit 1; }
 
       - name: Licenses, advisories, banned crates (rust/deny.toml)
         if: runner.os == 'Linux'
@@ -187,7 +197,7 @@ jobs:
           cargo build --locked --release -p pfx
           size=$(stat -c %s target/release/pfx.exe)
           echo "pfx.exe: $size bytes"
-          echo "### pfx.exe (release): $size bytes - not shipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "### pfx.exe (release): $size bytes" >> "$GITHUB_STEP_SUMMARY"
           ./target/release/pfx.exe plan user_temp --root .. --unverified --mode dry-run > /dev/null
           # The development build: the only one that runs a catalog from source (--unverified).
           cargo build --locked -p pfx
