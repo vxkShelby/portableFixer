@@ -6,6 +6,7 @@
 //! character sets as Python (no wildcard, quote, `$` or backtick), and every
 //! value reaches PowerShell only through [`ps_str`] or a typed literal.
 
+use crate::pyjson::repr;
 use crate::pystr::{is_control, py_len};
 use crate::resources::ps_text;
 use crate::value::Value;
@@ -165,7 +166,7 @@ fn check_reg_path(v: &Value) -> Result<String, String> {
         _ => Err(format!(
             "invalid registry path {} (expected HKLM|HKCU|HKU|HKCR\\<key>\\..., key names of letters, digits, \
              space and _ . - {{ }} ( ) only)",
-            v.describe()
+            repr(v)
         )),
     }
 }
@@ -176,7 +177,7 @@ fn check_value_name(v: &Value) -> Result<String, String> {
         _ => Err(format!(
             "invalid value name {} (letters, digits, space and _ . - {{ }} ( ) only, or '{DEFAULT_VALUE_NAME}' \
              for the key's default value)",
-            v.describe()
+            repr(v)
         )),
     }
 }
@@ -186,7 +187,7 @@ fn check_line(v: &Value) -> Option<String> {
 }
 
 fn check_reg_value(reg_type: &str, v: &Value) -> Result<RegValue, String> {
-    let bad = |what: &str| format!("invalid {reg_type} value {} ({what})", v.describe());
+    let bad = |what: &str| format!("invalid {reg_type} value {} ({what})", repr(v));
     match reg_type {
         "DWord" | "QWord" => {
             let max: i128 = if reg_type == "DWord" { u32::MAX.into() } else { u64::MAX.into() };
@@ -228,7 +229,7 @@ fn fields<'a>(kind: &str, spec: &'a Value, required: &[&str]) -> Result<&'a Valu
     let mut unknown: Vec<String> = entries
         .iter()
         .filter(|(k, _)| !matches!(k, Value::Str(s) if required.contains(&s.as_str())))
-        .map(|(k, _)| k.as_str().map_or_else(|| k.describe(), str::to_owned))
+        .map(|(k, _)| k.as_str().map_or_else(|| repr(k), str::to_owned))
         .collect();
     unknown.sort();
     if !unknown.is_empty() {
@@ -241,7 +242,7 @@ fn parse_op(raw: &Value) -> Result<Op, String> {
     let kinds = "reg_set, reg_delete, service_start_type, task_state";
     let (kind, spec) = match raw {
         Value::Map(entries) if entries.len() == 1 => (&entries[0].0, &entries[0].1),
-        _ => return Err(format!("each op must be a mapping with exactly one of {kinds}, got {}", raw.describe())),
+        _ => return Err(format!("each op must be a mapping with exactly one of {kinds}, got {}", repr(raw))),
     };
     let field = |name: &str| spec.get(name).expect("checked by fields()");
     match kind.as_str() {
@@ -251,11 +252,7 @@ fn parse_op(raw: &Value) -> Result<Op, String> {
                 .as_str()
                 .and_then(|t| REG_TYPES.iter().find(|r| r.to_lowercase() == t.to_lowercase()))
                 .ok_or_else(|| {
-                    format!(
-                        "invalid registry type {} (expected one of {})",
-                        field("type").describe(),
-                        REG_TYPES.join(", ")
-                    )
+                    format!("invalid registry type {} (expected one of {})", repr(field("type")), REG_TYPES.join(", "))
                 })?;
             Ok(Op::RegSet {
                 path: check_reg_path(field("path"))?,
@@ -271,25 +268,29 @@ fn parse_op(raw: &Value) -> Result<Op, String> {
         Some("service_start_type") => {
             fields("service_start_type", spec, &["name", "start_type"])?;
             let name = field("name").as_str().filter(|n| is_service_name(n)).ok_or_else(|| {
-                format!("invalid service name {} (letters, digits and _ . - only)", field("name").describe())
+                format!("invalid service name {} (letters, digits and _ . - only)", repr(field("name")))
             })?;
-            let start_type = field("start_type")
-                .as_str()
-                .filter(|s| START_TYPES.iter().any(|t| t.0 == *s))
-                .ok_or_else(|| format!("invalid start_type {}", field("start_type").describe()))?;
+            let start_type =
+                field("start_type").as_str().filter(|s| START_TYPES.iter().any(|t| t.0 == *s)).ok_or_else(|| {
+                    let known = START_TYPES.iter().map(|t| t.0).collect::<Vec<_>>().join(", ");
+                    format!("invalid start_type {} (expected one of {known})", repr(field("start_type")))
+                })?;
             Ok(Op::ServiceStartType { name: name.to_owned(), start_type: start_type.to_owned() })
         }
         Some("task_state") => {
             fields("task_state", spec, &["path", "enabled"])?;
             let path = field("path").as_str().filter(|p| is_task_path(p)).ok_or_else(|| {
-                format!("invalid task path {} (expected \\Folder\\TaskName)", field("path").describe())
+                format!(
+                    "invalid task path {} (expected \\Folder\\TaskName; letters, digits, space and _ . - {{ }} ( ) only)",
+                    repr(field("path"))
+                )
             })?;
             let Value::Bool(enabled) = field("enabled") else {
-                return Err(format!("invalid enabled {} (expected true or false)", field("enabled").describe()));
+                return Err(format!("invalid enabled {} (expected true or false)", repr(field("enabled"))));
             };
             Ok(Op::TaskState { path: path.to_owned(), enabled: *enabled })
         }
-        _ => Err(format!("unknown op {} (expected one of {kinds})", kind.describe())),
+        _ => Err(format!("unknown op {} (expected one of {kinds})", repr(kind))),
     }
 }
 
@@ -307,7 +308,7 @@ pub fn check_message(message: Option<&Value>) -> Result<String, String> {
     match message {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::Str(s)) if no_control(s) && py_len(s) <= 500 => Ok(s.clone()),
-        Some(v) => Err(format!("invalid ops_message {} (expected one line of text)", v.describe())),
+        Some(v) => Err(format!("invalid ops_message {} (expected one line of text)", repr(v))),
     }
 }
 

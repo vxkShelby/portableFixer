@@ -983,6 +983,20 @@ actions:
   - {id: t_wipe, label_sk: Zma\u017e, label_en: Wipe, risk: DESTRUCTIVE, command: "Write-Output 'never run'"}
 """,
 }
+_BROKEN = "module_id: b\nactions:\n  - {id: b_one, label_sk: B, label_en: B, "
+# What a module is refused for (YAML's own errors are worded by each parser).
+BROKEN_MODULES = [
+    "module_id: b\ncategory: NOPE\n", "category: CLEANUP\n", "module_id: 5\n", "[1]", "module_id: b\nactions: x\n", "module_id: m90_read\n",
+    "module_id: b\nactions: [text]\n", "module_id: b\nactions:\n  - {id: b_one, label_sk: B}\n",
+    *[_BROKEN + rest + "}\n" for rest in (
+        "risk: BAD, command: x", "risk: 5, command: x", "risk: SAFE", "risk: SAFE, command: ' '", "risk: SAFE, command: x, hard_cap_sec: '5'",
+        "risk: SAFE, command: x, stresses_disk: 'it''s'", "risk: SAFE, command: x, description_sk: 5", "risk: SAFE, command: x, restarts_pc: true",
+        "risk: SAFE, command: x, problem_keywords: []", "risk: SAFE, command: x, check_command: y", "risk: SAFE, ops: []", "risk: MODERATE, ops: 5",
+        "risk: MODERATE, ops: [{service: {name: 'a b', start_type: disabled}}]", "risk: MODERATE, ops: [{nope: 1}]",
+    )],
+    _BROKEN + "risk: SAFE, command: x}\n" + _BROKEN.split("\n")[2] + "risk: SAFE, command: x}\n",
+    _BROKEN.replace("b_one", "t_read") + "risk: SAFE, command: x}\n",
+]
 RUN_SETTINGS = {"language": "en", "allow_modified_modules": True, "custom_presets": {"shop": ["t_read", "t_problem"], "old": ["t_read", "gone"]},
                 "technician_name": "J\u00e1n Kov\u00e1\u010d", "redact_for_client": True, "branding_company": "Servis & syn"}
 _ALL = ["t_read", "t_preview", "t_fail", "t_change", "t_applied", "t_final", "t_pick", "t_restart", "t_wipe"]
@@ -1062,15 +1076,17 @@ def compare_run_cli(pfx: Path) -> int:
         presets.mkdir()
         for name, preset in RUN_PRESETS.items():
             (presets / f"{name}.json").write_text(json.dumps(preset), encoding="utf-8")
-        state, broken = presets / "state", app / "Modules" / "m92_broken" / "actions.yaml"
+        state = presets / "state"
 
         def reports_is_a_file():
             state.mkdir(exist_ok=True)
             (state / "Reports").write_text("x")
 
-        def broken_module():
-            broken.parent.mkdir(exist_ok=True)
-            broken.write_text("module_id: m92\ncategory: NOPE\nactions: []\n")
+        def broken_modules():
+            for n, text in enumerate(BROKEN_MODULES):
+                path = app / "Modules" / f"m92_broken{n}" / "actions.yaml"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text, encoding="utf-8")
 
         nothing = {"before": lambda: None, "env": {}}
         cases = [(args, nothing) for args in RUN_CASES]
@@ -1078,7 +1094,7 @@ def compare_run_cli(pfx: Path) -> int:
         cases += [(["--preset", "shop", "--json"], nothing | {"env": {"TEMP": str(app.parent)}}),
                   (["--list-actions"], nothing | {"env": {"TEMP": str(app)}}),
                   (["--preset", "shop", "--json"], nothing | {"before": reports_is_a_file}),
-                  (["--list-actions", "--json"], nothing | {"before": broken_module}), (["--preset", "{p}/safe.json"], nothing)]
+                  (["--list-actions", "--json"], nothing | {"before": broken_modules}), (["--preset", "{p}/safe.json"], nothing)]
         for template, extra in cases:
             args = [a.replace("{state}", str(state)).replace("{p}", str(presets)) for a in template]
             results = []

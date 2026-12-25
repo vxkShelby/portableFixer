@@ -661,6 +661,9 @@ Phase 1, the command line (`pfx/src/query.rs`, `main.rs`):
 - `--older-than` with a number beyond 64 bits lists nothing (Python: "internal
   error", exit 1); its digits must be ASCII.
 - A Windows whose version cannot be read counts as older than 10 (exit 3).
+- "Module not loaded" lines read as in Python, except: errors of the YAML itself,
+  of an unreadable file and of an unknown key are worded by Rust; a module blocked
+  by the signed manifest is named without the advice to set `allow_modified_modules`.
 - A bug (panic) ends with exit code 1, an "internal error" line or object and an
   entry in `Logs/crash.log`, as in Python, but the lines and results from before
   it are not in the `--json` object, and the text is Rust's.
