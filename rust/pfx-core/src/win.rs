@@ -31,6 +31,7 @@
 //! * [`create_registry_key`] - the key of the undo script hashes (`undo.py`).
 //! * [`local_accounts`] - NetUserEnum on this PC (`redaction.local_account_names`).
 //! * [`hold_mutex`] - `main._try_single_instance_lock`.
+//! * [`create_private_dir`] - `tempfile.mkdtemp`: a folder no other account can open (`handoff.py`).
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
@@ -47,15 +48,18 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     NetApiBufferFree, NetUserEnum, FILTER_NORMAL_ACCOUNT, MAX_PREFERRED_LENGTH, USER_INFO_0,
 };
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, IsValidSid, LookupAccountNameW, LookupAccountSidW,
-    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
-    TOKEN_USER,
+    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_ELEVATION,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
+    CreateDirectoryW, FileDispositionInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
+    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
 };
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -673,6 +677,43 @@ pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Ve
         Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
         Err(_) => None,
     }
+}
+
+/// Creates a folder that only its owner, administrators and the system can
+/// open - the descriptor Python gives a folder of mode 0o700, which is what
+/// `tempfile.mkdtemp` makes. An existing folder is an error.
+pub fn create_private_dir(path: &std::path::Path) -> io::Result<()> {
+    let sddl: Vec<u16> = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)".encode_utf16().chain(Some(0)).collect();
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    if path[..path.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: sddl is NUL-terminated; descriptor receives memory freed below.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: path is NUL-terminated; attributes and its descriptor are valid during the call.
+    let created = match unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    // SAFETY: LocalAlloc'ed by the conversion, freed once.
+    unsafe { LocalFree(descriptor) };
+    created
 }
 
 /// GetSystemPowerStatus: ACLineStatus, BatteryFlag, BatteryLifePercent.

@@ -82,7 +82,7 @@ def test_keyboard_focus_draws_a_visible_ring(qtbot, tmp_path, monkeypatch, theme
     window.show()
     window.activateWindow()
     qtbot.waitActive(window, timeout=5000)
-    window.category_list.setCurrentRow(1)  # row 0 is the dashboard
+    window.category_list.setCurrentRow(next(i for i, c in enumerate(window._categories_order) if "hello" in window._category_action_ids.get(c, ())))
     window._module_groups["m01_diagnostics"].toggle.click()
     toggle = window._action_detail_toggles["hello"]
 

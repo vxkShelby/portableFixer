@@ -376,15 +376,20 @@ fn answer(plan: &ExecutionPlan) -> Option<String> {
     (outcome.exit_code >= 0 && !outcome.pipe_held).then(|| outcome.captured_output.join("\n"))
 }
 
-/// Runs a read-only script built into the program, also in an elevated process.
-pub(crate) fn run_built_in(script: &str, timeout: Duration) -> RunResult {
-    let powershell = exec::powershell_executable().ok_or_else(|| RunError::NotStarted("no PowerShell".into()))?;
-    let mut argv = vec![powershell];
+/// The command line of a script built into the program; None without PowerShell.
+pub(crate) fn built_in_argv(script: &str) -> Option<Vec<String>> {
+    let mut argv = vec![exec::powershell_executable()?];
     argv.extend(POWERSHELL_FLAGS.map(String::from));
     argv.extend([
         "-Command".to_owned(),
         format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {script}"),
     ]);
+    Some(argv)
+}
+
+/// Runs a read-only script built into the program, also in an elevated process.
+pub(crate) fn run_built_in(script: &str, timeout: Duration) -> RunResult {
+    let argv = built_in_argv(script).ok_or_else(|| RunError::NotStarted("no PowerShell".into()))?;
     exec::run_bounded(&argv, timeout, &CancelHandle::default())
 }
 

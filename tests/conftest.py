@@ -20,12 +20,12 @@ try:
     from PySide6.QtCore import QEventLoop, QThread, QTimer
     from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QMessageBox
 
-    from portablefix.gui import confirm_dialog
+    from portablefix.gui import confirm_dialog, mw_reports
     from portablefix.gui.batch_review import BatchReviewDialog
     from portablefix.gui.items_dialog import ItemsDialog
 except ImportError:  # pragma: no cover - non-GUI environments
     QThread = QMessageBox = QInputDialog = QFileDialog = BatchReviewDialog = ItemsDialog = None
-    confirm_dialog = None
+    confirm_dialog = mw_reports = None
     QEventLoop = QTimer = QMenu = None
 
 # A nested event loop no test should need for longer than this; past it the
@@ -134,12 +134,27 @@ def _no_undo_hashes_in_the_registry(monkeypatch):
     monkeypatch.setattr(undo, "_recorded_sha256", recorded.get)
 
 
-def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", **_options):
-    """confirm_dialog.ask for tests of the panels around it: they answer the
-    static QMessageBox.warning (DESTRUCTIVE) / question they patch.
-    tests/test_gui_confirm_dialog.py drives the real dialog."""
-    box = QMessageBox.warning if risk == "DESTRUCTIVE" else QMessageBox.question
+def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", live=False, danger=False, **_options):
+    """confirm_dialog.ask for tests of the code around it: they answer the
+    static QMessageBox.warning (a red confirm: DESTRUCTIVE, live, danger) /
+    question they patch. tests/test_gui_confirm_dialog.py drives the real dialog."""
+    box = QMessageBox.warning if risk == "DESTRUCTIVE" or (live and not risk) or danger else QMessageBox.question
     return box(parent, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+
+def _notify_through_message_box(parent, title, text, *, language, warning=False):
+    """confirm_dialog.notify the same way: the static box tests patch."""
+    (QMessageBox.warning if warning else QMessageBox.information)(parent, title, text)
+
+
+def _choose_through_message_box(parent, title, text, confirm_text, secondary_text, **_options):
+    """confirm_dialog.choose the same way: Retry is the third answer
+    ("Check again"), Ignore the confirm, anything else Cancel."""
+    answer = QMessageBox.warning(
+        parent, title, text, QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
+    )
+    return {QMessageBox.Retry: confirm_dialog.SECONDARY, QMessageBox.Ignore: confirm_dialog.CONFIRM}.get(
+        answer, confirm_dialog.CANCEL)
 
 
 @pytest.fixture(autouse=True)
@@ -169,7 +184,12 @@ def _no_blocking_modal_dialogs(monkeypatch):
     # So is the per-item checklist (G05).
     monkeypatch.setattr(ItemsDialog, "exec", _refuse("ItemsDialog.exec"))
     monkeypatch.setattr(confirm_dialog, "ask", _ask_through_message_box)
+    monkeypatch.setattr(confirm_dialog, "choose", _choose_through_message_box)
+    monkeypatch.setattr(confirm_dialog, "notify", _notify_through_message_box)
+    monkeypatch.setattr(confirm_dialog.NoticeDialog, "exec", _refuse("NoticeDialog.exec"))
     monkeypatch.setattr(confirm_dialog.ConfirmDialog, "exec", _refuse("ConfirmDialog.exec"))
+    # The client package dialog; tests that expect it answer PackageDialog.exec.
+    monkeypatch.setattr(mw_reports.PackageDialog, "exec", _refuse("PackageDialog.exec"))
     # And a context menu: QMenu.exec blocks until someone picks an entry.
     monkeypatch.setattr(QMenu, "exec", _refuse("QMenu.exec"))
 
@@ -262,7 +282,11 @@ def _no_real_sysinfo_probes(request, monkeypatch):
     if "qtbot" not in request.fixturenames:
         return
     from portablefix import sysinfo
+    from portablefix.gui.main_window import MainWindow
 
+    # The offscreen screen is 800 px wide, where "This PC" starts closed and
+    # polls nothing: tests get the panel the way the settings say.
+    monkeypatch.setattr(MainWindow, "NARROW_SCREEN_WIDTH", 0)
     monkeypatch.setattr(sysinfo, "get_static_info", lambda: sysinfo.StaticInfo(
         os_name="Windows 11 Pro", cpu_name="Test CPU", cpu_cores=4,
         local_ip="192.0.2.10", ram_speed_mhz=3200, disk_health_summary="OK",

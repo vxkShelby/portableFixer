@@ -244,10 +244,18 @@ impl Parser<'_> {
 
 /// `json.dumps(value, indent=2)`, with the surrogates [`loads`] kept.
 pub fn dumps_indented(value: &Value) -> String {
+    surrogates_back(&pyjson::dumps_indented(value))
+}
+
+/// `json.dumps(value)`, with the surrogates [`loads`] kept.
+pub fn dumps(value: &Value) -> String {
+    surrogates_back(&pyjson::dumps(value, true))
+}
+
+fn surrogates_back(text: &str) -> String {
     // The writer escapes U+10D800..U+10DBFF as \udbf6\udc00..\udfff and
     // U+10DC00..U+10DFFF as \udbf7 and the surrogate itself. Split at escaped
     // backslashes, so a "\udbf6" that is plain text stays as it is.
-    let text = pyjson::dumps_indented(value);
     let parts = text.split(r"\\").map(|part| {
         part.replace(r"\udbf7", "")
             .replace(r"\udbf6\udc", r"\ud8")

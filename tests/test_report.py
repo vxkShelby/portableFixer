@@ -467,8 +467,9 @@ def test_html_report_cards_carry_filter_data_attributes(tmp_path):
     assert '<span class="status preview">PREVIEW</span>' in content
     assert '<div class="card fail" id="action-3" data-status="fail" data-dry="0"' in content
     assert 'data-search="system file check m03_repair sfc"' in content
-    assert '<div class="chip ok"><span class="num">2</span>' in content
-    assert '<div class="chip dry"><span class="num">1</span>' in content
+    # The counts stand in the heading of the action log; the failed one is not a preview.
+    assert 'Action log <span class="count">(4 in total: 2 done, 1 failed, 1 preview)</span></h3>' in content
+    assert 'class="chip' not in content and "DRY-RUN" not in content.split("</style>", 1)[1].split("<script>", 1)[0]
 
 
 def test_html_report_has_a_csp_hash_of_its_script_and_no_referrer(tmp_path):
@@ -578,7 +579,10 @@ def test_report_header_shows_job_details_escaped(tmp_path):
     job = {"technician": "Ján", "client": "<b>Firma</b>", "note": "riadok 1\nriadok 2", "extra": "x"}
     html_path, json_path = generate_report(tmp_path, "run_job", [], "sk", {}, {}, job=job)
     content = html_path.read_text(encoding="utf-8")
-    assert "Technik: <strong>Ján</strong>" in content
+    assert "<dt>Technik</dt><dd>Ján</dd>" in content
+    assert '<dt>Poznámka</dt><dd class="wide">riadok 1\nriadok 2</dd>' in content
+    # The tab title names the document, the client and the day.
+    assert re.search(r"<title>Servisný protokol - &lt;b&gt;Firma&lt;/b&gt; - \d\d\.\d\d\.\d{4}</title>", content)
     assert "&lt;b&gt;Firma&lt;/b&gt;" in content and "<b>Firma</b>" not in content
     assert "riadok 1\nriadok 2" in content
     data = json.loads(json_path.read_text(encoding="utf-8"))
@@ -587,7 +591,11 @@ def test_report_header_shows_job_details_escaped(tmp_path):
 
 def test_report_without_job_has_no_job_block(tmp_path):
     html_path, json_path = generate_report(tmp_path, "run_nojob", [], "en", {}, {}, job={"technician": "  "})
-    assert 'class="job"' not in html_path.read_text(encoding="utf-8")
+    content = html_path.read_text(encoding="utf-8")
+    assert "<dt>Technician</dt>" not in content and "<dt>Client / job</dt>" not in content
+    # Without a client the device leads, in the rows and in the tab title.
+    assert re.search(r'<dl class="facts"><dt>Device</dt><dd>[^<]+</dd></dl>', content)
+    assert re.search(r"<title>Service report - [^<]+ - \d{4}-\d\d-\d\d</title>", content)
     assert json.loads(json_path.read_text(encoding="utf-8"))["job"] == {}
 
 
@@ -1031,8 +1039,10 @@ def test_requires_restart_lists_only_real_successful_reboot_actions(tmp_path):
     # Ids, once each - not copies of the actions with their output.
     assert data["requires_restart"] == ["user_temp"]
     content = generate_report(tmp_path, run_id, _fixture_modules(), "en", {}, {})[0].read_text(encoding="utf-8")
-    assert "<h2>Requires restart</h2><ul><li>Temp files</li></ul>" in content
-    assert "</span> Requires restart: Temp files</li>" in content  # the attention strip up top
+    assert '<h3 id="pf-h-restart">Requires restart</h3><ul><li>Temp files</li></ul>' in content
+    # The attention strip up top says it once and links to that list.
+    assert '</span> <a href="#pf-h-restart">Requires restart</a>: Temp files</li>' in content
+    assert content.index('href="#pf-h-restart"') < content.index('<details class="sec tech">') < content.index('id="pf-h-restart"')
     # A report.json written before schema 1 holds the action dicts.
     from portablefix.report import render_report_html
 
@@ -1686,10 +1696,10 @@ def _g20_run(tmp_path, run_id):
 @pytest.mark.parametrize(("language", "texts"), [
     ("sk", ["Pri prevzatí", "Nahlásený problém", "škrabance, poškodenie tekutinou; Škrabanec na veku",
             "<strong>Klient zálohu odmieta a riziko straty dát berie na seba</strong>", "Zadal ho klient",
-            "Pri odovzdaní", "V poriadku", "Chyba", "Odovzdané", "Čas práce: dávky 12 min"]),
+            "Pri odovzdaní", "V poriadku", "Chyba", "Odovzdané", "<dt>Čas práce</dt><dd>dávky 12 min</dd>"]),
     ("en", ["Intake", "Reported problem", "scratches, liquid damage; Škrabanec na veku",
             "<strong>The client declines a backup and accepts the risk of data loss</strong>", "Given by the client",
-            "Hand-over", "Pass", "Fail", "Handed over to", "Work time: batches 12 min"]),
+            "Hand-over", "Pass", "Fail", "Handed over to", "<dt>Work time</dt><dd>batches 12 min</dd>"]),
 ])
 def test_report_renders_intake_outtake_and_work_time_in_both_languages(tmp_path, language, texts):
     _g20_run(tmp_path, "run_g20")
@@ -1745,7 +1755,7 @@ def test_report_shows_the_manual_timer_and_a_running_one(tmp_path):
     # 5 closed minutes + ~10 running ones.
     assert 15 * 60 <= data["work_time"]["timer_seconds"] < 16 * 60
     content = html_path.read_text(encoding="utf-8")
-    assert "Čas práce: ručný časovač 15 min (stále beží)" in content
+    assert "<dt>Čas práce</dt><dd>ručný časovač 15 min (stále beží)</dd>" in content
     # No batch ran - no batch part.
     assert "dávky" not in content
 
@@ -1883,7 +1893,7 @@ def test_report_opens_with_the_client_summary_from_findings(tmp_path):
     assert data["health_areas"]["disk"] == "critical" and data["health_areas"]["boot"] == "ok"
     assert data["health_areas"]["battery"] == "unknown"
     content = html_path.read_text(encoding="utf-8")
-    assert content.index("Client summary") < content.index('<div class="chips">')
+    assert content.index("Client summary") < content.index('<h2 id="pf-h-state">') < content.index('<details class="sec tech">')
     assert "Disk &lt;failing&gt;" in content and "Restore UAC" in content
     # The health areas as tiles with a text badge and a symbol.
     assert ('<div class="tile critical"><span class="area">Disk</span>'
@@ -1919,7 +1929,8 @@ def test_html_report_has_a_toc_of_its_own_sections_and_a_print_detail_toggle(tmp
     nav = re.search(r'<nav class="toc no-print" aria-label="Contents">(.*?)</nav>', content, re.S)
     assert nav, "no table of contents"
     anchors = re.findall(r'href="#(pf-h-[a-z-]+)"', nav.group(1))
-    assert "pf-h-actions" in anchors
+    # The customer's sections, and the technical record as one entry.
+    assert anchors == ["pf-h-attention", "pf-h-summary", "pf-h-state", "pf-h-tech"]
     # Every link lands on a heading that exists, and the TOC is not printed.
     assert all(f'id="{a}"' in content for a in anchors)
     assert "nav.toc" in content.split("@media print", 1)[1]
@@ -1985,3 +1996,105 @@ def test_handoff_and_diagnostics_never_contain_the_technician_copy(tmp_path):
                 assert "5CD1234XYZ" not in text and "jnovak" not in text, (kind, name)
     # The technician copy is still intact afterwards.
     assert "5CD1234XYZ" in (tmp_path / "Reports" / f"{host}_run_tc.html").read_text(encoding="utf-8")
+
+
+# --- Redesign package R: the customer's page and the technical record ---
+
+def _customer_part(content: str) -> str:
+    return content.split("<body>", 1)[1].split('<details class="sec tech">', 1)[0]
+
+
+def test_report_is_headed_service_report_with_one_h1(tmp_path):
+    _mixed_run(tmp_path, "run_head")
+    html_path, _ = generate_report(tmp_path, "run_head", _two_module_fixture(), "en", {}, {}, job={"client": "Mrs. K"})
+    content = html_path.read_text(encoding="utf-8")
+    assert content.count("<h1") == 1 and "<h1>Service report</h1>" in content
+    assert "<dt>Client / job</dt><dd>Mrs. K</dd><dt>Device</dt>" in content
+    # The record's sections are h3 under its own h2; the customer's part has no h3 outside the summary columns.
+    record = content.split('<details class="sec tech">', 1)[1]
+    assert record.startswith('<summary><h2 id="pf-h-tech">Technical record</h2></summary>')
+    assert "<h2" not in record.split("</summary>", 1)[1]
+    # Run id and version stay on the page (the footer is repeated on every printed sheet).
+    assert "Run run_head &middot;" in content.split('<footer class="foot">', 1)[1]
+    # The record is folded on screen and starts a new page in print.
+    assert '<details class="sec tech" open' not in content
+    assert "details.tech { break-before: page; }" in content.split("@media print", 1)[1]
+
+
+def test_customer_part_has_no_module_ids_risk_tiers_or_commands(tmp_path):
+    _mixed_run(tmp_path, "run_cust")
+    html_path, _ = generate_report(tmp_path, "run_cust", _two_module_fixture(), "en", {}, {})
+    content = html_path.read_text(encoding="utf-8")
+    customer = _customer_part(content)
+    for internal in ("m02_cleanup", "m03_repair", "data-risk", "DRY-RUN", 'class="card', "<pre>", "SAFE", "MODERATE"):
+        assert internal not in customer, internal
+    # Nothing is dropped: the same facts are in the record.
+    record = content.split('<details class="sec tech">', 1)[1]
+    assert "m03_repair" in record and 'id="pf-h-failed"' in record and 'id="pf-h-modules"' in record
+    assert "<h3 id=\"pf-h-run\">Run facts</h3>" in record and "Run run_cust &middot;" in record
+
+
+def test_preview_banner_only_for_a_run_of_previews(tmp_path):
+    banner = "Preview only - nothing on this PC was changed."
+    append_entry(tmp_path, "run_pv", make_entry("m02_cleanup", "user_temp", "c", 0, "", True, "run_pv"))
+    preview = generate_report(tmp_path, "run_pv", _fixture_modules(), "en", {}, {})[0].read_text(encoding="utf-8")
+    assert f'<div class="banner preview" role="note">{banner}</div>' in _customer_part(preview)
+    assert preview.count(banner) == 1
+    assert "Iba náhľad" in generate_report(tmp_path, "run_pv", _fixture_modules(), "sk", {}, {})[0].read_text(encoding="utf-8")
+    # One real action, and the page must not say that nothing was changed.
+    append_entry(tmp_path, "run_pv", make_entry("m02_cleanup", "user_temp", "c", 0, "", False, "run_pv"))
+    assert banner not in generate_report(tmp_path, "run_pv", _fixture_modules(), "en", {}, {})[0].read_text(encoding="utf-8")
+    # No action at all is not a preview either.
+    assert banner not in generate_report(tmp_path, "run_none", [], "en", {}, {})[0].read_text(encoding="utf-8")
+
+
+def test_preview_banner_is_withheld_when_a_restore_point_was_made(tmp_path):
+    from portablefix.report import render_report_html
+
+    append_entry(tmp_path, "run_rp", make_entry("m02_cleanup", "user_temp", "c", 0, "", True, "run_rp"))
+    data = build_report_data(tmp_path, "run_rp", _fixture_modules(), "en", {}, {})
+    assert "Preview only" in render_report_html(data)
+    data["events"] = [{"kind": "restore_point", "exit_code": 0, "dry_run": False, "timestamp": data["generated_at"]}]
+    assert "Preview only" not in render_report_html(data)
+
+
+def test_failed_preview_card_carries_the_translated_tag(tmp_path):
+    append_entry(tmp_path, "run_tag", make_entry("m02_cleanup", "user_temp", "c", 1, "", True, "run_tag"))
+    content = generate_report(tmp_path, "run_tag", _fixture_modules(), "sk", {}, {})[0].read_text(encoding="utf-8")
+    assert '<span class="dry-tag">NÁHĽAD</span>' in content and "DRY-RUN" not in content.split("</style>", 1)[1]
+
+
+def test_handover_halves_side_by_side_with_signature_lines(tmp_path):
+    from portablefix.report import render_report_html
+
+    data = build_report_data(tmp_path, "run_ho", [], "en", {}, {})
+    # Neither form: no section, no lines to sign.
+    assert 'class="handover' not in render_report_html(data)
+    data["intake"] = {"problem": "Slow <start>"}
+    content = render_report_html(data)
+    block = content.split('<div class="handover">', 1)[1].split("<details", 1)[0]
+    assert "Slow &lt;start&gt;" in block
+    # The half nobody filled in says so.
+    assert '<h2 id="pf-h-outtake">Hand-over</h2><p class="empty">Not recorded</p>' in block
+    assert "<div class=\"handover sign\"><p>Technician&#x27;s signature</p><p>Client&#x27;s signature</p></div>" in block
+    # On screen the lines are hidden; print shows them.
+    screen_css, print_css = content.split("<style>", 1)[1].split("</style>", 1)[0].split("@media print", 1)
+    assert ".sign { display: none; }" in screen_css and ".sign { display: grid;" in print_css
+
+
+def test_redacted_copy_masks_the_device_in_heading_rows_and_title(tmp_path):
+    from portablefix.report import redact_report_data, render_report_html
+
+    append_entry(tmp_path, "run_rd", make_entry("m02_cleanup", "user_temp", "c", 0, "", False, "run_rd"))
+    data = build_report_data(tmp_path, "run_rd", _fixture_modules(), "en", {}, {})
+    data["hostname"] = "KOVACOVA-PC"
+    page = render_report_html(redact_report_data(data, mask=[]))
+    assert "KOVACOVA-PC" not in page
+    assert '<div class="banner redacted" role="note">' in _customer_part(page)
+
+
+def test_link_into_the_folded_record_opens_it(tmp_path):
+    # The script that does it is the hashed one; without it the reader opens the record by hand.
+    from portablefix.report import _JS
+
+    assert "d.tagName === 'DETAILS'" in _JS and _JS.index("a[href^=\"#\"]") < _JS.index("if (!bar) return;")
