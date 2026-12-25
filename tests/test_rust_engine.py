@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from portablefix import elevation, executor, rust_engine
+from portablefix import cli, elevation, executor, paths, rust_engine
 from portablefix.models import ActionDef, RiskLevel
 from portablefix.target_user import TargetUser
 from signing_keys import sign_for_tests
@@ -241,3 +241,105 @@ def test_elevated_the_copy_goes_to_an_administrators_folder_or_nowhere(engine, t
     monkeypatch.setattr(rust_engine.paths, "resolve_windir_temp_root", lambda: None)
     with pytest.raises(rust_engine.EngineUnavailable):
         rust_engine.verified_copy(engine.base)
+
+
+# --- cli.forward: PortableFix.exe's own command line ------------------------
+
+FAKE_COMMAND = """import json, sys
+print(json.dumps(sys.argv[1:]), flush=True)
+print("  two  ", flush=True)
+sys.exit(77 if "--purge-client-data" in sys.argv else 2)
+"""
+
+
+@pytest.fixture
+def forward(tmp_path, monkeypatch):
+    """call(*args) -> (exit code or None, the lines printed); `rust_engine` is on."""
+    base = tmp_path / "app"
+    for folder in ("App", "Data"):
+        (base / folder).mkdir(parents=True)
+    (base / "App" / "pfx.exe").write_bytes(EXE)
+    sign(base)
+    (base / "Data" / "settings.json").write_text('{"rust_engine": true}', encoding="utf-8")
+    fake = tmp_path / "fake.py"
+    fake.write_text(FAKE_COMMAND, encoding="utf-8")
+    started, said = [], []
+
+    def popen(argv, **kwargs):
+        assert Path(argv[0]).read_bytes() == EXE and Path(argv[0]).parent != base / "App"
+        started.append(subprocess.Popen([sys.executable, str(fake), *argv[1:]], **kwargs))
+        return started[-1]
+
+    shim = types.SimpleNamespace(**{k: v for k, v in vars(subprocess).items() if not k.startswith("__")})
+    shim.Popen = popen
+    monkeypatch.setattr(rust_engine, "subprocess", shim)
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)
+    monkeypatch.setattr(paths, "get_base_dir", lambda: base)
+    monkeypatch.setattr(cli, "say", said.append)
+
+    def call(*args, **kwargs):
+        said.clear()
+        return cli.forward(["PortableFix.exe", *args], **kwargs), list(said)
+
+    call.base, call.started, call.shim = base, started, shim
+    return call
+
+
+def test_a_command_line_goes_to_pfx_as_it_is(forward):
+    order = []
+    code, lines = forward("--preset", "a b.json", "--live", before_start=lambda: order.append(len(forward.started)))
+    assert (code, lines) == (2, [json.dumps(["--root", str(forward.base), "--preset", "a b.json", "--live"]), "  two  "])
+    assert order == [0]  # the mutex is let go before pfx wants it
+
+
+def test_python_does_it_when_pfx_cannot_be_used(forward):
+    released = []
+    settings = forward.base / "Data" / "settings.json"
+    settings.write_text("{}", encoding="utf-8")
+    assert forward("--list-actions") == (None, [])
+    settings.write_text('{"rust_engine": true}', encoding="utf-8")
+    # pfx's own options are refused by Python, never a way to another catalog.
+    for own in ("--root", "--root=C:\\x", "--unverified"):
+        assert forward("--list-actions", own) == (None, [])
+    sign(forward.base, b"another file")
+    code, [line] = forward("--list-actions", before_start=lambda: released.append(1))
+    assert code is None and "does not match" in line
+    assert forward("--list-actions", "--json") == (None, [])  # stdout stays one JSON document
+    assert not released and not forward.started
+    sign(forward.base)
+
+    def blocked(argv, **kwargs):
+        raise PermissionError("blocked by policy")
+
+    forward.shim.Popen = blocked
+    code, [line] = forward("--list-actions")
+    assert code is None and "blocked by policy" in line
+
+
+def test_a_pfx_that_dies_is_an_error_and_is_not_run_again(forward):
+    code, lines = forward("--purge-client-data")
+    assert code == cli.EXIT_ERROR and "ended unexpectedly (exit 0x4d)" in lines[-1]
+    assert len(forward.started) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a Job Object")
+def test_pfx_ends_with_this_process(tmp_path):
+    child = "import subprocess, sys, time; from portablefix import rust_engine as r; "
+    child += "p = subprocess.Popen([sys.executable, '-c', 'print(1, flush=True); import time; time.sleep(60)'], stdout=subprocess.PIPE); "
+    child += "r._end_with_this_process(p); p.stdout.readline(); print(p.pid, flush=True); time.sleep(60)"
+    parent = subprocess.Popen(
+        [sys.executable, "-c", child], stdout=subprocess.PIPE, cwd=Path(__file__).resolve().parents[1],
+        creationflags=subprocess.CREATE_NO_WINDOW)
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel32.OpenProcess(0x100000, False, int(parent.stdout.readline())))
+    try:
+        assert handle.value and kernel32.WaitForSingleObject(handle, 0) == 0x102  # it runs
+        parent.kill()
+        assert kernel32.WaitForSingleObject(handle, 10000) == 0
+    finally:
+        kernel32.CloseHandle(handle)
+        parent.kill()
+        parent.communicate()

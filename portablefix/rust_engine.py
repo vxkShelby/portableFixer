@@ -1,5 +1,6 @@
 """Runs an action of the window through App\\pfx.exe instead of executor.PlanRun
-(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md).
+(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md), and the
+command line of cli.py (run_command_line).
 
 pfx.exe runs with this process's rights, often as an administrator, from a
 folder a standard user may be able to write. So its bytes are read once,
@@ -7,11 +8,12 @@ checked against the signed Data/SHA256SUMS, and a copy of those same bytes is
 started from a new folder that only administrators (not elevated: this user)
 can write. Nothing beside App\\pfx.exe - a DLL, a manifest - is there.
 
-The Python engine takes over only while no request was sent
-(EngineUnavailable). A refusal is final, and so is a run that got lost: it may
+The Python engine takes over only while no request was sent, or no command
+line started (EngineUnavailable). A refusal is final, and so is a run that got lost: it may
 have changed something.
 """
 
+import ctypes
 import hashlib
 import json
 import queue
@@ -20,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +111,49 @@ def verified_copy(base_dir: Path) -> Path:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
         raise EngineUnavailable(str(exc)) from exc
+
+
+def _end_with_this_process(process: subprocess.Popen) -> None:
+    """A Job Object that ends pfx.exe (and pfx its own children) when this
+    process is ended. What an action starts on purpose is not in it."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9) of 64-bit Windows, with LimitFlags =
+    # KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK. The handle stays open until this process ends.
+    limits = (ctypes.c_uint32 * 36)()
+    limits[4] = 0x2000 | 0x1000
+    job = kernel32.CreateJobObjectW(None, None)
+    if kernel32.SetInformationJobObject(job, 9, limits, ctypes.sizeof(limits)):
+        kernel32.AssignProcessToJobObject(job, int(process._handle))
+
+
+def run_command_line(base_dir: Path, argv: list[str], say, before_start) -> int:
+    """`argv` (PortableFix.exe's own switches) through pfx.exe, its lines to
+    say(); returns its exit code. before_start() comes last before the start."""
+    exe = verified_copy(base_dir)
+    try:
+        before_start()
+        # Without a console of its own to share (a windowed exe) it would open one.
+        flags = 0 if ctypes.WinDLL("kernel32").GetConsoleCP() else subprocess.CREATE_NO_WINDOW
+        try:
+            process = subprocess.Popen(
+                [str(exe), "--root", str(base_dir), *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=flags,
+            )
+        except OSError as exc:
+            raise EngineUnavailable(f"pfx.exe does not start: {exc}") from exc
+        _end_with_this_process(process)
+        while True:
+            try:
+                for line in process.stdout:
+                    say(line.decode("utf-8", "replace").removesuffix("\n").removesuffix("\r"))
+                return process.wait()
+            except KeyboardInterrupt:
+                pass  # pfx got the Ctrl+C too: it ends the action, records it and says so
+    finally:
+        shutil.rmtree(exe.parent, ignore_errors=True)
 
 
 class _Engine:

@@ -639,9 +639,36 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
     return code
 
 
-def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
-    out = deps.out
-    state_dir = None
+def forward(argv: list[str], before_start=lambda: None) -> int | None:
+    """The same command line through App\\pfx.exe when `rust_engine` is set in
+    settings.json: its exit code, or None when nothing was started and run()
+    has to do it. before_start(): pfx takes the window's mutex itself, so the
+    caller lets go of it there."""
+    from . import rust_engine
+
+    base_dir = paths.get_base_dir()
+    # pfx's own options, which this program refuses: not a way to another catalog.
+    if any(arg.split("=", 1)[0] in ("--root", "--unverified") for arg in argv[1:]):
+        return None
+    if not load_settings(paths.resolve_writable_base_dir(base_dir)[0]).rust_engine:
+        return None
+    _use_utf8_when_redirected()
+    as_json = "--json" in argv[1:] and "--help" not in argv[1:] and "-h" not in argv[1:]
+    try:
+        code = rust_engine.run_command_line(base_dir, argv[1:], say, before_start)
+    except rust_engine.EngineUnavailable as exc:
+        if not as_json:
+            say(f"[PortableFix] The Rust engine cannot be used ({exc}) - the Python engine does it.")
+        return None
+    if EXIT_OK <= code <= EXIT_FROM_TEMP:
+        return code
+    # It died. Not done again here: part of it may have run.
+    line = f"[PortableFix] pfx.exe ended unexpectedly (exit {code:#x}) - what it had started is in Logs."
+    say(json.dumps({"exit_code": EXIT_ERROR, "messages": [line]}, indent=2) if as_json else line)
+    return EXIT_ERROR
+
+
+def _use_utf8_when_redirected() -> None:
     # Redirected to a file or an RMM agent, stdout is the locale code page
     # with strict errors: a line with "→" or a Cyrillic program name then
     # vanished without a trace (say() swallows the UnicodeEncodeError).
@@ -651,6 +678,12 @@ def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
         except (OSError, ValueError):
             tty = True
         sys.stdout.reconfigure(errors="replace", **({} if tty else {"encoding": "utf-8"}))
+
+
+def _run_command(argv: list[str], assets_dir: Path | None, deps: Deps) -> int:
+    out = deps.out
+    state_dir = None
+    _use_utf8_when_redirected()
     try:
         if any(arg in ("--help", "-h") for arg in argv[1:]):
             out(__doc__.strip())

@@ -18,7 +18,8 @@ this repository.
   open, not in the signed-in user's temp folder, where that user could replace it.
 - The package now also holds `App\pfx.exe`, the engine rewritten in Rust. It is
   off: only with `"rust_engine": true` in `Data\settings.json` does the window run
-  its actions through it, and the present engine takes over when it cannot
+  its actions, and the command line (`--preset`, `--visits`, ...) its work,
+  through it, and the present engine takes over when it cannot
   start. It is checked like every other program file (signed
   `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
 - Window: when undo.ps1 cannot be written, the remaining actions that change

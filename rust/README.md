@@ -349,6 +349,14 @@ item list and the restore point stay in Python.
 - `UserModules/` and an edited catalog run only where pfx itself trusts them (its
   gates, above); elsewhere the action is refused, not run in Python.
 
+**The command line** (P2.4). With the setting on, `cli.forward` hands PortableFix's
+own switches to the same kind of private copy, as they were typed, after Python's
+checks (an update or an open window is still answered by Python, and an interrupted
+update repaired). The window's mutex is let go just before the start, because pfx
+takes it itself. Python does the work only when no process was started; a pfx.exe
+that dies is exit code 1. `--root` and `--unverified` are never handed on: this
+program refuses them. Killing PortableFix.exe ends pfx.exe too (Job Object).
+
 What a security review must look at: `verified_copy` (read once, the elevated
 folder and its ACL check before the file is written), that `EngineUnavailable` is
 raised nowhere after `send`, and `_engine_backup` with the four places in
@@ -408,7 +416,8 @@ the Windows Python wrote. The differential test is skipped when
   `rust_oracle.py check-audit` reads every line Rust wrote back with
   Python's `AuditEntry` and requires the same bytes;
 - `rust_oracle.py compare-cli` runs three tables of command lines through
-  `main.py` and `pfx.exe`: `CLI_CASES` (SK, EN, text, JSON, refused ones, beside a
+  `main.py`, `pfx.exe` and, on an elevated CI runner, `main.py` with `rust_engine` on
+  (a copy under Program Files that must hand them to `App\pfx.exe`): `CLI_CASES` (SK, EN, text, JSON, refused ones, beside a
   held window or update mutex: same stdout bytes and exit code), `STATE_CASES` (also
   the same files left in a copy of a fixture state folder) and `RUN_CASES` (whole
   preset runs of a made-up catalog under Program Files, elevated, that changes
