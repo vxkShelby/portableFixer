@@ -62,6 +62,17 @@ def is_banned(name: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in BANNED)
 
 
+def required() -> list[str]:
+    """Archive names of the files the style sheet loads (gui/style.py)."""
+    images = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "portablefix", "gui", "images")
+    return [f"portablefix/gui/images/{name}" for name in sorted(os.listdir(images)) if name.endswith(".png")]
+
+
+def missing(entries: dict[str, int]) -> list[str]:
+    present = {name.replace("\\", "/").lower() for name in entries}
+    return [f"missing file in the archive: {name}" for name in required() if name.lower() not in present]
+
+
 def check(exe_size: int, entries: dict[str, int]) -> list[str]:
     """entries: archive name -> unpacked size. Returns the problems found."""
     problems = []
@@ -96,7 +107,7 @@ def main(argv: list[str]) -> int:
     exe_size = os.path.getsize(exe_path)
     print(f"{exe_path}: {exe_size:,} bytes (budget {MAX_EXE_BYTES:,}), "
           f"{sum(entries.values()):,} bytes unpacked (budget {MAX_UNPACKED_BYTES:,})")
-    problems = check(exe_size, entries)
+    problems = check(exe_size, entries) + missing(entries)
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)
     return 1 if problems else 0

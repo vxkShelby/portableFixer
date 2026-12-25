@@ -11,12 +11,12 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QToolButton, QWidget
+from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QToolButton, QWidget
 
 from portablefix import winget_updates
 from portablefix.gui import style
 from portablefix.gui.flow_layout import FlowLayout
-from portablefix.gui.job_forms import BrandingDialog, FormsDialog
+from portablefix.gui.job_forms import BrandingForm, FormsDialog
 from portablefix.gui.main_window import MainWindow
 from portablefix.gui.mw_common import VISIBLE_CUSTOM_PRESETS
 from portablefix.settings import MAX_CUSTOM_PRESETS, MAX_PRESET_NAME_LENGTH, Settings
@@ -107,12 +107,13 @@ def test_every_page_fits_a_small_laptop(qtbot, tmp_path, real_fonts, size):
     assert window.width() == size[0]
 
 
-def test_saved_presets_past_the_limit_fold_behind_a_button(make_window):
+def test_saved_presets_past_the_limit_fold_behind_a_button(make_window, monkeypatch):
     window = make_window(settings=Settings(language="en", custom_presets=dict(LONG_PRESETS)))
     window.show()
     custom = [b for key, b in window._preset_buttons.items() if key.startswith("custom:")]
     more = window._more_presets_button
-    assert [b.isHidden() for b in custom[VISIBLE_CUSTOM_PRESETS:]] == [True] * (len(custom) - VISIBLE_CUSTOM_PRESETS)
+    # A preset and its menu button share a holder; that is what folds away.
+    assert [b.parentWidget().isHidden() for b in custom[VISIBLE_CUSTOM_PRESETS:]] == [True] * (len(custom) - VISIBLE_CUSTOM_PRESETS)
     assert more.text() == f"More presets ({len(custom) - VISIBLE_CUSTOM_PRESETS})"
     more.click()
     assert all(b.isVisibleTo(window) for b in custom)
@@ -125,6 +126,7 @@ def test_saved_presets_past_the_limit_fold_behind_a_button(make_window):
     button = window._preset_buttons["custom:new one"]
     assert button.isChecked() and window._more_presets_button.isChecked()
 
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)  # "Delete preset?"
     for name in list(window.settings.custom_presets)[VISIBLE_CUSTOM_PRESETS:]:
         window._delete_custom_preset(name)
     assert window._more_presets_button is None
@@ -146,9 +148,9 @@ def test_the_banner_is_hidden_for_an_administrator(make_window):
     assert not window.readonly_banner.isVisible()
 
 
-def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, monkeypatch, text_scale):
-    package = winget_updates.OutdatedPackage("App", "A.App", "1", "2", "winget")
-    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [package])
+def test_command_boxes_follow_the_text_size(qtbot, make_window, monkeypatch, text_scale):
+    # The winget rows' progress bars are gone: the elapsed seconds are text in the list's State column.
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [])
     text_scale(2.0)
     window = make_window(actions_yaml=(
         "module_id: m01_diagnostics\n"
@@ -162,52 +164,39 @@ def test_command_boxes_and_winget_bars_follow_the_text_size(qtbot, make_window, 
     assert command.height() >= 3 * command.fontMetrics().lineSpacing()
     assert undo.height() >= 2 * undo.fontMetrics().lineSpacing()
 
-    window.category_list.setCurrentRow(0)
-    bars = []
 
-    def row_bars():
-        bars[:] = [b for b in window.findChildren(QProgressBar) if b is not window.progress_bar]
-        return bool(bars)
-    qtbot.waitUntil(row_bars, timeout=10_000)
-    bars[0].setTextVisible(True)
-    bars[0].setVisible(True)
-    qtbot.wait(20)
-    assert bars[0].height() >= bars[0].fontMetrics().height()
-
-
-def test_the_folded_console_keeps_its_toolbar_whole(qtbot, make_window, text_scale):
+def test_the_run_bar_keeps_its_buttons_whole_at_a_large_text_size(qtbot, make_window, text_scale):
     text_scale(2.0)
     window = make_window()
     window.show()
-    assert window._console_collapsed
-    button = window.console_collapse_button
-    qtbot.waitUntil(lambda: window._console_panel.height() >= button.sizeHint().height(), timeout=5_000)
-    assert button.height() >= button.sizeHint().height()
+    assert window._console_collapsed and window._console_panel.isHidden()
+    for button in (window.console_collapse_button, window.run_button, window.global_select_button):
+        qtbot.waitUntil(lambda b=button: b.height() >= b.sizeHint().height(), timeout=5_000)
 
 
 def test_form_fields_follow_the_text_size(qtbot, make_window, text_scale):
     text_scale(2.0)
     window = make_window()
     window._open_job_dialog()
-    dialogs = [window._job_dialog, FormsDialog("sk", None, None), BrandingDialog("sk", {})]
+    dialogs = [window._job_dialog, FormsDialog("sk", None, None), BrandingForm("sk", {})]
     for dialog in dialogs[1:]:
         qtbot.addWidget(dialog)
     for dialog in dialogs:
         dialog.show()
-        for box in dialog.findChildren(QPlainTextEdit):
+        for box in [b for b in dialog.findChildren(QPlainTextEdit) if b.isVisible()]:  # not another tab's
             assert box.height() >= 2 * box.fontMetrics().lineSpacing()
 
 
 def test_tab_leaves_the_multi_line_fields(qtbot, make_window):
     window = make_window()
     window._open_job_dialog()
-    dialogs = [window._job_dialog, FormsDialog("en", None, None), BrandingDialog("en", {})]
+    dialogs = [window._job_dialog, FormsDialog("en", None, None), BrandingForm("en", {})]
     for dialog in dialogs[1:]:
         qtbot.addWidget(dialog)
     boxes = 0
     for dialog in dialogs:
         dialog.show()
-        for box in dialog.findChildren(QPlainTextEdit):
+        for box in [b for b in dialog.findChildren(QPlainTextEdit) if b.isVisible()]:  # not another tab's
             for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
                 box.setFocus()
                 QTest.keyClick(box, key)
@@ -234,3 +223,54 @@ def test_every_small_button_is_at_least_24_px(qtbot, tmp_path):
                         small.add((button.objectName(), button.text(), button.width(), button.height()))
     assert seen > 100
     assert small == set()
+
+
+def test_every_navigation_entry_fits_a_1093x614_window(qtbot, tmp_path, real_fonts):
+    """SHELL.md step 1 / C20: 1366 x 768 at 125 % leaves 1093 x 614. In
+    Preview mode with no notice the whole navigation shows without scrolling."""
+    window = _real_window(qtbot, tmp_path, is_admin=True)
+    window.resize(1093, 614)
+    window.show()
+    qtbot.waitExposed(window)
+    assert (window.width(), window.height()) == (1093, 614)  # the minimum size allows it
+    assert not window._notice_rows.isVisibleTo(window)
+    nav = window.category_list
+    entries = [row for row, category in enumerate(window._categories_order) if category is not None]
+    assert len(entries) >= 11  # twelve once the Reports page lands
+    assert nav.verticalScrollBar().maximum() == 0
+    for row in entries:
+        rect = nav.visualItemRect(nav.item(row))
+        assert rect.height() >= 24 and 0 <= rect.top() and rect.bottom() <= nav.viewport().height()
+    # The run bar is on screen too, with Run in it.
+    assert window.run_button.isVisibleTo(window)
+    assert window.run_bar.geometry().bottom() <= window.centralWidget().height()
+    # With room for it, the groups keep their gaps.
+    gaps = [row for row, category in enumerate(window._categories_order) if category is None]
+    assert gaps and not any(nav.item(row).isHidden() for row in gaps)
+
+
+def test_every_navigation_entry_fits_1093x614_with_two_notices(qtbot, tmp_path, real_fonts):
+    """Read-only, an internal error and an update that downloads: two rows
+    and "+1" beside the second. The list gives up its gaps, not an entry."""
+    window = _real_window(qtbot, tmp_path, is_admin=False)
+    window.resize(1093, 614)
+    window.show()
+    qtbot.waitExposed(window)
+    # All at once, as one layout pass: the list shrinks in a single step.
+    window.internal_error.emit()
+    window.update_banner_label.setText("Downloading the update…")
+    window.update_banner.setVisible(True)
+    qtbot.wait(50)
+    assert window.internal_error_banner.isVisible() and window.readonly_banner.isVisible()
+    more = window.notices_more_button
+    assert more.isVisible() and more.text() == "+1" and not window.update_banner.isVisible()
+    assert more.geometry().center().y() in range(window.readonly_banner.geometry().top(), window.readonly_banner.geometry().bottom())
+    nav = window.category_list
+    gaps = [row for row, category in enumerate(window._categories_order) if category is None]
+    assert all(nav.item(row).isHidden() for row in gaps)
+    assert nav.verticalScrollBar().maximum() == 0
+    for row in (r for r in range(nav.count()) if r not in gaps):
+        rect = nav.visualItemRect(nav.item(row))
+        assert 0 <= rect.top() and rect.bottom() <= nav.viewport().height()
+    more.click()
+    assert window.update_banner.isVisible() and not more.isVisible()

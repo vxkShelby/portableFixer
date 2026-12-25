@@ -87,8 +87,13 @@ def test_main_reports_problems_with_exit_1(monkeypatch, tmp_path):
     exe.write_bytes(b"x")
     monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\opengl32sw.dll": 1})
     assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 1
-    monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\Qt6Core.dll": 1})
+    images = {name.replace("/", "\\"): 1 for name in check_exe_budget.required()}
+    monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\Qt6Core.dll": 1, **images})
     assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 0
+    # The style sheet's tick and arrows are files: an exe without them fails.
+    assert "portablefix/gui/images/dark-check@2x.png" in check_exe_budget.required()
+    monkeypatch.setattr(check_exe_budget, "read_entries", lambda path: {"PySide6\\Qt6Core.dll": 1})
+    assert check_exe_budget.main(["check_exe_budget.py", str(exe)]) == 1
 
 
 def test_the_build_filters_and_checks_with_this_list():

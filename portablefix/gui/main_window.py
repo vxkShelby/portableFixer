@@ -55,7 +55,6 @@ from .mw_common import (
     _CONSOLE_NO_ERROR_RE,
     _CONSOLE_SUCCESS_RE,
     _CONSOLE_WARNING_RE,
-    _DashboardTile,
     _UPDATE_PHASE_KEYS,
     _console_severity,
     _RowToolButton,
@@ -234,6 +233,8 @@ class MainWindow(
     # Emitted from diagnostics' excepthook (main.py wires it): a signal is
     # queued to the GUI thread whichever thread the exception came from.
     internal_error = Signal()
+    # "This PC" starts closed on a screen narrower than this (S9).
+    NARROW_SCREEN_WIDTH = 1440
 
     def __init__(
         self,
@@ -252,6 +253,7 @@ class MainWindow(
         self.integrity_mismatches: list | None = None
         self.internal_error.connect(self._on_internal_error)
         self._open_log_button: QPushButton | None = None
+        self._internal_error_shown = False
         self.settings = settings
         self.is_admin = is_admin
         self.run_id = run_id
@@ -284,18 +286,17 @@ class MainWindow(
             style.set_theme(self.settings.theme)
             self.setStyleSheet(style.stylesheet())
         if module_load_errors:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self,
                 self._t("app_title"),
                 # Capped: a fully blocked catalog (research G32) also breaks
                 # every symptom entry - one line each outgrew the screen.
-                plain_tooltip(
-                    self._t("module_load_warning") + "\n"
-                    + format_mismatches(module_load_errors, self._t("load_errors_more"))
-                ),
+                self._t("module_load_warning") + "\n"
+                + format_mismatches(module_load_errors, self._t("load_errors_more")),
+                language=self.settings.language, warning=True,
             )
         elif not self.modules:
-            QMessageBox.warning(self, self._t("app_title"), self._t("no_modules_warning"))
+            confirm_dialog.notify(self, self._t("app_title"), self._t("no_modules_warning"), language=self.settings.language, warning=True)
         self._action_checkboxes: dict[str, QCheckBox] = {}
         self._action_rows: dict[str, QWidget] = {}
         # Module groups the technician (or a recommended fix) opened: kept
@@ -316,7 +317,7 @@ class MainWindow(
         # A card's one-shot Preview run (research-design-additions item 6).
         self._preview_runner: ActionRunner | None = None
         self._preview_buttons: dict[str, QPushButton] = {}
-        self._preview_box: QMessageBox | None = None
+        self._preview_box: confirm_dialog.NoticeDialog | None = None
         self._queue_total = 0
         self._queue: list[str] = []
         self._runner: ActionRunner | None = None
@@ -482,6 +483,17 @@ class MainWindow(
         self._resuming: batch_resume.PendingBatch | None = None
         # i18n key of the review note when resume_batch switched DRY-RUN.
         self._resume_mode_note = ""
+        # What a preset, a health fix or a symptom just did to the selection
+        # (the run bar says it until the selection changes by hand), and the
+        # selection a lit preset made (D1: replacing anything else asks first).
+        self._selection_note = ""
+        self._lit_preset_selection: frozenset | None = None
+        # W5: the run bar's line about the batch that just ended, and its report.
+        self._run_done_text = ""
+        self._last_report_path: Path | None = None
+        # The Overview header's "host · Windows · RAM", once sysinfo has it.
+        self._pc_facts = ""
+        self._preview_label = ""
         self._build_ui()
         # Sized from the screen once, here - not in _build_ui, which a
         # language toggle reruns (it re-sized a maximised window). On the
@@ -492,6 +504,10 @@ class MainWindow(
         if available is not None and available.width() > 0:
             self.resize(min(1200, int(available.width() * 0.95)), min(760, int(available.height() * 0.92)))
             self.prefer_maximized = available.width() < 1400 or available.height() < 850
+            if available.width() < self.NARROW_SCREEN_WIDTH:
+                # "This PC" starts closed where the page needs the width; the
+                # technician's own choice (a click) is still remembered.
+                self._set_sysinfo_open(False)
         else:
             self.resize(1200, 760)
             self.prefer_maximized = False
@@ -532,8 +548,11 @@ class MainWindow(
             and event.key() == Qt.Key.Key_Escape
             and self.search_box.text()
         ):
+            # Back to the page the search was started from (_on_search_changed).
             self.search_box.clear()
             return True
+        if watched is getattr(self, "_nav_viewport", None) and event.type() == QEvent.Type.Resize:
+            self._fit_navigation()
         return super().eventFilter(watched, event)
 
     def _on_search_shortcut(self) -> None:
@@ -541,13 +560,13 @@ class MainWindow(
         self.search_box.selectAll()
 
     def _focus_next_region(self, step: int) -> None:
-        """F6 / Shift+F6: sidebar, page, Run row, system panel, output. A
-        region with nothing to focus (Run with no selection) is skipped."""
+        """F6 / Shift+F6: navigation (find box first), page, run bar, This
+        PC, output. A region with nothing to focus (closed) is skipped."""
         scroll = self._action_scroll
         regions = (
-            (self.category_list,),
+            (self.search_box.parentWidget(),),
             (scroll.widget(), scroll),
-            (self.run_button, self.cancel_button),
+            (self.run_bar,),
             (self._sysinfo_panel,),
             (self.console, self._console_panel),
         )
@@ -569,12 +588,8 @@ class MainWindow(
                         return
 
     def _show_shortcuts_help(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle(self._t("shortcuts_title"))
-        box.setText(self._t("shortcuts_body"))
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # G21: one leaked box per F1
-        box.open()
+        # The list lives in Settings > Help; F1 opens it there.
+        self._open_settings_dialog("help")
 
     def _on_select_all_shortcut(self) -> None:
         # Qt.WindowShortcut fires regardless of which child widget has focus,
@@ -583,13 +598,21 @@ class MainWindow(
         focused = QApplication.focusWidget()
         if isinstance(focused, (QLineEdit, QPlainTextEdit)):
             return
-        # G17: only from the sidebar or an action row - with focus in, say,
+        # G17: only from the navigation or an action row - with focus in, say,
         # the uninstaller's program list it ticked every DESTRUCTIVE action.
         rows = self._action_rows.values()
         if focused not in (None, self, self.category_list) and not any(row.isAncestorOf(focused) for row in rows):
             self.statusBar().showMessage(self._t("select_all_shortcut_refused"), 5000)  # G2-6: not silent
             return
-        self._apply_selection(self._shown_ids(list(self._action_checkboxes)), "all")
+        # D4: the page in view only. On "All actions" that is the whole
+        # catalog, irreversible actions included, so there it needs a search
+        # or a risk filter to narrow it first.
+        if self._current_category() == ModuleCategory.ALL and not self._filtering():
+            text = self._t("shell_select_all_refused")
+            self.statusBar().showMessage(text, 8000)
+            _announce_to_screen_reader(self, text)
+            return
+        self._apply_selection(self._shown_ids(self._page_action_ids()), "all")
 
     def _on_run_shortcut(self) -> None:
         # run_button.setEnabled(False) during a batch stops a stray mouse
@@ -814,18 +837,138 @@ class MainWindow(
         noun_text = i18n.count_noun(noun, int(count), self.settings.language)
         return self._t(key).format(count=count, noun=noun_text, **fields)
 
+    def _current_category(self) -> ModuleCategory | None:
+        row = self.category_list.currentRow()
+        return self._categories_order[row] if 0 <= row < len(self._categories_order) else None
+
+    def _category_page_ids(self, category: ModuleCategory | None) -> list[str]:
+        """The actions a page lists: the whole catalog on "All actions"."""
+        if category == ModuleCategory.ALL:
+            return list(self._action_checkboxes)
+        return self._category_action_ids.get(category, [])
+
+    def _page_action_ids(self) -> list[str]:
+        return self._category_page_ids(self._current_category())
+
     def _on_category_changed(self, row: int) -> None:
-        # Going to a page leaves the risk filter, or the click would show nothing.
-        self.risk_filter.setCurrentIndex(0)
-        if self.search_box.text().strip():
-            # A search is active - it decides which cards show, whatever
-            # the sidebar is on (see _on_search_changed).
-            self._on_search_changed(self.search_box.text())
+        category = self._current_category()
+        if category is None:
             return
-        for index, category in enumerate(self._categories_order):
-            self._category_groups[category].setHidden(index != row)
-        if 0 <= row < len(self._categories_order):
-            self._start_checks(self._category_action_ids.get(self._categories_order[row], []))
+        # Going to a page leaves the risk filter and "selected only", or the
+        # page could show nothing. A search lives on "All actions" only (it
+        # moves there itself), so leaving that page ends it (S7).
+        self._selected_only = False
+        self.risk_filter.blockSignals(True)
+        self.risk_filter.setCurrentIndex(0)
+        self.risk_filter.blockSignals(False)
+        if category != ModuleCategory.ALL and self.search_box.text():
+            self._page_before_search = None
+            self.search_box.blockSignals(True)
+            self.search_box.clear()
+            self.search_box.blockSignals(False)
+        self._refresh_page()
+        if category != ModuleCategory.ALL:
+            # Not for the whole catalog at once: each check starts PowerShell.
+            self._start_checks(self._page_action_ids())
+
+    def _on_navigation_clicked(self) -> None:
+        """A click on an entry, the current one too: a search or filter must
+        never leave a click with nothing to show for it."""
+        if self.search_box.text() or self._filtering():
+            self._page_before_search = None
+            self.search_box.blockSignals(True)
+            self.search_box.clear()
+            self.search_box.blockSignals(False)
+            self._on_category_changed(self.category_list.currentRow())
+
+    def _show_selected_only(self, on: bool) -> None:
+        """"All actions" narrowed to the ticked rows. In Preview mode no
+        review dialog follows, so this is the list of what will run."""
+        self._goto(ModuleCategory.ALL)
+        self._on_navigation_clicked()
+        self._selected_only = on
+        self._refresh_page()
+
+    def _refresh_page(self) -> None:
+        """Shows the current page: its card (every catalog card on "All
+        actions") and, of its rows, the ones the search text, the risk filter
+        and "selected only" leave."""
+        category = self._current_category()
+        on_all = category == ModuleCategory.ALL
+        needle = self.search_box.text().strip().lower()
+        risk = self.risk_filter.currentData()
+        selected_only = self._selected_only and on_all
+        filtering = self._filtering()
+        scope = set(self._page_action_ids())
+        matched: set[str] = set()
+        for action_id, row_widget in self._action_rows.items():
+            shown = action_id in scope
+            if shown and filtering:
+                _, action = self._find_action(action_id)
+                shown = (
+                    (not risk or action.risk.value == risk)
+                    and needle in self._action_search_haystack(action)
+                    and (not selected_only or self._action_checkboxes[action_id].isChecked())
+                )
+            # Rows of other pages are hidden too: "shown" then means what the
+            # technician can see, which is all a bulk selection may tick.
+            row_widget.setHidden(not shown)
+            if shown:
+                matched.add(action_id)
+        for group in self._module_groups.values():
+            group.setHidden(not matched.intersection(group.action_ids))
+        for other, card in self._category_groups.items():
+            ids = self._category_action_ids.get(other, ())
+            if on_all:
+                # Only cards with a row to show: the tools would bury them.
+                card.setHidden(not matched.intersection(ids))
+            else:
+                card.setHidden(other != category)
+            heading = self._category_headings.get(other)
+            if heading is not None:
+                heading.setVisible(on_all)
+        # The live panel belongs to its own page, not to a list of results.
+        self._winget_panel.setHidden(on_all or filtering)
+        self._page_shown_count = len(matched)
+        self._refresh_module_groups()
+        self._refresh_page_header()
+        empty = bool(scope) and filtering and not matched
+        if empty:
+            query = " · ".join(part for part in (self.search_box.text().strip(), self.risk_filter.currentText() if risk else "") if part)
+            self._search_empty_label.setText(
+                self._t("shell_search_none").format(query=query) if query else self._t("shell_sel_none"))
+            self.search_clear_button.setVisible(bool(needle))
+            self.risk_clear_button.setVisible(bool(risk))
+        self._search_empty_label.setHidden(not empty)
+        self._search_empty_box.setHidden(not empty)
+
+    def _refresh_page_header(self) -> None:
+        category = self._current_category()
+        if category is None:
+            return
+        ids = self._page_action_ids()
+        title = self._category_label(category)
+        info = ""
+        if ids:
+            selected = sum(self._action_checkboxes[aid].isChecked() for aid in ids)
+            query = self.search_box.text().strip()
+            if self._selected_only and category == ModuleCategory.ALL:
+                title = self._t("shell_selected_header").format(count=selected)
+            elif query:
+                info = self._tn("shell_search_info", self._page_shown_count, "action", query=query)
+            else:
+                info = self._tn("shell_page_count", len(ids), "action", selected=selected)
+        elif category == ModuleCategory.DASHBOARD:
+            info = self._pc_facts
+        self.page_title.setText(title)
+        self.page_info.setText(info)
+        self.page_info.setToolTip(info)
+        # Tools for lists of actions show only where there is one (S1).
+        self.risk_filter.setVisible(bool(ids) and self._risk_filter_useful)
+        self.page_select_button.setVisible(bool(ids))
+        notice = getattr(self, "home_mode_notice", None) if self.settings.home_mode else None
+        if notice is not None:
+            notice.setVisible(bool(ids))
 
     # --- module groups inside a category card ----------------------------------
 
@@ -851,7 +994,7 @@ class MainWindow(
             group.toggle.setEnabled(not filtering)
             group.toggle.setText(f"{'▾' if expanded else '▸'} {group.title}")
             state = self._t("module_group_expanded" if expanded else "module_group_collapsed")
-            group.toggle.setAccessibleName(f"{group.title}, {count}, {state}")
+            group.toggle.setAccessibleName(f"{group.title}, {group.risk_summary}, {count}, {state}")
             group.count_label.setText(count)
             select_text = self._t("module_group_clear" if selected else "module_group_select")
             group.select_button.setText(select_text)
@@ -859,8 +1002,8 @@ class MainWindow(
             group.select_button.setEnabled(bool(selected) or group.selectable)
 
     def _shown_ids(self, action_ids: list[str]) -> list[str]:
-        """Without the rows a search or risk filter hides: "Select all" must
-        not tick an action the technician cannot see in the filtered list."""
+        """Without the rows the page, a search or a filter hides: "Select
+        all" must not tick an action the technician cannot see."""
         return [aid for aid in action_ids if not self._action_rows[aid].isHidden()]
 
     def _reveal_actions(self, action_ids: list[str]) -> None:
@@ -870,10 +1013,11 @@ class MainWindow(
         self._expanded_modules.update(
             module_id for module_id, group in self._module_groups.items() if wanted.intersection(group.action_ids)
         )
-        self.risk_filter.setCurrentIndex(0)
-        for index, category in enumerate(self._categories_order):
-            if wanted.intersection(self._category_action_ids.get(category, [])):
-                self.category_list.setCurrentRow(index)
+        for category in self._categories_order:
+            if category is not None and wanted.intersection(self._category_action_ids.get(category, [])):
+                self._goto(category)
+                # Already there: leave what narrowed the page all the same.
+                self._on_navigation_clicked()
                 break
         self._refresh_module_groups()
 
@@ -944,49 +1088,35 @@ class MainWindow(
         return ops.describe(action.ops) if action.ops else action.command
 
     def _filtering(self) -> bool:
-        return bool(self.search_box.text().strip() or self.risk_filter.currentData())
+        return bool(self.search_box.text().strip() or self.risk_filter.currentData() or self._selected_only)
 
     def _on_search_changed(self, text: str) -> None:
-        """Applies the search text and the risk filter together."""
-        needle = text.strip().lower()
-        risk = self.risk_filter.currentData()
-        filtering = self._filtering()
-        self._winget_panel.setHidden(filtering)
-        if not filtering:
-            self._search_empty_label.setHidden(True)
-            self._on_category_changed(self.category_list.currentRow())
-        matched_ids: set[str] = set()
-        for action_id, row_widget in self._action_rows.items():
-            if not filtering:
-                row_widget.setHidden(False)
-                continue
-            _, action = self._find_action(action_id)
-            is_match = (not risk or action.risk.value == risk) and needle in self._action_search_haystack(action)
-            row_widget.setHidden(not is_match)
-            if is_match:
-                matched_ids.add(action_id)
-        for group in self._module_groups.values():
-            group.setHidden(filtering and not matched_ids.intersection(group.action_ids))
-        self._refresh_module_groups()
-
-        if not filtering:
-            self._update_status_bar()
+        """The find box searches the whole catalog, so its results have one
+        named place: "All actions". Clearing it goes back to the page the
+        technician came from."""
+        on_all = self._current_category() == ModuleCategory.ALL
+        if text.strip():
+            if not on_all:
+                self._page_before_search = self._current_category()
+                self._goto(ModuleCategory.ALL)  # refreshes the page
+                on_all = self._current_category() == ModuleCategory.ALL
+            if on_all:
+                self._refresh_page()
+                count = self._page_shown_count
+                query = text.strip()
+                message = (
+                    self._t("search_matches_count").format(count=count) if count
+                    else self._t("search_no_matches").format(query=query)
+                )
+                self.statusBar().showMessage(message)
+                _announce_to_screen_reader(self, message)
             return
-
-        # Search every category at once instead of just the one the sidebar
-        # has open - a match hidden inside an unopened card looked identical
-        # to "no such action". Only cards with a hit are shown: the
-        # Dashboard and the Uninstaller would only bury the results.
-        for category in self._categories_order:
-            ids = self._category_action_ids.get(category, ())
-            self._category_groups[category].setHidden(not any(aid in matched_ids for aid in ids))
-        query = " · ".join(part for part in (text.strip(), self.risk_filter.currentText() if risk else "") if part)
-        self._search_empty_label.setText(self._t("search_empty_state").format(query=query))
-        self._search_empty_label.setHidden(bool(matched_ids))
-        if not matched_ids:
-            self.statusBar().showMessage(self._t("search_no_matches").format(query=query))
+        self.statusBar().clearMessage()  # "no matches for ..." is about a search that is over
+        back, self._page_before_search = self._page_before_search, None
+        if back is not None and on_all:
+            self._goto(back)
         else:
-            self.statusBar().showMessage(self._t("search_matches_count").format(count=len(matched_ids)))
+            self._refresh_page()
 
     # --- symptom suggestions (research G27) ------------------------------------
 
@@ -1056,9 +1186,7 @@ class MainWindow(
         Ticks exclude_from_select_all actions too (AdwCleaner, the external
         backup, the RAM test): that flag keeps them out of bulk sweeps, and
         a suggestion that names them is a deliberate pick, like their box."""
-        self._apply_recommended_selection(action_ids, None)
-        for action_id in action_ids:
-            self._action_checkboxes[action_id].setChecked(True)
+        self._add_to_selection(action_ids, symptom.title(self.settings.language))
         self.statusBar().showMessage(self._t("symptom_selected").format(
             title=symptom.title(self.settings.language), count=len(action_ids)))
 
@@ -1093,9 +1221,14 @@ class MainWindow(
         toggle.setCheckable(True)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.setToolTip(self._t("show_action_details"))
-        # Narrator would read "black down-pointing triangle" for every row.
+        # The row's name too: 330 buttons that all read "Show details".
         toggle.setAccessibleName(f"{self._t('show_action_details')}: {action.label(self.settings.language)}")
-        toggle.setText("▼")
+        toggle.setText("i")
+        icon = self._icon("Info")
+        if not icon.isNull():
+            toggle.setProperty("iconName", "Info")
+            toggle.setIcon(icon)
+            toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
 
         # An empty placeholder until the first expand: ~540 of these panels,
         # each with 1-2 QPlainTextEdits polished against the stylesheet,
@@ -1108,7 +1241,6 @@ class MainWindow(
             if checked and panel.layout() is None:
                 self._fill_action_detail_panel(panel, action)
             panel.setHidden(not checked)
-            toggle.setText("▲" if checked else "▼")
             toggle.setToolTip(self._t("hide_action_details") if checked else self._t("show_action_details"))
 
         toggle.toggled.connect(_on_toggled)
@@ -1157,33 +1289,84 @@ class MainWindow(
 
     def _on_checkbox_state_changed(self, _state: int = 0) -> None:
         if not self._bulk_selecting:
+            # By hand: what a preset or a fix said it did no longer holds.
+            self._selection_note = ""
             self._update_status_bar()
 
     def _apply_selection(self, action_ids: list[str], mode: str) -> None:
         # mode is "all", "none", or a RiskLevel value (e.g. "SAFE") meaning
         # "check only actions at exactly this risk level".
-        # Any manual selection change invalidates a previously lit preset
-        # button - without this, "Zrusit vyber" (or any select-by-risk/
-        # category button) left the preset button visually checked even
-        # though the actual checkbox selection no longer matches that preset.
+        # Any bulk selection change invalidates a lit preset button - without
+        # this, "Clear selection" (or any select-by-risk button) left the
+        # preset lit although the selection no longer matches it.
         # _apply_preset() re-lights the right button itself right after
         # calling this, so clearing here doesn't affect preset switching.
-        checked_preset = self._preset_button_group.checkedButton()
-        if checked_preset is not None:
-            # An exclusive QButtonGroup refuses to drop to zero checked
-            # buttons via a direct setChecked(False) call on the sole
-            # checked one - toggle exclusivity off for the moment it takes
-            # to actually clear it.
-            self._preset_button_group.setExclusive(False)
-            checked_preset.setChecked(False)
-            self._preset_button_group.setExclusive(True)
-        # One status-bar recount for the whole sweep, not one per checkbox.
+        self._clear_lit_preset()
+        self._selection_note = ""
+        # One recount for the whole sweep, not one per checkbox.
         self._bulk_selecting = True
         try:
             self._set_checks(action_ids, mode)
         finally:
             self._bulk_selecting = False
         self._update_status_bar()
+
+    def _say_selection(self, note: str) -> None:
+        """Whatever ticks actions for the technician says in the run bar
+        what it did, and to a screen reader."""
+        self._selection_note = note
+        self._update_status_bar()
+        _announce_to_screen_reader(self, self.selection_summary_button.text())
+
+    def _add_to_selection(self, action_ids: list[str], name: str) -> None:
+        """D1: a health fix, "all recommended" and a symptom add to what is
+        ticked - they never clear work done by hand. Selects, never runs."""
+        boxes = [self._action_checkboxes[aid] for aid in action_ids if aid in self._action_checkboxes]
+        added = sum(not box.isChecked() for box in boxes)
+        self._clear_lit_preset()
+        self._bulk_selecting = True
+        try:
+            for box in boxes:
+                box.setChecked(True)
+        finally:
+            self._bulk_selecting = False
+        # In view once the technician opens their page or the run bar's list.
+        wanted = set(action_ids)
+        self._expanded_modules.update(
+            module_id for module_id, group in self._module_groups.items() if wanted.intersection(group.action_ids)
+        )
+        total = sum(cb.isChecked() for cb in self._action_checkboxes.values())
+        self._say_selection(self._t("shell_did_added").format(name=name, added=added, count=total))
+
+    def _on_select_failed_clicked(self) -> None:
+        """The run bar's "Select failed" after a batch. D1: it replaces the
+        selection, and asks first when one was made since the batch ended."""
+        failed = [aid for aid, code in self._batch_results if code != 0 and aid in self._action_checkboxes]
+        if not failed or not self._confirm_replace_selection(self._t("shell_run_select_failed")):
+            return
+        self._apply_selection(list(self._action_checkboxes), "none")
+        self._bulk_selecting = True
+        try:
+            # Ticked directly, not through "select all": that sweep skips
+            # actions that opt out of it, and a failed one must stay re-runnable.
+            for action_id in failed:
+                self._action_checkboxes[action_id].setChecked(True)
+        finally:
+            self._bulk_selecting = False
+        self._say_selection(self._t("shell_did_failed").format(count=len(failed)))
+
+    def _reopen_batch_summary(self) -> None:
+        if self._last_report_path is not None:
+            self._show_batch_summary(self._last_report_path)
+
+    def _open_last_report(self) -> None:
+        if self._last_report_path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_report_path)))
+
+    def _reveal_running_action(self) -> None:
+        if self._current_action_id in self._action_rows:
+            self._reveal_actions([self._current_action_id])
+            self._action_scroll.ensureWidgetVisible(self._action_rows[self._current_action_id])
 
     def _set_checks(self, action_ids: list[str], mode: str) -> None:
         for action_id in action_ids:
@@ -1333,11 +1516,11 @@ class MainWindow(
             # technician is in another window and the run just sits waiting.
             QApplication.alert(self)
             console.appendPlainText(self._t("restore_point_failed_hint"))
-            answer = QMessageBox.warning(
-                self, self._t("app_title"), self._restore_point_failed_text(),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            proceed = confirm_dialog.ask(
+                self, self._t("facts_restore_point"), self._restore_point_failed_text(),
+                self._t("confirm_without_restore_point"), cancel_text=self._t("confirm_stop_change_nothing"),
+                language=self.settings.language, live=True,
             )
-            proceed = answer == QMessageBox.Yes
             # Same record as the batch's answer (research-reporting.md F3).
             self._log_system_event(
                 "restore_point_decision", 0,
@@ -1389,12 +1572,13 @@ class MainWindow(
                 shown = ", ".join(names[:3]) + (" …" if len(names) > 3 else "")
                 lines.append(f"{label}: {shown}")
             text = self._t("panel_running_programs_text").format(programs=self._panel_confirm_list(lines))
-            answer = QMessageBox.warning(
-                self, title, plain_tooltip(text), QMessageBox.Retry | QMessageBox.Ignore | QMessageBox.Cancel, QMessageBox.Cancel,
+            answer = confirm_dialog.choose(
+                self, title, text, self._t("confirm_continue_anyway"), self._t("confirm_check_again"),
+                language=self.settings.language,
             )
-            if answer == QMessageBox.Retry:
+            if answer == confirm_dialog.SECONDARY:
                 continue
-            if answer == QMessageBox.Ignore:
+            if answer == confirm_dialog.CONFIRM:
                 for _label, subject, _matches in running:
                     self._log_system_event(
                         "running_programs_decision", 0,
@@ -1438,12 +1622,11 @@ class MainWindow(
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(diagnostics.crash_log_path(self.state_dir))))
 
     def _on_internal_error(self) -> None:
-        self.statusBar().showMessage(self._t("internal_error_see_log"), 15000)
-        if self._open_log_button is None:
-            # Stays after the message is gone; no box, these can repeat.
-            self._open_log_button = self._make_selection_button("", self._open_crash_log)
-            self.statusBar().addPermanentWidget(self._open_log_button)
-        self._open_log_button.setText(self._t("open_log"))
+        # A notice row until dismissed, not a status message that is gone in
+        # 15 s; no box, these can repeat.
+        self._internal_error_shown = True
+        self.internal_error_banner.setVisible(True)
+        _announce_to_screen_reader(self, self._t("internal_error_see_log"))
 
     def _load_eta_history(self) -> dict[str, float]:
         # A preview takes no real time, so it gets no estimate.
@@ -1513,11 +1696,16 @@ class MainWindow(
             self._preview_runner.cancel()
 
     def _refresh_progress_label(self) -> None:
+        """The run bar while a batch runs: which action, and for how long."""
         if self._cancel_requested:
             text = self._t("batch_cancelling")
         else:
             text = self._find_action(self._current_action_id)[1].label(self.settings.language)
+            started = self._action_start_times.get(self._current_action_id)
+            if started is not None:
+                text += f" · {_elapsed_text(time.monotonic() - started)}"
         self.progress_label.setText(text)
+        self.progress_label.setToolTip(text)
         self.progress_label.setVisible(True)
 
     def _undo_text(self, action: ActionDef) -> str:
@@ -1564,6 +1752,8 @@ class MainWindow(
                 self._set_action_status(action_id, "running", text)
             else:
                 label.setText(text)
+        if self._batch_active and self._current_action_id:
+            self._refresh_progress_label()
 
     def _batch_start_blocked(self) -> bool:
         # A batch is running, the previous batch's report is still being
@@ -1632,6 +1822,8 @@ class MainWindow(
         self._eta_history = self._load_eta_history()
         self._summary_dialog = None
         self._cancel_requested = False
+        self._run_done_text = ""
+        self._last_report_path = None
         for action_id in self._queue:
             self._set_action_status(action_id, "", "")
         if self._queue:
@@ -1650,12 +1842,12 @@ class MainWindow(
             self.run_button.setEnabled(False)
             self.dashboard_analyze_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
-            self.language_button.setEnabled(False)
             self.mode_switch.setEnabled(False)
             self.restart_admin_button.setEnabled(False)
             self.progress_bar.setMaximum(self._queue_total)
             self.progress_bar.setValue(0)
             self.progress_bar.setVisible(True)
+            self._sync_run_bar()
         self._run_next()
 
     def resume_batch(self, pending: batch_resume.PendingBatch) -> None:
@@ -1984,7 +2176,6 @@ class MainWindow(
         if not self._closed:
             self._apply_run_button_dry_run_tint()
             self.dashboard_analyze_button.setEnabled(True)
-            self.language_button.setEnabled(True)
             self.mode_switch.setEnabled(True)
             self.restart_admin_button.setEnabled(True)
             if write_failed:
@@ -1999,6 +2190,12 @@ class MainWindow(
             _announce_to_screen_reader(self, self._t("batch_done_message").format(
                 ok=ok_count, failed=len(self._batch_results) - ok_count,
             ))
+            # W5: the summary dialog is no longer the one chance to reach the
+            # report and the failed actions - the run bar keeps them.
+            self._last_report_path = html_path
+            self._run_done_text = self._t("shell_run_done").format(
+                ok=ok_count, failed=len(self._batch_results) - ok_count)
+            self._sync_run_bar()
             self._show_batch_summary(html_path)
         if self._restart_needed_after and not self._closed:
             self._notify_restart_needed()
@@ -2012,7 +2209,7 @@ class MainWindow(
             action=self._action_label(self._restart_needed_after), count=count,
         )
         self._append_console(text)
-        QMessageBox.information(self, self._t("app_title"), text)
+        confirm_dialog.notify(self, self._t("app_title"), text, language=self.settings.language)
 
     def _app_dir_intact(self) -> bool:
         # Cheap existence check, not a deep scan - Modules/ is the canary
@@ -2108,7 +2305,7 @@ class MainWindow(
             except OSError:
                 pass
             if not self._closed:
-                QMessageBox.warning(self, self._t("app_title"), self._t("batch_stopped_app_dir_missing"))
+                confirm_dialog.notify(self, self._t("app_title"), self._t("batch_stopped_app_dir_missing"), language=self.settings.language, warning=True)
             self._run_next()
             return
         action_id = self._queue.pop(0)
@@ -2203,18 +2400,19 @@ class MainWindow(
                 self._t("hive_backup_done").format(path=dest) if success else self._t("hive_backup_failed_console")
             )
         if not success:
-            proceed = QMessageBox.warning(
+            proceed = confirm_dialog.ask(
                 self, self._t("app_title"), self._t("hive_backup_failed_confirm"),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                self._t("confirm_without_backup"), cancel_text=self._t("confirm_skip_irreversible"),
+                language=self.settings.language, live=True,
             )
             self._log_system_event(
                 "hive_backup_decision", 0,
-                "Technician chose to continue without the registry hive backup." if proceed == QMessageBox.Yes
+                "Technician chose to continue without the registry hive backup." if proceed
                 else "Technician declined to continue without the registry hive backup - DESTRUCTIVE actions skipped.",
                 warned=True, warning_text=self._t("hive_backup_failed_confirm"),
-                subject=subject, decision="proceed" if proceed == QMessageBox.Yes else "skip",
+                subject=subject, decision="proceed" if proceed else "skip",
             )
-            if proceed != QMessageBox.Yes:
+            if not proceed:
                 # The backup guarded the DESTRUCTIVE actions only - the rest
                 # of the batch keeps its restore point and runs.
                 self._queue = [
@@ -2240,23 +2438,21 @@ class MainWindow(
             return
         if not success:
             self._append_console(self._t("restore_point_failed_hint"))
-            proceed = QMessageBox.warning(
-                self,
-                self._t("app_title"),
-                self._restore_point_failed_text(),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            proceed = confirm_dialog.ask(
+                self, self._t("facts_restore_point"), self._restore_point_failed_text(),
+                self._t("confirm_without_restore_point"), cancel_text=self._t("confirm_skip_high_risk"),
+                language=self.settings.language, live=True,
             )
             # "Continue without a safety net" is exactly what a later dispute
             # is about - record the answer explicitly (research-reporting.md F3).
             self._log_system_event(
                 "restore_point_decision", 0,
-                "Technician chose to continue without a restore point." if proceed == QMessageBox.Yes
+                "Technician chose to continue without a restore point." if proceed
                 else "Technician declined to continue without a restore point - high-risk actions skipped.",
                 warned=True, warning_text=self._t("restore_point_failed_confirm"),
-                subject=subject, decision="proceed" if proceed == QMessageBox.Yes else "skip",
+                subject=subject, decision="proceed" if proceed else "skip",
             )
-            if proceed != QMessageBox.Yes:
+            if not proceed:
                 self._skip_high_risk_actions_in_queue()
                 self._run_next()
                 return
@@ -2393,7 +2589,7 @@ class MainWindow(
             self._prepare_for_restart(module, action)
             return
         warning_text = ""
-        confirmed = QMessageBox.Yes
+        confirmed = True
         if action.id in self._reviewed_warnings:
             # Confirmed on the batch review screen - quote what was shown there.
             warning_text = self._reviewed_warnings[action.id]
@@ -2402,23 +2598,20 @@ class MainWindow(
             pass
         elif action.risk == RiskLevel.DESTRUCTIVE:
             warning_text = f"[{action.risk.value}] {action.label(self.settings.language)}\n\n{self._t('confirm_destructive_action')}"
-            confirmed = QMessageBox.warning(
-                self,
-                self._t("app_title"),
-                warning_text,
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            # P1: what cannot be undone needs its own tick, also outside the review.
+            confirmed = confirm_dialog.ask(
+                self, action.label(self.settings.language), warning_text, self._t("confirm_run_this_action"),
+                cancel_text=self._t("confirm_skip_it"), language=self.settings.language, risk=action.risk.value,
+                acknowledge="" if action.has_undo else self._t("confirm_ack_irreversible"), live=True,
             )
         elif action.risk != RiskLevel.SAFE:
             warning_text = f"[{action.risk.value}] {action.label(self.settings.language)}\n\n{self._t('confirm_risky_action')}"
-            confirmed = QMessageBox.question(
-                self,
-                self._t("app_title"),
-                warning_text,
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+            confirmed = confirm_dialog.ask(
+                self, action.label(self.settings.language), warning_text, self._t("confirm_run_this_action"),
+                cancel_text=self._t("confirm_skip_it"), language=self.settings.language, risk=action.risk.value,
+                acknowledge="" if action.has_undo else self._t("confirm_ack_irreversible"), live=True,
             )
-        if warning_text and confirmed != QMessageBox.Yes:
+        if warning_text and not confirmed:
             # A "No" is as much a part of the record as a "Yes" - without it
             # the log can't show the technician was warned and backed off
             # (research-reporting.md F2).
@@ -2437,7 +2630,7 @@ class MainWindow(
         # rather than risk wiping the app out from under itself.
         action_temp_protect, refusal = action_service.temp_protection(action, paths.get_base_dir())
         if refusal:
-            QMessageBox.warning(self, self._t("app_title"), self._t(refusal))
+            confirm_dialog.notify(self, self._t("app_title"), self._t(refusal), language=self.settings.language, warning=True)
             self._run_next()
             return
         item_ids = self._selected_items.get(action.id, []) if action.items_command else None
@@ -2489,7 +2682,7 @@ class MainWindow(
         _, action = self._find_action(action_id)
         temp_protect, refusal = action_service.temp_protection(action, paths.get_base_dir())
         if refusal:
-            QMessageBox.warning(self, self._t("app_title"), self._t(refusal))
+            confirm_dialog.notify(self, self._t("app_title"), self._t(refusal), language=self.settings.language, warning=True)
             return
         try:
             prepared = action_service.prepare_plan(
@@ -2506,6 +2699,7 @@ class MainWindow(
             inactivity_timeout_sec=action.inactivity_timeout_sec, hard_cap_sec=action.hard_cap_sec,
         )
         self._preview_runner = runner
+        self._preview_label = self._t("shell_preview_running").format(label=action.label(self.settings.language))
         self._set_preview_busy(True)
         runner.output_line.connect(self._append_console)
         runner.finished_with_code.connect(
@@ -2521,7 +2715,10 @@ class MainWindow(
                 pass  # a card from before a language toggle
         if not self._batch_active:
             self.cancel_button.setEnabled(busy)
+            # The run bar says what holds Run off, with Cancel in its place.
+            self.progress_label.setText(self._preview_label if busy else "")
         self._apply_run_button_dry_run_tint()
+        self._sync_run_bar()
         self.dashboard_analyze_button.setEnabled(not self._batch_start_blocked())
 
     def _on_preview_finished(self, action_id: str, exit_code: int, runner: ActionRunner) -> None:
@@ -2538,14 +2735,12 @@ class MainWindow(
         if self._preview_box is not None:
             self._preview_box.close()
             self._preview_box.deleteLater()  # G21: closed boxes piled up until exit
-        box = QMessageBox(
-            QMessageBox.Icon.Information if exit_code == 0 else QMessageBox.Icon.Warning,
-            self._t("preview_title").format(action=action.label(self.settings.language)),
-            text, QMessageBox.StandardButton.Ok, self,
+        # The output whole, monospace, with Copy (B14). Not modal: the
+        # technician can read it next to the rows.
+        box = confirm_dialog.NoticeDialog(
+            self._t("preview_title").format(action=action.label(self.settings.language)), self._t("dry_run_batch_note"),
+            language=self.settings.language, output=text, warning=exit_code != 0, parent=self,
         )
-        box.setTextFormat(Qt.TextFormat.PlainText)  # the command's own output
-        # Non-modal: the technician can read it next to the cards.
-        box.setWindowModality(Qt.WindowModality.NonModal)
         box.show()
         self._preview_box = box
 

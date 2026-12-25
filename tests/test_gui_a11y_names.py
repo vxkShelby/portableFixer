@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QDialog, QLabel, QMessageBox, QPlainTextEdit, QScrollBar, QTabBar, QWidget,
 )
 
+from reports_page import reports_buttons, reports_page
 from portablefix import i18n, preflight
 from portablefix.gui.batch_review import BatchReviewDialog, build_review
 from portablefix.models import ActionDef, ModuleDef, RiskLevel
@@ -70,15 +71,16 @@ def test_repeated_dashboard_buttons_name_their_subject(make_window, monkeypatch)
     # The tile frame never takes focus: the verdict rides on its button.
     assert "Bad" in fix_buttons["disk"].accessibleDescription()
 
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 2
-    for row in rows:
-        for button in row.findChildren(QAbstractButton):
-            # "Open report - <run date>": the visible text first, then the run.
-            assert button.accessibleName().startswith(button.text() + " - ")
-    open_names = [b.accessibleName() for row in rows for b in row.findChildren(QAbstractButton)
-                  if b.text() == "Open report"]
-    assert len(set(open_names)) == 2
+    # "Open report - <run date> <PC>": the visible text first, then the run.
+    page = reports_page(window)
+    assert len(page.keys()) == 2
+    open_names = set()
+    for key in page.keys():
+        page.tree.setCurrentItem(page.item(key))
+        for text, button in reports_buttons(window).items():
+            assert button.accessibleName().startswith(text + " - ")
+        open_names.add(reports_buttons(window)["Open report"].accessibleName())
+    assert len(open_names) == 2
 
     symptom_buttons = [b for b in window._symptom_results.findChildren(QAbstractButton)]
     assert symptom_buttons and all(b.accessibleName().endswith("- No internet") for b in symptom_buttons)
@@ -115,12 +117,15 @@ def test_every_first_run_wizard_page_names_its_focusable_widgets(qtbot):
         wizard.next()
 
 
-def test_gear_menu_entries_including_home_mode_and_help_are_named_once(make_window):
+def test_settings_dialog_buttons_including_help_are_named_once(make_window):
     window = make_window(language="en", run_id="run_a11y_menu")
-    texts = [a.text() for a in window._settings_menu.actions() if not a.isSeparator()]
+    window.settings_button.click()
+    dialog = window._settings_dialog
+    texts = [button.text() for button in dialog.buttons_by_action.values()]
     assert all(texts) and len(texts) == len(set(texts))
-    for key in ("home_mode_toggle", "settings_menu_help"):
-        assert i18n.translate(key, "en") in texts
+    assert i18n.translate("settings_menu_help", "en") in texts
+    assert _unnamed(dialog) == []
+    dialog.reject()
 
 
 def _unnamed(root):
@@ -154,8 +159,7 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
     window = make_window(language="en", run_id="run_a11y_dialogs")
     window._open_job_dialog()
     window._open_forms_dialog()
-    window._open_branding_dialog()
-    dialogs = [window._job_dialog, window._forms_dialog, window._branding_dialog]
+    dialogs = [window._job_dialog, window._forms_dialog]
     window._batch_results = [("one", 1)]
     monkeypatch.setattr(window, "_recommended_ids", lambda: ["one"])
     window._show_batch_summary(tmp_path / "report.html")
@@ -168,9 +172,10 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
     for dialog in dialogs:
         dialog.show()
         assert _unnamed(dialog) == [], dialog.windowTitle()
-    forms = window._forms_dialog
-    forms.tabs.setCurrentIndex(1)
-    assert _unnamed(forms) == []
+    for forms in (window._job_dialog, window._forms_dialog):
+        for index in range(forms.tabs.count()):
+            forms.tabs.setCurrentIndex(index)
+            assert _unnamed(forms) == [], forms.tabs.tabText(index)
 
     # Modal, so it is checked from inside exec(). No stick or drive is read.
     monkeypatch.setattr(retention, "find_artefacts", lambda *a, **k: [])
@@ -183,8 +188,7 @@ def test_every_dialog_names_its_focusable_widgets(make_window, monkeypatch, tmp_
         return 0
 
     monkeypatch.setattr(QDialog, "exec", run)
-    purge = i18n.translate("purge_title", "en")
-    next(a for a in window._settings_menu.actions() if a.text().startswith(purge)).trigger()
+    window._purge_client_data()
     assert seen == [[]]
     for dialog in dialogs:
         dialog.reject()
