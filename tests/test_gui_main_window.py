@@ -9788,7 +9788,10 @@ def test_uninstall_stops_when_recording_a_program_fails_unexpectedly(qtbot, tmp_
         _primary_button(card).click()
         qtbot.waitUntil(lambda: bool(notices), timeout=10000)
         qtbot.waitUntil(lambda: not _thread_running(window._uninstall_runner), timeout=10000)
-    assert len(ran) == 1 and len(notices) == 1
+    assert len(ran) == 1
+    # undo.ps1 is not to blame, so the message does not name it.
+    left = next(name for name in ("App One", "App Two") if name not in ran)
+    assert notices == [window._t("record_failed_skipped").format(actions=left)]
     assert [kind for kind, *_ in exceptions] == [TypeError]
 
 

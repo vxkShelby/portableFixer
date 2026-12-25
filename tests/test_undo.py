@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from portablefix.undo import (
@@ -17,15 +19,35 @@ def test_failed_rewrite_keeps_the_steps_already_saved(tmp_path, monkeypatch):
     path = create_undo_script(tmp_path, "run1", steps=["Undo-One"])
     before = path.read_bytes()
 
-    def disk_full(self, data):
-        with self.open("wb") as f:
-            f.write(data[:10])
+    def disk_full(fd):
         raise OSError("disk full")
 
-    monkeypatch.setattr(type(path), "write_bytes", disk_full)
+    monkeypatch.setattr("portablefix.undo.os.fsync", disk_full)
     with pytest.raises(OSError):
         create_undo_script(tmp_path, "run1", steps=["Undo-Two", "Undo-One"])
     assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == ["undo.ps1"]
+
+
+@pytest.mark.parametrize("held, written", [(2, True), (3, False)])
+def test_a_file_held_open_for_a_moment_is_tried_again(tmp_path, monkeypatch, held, written):
+    path = create_undo_script(tmp_path, "run1", steps=["Undo-One"])
+    real, calls = os.replace, []
+
+    def replace(*args):
+        calls.append(1)
+        if len(calls) <= held:
+            raise PermissionError("in use")
+        return real(*args)
+
+    monkeypatch.setattr("portablefix.undo.os.replace", replace)
+    if written:
+        create_undo_script(tmp_path, "run1", steps=["Undo-Two"])
+    else:
+        with pytest.raises(PermissionError):
+            create_undo_script(tmp_path, "run1", steps=["Undo-Two"])
+    assert len(calls) == 3
+    assert ("Undo-Two" in path.read_text(encoding="utf-8-sig")) is written
     assert [p.name for p in path.parent.iterdir()] == ["undo.ps1"]
 
 

@@ -1170,6 +1170,7 @@ _STRINGS = {
         # --- end of package R ---
         "undo_lost_skipped": "Súbor undo.ps1 sa nepodarilo zapísať, preto boli zvyšné akcie, ktoré menia systém, vynechané: {actions}. Skontrolujte, či je na disku miesto a či sa naň dá zapisovať, a spustite ich znova.",
         "restart_record_lost_skipped": "Report alebo záznam auditu sa nepodarilo zapísať, preto boli vynechané akcie, ktoré reštartujú Windows: {actions}. Skontrolujte, či je na disku miesto a či sa naň dá zapisovať, a spustite ich znova.",
+        "record_failed_skipped": "Dokončenú položku sa pre neočakávanú chybu nepodarilo zaznamenať, preto sa zvyšok nespustil: {actions}.",
     },
     "en": {
         "app_title": "PortableFix",
@@ -2342,6 +2343,7 @@ _STRINGS = {
         # --- end of package R ---
         "undo_lost_skipped": "undo.ps1 could not be written, so the remaining actions that change the system were skipped: {actions}. Check that the drive has free space and can be written to, then run them again.",
         "restart_record_lost_skipped": "The report or the audit log could not be written, so the actions that restart Windows were skipped: {actions}. Check that the drive has free space and can be written to, then run them again.",
+        "record_failed_skipped": "A finished item could not be recorded because of an unexpected error, so the rest did not run: {actions}.",
     },
 }
 

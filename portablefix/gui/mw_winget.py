@@ -635,7 +635,7 @@ class WingetPanelMixin:
             self._winget_update_runner = runner
             # What has not run yet, and whether undo.ps1 was lost on the way.
             waiting = dict(run_packages)
-            undo_state = {"lost": False}
+            undo_state = {"lost": False, "error": False}
 
             # A single winget call can legitimately take minutes with only a
             # busy/indeterminate bar to show for it - a ticking elapsed-time
@@ -670,7 +670,7 @@ class WingetPanelMixin:
                     record_package(package_id, ok, output, code)
                 except Exception:
                     # Not on record: the rest must not run.
-                    undo_state["lost"] = True
+                    undo_state["error"] = True
                     runner.request_stop()
                     raise
                 finally:
@@ -762,8 +762,9 @@ class WingetPanelMixin:
                     console.appendPlainText(output)
 
             def on_all_finished() -> None:
-                if undo_state["lost"] and waiting:
-                    self._report_skipped_without_undo(
+                if any(undo_state.values()) and waiting:
+                    self._report_rest_not_run(
+                        undo_state["lost"],
                         [f"_winget/{package_id}" for package_id in waiting], [p.name for p in waiting.values()],
                         console.appendPlainText,
                     )

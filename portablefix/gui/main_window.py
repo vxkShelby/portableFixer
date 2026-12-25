@@ -1698,6 +1698,17 @@ class MainWindow(
             "undo_lost_skipped", subjects, names, append_console,
         )
 
+    def _report_rest_not_run(self, undo_lost: bool, subjects: list[str], names: list[str], append_console) -> None:
+        """The rest of a panel's list did not run: undo.ps1 was lost, or a
+        finished item could not be put on record for some other reason."""
+        if undo_lost:
+            self._report_skipped_without_undo(subjects, names, append_console)
+            return
+        self._report_skipped(
+            "record_decision", "An unexpected error stopped the recording of a finished item, so the rest was skipped",
+            "record_failed_skipped", subjects, names, append_console,
+        )
+
     def _skip_restart_without_record(self, module: ModuleDef, action: ActionDef) -> None:
         """Without the report and the audit record nothing restarts Windows:
         skips `action` and every such one still queued."""

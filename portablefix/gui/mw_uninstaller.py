@@ -536,7 +536,7 @@ class UninstallerPanelMixin:
             counts = {"ok": 0, "failed": 0}
             # What has not run yet, and whether undo.ps1 was lost on the way.
             waiting = {uninstall_plan.program_key(program): program for program in selected}
-            undo_state = {"lost": False}
+            undo_state = {"lost": False, "error": False}
             set_controls_enabled(False)
             page.set_result("")
             for program in selected:
@@ -558,7 +558,7 @@ class UninstallerPanelMixin:
                     record_program(key, ok, output, outcome)
                 except Exception:
                     # Not on record: the rest must not run.
-                    undo_state["lost"] = True
+                    undo_state["error"] = True
                     runner.requestInterruption()
                     raise
                 finally:
@@ -606,10 +606,10 @@ class UninstallerPanelMixin:
                     console.appendPlainText(output)
 
             def on_all_finished() -> None:
-                if undo_state["lost"] and waiting:
+                if any(undo_state.values()) and waiting:
                     names = [program.name for program in waiting.values()]
-                    self._report_skipped_without_undo(
-                        [f"_uninstaller/{name}" for name in names], names, console.appendPlainText,
+                    self._report_rest_not_run(
+                        undo_state["lost"], [f"_uninstaller/{name}" for name in names], names, console.appendPlainText,
                     )
                     for key in waiting:
                         keep_rows.add(key)
