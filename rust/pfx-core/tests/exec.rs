@@ -87,8 +87,8 @@ fn dry_run_runs_nothing() {
 fn run_itself_refuses_an_action_above_safe() {
     // Review M3: the gate is in exec::run, not only in the CLI.
     let marker = std::env::temp_dir().join(format!("pfx-refused-{}.txt", std::process::id()));
-    let (mut plan, program) = plan(&format!("echo ran> {}", marker.display()));
-    plan.risk = Some(RiskLevel::Moderate);
+    let (plan, program) = plan(&format!("echo ran> {}", marker.display()));
+    let plan = plan.stub_risk(RiskLevel::Moderate);
     let opts = RunOptions { program: Some(program), ..Default::default() };
     let mut shown = Vec::new();
     exec::allow_elevated_for_tests();

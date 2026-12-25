@@ -1,6 +1,7 @@
 # Installs the pinned cargo-auditable, which writes the crate list of App\pfx.exe
 # into the exe (build.ps1 -Phase engine). Built from the crates.io source: the
 # SHA256 pins the package, and its own Cargo.lock (--locked) every crate it needs.
+# rust.yml reads $version and $sha256 below to check those crates for advisories.
 $ErrorActionPreference = "Stop"
 $version = "0.7.8"
 $sha256 = "fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3978cf2"

@@ -12,7 +12,8 @@ and the release workflow runs it once more on the installer:
 Vendor/, with their current hashes. A manifest generated before the exe was signed
 (or rebuilt) is a tamper warning on every launch of every copy. App/ must
 hold PortableFix.exe and pfx.exe (the Rust engine) and nothing else;
---no-engine allows a development tree without pfx.exe.
+--no-engine allows a development tree without pfx.exe. --signed also requires
+the release key's signature on Data/SHA256SUMS (the tree the installer packs).
 
 --zip: the zip is staged with update_swap.stage_update, the very code the
 clients run, so a package they would refuse never gets published. On top of
@@ -104,11 +105,15 @@ def _layout_problems(root: Path, engine: bool = True) -> list[str]:
     return problems
 
 
-def check_tree(root: Path, engine: bool = True) -> list[str]:
+def check_tree(root: Path, engine: bool = True, signed: bool = False) -> list[str]:
     """The built tree in the repo. Its Data/ is not checked against the
     allowlist: on the build machine it also holds that machine's own runtime
     files, which build_release_zip.ps1 and the installer leave out."""
-    return _layout_problems(root, engine) + _manifest_problems(root)
+    problems = _layout_problems(root, engine) + _manifest_problems(root)
+    sums_path = root / "Data" / "SHA256SUMS"
+    if signed and sums_path.is_file() and signing.verified_body(sums_path.read_bytes()) is None:
+        problems.append("Data/SHA256SUMS is not signed with the PortableFix release key - run scripts/sign_release.py")
+    return problems
 
 
 def _sidecar_problems(zip_path: Path) -> list[str]:
@@ -174,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--setup", type=Path, help="the finished PortableFix-Setup.exe")
     parser.add_argument("--setup-sha", type=Path, help="its checksum file (default: <setup>.sha256)")
     parser.add_argument("--no-engine", action="store_true", help="with --tree: a development build without App/pfx.exe")
+    parser.add_argument("--signed", action="store_true", help="with --tree: Data/SHA256SUMS must carry the release key's signature")
     args = parser.parse_args(argv)
     if args.tree is None and args.zip is None and args.setup is None:
         parser.error("give --tree, --zip, --setup or a combination")
@@ -181,9 +187,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--setup-sha needs --setup")
     if args.no_engine and (args.zip is not None or args.tree is None):
         parser.error("--no-engine goes with --tree only")
+    if args.signed and args.tree is None:
+        parser.error("--signed needs --tree")
     problems = []
     if args.tree is not None:
-        problems += [f"tree: {p}" for p in check_tree(args.tree, engine=not args.no_engine)]
+        problems += [f"tree: {p}" for p in check_tree(args.tree, engine=not args.no_engine, signed=args.signed)]
     if args.zip is not None:
         problems += [f"zip: {p}" for p in check_zip(args.zip)]
     if args.setup is not None:

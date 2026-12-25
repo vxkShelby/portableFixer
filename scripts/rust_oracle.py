@@ -571,7 +571,6 @@ def elevated_environment() -> dict:
     names += [name.lower() for name in names] + ["COR", "CORE", "MY_COR_X", "TEMP", "COR_PROF\u0131LER", "P\u017fX", "\u010cAS"]
     return {
         "system32": paths._system32_dir(), "windows": paths._windows_dir(),
-        "program_files": next(iter(paths._program_files_dirs()), None),
         "dropped": [[name, paths.loads_code(name)] for name in names],
         "values": {name.upper(): value for name, value in paths.elevated_environment().items()},
     }

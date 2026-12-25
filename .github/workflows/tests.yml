@@ -42,6 +42,9 @@ jobs:
       matrix:
         part: [unit-1of3, unit-2of3, unit-3of3, gui-1of2, gui-2of2]
     runs-on: windows-2025
+    # Only unit-1of3 uploads it; the runner skips the other parts' empty value.
+    outputs:
+      pip-freeze: ${{ steps.pip-freeze.outputs.artifact-id }}
     # The GUI step used to hang until GitHub's 6h job limit (every run on
     # main in Sept 2026 ended "cancelled"), with no hint which test hung.
     timeout-minutes: 120
@@ -82,6 +85,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: matrix.part == 'unit-1of3'
+        id: pip-freeze
         with:
           name: pip-freeze
           path: ${{ runner.temp }}/pip-freeze.txt
@@ -371,6 +375,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -384,8 +390,9 @@ jobs:
       - name: Get the code of the last release without pfx.exe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: v1.25.0
+          ref: ff0b8b4950c0332478371bf02df7313b575b6e6e  # v1.25.0 (a tag can be moved)
           path: old-client
+          persist-credentials: false
 
       - name: Install the pinned Rust and cargo-auditable
         shell: pwsh
@@ -566,7 +573,7 @@ jobs:
   # Review P-3: release.yml hands its assets from the Windows build job to
   # the Ubuntu attest and publish jobs through upload-/download-artifact,
   # and PR CI never runs release.yml. This repeats that hand-off (same
-  # action SHAs, name and path, Windows to Ubuntu) on every PR, so an
+  # action SHAs, download by id, Windows to Ubuntu) on every PR, so an
   # actions bump that breaks it fails here and not on release day.
   artifact-handoff:
     needs: test
@@ -575,7 +582,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: pip-freeze
+          artifact-ids: ${{ needs.test.outputs.pip-freeze }}
           path: Output
 
       - name: The file crossed under its bare name

@@ -263,6 +263,25 @@ def test_only_a_development_tree_may_lack_the_engine(tmp_path):
         verify_release.main(["--tree", str(tree), "--no-engine", "--zip", str(_release(tmp_path))])
 
 
+def test_signed_requires_the_release_keys_signature_on_the_trees_manifest(tmp_path, capsys):
+    tree = _tree(tmp_path)
+    sums = tree / "Data" / "SHA256SUMS"
+    signed = sign_for_tests(sums.read_bytes())
+
+    sums.write_bytes(signed)
+    assert verify_release.main(["--tree", str(tree), "--signed"]) == 0
+    # The hashes still match in both: only the signature is gone or wrong.
+    for bad in (signed[: signed.rindex(b"ed25519:")], b"# changed\n" + signed):
+        sums.write_bytes(bad)
+        assert verify_release.main(["--tree", str(tree)]) == 0
+        assert verify_release.main(["--tree", str(tree), "--signed"]) == 1
+        assert "Data/SHA256SUMS is not signed" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        verify_release.main(["--zip", str(_release(tmp_path)), "--signed"])
+    step = _step(_release_jobs()["installer"], "The tree matches the signed SHA256SUMS")
+    assert step["run"] == "python scripts/verify_release.py --tree . --signed"
+
+
 def test_a_tree_without_a_manifest_fails(tmp_path, capsys):
     tree = _tree(tmp_path)
     (tree / "Data" / "SHA256SUMS").unlink()
@@ -469,25 +488,32 @@ def test_the_release_jobs_hand_the_assets_over_in_order():
     assert "needs" not in jobs["build"]
     assert jobs["sign"]["needs"] == ["build", "engine"]
     assert jobs["installer"]["needs"] == "sign"
-    assert jobs["attest"]["needs"] == "installer"
+    assert jobs["attest"]["needs"] == ["sign", "installer"]
     # A failed attestation stops the draft.
-    assert set(jobs["publish"]["needs"]) == {"installer", "attest"}
-    zip_step, setup_step = _step(jobs["sign"], "Keep the zip"), _step(jobs["installer"], "Keep the installer")
-    for job, name, produced in [
-        ("installer", "Get the zip", zip_step),
-        ("attest", "Get the zip", zip_step), ("attest", "Get the installer", setup_step),
-        ("publish", "Get the zip", zip_step), ("publish", "Get the installer", setup_step),
-    ]:
-        step = _step(jobs[job], name)
-        assert step["uses"].startswith("actions/download-artifact@")
-        assert step["with"] == {"name": produced["with"]["name"], "path": "Output"}
-    for source, sent, target, got in [
-        ("build", "Hand over the exe", "sign", "Get the exe"),
-        ("engine", "Hand over pfx.exe", "sign", "Get pfx.exe"),
-        ("sign", "Hand over the signed tree", "installer", "Get the signed tree"),
-        ("sign", "Hand over the signed tree", "attest", "Get the signed tree"),
-    ]:
-        assert _step(jobs[source], sent)["with"]["name"] == _step(jobs[target], got)["with"]["name"]
+    assert set(jobs["publish"]["needs"]) == {"sign", "installer", "attest"}
+    handovers = [
+        ("build", "Hand over the exe", "sign", "Get the exe", "App"),
+        ("engine", "Hand over pfx.exe", "sign", "Get pfx.exe", "${{ runner.temp }}/engine"),
+        ("sign", "Hand over the signed tree", "installer", "Get the signed tree", "."),
+        ("sign", "Hand over the signed tree", "attest", "Get the signed tree", "tree"),
+        ("sign", "Keep the zip", "installer", "Get the zip", "Output"),
+        ("sign", "Keep the zip", "attest", "Get the zip", "Output"),
+        ("sign", "Keep the zip", "publish", "Get the zip", "Output"),
+        ("installer", "Keep the installer", "attest", "Get the installer", "Output"),
+        ("installer", "Keep the installer", "publish", "Get the installer", "Output"),
+    ]
+    downloads = [step for job in jobs.values() for step in job["steps"] if "download-artifact@" in step.get("uses", "")]
+    assert len(downloads) == len(handovers)
+    for source, sent, target, got, path in handovers:
+        upload, download = _step(jobs[source], sent), _step(jobs[target], got)
+        # By id, not by name: any job's code can replace an artifact under its
+        # name. An expression that names nothing is empty, and an empty id
+        # downloads every artifact - so each link of the chain is checked.
+        output = upload["id"]
+        assert jobs[source]["outputs"][output] == f"${{{{ steps.{output}.outputs.artifact-id }}}}"
+        assert source in jobs[target]["needs"]
+        assert download["uses"].startswith("actions/download-artifact@")
+        assert download["with"] == {"artifact-ids": f"${{{{ needs.{source}.outputs.{output} }}}}", "path": path}
 
 
 def test_the_release_attests_the_zip_the_installer_and_the_engine():

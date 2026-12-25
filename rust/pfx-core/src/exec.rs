@@ -112,7 +112,7 @@ pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
     if elevated && !plan.provenance.may_run_elevated() {
         return Some("this process is elevated and the command does not come from a verified catalog".into());
     }
-    let risk = plan.risk?;
+    let risk = plan.risk()?;
     let accepted = plan.accepted_risk.map_or(0, crate::model::RiskLevel::rank);
     (risk.rank() > accepted).then(|| format!("the action is {} and that risk was not accepted", risk.as_str()))
 }
@@ -129,18 +129,71 @@ fn dropped_variable(name: &str) -> bool {
             .contains(&upper.as_str())
 }
 
+const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+const PROFILE_LIST_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+/// `paths.MACHINE_FOLDERS`: variable, HKLM key and value, default below the system drive.
+#[rustfmt::skip]
+const MACHINE_FOLDERS: [(&str, &str, &str, &str); 9] = [
+    ("ProgramFiles", CURRENT_VERSION_KEY, "ProgramFilesDir", r"\Program Files"),
+    ("ProgramFiles(x86)", CURRENT_VERSION_KEY, "ProgramFilesDir (x86)", r"\Program Files (x86)"),
+    ("ProgramW6432", CURRENT_VERSION_KEY, "ProgramW6432Dir", r"\Program Files"),
+    ("CommonProgramFiles", CURRENT_VERSION_KEY, "CommonFilesDir", r"\Program Files\Common Files"),
+    ("CommonProgramFiles(x86)", CURRENT_VERSION_KEY, "CommonFilesDir (x86)", r"\Program Files (x86)\Common Files"),
+    ("CommonProgramW6432", CURRENT_VERSION_KEY, "CommonW6432Dir", r"\Program Files\Common Files"),
+    ("ProgramData", PROFILE_LIST_KEY, "ProgramData", r"\ProgramData"),
+    ("ALLUSERSPROFILE", PROFILE_LIST_KEY, "ProgramData", r"\ProgramData"),
+    ("PUBLIC", PROFILE_LIST_KEY, "Public", r"\Users\Public"),
+];
+
+/// `paths.machine_folder`: %SystemDrive% is not expanded from the environment.
+fn machine_folder(text: &str, drive: &str, default: &str) -> String {
+    const VARIABLE: &str = "%SystemDrive%";
+    let text = match text.get(..VARIABLE.len()) {
+        Some(start) if start.eq_ignore_ascii_case(VARIABLE) => format!("{drive}{}", &text[VARIABLE.len()..]),
+        _ => text.to_owned(),
+    };
+    if text.is_empty() || text.contains('%') {
+        format!("{drive}{default}")
+    } else {
+        text
+    }
+}
+
+fn hklm_text(key: &str, name: &str) -> Option<String> {
+    #[cfg(windows)]
+    return crate::win::registry_text(crate::win::Hive::LocalMachine, key, name)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
+        None
+    }
+}
+
+/// The folders [`child_environment`] gets: what HKLM says, and SystemDrive
+/// from the Windows folder.
+pub fn machine_folders(windows: &str) -> Vec<(&'static str, String)> {
+    let drive = windows.get(..2).unwrap_or("C:");
+    let mut folders = vec![("SystemDrive", drive.to_owned())];
+    folders.extend(MACHINE_FOLDERS.iter().map(|&(variable, key, name, default)| {
+        (variable, machine_folder(&hklm_text(key, name).unwrap_or_default(), drive, default))
+    }));
+    folders
+}
+
 /// The child's environment: pfx's own, minus [`dropped_variable`], with the
 /// values of `paths.elevated_environment` for SystemRoot, windir, ComSpec,
 /// PATHEXT, PSModulePath and PATH, made from GetSystemDirectoryW,
-/// GetSystemWindowsDirectoryW and HKLM (`program_files`), not from the
-/// environment. An elevated child gets the Windows folders alone as PATH
+/// GetSystemWindowsDirectoryW and HKLM (`folders`, [`machine_folders`]), not
+/// from the environment. An elevated child also gets `folders` themselves (the
+/// catalog starts Office's scripts from %ProgramFiles%; TEMP stays the user's,
+/// `user_temp` cleans it) and the Windows folders alone as PATH
 /// (`Get-PfWinget` finds winget by its checked package path); another one also
 /// the inherited PATH after them, where the user's own winget alias is.
 pub fn child_environment(
     current: impl Iterator<Item = (OsString, OsString)>,
     system32: &str,
     windows: &str,
-    program_files: Option<&str>,
+    folders: &[(&'static str, String)],
     elevated: bool,
 ) -> Vec<(OsString, OsString)> {
     const FIXED: [&str; 5] = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH"];
@@ -151,7 +204,9 @@ pub fn child_environment(
             if name.eq_ignore_ascii_case("PATH") {
                 old_path = v.clone();
             }
-            !dropped_variable(&name) && !FIXED.contains(&name.to_ascii_uppercase().as_str())
+            !dropped_variable(&name)
+                && !FIXED.contains(&name.to_ascii_uppercase().as_str())
+                && !(elevated && folders.iter().any(|(folder, _)| name.eq_ignore_ascii_case(folder)))
         })
         .collect();
     let powershell_dir = format!("{system32}\\WindowsPowerShell\\v1.0");
@@ -160,12 +215,15 @@ pub fn child_environment(
     // Windows' own folder leads, since PowerShell 5.1 puts the user's Documents
     // folder back when the value equals the machine-wide default.
     let mut modules = format!("{powershell_dir}\\Modules");
-    if let Some(root) = program_files {
+    if let Some((_, root)) = folders.iter().find(|(name, _)| *name == "ProgramFiles") {
         modules += &format!(";{}", crate::plan::win_join(root, &["WindowsPowerShell", "Modules"]));
     }
     if !elevated && !old_path.is_empty() {
         path.push(";");
         path.push(&old_path);
+    }
+    if elevated {
+        env.extend(folders.iter().map(|(name, folder)| ((*name).into(), folder.into())));
     }
     for (k, v) in [
         ("SystemRoot", windows.to_owned()),
@@ -333,16 +391,9 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
     let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) else {
         return Err(std::io::ErrorKind::NotFound.into());
     };
-    let program_files = crate::integrity::program_files_dirs();
     // The real token, also where a test opted out of the refusal.
     let elevated = crate::win::is_elevated();
-    let env = child_environment(
-        std::env::vars_os(),
-        &system32,
-        &windows,
-        program_files.first().map(String::as_str),
-        elevated,
-    );
+    let env = child_environment(std::env::vars_os(), &system32, &windows, &machine_folders(&windows), elevated);
     let line = command_line(program, args);
     let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
     let stdio = match &output {
@@ -849,11 +900,16 @@ mod tests {
             ("P\u{17f}ModulePath", r"C:\evil\Modules"),
             ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
             ("USERNAME", "u"),
+            ("PROGRAMFILES", r"C:\evil"),
+            ("programdata", r"C:\evil"),
+            ("SystemDrive", "E:"),
         ]
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
         let build = |elevated| {
-            let (system32, windows, program_files) = (r"C:\Windows\system32", r"C:\Windows", Some(r"C:\Program Files"));
-            child_environment(current.clone().into_iter(), system32, windows, program_files, elevated)
+            let folders =
+                [("ProgramFiles", r"C:\Program Files"), ("ProgramData", r"C:\ProgramData"), ("SystemDrive", "C:")]
+                    .map(|(name, folder)| (name, folder.to_owned()));
+            child_environment(current.clone().into_iter(), r"C:\Windows\system32", r"C:\Windows", &folders, elevated)
         };
         let path_of = |env: &[(OsString, OsString)]| {
             env.iter().find(|(k, _)| k == "Path").unwrap().1.to_string_lossy().into_owned()
@@ -886,6 +942,22 @@ mod tests {
         );
         assert_eq!(get("TEMP").as_deref(), Some(r"C:\Users\u\AppData\Local\Temp"));
         assert_eq!(get("USERNAME").as_deref(), Some("u"));
+        assert_eq!(get("ProgramFiles").as_deref(), Some(r"C:\Program Files"));
+        assert_eq!(get("ProgramData").as_deref(), Some(r"C:\ProgramData"));
+        assert_eq!(get("SystemDrive").as_deref(), Some("C:"));
+        assert!(build(false).contains(&("programdata".into(), r"C:\evil".into())), "only an elevated child");
+    }
+
+    #[test]
+    fn a_machine_folder_never_comes_from_the_environment() {
+        for (text, want) in [
+            (r"%systemdrive%\ProgramData", r"D:\ProgramData"),
+            (r"E:\Data", r"E:\Data"),
+            ("", r"D:\Default"),
+            (r"%TEMP%\x", r"D:\Default"),
+        ] {
+            assert_eq!(machine_folder(text, "D:", r"\Default"), want, "{text}");
+        }
     }
 
     #[test]

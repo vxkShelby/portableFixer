@@ -571,6 +571,49 @@ def test_rust_and_python_drop_the_same_variables():
         assert f'"{paths.elevated_environment()["PATHEXT"]}"' in source
 
 
+def test_rust_and_python_set_the_same_machine_folders():
+    source = (Path(__file__).resolve().parent.parent / "rust/pfx-core/src/exec.rs").read_text(encoding="utf-8")
+    body = source.split("const MACHINE_FOLDERS", 1)[1].split("\n];", 1)[0]
+    rows = re.findall(r'\("(.+?)", (\w+), "(.+?)", r"(.+?)"\),\n', body + "\n")
+    keys = dict(re.findall(r'const (\w+_KEY): &str = r"(.+?)";', source))
+    assert tuple((name, keys[key], value, default) for name, key, value, default in rows) == paths.MACHINE_FOLDERS
+
+
+@pytest.mark.parametrize(("text", "folder"), [
+    (r"%systemdrive%\ProgramData", r"D:\ProgramData"), (r"E:\Data", r"E:\Data"), ("", r"D:\Default"), (r"%TEMP%\x", r"D:\Default"),
+])
+def test_a_machine_folder_never_comes_from_the_environment(text, folder):
+    assert paths.machine_folder(text, "D:", r"\Default") == folder
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows environment")
+def test_a_hardened_child_ignores_the_users_own_machine_folders(tmp_path):
+    names = [*(row[0] for row in paths.MACHINE_FOLDERS), "SystemDrive"]
+    # In a process of its own: it changes that process's environment.
+    script = (
+        "import subprocess, sys\n"
+        "from portablefix import elevation, paths\n"
+        "elevation.is_admin = lambda: sys.argv[1] == 'admin'\n"
+        "elevation.harden_environment()\n"
+        "subprocess.run(paths.powershell_argv('-Command', "
+        "'foreach ($n in ' + sys.argv[2] + ') { [Environment]::GetEnvironmentVariable($n) }'))\n"
+    )
+    planted = {**os.environ, **{name.upper(): str(tmp_path) for name in names}}
+
+    def folders(who):
+        return subprocess.run(
+            [sys.executable, "-c", script, who, ", ".join(f"'{name}'" for name in names)], env=planted,
+            cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True, timeout=60,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout.splitlines()
+
+    assert folders("user") == [str(tmp_path)] * len(names)
+    safe = paths.elevated_environment()
+    assert folders("admin") == [safe[name] for name in names]
+    for name in names[:7]:  # not PUBLIC, not the drive
+        assert os.path.isdir(safe[name]), name
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows PATH")
 def test_a_planted_tool_and_module_do_not_run_in_a_hardened_child(tmp_path):
     (tmp_path / "winget.cmd").write_text("@echo PLANTED\n", encoding="ascii")

@@ -9,7 +9,7 @@ from pathlib import Path
 from .audit_log import audit_log_path
 from .backup_acl import HARDEN_PS, references_backup_dir
 from .ops import ps_str
-from .paths import powershell_executable
+from .paths import PROFILE_LIST_KEY, powershell_executable
 
 
 _TITLE_LINE = "# PortableFix undo script"
@@ -23,16 +23,26 @@ _HASH_KEY = r"SOFTWARE\PortableFix\UndoScripts"
 # Programs from the Windows folders, modules also from Program Files, as for an
 # elevated action (paths.elevated_environment): PATH and the module path of the
 # window an undo is started from can name folders a standard user can write.
-# Program Files comes from HKLM, not from the environment. No cmdlet in it, and
-# none before it: finding one would already use the old module path.
+# So can its ProgramData, from which the steps import their backups. The folders
+# come from HKLM (.NET expands %SystemDrive% in the value, hence that one first).
+# No cmdlet in it, and none before it: finding one would already use the old
+# module path.
 SAFE_PATHS_PS = (
     "$__pfWin = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $__pfWin + '\\WindowsPowerShell\\v1.0\\Modules;' + "
     "[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion', 'ProgramFilesDir', $__pfWin) + '\\WindowsPowerShell\\Modules'; "
     "$env:PATH = $__pfWin + ';' + [IO.Path]::GetDirectoryName($__pfWin) + ';' + $__pfWin + '\\Wbem;' + $__pfWin + '\\WindowsPowerShell\\v1.0'; "
+    "$env:SystemRoot = $env:windir = [IO.Path]::GetDirectoryName($__pfWin); $env:SystemDrive = $__pfWin.Substring(0, 2); "
+    f"$env:ProgramData = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\\{PROFILE_LIST_KEY}', 'ProgramData', $env:SystemDrive + '\\ProgramData'); "
 )
 # undo.ps1 may run in the user's own window, which keeps its environment after `exit`.
-SAVE_PATHS_PS = "$__pfOldPath = $env:PATH; $__pfOldModules = $env:PSModulePath; "
-RESTORE_PATHS_PS = "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; "
+SAVE_PATHS_PS = (
+    "$__pfOldPath = $env:PATH; $__pfOldModules = $env:PSModulePath; "
+    "$__pfOldEnv = $env:SystemRoot, $env:windir, $env:SystemDrive, $env:ProgramData; "
+)
+RESTORE_PATHS_PS = (
+    "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; "
+    "$env:SystemRoot, $env:windir, $env:SystemDrive, $env:ProgramData = $__pfOldEnv; "
+)
 SECURE_BACKUP_DIR_PS = HARDEN_PS.rstrip().replace("exit 1", RESTORE_PATHS_PS + "exit 1")
 
 
