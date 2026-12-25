@@ -957,6 +957,15 @@ pub fn read_audit_entries(base_dir: &Path, run_id: &str) -> std::io::Result<Vec<
     Ok(lines.filter_map(|line| json::loads(pystr::strip(line)).ok()).filter(whole).collect())
 }
 
+/// Whether the action that an `action_started` entry announces has its own
+/// entry after it. Python writes no such entry; the report shows only that of
+/// an action that never ended.
+fn has_ended(begun: &Value, later: &[Value]) -> bool {
+    let text = |entry: &Value, key| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let subject = text(begun, "subject");
+    later.iter().any(|e| subject == format!("{}/{}", text(e, "module_id"), text(e, "action_id")))
+}
+
 /// One action of the report.
 fn build_action(entry: &Value, modules: &[ModuleDef], language: &str) -> Value {
     let field = |key| get_or(entry, key, Value::Null);
@@ -1072,8 +1081,11 @@ pub fn build_report_data(input: &ReportInput) -> std::io::Result<Value> {
     let entries = read_audit_entries(input.base_dir, run_id)?;
     let mut actions = Vec::new();
     let mut events = Vec::new();
-    for entry in &entries {
+    for (i, entry) in entries.iter().enumerate() {
         let text = |key| entry.get(key).and_then(Value::as_str);
+        if text("action_id") == Some("action_started") && has_ended(entry, &entries[i + 1..]) {
+            continue;
+        }
         if text("module_id") != Some(SYSTEM_MODULE) {
             actions.push(build_action(entry, modules, language));
         } else if !text("action_id").is_some_and(|kind| EVENT_KINDS.contains(&kind)) {
@@ -1160,5 +1172,21 @@ pub(super) fn text_file(text: String) -> String {
         text.replace('\n', "\r\n")
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_action_that_never_ended_is_shown_as_started() {
+        let entry = |module: &str, action: &str, subject: &str| {
+            map([("module_id", string(module)), ("action_id", string(action)), ("subject", string(subject))])
+        };
+        let begun = entry("_system", "action_started", "m01/a");
+        assert!(has_ended(&begun, &[entry("m01", "b", ""), entry("m01", "a", "")]));
+        assert!(!has_ended(&begun, &[entry("m02", "a", ""), entry("_system", "restore_point", "m01/a")]));
+        assert!(!has_ended(&begun, &[]));
     }
 }

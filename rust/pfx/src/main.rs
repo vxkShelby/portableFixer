@@ -7,9 +7,8 @@
 //!     pfx undo <run-id> [--state-dir DIR]
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
-//!     pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE]   (as PortableFix.exe)
-//!     pfx --visits | --purge-client-data [--yes]   (as PortableFix.exe)
-//!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
+//!     pfx --preset | --export-preset | --visits | --purge-client-data | --list-actions | --symptom ...
+//!         the command line of PortableFix.exe, every switch of it (pfx --help); see query.rs
 //!
 //! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (there
 //! is no way to accept a higher risk here yet). An elevated process runs only a
@@ -36,6 +35,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -56,11 +56,13 @@ const USAGE: &str = "usage:
   pfx verify [--root DIR]
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
   pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
-      [--json] [--language sk|en] [--root DIR] [--unverified]
+      [--job-client X] [--json] [--language sk|en] [--root DIR] [--unverified]
+  pfx --export-preset <name> <file.json> [--root DIR]
   pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --symptom \"<text>\" [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
   pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
+  pfx --help                                  (the help of PortableFix.exe)
 
 --root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
 The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
@@ -76,7 +78,7 @@ swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, opti
 (--file) and an extracted package folder (--stage, the folder holding App\\).
 --preset runs a built-in or saved preset, or a preset file, as PortableFix.exe does: a DRY-RUN
 unless --live, which refuses everything above SAFE that --accept-risk does not cover (MODERATE also
-covers REQUIRES_REBOOT). A value is a file only when it ends in .json or contains \\ or /. No report yet.
+covers REQUIRES_REBOOT). A value is a file only when it ends in .json or contains \\ or /.
 --list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.
 --visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
 of --out (default: --root). The purge only lists what it would delete unless --yes.";
@@ -712,13 +714,34 @@ fn update_verify(args: &Args) -> Result<ExitCode, String> {
     finish(report, None)
 }
 
+/// Where `crash.log` goes, once it is known.
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn note_state_dir(dir: &Path) {
+    let _ = STATE_DIR.set(dir.to_owned());
+}
+
+/// `cli._run_command`'s last `except`: a bug still ends an unattended run with
+/// exit code 1, a line (or the object of --json) and an entry in crash.log.
+/// Ending pfx ends what it started (`win::Job`).
+fn on_panic(info: &std::panic::PanicHookInfo) {
+    if let Some(dir) = STATE_DIR.get() {
+        let entry = format!("--- {} ---\npfx {}\n{info}\n\n", audit::utc_now_iso(), pfx_app::app_version());
+        let logs = dir.join("Logs");
+        let _ = std::fs::create_dir_all(&logs)
+            .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(logs.join("crash.log")))
+            .and_then(|mut log| log.write_all(entry.as_bytes()));
+    }
+    let line = format!("[PortableFix] internal error: {}", info.to_string().replace('\n', " "));
+    let json = std::env::args_os().any(|a| a == "--json");
+    query::print(&query::output(json, query::EXIT_ERROR, vec![], &[line]));
+    std::process::exit(query::EXIT_ERROR.into());
+}
+
 fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(on_panic));
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if query::wanted(&argv) {
-        if argv.iter().any(|a| a == "--help" || a == "-h") {
-            out(USAGE);
-            return ExitCode::SUCCESS;
-        }
         return query::run(&argv);
     }
     let args = match parse_args(argv.into_iter()) {

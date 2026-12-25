@@ -7,7 +7,8 @@
     rust_oracle.py compare-safe <python.json> <rust.json>
                                           compares, and runs those that differ once more with Python
     rust_oracle.py check-audit <log>      Python reads a Rust-written audit log line for line
-    rust_oracle.py compare-cli <pfx.exe>  --list-actions / --symptom / --json: main.py and pfx, same bytes and exit code
+    rust_oracle.py cli-args <out.json>    what argparse makes of random command lines
+    rust_oracle.py compare-cli <pfx.exe>  a table of command lines through main.py and pfx: same bytes, exit code and files
 
 `resources` writes the constant texts (PowerShell fragments, the SK/EN table,
 the report's fixed head, CSS and script, the update swap script) once, so the
@@ -25,6 +26,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -54,7 +56,7 @@ except ImportError:
     sys.modules["PySide6.QtCore"] = qtcore
 
 from portablefix import (  # noqa: E402
-    action_service, audit_log, backup_acl, disk_health, elevation, executor, ops, paths, pfjson, ps_helpers, report,
+    action_service, audit_log, backup_acl, cli, disk_health, elevation, executor, ops, paths, pfjson, ps_helpers, report,
     signing, symptoms, undo, update_swap,
 )
 from portablefix import items as items_mod  # noqa: E402
@@ -100,6 +102,7 @@ def resources() -> dict[str, str]:
         "pfx-app/resources/report.css": report._CSS,
         "pfx-app/resources/report.js": report._JS,
         "pfx-app/resources/update_swap.ps1": SWAP_SCRIPT,
+        "pfx/resources/cli_help.txt": cli.__doc__.strip() + "\n",
     }
 
 
@@ -862,6 +865,35 @@ def check_audit(path: Path) -> int:
     return 0 if lines else 1
 
 
+def cli_args() -> list[dict]:
+    """Random command lines and what cli.build_parser reads in them, or why it refuses."""
+    rng = random.Random(113)
+    options = {s: {0: 0, None: 1}.get(a.nargs, a.nargs) for a in cli.build_parser()._actions for s in a.option_strings}
+    fitting = {"--language": "sk", "--accept-risk": "MODERATE", "--older-than": "30"}
+    values = ["sk", "en", "de", "MODERATE", "DESTRUCTIVE", "SAFE", "30", "-5", "+1_0", " 7 ", "1.5", "-1.5", "-.5", "x", "", "-", "--", "-x",
+              "- a b", "-x y", "a b", "--no such", "--bogus", "--bogus=1", "it's", "\u017elt\u00fd", "a=b", "=", "--=", "-h=1", "quick_clean"]
+    cases = []
+    for _ in range(6000):
+        line = []
+        for _ in range(rng.randint(1, 4)):
+            option = rng.choice(list(options))
+            count, value = options[option], fitting.get(option, rng.choice(values)) if rng.random() < 0.8 else rng.choice(values)
+            if rng.random() < 0.2:
+                option = option[:rng.randint(2, len(option))]
+            if count == 1 and rng.random() < 0.3 or rng.random() < 0.03:
+                line.append(f"{option}={value}")
+                continue
+            line += [option, value, rng.choice(values)][:1 + (count if rng.random() < 0.9 else rng.randint(0, 2))]
+        case = {"argv": line, "args": None, "error": None}
+        try:
+            # "" is the same as not given for every option but --symptom: cli.py tests them for truth.
+            case["args"] = {k: None if v == "" and k != "symptom" else v for k, v in vars(cli.build_parser().parse_args(line)).items()}
+        except cli.CliError as exc:
+            case["error"] = str(exc)
+        cases.append(case)
+    return cases
+
+
 # (arguments, name of the mutex held meanwhile or None): each is run through main.py and pfx.
 UPDATE_MUTEX, WINDOW_MUTEX = "Global\\PortableFix_UpdateInProgress", "Global\\PortableFix_SingleInstance_Mutex"
 CLI_CASES = [
@@ -888,6 +920,15 @@ CLI_CASES = [
     # An update: everything is refused; a bad command line is still reported first.
     (["--list-actions"], UPDATE_MUTEX), (["--list-actions", "--json"], UPDATE_MUTEX),
     (["--symptom", "nejde internet", "--json"], UPDATE_MUTEX), (["--symptom", "--json"], UPDATE_MUTEX),
+    # The help, also where it stands beside something else.
+    (["--help"], None), (["-h", "--json"], None), (["--preset", "quick_clean", "--live", "--help"], WINDOW_MUTEX), (["--help=1", "--json"], None),
+    # Shortened options, "--", an option taken for a file name.
+    (["--list-actions", "--lang", "sk"], None), (["--symptom", "wifi", "--l", "--json"], None), (["--list-actions", "--js"], None),
+    (["--list-actions", "--", "x"], None), (["--symptom", "--", "wifi", "--json"], None),
+    (["--export-preset", "quick_clean"], None), (["--export-preset=a", "b", "--json"], None), (["--export-preset", "nope", "--json"], None),
+    (["--export-preset", "quick_clean", "never-written.json", "--json"], UPDATE_MUTEX),
+    (["--preset", "no/such/file.json"], None), (["--preset", "nosuchfile.JSON", "--json"], None), (["--preset", "tests/", "--json"], None),
+    (["--preset", "a?b.json"], None), (["--csv", "x.csv", "--preset="], None), (["--preset", "quick_clean"], WINDOW_MUTEX),
 ]
 
 
@@ -911,7 +952,177 @@ STATE_CASES = [
     (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes", "--older-than", "99999"], None),
     (["--purge-client-data", "--older-than", "-1"], None), (["--purge-client-data", "--older-than", "x", "--json"], None),
     (["--purge-client-data", "--older-than", "1.5"], None), (["--purge-client-data", "--pc"], None),
+    (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--y"], None),
+    (["--export-preset", "quick_clean", "{state}/quick.json"], None), (["--export-preset", "full_diagnostic", "{state}/./full.json", "--json"], None),
+    (["--export-preset", "quick_clean", "{state}/no/dir/x.json"], None), (["--export-preset", "quick_clean", "{state}/Reports", "--json"], None),
+    (["--export-preset", "quick_clean", "{state}/x.json", "--visits", "--purge-client-data", "--yes", "--pc", "{pc}", "--out", "{state}"], None),
+    (["--preset", "quick_clean", "--out", "{state}/Data/settings.json", "--json"], None),
 ]
+
+
+# Whole --preset runs, elevated, on a copy of the app under Program Files with this catalog. A catalog from there is
+# trusted by pfx; nothing in it changes the PC. {p}: the folder of RUN_PRESETS and of the state folder {state}.
+RUN_CATALOG = {
+    "m90_read": """module_id: m90_read
+category: DIAGNOSTICS
+actions:
+  - {id: t_read, label_sk: "\u010c\u00edtaj", label_en: Read, risk: SAFE, command: "Write-Output 'read ok'; Write-Output ('caf' + [char]0xE9)"}
+  - {id: t_preview, label_sk: N\u00e1h\u013ead, label_en: Preview, risk: SAFE, command: "Write-Output 'done'", preview_command: "Write-Output ('would do it as ' + $env:USERNAME)"}
+  - {id: t_fail, label_sk: Zlyh\u00e1, label_en: Fails, risk: SAFE, command: "Write-Output 'nope'; exit 7"}
+  - {id: t_problem, label_sk: Probl\u00e9m, label_en: Problem, risk: SAFE, command: "Write-Output 'PFJSON:{\\"findings\\": [{\\"id\\": \\"disk.health\\", \\"severity\\": \\"attention\\", \\"area\\": \\"disk\\", \\"msg_sk\\": \\"Disk\\", \\"msg_en\\": \\"Disk warning\\", \\"fix\\": [\\"t_change\\"]}]}'"}
+""",
+    "m91_change": """module_id: m91_change
+category: CLEANUP
+actions:
+  - {id: t_change, label_sk: Zme\u0148, label_en: Change, risk: MODERATE, changes_system: false, command: "Write-Output 'changed'", undo_command: "Write-Output 'undone'", check_command: "Write-Output 'NOT_APPLIED'"}
+  - {id: t_applied, label_sk: Hotovo, label_en: Applied, risk: MODERATE, changes_system: false, command: "Write-Output 'never'", check_command: "Write-Output 'APPLIED'"}
+  - {id: t_final, label_sk: Nevratn\u00e9, label_en: Final, risk: MODERATE, changes_system: false, command: "Write-Output 'final'"}
+  - {id: t_pick, label_sk: Vyber, label_en: Pick, risk: MODERATE, changes_system: false, items_command: "Write-Output '{\\"id\\": \\"a1\\"}'; Write-Output '{\\"id\\": \\"b2\\"}'", command: "foreach ($i in $__pfItems) { Write-Output ('did ' + $i); Write-Output ('PFJSON:{\\"undo\\": {\\"id\\": \\"' + $i + '\\"}}') }", undo_command: "Write-Output ('undo ' + $__pfItem)"}
+  - {id: t_restart, label_sk: Re\u0161tart, label_en: Restart, risk: REQUIRES_REBOOT, changes_system: false, restart_before_next: true, command: "Write-Output 'pending'"}
+  - {id: t_offline, label_sk: Offline, label_en: Offline, risk: REQUIRES_REBOOT, restarts_pc: true, command: "Write-Output 'never run'"}
+  - {id: t_wipe, label_sk: Zma\u017e, label_en: Wipe, risk: DESTRUCTIVE, command: "Write-Output 'never run'"}
+""",
+}
+_BROKEN = "module_id: b\nactions:\n  - {id: b_one, label_sk: B, label_en: B, "
+# What a module is refused for (YAML's own errors are worded by each parser).
+BROKEN_MODULES = [
+    "module_id: b\ncategory: NOPE\n", "category: CLEANUP\n", "module_id: 5\n", "[1]", "module_id: b\nactions: x\n", "module_id: m90_read\n",
+    "module_id: b\nactions: [text]\n", "module_id: b\nactions:\n  - {id: b_one, label_sk: B}\n",
+    *[_BROKEN + rest + "}\n" for rest in (
+        "risk: BAD, command: x", "risk: 5, command: x", "risk: SAFE", "risk: SAFE, command: ' '", "risk: SAFE, command: x, hard_cap_sec: '5'",
+        "risk: SAFE, command: x, stresses_disk: 'it''s'", "risk: SAFE, command: x, description_sk: 5", "risk: SAFE, command: x, restarts_pc: true",
+        "risk: SAFE, command: x, problem_keywords: []", "risk: SAFE, command: x, check_command: y", "risk: SAFE, ops: []", "risk: MODERATE, ops: 5",
+        "risk: MODERATE, ops: [{service: {name: 'a b', start_type: disabled}}]", "risk: MODERATE, ops: [{nope: 1}]",
+    )],
+    _BROKEN + "risk: SAFE, command: x}\n" + _BROKEN.split("\n")[2] + "risk: SAFE, command: x}\n",
+    _BROKEN.replace("b_one", "t_read") + "risk: SAFE, command: x}\n",
+]
+RUN_SETTINGS = {"language": "en", "allow_modified_modules": True, "custom_presets": {"shop": ["t_read", "t_problem"], "old": ["t_read", "gone"]},
+                "technician_name": "J\u00e1n Kov\u00e1\u010d", "redact_for_client": True, "branding_company": "Servis & syn"}
+_ALL = ["t_read", "t_preview", "t_fail", "t_change", "t_applied", "t_final", "t_pick", "t_restart", "t_wipe"]
+RUN_PRESETS = {
+    "all": {"name": "V\u0161etko", "actions": _ALL, "items": {"t_pick": ["a1"]}}, "safe": {"actions": ["t_read", "t_preview", "t_read"]},
+    "fail": {"name": "f", "actions": ["t_fail", "t_read"]}, "nopick": {"actions": ["t_read", "t_pick"]},
+    "change": {"name": "c", "actions": ["t_change", "t_applied", "t_final", "t_pick"], "items": {"t_pick": ["b2", "gone", "a1"]}},
+    "restart": {"actions": ["t_restart", "t_read", "t_change"]}, "offline": {"actions": ["t_read", "t_offline"]}, "empty": {"actions": []},
+    "wipe": {"actions": ["t_read", "t_wipe"]}, "list": [1], "noactions": {"name": "x"}, "badids": {"actions": ["t_read", 1]},
+    "baditems": {"actions": ["t_read"], "items": ["a"]}, "baditem": {"actions": ["t_pick"], "items": {"t_pick": ["a;b"]}},
+}
+RUN_CASES = [
+    ["--preset", "{p}/all.json", "--json"], ["--preset", "{p}/all.json", "--language", "sk", "--job-client", "Nov\u00e1k & syn, " + "x" * 130],
+    ["--preset", "shop"], ["--preset=shop", "--live", "--json"], ["--preset", "old", "--json"], ["--preset", "{p}/empty.json", "--json"],
+    ["--preset", "{p}/safe.json", "--live", "--json"], ["--preset", "{p}/fail.json", "--live"], ["--preset", "{p}/nopick.json", "--live", "--accept-risk", "MODERATE", "--json"],
+    ["--preset", "{p}/nopick.json", "--json"],
+    ["--preset", "{p}/change.json", "--live", "--json"], ["--preset", "{p}/change.json", "--live", "--accept-risk", "MODERATE"],
+    ["--preset", "{p}/change.json", "--live", "--accept-risk=DESTRUCTIVE", "--json", "--language", "sk"],
+    ["--preset", "{p}/restart.json", "--live", "--accept-risk", "MODERATE", "--json"], ["--preset", "{p}/restart.json", "--live"],
+    ["--preset", "{p}/wipe.json", "--live", "--accept-risk", "MODERATE", "--json"], ["--preset", "{p}/offline.json", "--json"],
+    ["--preset", "{p}/list.json", "--json"], ["--preset", "{p}/noactions.json"], ["--preset", "{p}/badids.json", "--json"],
+    ["--preset", "{p}/baditems.json"], ["--preset", "{p}/baditem.json", "--json"], ["--preset", "quick_clean", "--json"],
+    ["--export-preset", "shop", "{state}/shop.json"], ["--export-preset", "{p}/change.json", "{state}/copy.json", "--json"],
+    ["--list-actions", "--json"], ["--list-actions", "--language", "sk"],
+]
+_RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
+
+
+def _mask_report(value, key=""):
+    """Without times and measurements: of a snapshot its keys and check states stay."""
+    if key in ("snapshot_before", "snapshot_after", "work_time"):
+        return [sorted(value), value.get("checks")]
+    if key in ("timestamp", "generated_at", "duration_sec"):
+        return "" if value else value
+    if isinstance(value, dict):
+        return {k: _mask_report(v, k) for k, v in value.items()}
+    return [_mask_report(v) for v in value] if isinstance(value, list) else value
+
+
+def _run_file(path: Path):
+    """What of a file a run left must be the same from both programs."""
+    text = path.read_bytes().decode("utf-8")
+    if path.suffix == ".jsonl":
+        # pfx records every real action once more before it starts (rust/README.md, Deviations).
+        entries = [e for e in map(json.loads, text.splitlines()) if e["action_id"] != "action_started"]
+        for entry in entries:
+            entry |= {"timestamp": "", "duration_sec": None, "output": "" if entry["action_id"] == "batch_duration" else entry["output"]}
+        return json.dumps(entries)
+    if path.parent.name == "Reports" and path.suffix == ".json":
+        data = json.loads(text)
+        # As Python writes it, and beside it the page Python makes of it.
+        assert text == json.dumps(data, indent=2, ensure_ascii=False).replace("\n", "\r\n"), path
+        assert path.with_suffix(".html").read_bytes().decode("utf-8") == report._render_html(data).replace("\n", "\r\n"), path
+        return json.dumps(_mask_report(data))
+    if path.suffix == ".html":
+        return path.with_suffix(".json").exists()
+    return "\n".join(line for line in text.split("\n") if not line.startswith("# generated: "))
+
+
+def compare_run_cli(pfx: Path) -> int:
+    """RUN_CASES: same stdout, exit code, audit log, undo.ps1, report.json and page."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not elevation.is_admin():
+        print("compare-cli: whole runs skipped (elevated CI runners only)")
+        return 0
+    failed, codes = 0, set()
+    app = Path(os.environ["ProgramFiles"]) / f"PortableFix-test-{os.urandom(4).hex()}"
+    try:
+        app.mkdir()
+        shutil.copy(ROOT / "main.py", app)
+        shutil.copytree(ROOT / "portablefix", app / "portablefix", ignore=shutil.ignore_patterns("__pycache__"))
+        for name, text in RUN_CATALOG.items():
+            (app / "Modules" / name).mkdir(parents=True)
+            (app / "Modules" / name / "actions.yaml").write_text(text, encoding="utf-8")
+        (app / "Data").mkdir()
+        (app / "Data" / "settings.json").write_text(json.dumps(RUN_SETTINGS), encoding="utf-8")
+        presets = app / "presets"
+        presets.mkdir()
+        for name, preset in RUN_PRESETS.items():
+            (presets / f"{name}.json").write_text(json.dumps(preset), encoding="utf-8")
+        state = presets / "state"
+
+        def reports_is_a_file():
+            state.mkdir(exist_ok=True)
+            (state / "Reports").write_text("x")
+
+        def broken_modules():
+            for n, text in enumerate(BROKEN_MODULES):
+                path = app / "Modules" / f"m92_broken{n}" / "actions.yaml"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+
+        nothing = {"before": lambda: None, "env": {}}
+        cases = [(args, nothing) for args in RUN_CASES]
+        # The app folder in %TEMP%; a report that cannot be written; a module that does not load.
+        cases += [(["--preset", "shop", "--json"], nothing | {"env": {"TEMP": str(app.parent)}}),
+                  (["--list-actions"], nothing | {"env": {"TEMP": str(app)}}),
+                  (["--preset", "shop", "--json"], nothing | {"before": reports_is_a_file}),
+                  (["--list-actions", "--json"], nothing | {"before": broken_modules}), (["--preset", "{p}/safe.json"], nothing)]
+        for template, extra in cases:
+            args = [a.replace("{state}", str(state)).replace("{p}", str(presets)) for a in template]
+            results = []
+            for cmd in ([sys.executable, str(app / "main.py")], [str(pfx.resolve()), "--root", str(app)]):
+                shutil.rmtree(state, ignore_errors=True)
+                state.mkdir()
+                extra["before"]()
+                run = subprocess.run([*cmd, *args, "--out", str(state)], stdout=subprocess.PIPE, cwd=presets, timeout=300,
+                                     env={**os.environ, **extra["env"]})
+                stdout = _RUN_ID.sub("<run>", run.stdout.decode("utf-8"))
+                files = {_RUN_ID.sub("<run>", str(p.relative_to(state))): _RUN_ID.sub("<run>", str(_run_file(p)))
+                         for p in state.rglob("*") if p.is_file()}
+                results.append((run.returncode, stdout, files))
+            python, rust = results
+            codes.add(python[0])
+            print(f"run {template}: exit {python[0]} / {rust[0]}, {len(python[2])} files", flush=True)
+            if python != rust:
+                failed += 1
+                print(f"MISMATCH {template}\n  python: {python[1][:3000]!r}\n  rust:   {rust[1][:3000]!r}")
+                for name in sorted(python[2].keys() | rust[2].keys()):
+                    if python[2].get(name) != rust[2].get(name):
+                        print(f"  {name}\n    python: {python[2].get(name, 'no file')[:6000]}\n    rust:   {rust[2].get(name, 'no file')[:6000]}")
+        print(f"compare-cli: {len(cases)} preset command lines, {failed} mismatch(es), exit codes {sorted(codes)}")
+        # 3 needs an older Windows.
+        assert codes == {0, 1, 2, 4, 5}, codes
+    finally:
+        shutil.rmtree(app, ignore_errors=True)
+    return failed
 
 
 def state_copy(state: Path, pc: str) -> None:
@@ -982,7 +1193,7 @@ def compare_cli(pfx: Path) -> int:
             for name, run in (("python", python), ("rust", rust)):
                 print(f"  {name}: {run.stdout[:600]!r}")
     print(f"compare-cli: {len(CLI_CASES)} command lines, {failed} mismatch(es)")
-    failed += compare_state_cli(pfx)
+    failed += compare_state_cli(pfx) + compare_run_cli(pfx)
     return 1 if failed else 0
 
 
@@ -997,7 +1208,7 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 4 and argv[1] == "compare-safe":
         return compare_safe(Path(argv[2]), Path(argv[3]))
-    if len(argv) != 3 or argv[1] not in ("oracle", "live", "safe-live", "check-audit", "compare-cli"):
+    if len(argv) != 3 or argv[1] not in ("oracle", "live", "safe-live", "check-audit", "cli-args", "compare-cli"):
         print(__doc__)
         return 2
     out = Path(argv[2])
@@ -1005,6 +1216,9 @@ def main(argv: list[str]) -> int:
         return check_audit(out)
     if argv[1] == "compare-cli":
         return compare_cli(out)
+    if argv[1] == "cli-args":
+        out.write_text(json.dumps(cli_args()), encoding="utf-8")
+        return 0
     if sys.platform != "win32":
         print(f"rust_oracle.py {argv[1]}: Windows only (the plans hold Windows paths)")
         return 2

@@ -444,7 +444,7 @@ def _audit(state: Path) -> list[dict]:
 
 def _compare_round(first: Path, rust: Path, last: Path) -> tuple[list[str], dict[str, list[str]]]:
     """The audit log and the --json object of Rust against the Python runs
-    before and after it: the same entries in the same order, every field equal
+    before and after it, and the parts of the report: the same entries in the same order, every field equal
     but the times and the run id. Command output holds times and counters: where
     the two Python runs differ, Rust must have every line that both have.
     Returns what differs, and by action the command output that does."""
@@ -482,6 +482,15 @@ def _compare_round(first: Path, rust: Path, last: Path) -> tuple[list[str], dict
     for field in ("exit_code", "dry_run", "results"):
         if told[1][field] not in (told[0][field], told[2][field]):
             problems.append(f"--json {field}: {told[1][field]!r}, python {told[0][field]!r} / {told[2][field]!r}")
+    reports = []
+    for state, log in zip((first, rust, last), logs):
+        (path,) = (state / "Reports").glob("*.json")
+        rust_oracle._run_file(path)  # the page is the one Python makes of this report.json
+        data = json.loads(path.read_text(encoding="utf-8"))
+        reports.append((list(data), [event["kind"] for event in data["events"]], [a["action_id"] for a in data["actions"]], data["app_version"], data["os"]))
+        assert path.name.removesuffix(".json").endswith(log[0]["run_id"]), path
+    if reports[1] not in (reports[0], reports[2]):
+        problems.append(f"report: {reports}")
     print(f"{PRESET} --live: {len(ran)} actions, {len(logs[1])} audit entries, {identical} with the same output, "
           f"exit {[t['exit_code'] for t in told]}")
     return problems, output

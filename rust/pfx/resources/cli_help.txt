@@ -1,0 +1,65 @@
+Headless batch run (research G21):
+
+    PortableFix.exe --preset <name|file.json> [--live] [--out DIR]
+                    [--accept-risk MODERATE|DESTRUCTIVE] [--job-client X]
+                    [--language sk|en]
+    PortableFix.exe --export-preset <name> <file.json>
+    PortableFix.exe --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD]
+    PortableFix.exe --purge-client-data [--older-than DAYS] [--pc NAME] [--yes]
+    PortableFix.exe --list-actions [--language sk|en]
+    PortableFix.exe --symptom "<text>" [--language sk|en]
+    PortableFix.exe --help
+
+--list-actions prints every action of the catalog: id, risk, module, name.
+--symptom prints what the "What is not working?" box would suggest for a
+complaint or an error code: the closest problems, their SAFE diagnostics and
+the fixes with their risk. Both run nothing, so they also work while the
+window is open (not during an update: the catalog is being replaced).
+
+--json, with any of the above but --help, prints one JSON object at the end
+instead of text - also when the run is refused because the window is open or
+an update is being installed: "exit_code", "messages" (the text lines) and,
+by command,
+"actions" (--list-actions), "symptoms" (--symptom) or "run_id", "dry_run",
+"results", "findings" and "report" (--preset).
+
+--visits lists every past run of every PC on the stick (from Reports/*.json):
+date, computer, technician, customer, actions, failures, work time. It writes
+Reports/visits.csv (';' separated, UTF-8 with BOM, opens in Excel) and
+Reports/visits.html, or only the file(s) named by --csv / --html; masked like
+the report when "Redact for the client" is on. It runs nothing, so it also
+works while the window is open.
+
+--purge-client-data lists what the stick keeps about client PCs (reports,
+audit logs, registry hive and other backups, the m18 user-file backups and
+plain-text Wi-Fi/OEM keys - see retention.py), optionally only runs older
+than DAYS and/or of computer NAME, with sizes. It deletes nothing unless
+--yes is given.
+
+DRY-RUN unless --live. A live run refuses up front when the preset holds an
+action above --accept-risk (none given: SAFE only; MODERATE also covers
+REQUIRES_REBOOT), or a pre-flight blocker.
+--preset takes a built-in name first, then a saved one; a value is a file only
+when it ends in .json or contains \ or /.
+Every action goes through portablefix/action_service.py like in the window,
+so the audit log, undo.ps1 and the report are the same files.
+
+Exit codes follow Tron's convention: 0 OK, 1 error (an action failed or the
+run was refused), 2 warning (something was skipped, no problem matches the
+--symptom text, part of the catalog did not load, or a diagnostic found
+a problem - an Attention/Critical finding, research G02), 3 unsupported OS,
+4 a restart is pending (a live run refused by the pre-flight check, or a
+successful action that needs one), 5 running from %TEMP%.
+
+The exe is a windowed app: from cmd use `start /wait "" PortableFix.exe ...`
+and from PowerShell `(Start-Process PortableFix.exe -Wait -PassThru).ExitCode`,
+or the prompt returns before the run ends and the exit code is lost.
+
+A live run with a DESTRUCTIVE action saves the registry hives right before
+the first one (research G24) - the backup the window's review screen offers;
+unattended there is no one to ask, so it is always taken, and when it fails
+the DESTRUCTIVE actions are skipped (exit 2), like after a failed restore point.
+
+A preset file is {"name": "...", "actions": [ids], "items": {id: [item ids]}};
+"items" picks the items of per-item actions (research G05) - such an action
+without them is skipped, never run on everything.

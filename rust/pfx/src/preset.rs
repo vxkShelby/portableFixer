@@ -1,26 +1,33 @@
-//! `cli.py --preset`: one preset run unattended. The run itself, its gates
-//! included, is [`pfx_app::batch`]; here is what `cli._run_command` does first.
+//! `cli.py --preset` and `--export-preset`. The run itself, its gates
+//! included, is [`pfx_app::batch`]; here is what `cli._run_command` does around it.
 
-use crate::query::{Answer, Query};
+use crate::query::{print, Answer, App, Query};
 use pfx_app::batch::{load_preset, run_batch, Deps, Options, EXIT_OK, EXIT_WARNING};
-use pfx_app::settings::load_settings;
-use pfx_app::state::resolve_writable_base_dir;
+use pfx_app::settings::Settings;
+use pfx_app::state::{open_error, python_file};
+use pfx_core::pyjson;
 use pfx_core::value::Value;
-use std::io::Write;
+
+/// `cli.export_preset`.
+pub fn export(name: &str, file: &str, settings: &Settings) -> Result<Answer, String> {
+    let preset = load_preset(name, settings)?;
+    let text = |s: &String| Value::Str(s.clone());
+    let list = |ids: &[String]| Value::Seq(ids.iter().map(text).collect());
+    let items = preset.items.iter().map(|(id, picks)| (text(id), list(picks))).collect();
+    let fields = [("name", text(&preset.name)), ("actions", list(&preset.action_ids)), ("items", Value::Map(items))];
+    let data = Value::Map(fields.into_iter().map(|(key, value)| (Value::Str(key.into()), value)).collect());
+    let file = python_file(file);
+    let saved = pyjson::dumps_indented_unicode(&data).replace('\n', "\r\n");
+    std::fs::write(&file, saved).map_err(|e| open_error(&e, &file))?;
+    Ok((EXIT_OK, vec![], vec![format!("[PortableFix] Preset saved: {}", file.display())]))
+}
 
 /// Prints each line as it comes, or with `json` returns them for the object.
-pub fn run(query: &Query, name: &str, json: bool) -> Result<Answer, String> {
-    // A mistyped --root must not be created by the search for a writable folder.
-    if !query.root.is_dir() {
-        return Err(format!("--root: no such folder: {}", query.root.display()));
-    }
-    // The settings are the app's own; --out only moves Logs and Backups.
-    let (mut state_dir, _) = resolve_writable_base_dir(&query.root, &|name| std::env::var_os(name))?;
-    let settings = load_settings(&state_dir);
-    if !query.out.is_empty() {
-        state_dir = std::path::absolute(&query.out).map_err(|e| format!("--out: {e}"))?;
-    }
-    let preset = load_preset(name, &settings)?;
+pub fn run(query: &Query, app: App, json: bool) -> Result<Answer, String> {
+    let App { settings, state_dir, storage_fallback } = app;
+    // Absolute before it reaches a script (review L5).
+    let state_dir = std::path::absolute(&state_dir).map_err(|e| format!("--out: {e}"))?;
+    let preset = load_preset(&query.preset, &settings)?;
     if let Some(why) = crate::exec_refusal(crate::is_elevated(), !query.unverified) {
         return Err(format!("refused: {why}"));
     }
@@ -30,9 +37,7 @@ pub fn run(query: &Query, name: &str, json: bool) -> Result<Answer, String> {
         if json {
             lines.push(line.to_owned());
         } else {
-            // Python's text-mode stdout. A closed pipe must not stop a batch.
-            let mut stdout = std::io::stdout().lock();
-            let _ = write!(stdout, "{line}\r\n").and_then(|()| stdout.flush());
+            print(&format!("{line}\n"));
         }
     };
     let (modules, errors) = crate::load_modules(&query.root, !query.unverified);
@@ -51,6 +56,9 @@ pub fn run(query: &Query, name: &str, json: bool) -> Result<Answer, String> {
         language: query.language.as_deref().unwrap_or(&settings.language),
         live: query.live,
         accept_risk: query.accept_risk,
+        settings: &settings,
+        job_client: &query.job_client,
+        storage_fallback,
     };
     let result = run_batch(&options, &Deps::system(&query.root, crate::cancel_handle()), &mut say);
 
@@ -61,6 +69,7 @@ pub fn run(query: &Query, name: &str, json: bool) -> Result<Answer, String> {
         field("results", Value::Seq(result.results)),
     ];
     fields.extend(result.findings.map(|findings| field("findings", Value::Seq(findings))));
+    fields.extend(result.report.map(|page| field("report", Value::Str(page.display().to_string()))));
     let partial = !errors.is_empty() && result.exit_code == EXIT_OK;
     Ok((if partial { EXIT_WARNING } else { result.exit_code }, fields, lines))
 }

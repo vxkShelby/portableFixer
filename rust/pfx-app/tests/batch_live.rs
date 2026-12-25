@@ -23,7 +23,8 @@ fn full_diagnostic_runs_live() {
     let (app, state) = (folder.join("app"), folder.join("rust"));
     let (modules, errors) = load_catalog_elevated(&app, false, &[key]);
     assert!(errors.is_empty(), "{errors:?}");
-    let preset = load_preset("full_diagnostic", &Settings::default()).unwrap();
+    let settings = Settings::default();
+    let preset = load_preset("full_diagnostic", &settings).unwrap();
     let options = Options {
         preset: &preset,
         modules: &modules,
@@ -33,12 +34,16 @@ fn full_diagnostic_runs_live() {
         language: "en",
         live: true,
         accept_risk: None,
+        settings: &settings,
+        job_client: "",
+        storage_fallback: false,
     };
     let result = run_batch(&options, &Deps::system(&app, CancelHandle::default()), &mut |line| {
         if line.starts_with("[PortableFix]") {
             println!("{line}");
         }
     });
+    assert!(result.report.is_some(), "no report");
     let told = Value::Map(vec![
         (Value::Str("exit_code".into()), Value::Int(result.exit_code.into())),
         (Value::Str("dry_run".into()), Value::Bool(false)),

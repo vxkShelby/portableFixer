@@ -420,6 +420,15 @@ pub fn os_version(workstation: bool, [major, minor, build]: [u32; 3]) -> String 
     format!("Windows-{release}-{major}.{minor}.{build}-SP0")
 }
 
+/// `sys.getwindowsversion().major >= 10`; the value exists since Windows 10. Not known is no.
+pub fn is_windows_10_or_later() -> bool {
+    const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let major = registry_raw(Hive::LocalMachine, VERSION, "CurrentMajorVersionNumber").flatten();
+    major.is_some_and(|(kind, data)| {
+        kind == REG_DWORD && data.try_into().is_ok_and(|major| u32::from_le_bytes(major) >= 10)
+    })
+}
+
 /// [`os_version`] of this PC; "Windows" when the registry does not say.
 pub fn os_version_text() -> String {
     const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
