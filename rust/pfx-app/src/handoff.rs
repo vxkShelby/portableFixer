@@ -887,16 +887,14 @@ impl Package {
     }
 }
 
-/// Year, month, day, hour, minute, second.
+/// The local time: year, month, day, hour, minute, second.
 fn now() -> [u16; 6] {
+    let unix = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() as i64);
     #[cfg(windows)]
-    return pfx_core::win::local_time();
-    #[cfg(not(windows))]
-    {
-        let utc = audit::utc_now_iso();
-        let mut parts = utc.split(['-', 'T', ':', '.', '+']).map(|part| part.parse().unwrap_or(0));
-        std::array::from_fn(|_| parts.next().unwrap_or(0))
-    }
+    let unix = pfx_core::win::local_time(unix).unwrap_or(unix);
+    let text = audit::iso_utc(unix, 0);
+    let mut parts = text.split(['-', 'T', ':', '+']).map(|part| part.parse().unwrap_or(0));
+    std::array::from_fn(|_| parts.next().unwrap_or(0))
 }
 
 /// tempfile's random part; [`RandomState`] is seeded from the OS's random source.

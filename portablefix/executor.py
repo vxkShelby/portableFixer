@@ -50,7 +50,7 @@ class ExecutionPlan:
 
 def build_execution_plan(
     command: str, dry_run: bool, temp_protect: Path | None = None, ops_state: Path | None = None,
-    target_user: TargetUser | None = None, items_file: Path | None = None,
+    target_user: TargetUser | None = None, items_file: Path | None = None, item_ids: list[str] | None = None,
     variables: dict[str, str] | None = None, harden_backups: bool = True, cleanup_command: str | None = None,
 ) -> ExecutionPlan:
     if dry_run:
@@ -58,23 +58,21 @@ def build_execution_plan(
         if items_file is not None:
             # The ids the command would get - what a DRY-RUN of a per-item
             # action (research G05) is actually about.
-            try:
-                ids = [line for line in Path(items_file).read_text(encoding="utf-8").splitlines() if line]
-            except OSError:
-                ids = []
-            display += f"  # {ITEMS_VARIABLE} = {', '.join(ids) or '-'}"
+            display += f"  # {ITEMS_VARIABLE} = {', '.join(item_ids or []) or '-'}"
         return ExecutionPlan(mode="dry_run", display_command=display, argv=None)
-    prefix = ""
+    # First, so that what the prefix itself prints (a path in a refusal) is UTF-8 too.
+    prefix = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
     if harden_backups and references_backup_dir(command):
         # Backups live in %ProgramData%\PortableFix and undo commands import
         # them elevated: lock the folder to SYSTEM/Administrators first and
         # fail closed (portablefix/backup_acl.py). Read-only callers (checks,
-        # listings, previews) pass harden_backups=False.
-        prefix += HARDEN_PS
+        # listings, previews) pass harden_backups=False. It starts with the same line.
+        prefix = HARDEN_PS
     if items_file is not None:
         # The selected ids, read from their file - never pasted into the
-        # command text (research G05, portablefix/items.py).
-        prefix += items_prelude(items_file)
+        # command text (research G05, portablefix/items.py). Without
+        # item_ids the file must be empty.
+        prefix += items_prelude(items_file, item_ids or [])
     if target_user is not None:
         # $__pfUserHive / $__pfUserSid (research G25): the signed-in user's
         # hive, which is not HKCU when the technician elevated with their
@@ -94,14 +92,13 @@ def build_execution_plan(
         prefix += f"${name} = {ps_str(value)}; "
     # The shared helper functions the command (or its cleanup) calls (A1).
     prefix += helpers_for(command + "\n" + (cleanup_command or ""))
-    utf8_command = f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}"
     cleanup_argv = None
     if cleanup_command:
         # The same prelude: a cleanup sees $__pfUserProfile, $__pfProtect,
         # the variables... exactly as its command did (C2-12).
-        cleanup_argv = POWERSHELL_PREFIX + [f"{prefix}[Console]::OutputEncoding=[Text.Encoding]::UTF8; {cleanup_command}"]
+        cleanup_argv = POWERSHELL_PREFIX + [prefix + cleanup_command]
     return ExecutionPlan(
-        mode="run", display_command=command, argv=POWERSHELL_PREFIX + [utf8_command], cleanup_argv=cleanup_argv,
+        mode="run", display_command=command, argv=POWERSHELL_PREFIX + [prefix + command], cleanup_argv=cleanup_argv,
     )
 
 

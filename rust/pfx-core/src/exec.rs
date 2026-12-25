@@ -33,8 +33,9 @@
 //!   kept, at most [`MAX_PFJSON_RECORDS`] records, lines cut at
 //!   [`crate::output::MAX_LINE_BYTES`];
 //! * the child gets System32's powershell.exe or nothing (no bare-name
-//!   search), System folders first on PATH, no code-loading CLR/compat
-//!   variables, and no handle of pfx but its own stdin and output pipe.
+//!   search), no code-loading CLR/compat variables, PowerShell modules and
+//!   (elevated) programs from folders only an administrator can write, and
+//!   no handle of pfx but its own stdin and output pipe.
 // The one module that starts processes; std's Command only off Windows (the tests on Linux).
 #![cfg_attr(not(windows), allow(clippy::disallowed_types, clippy::disallowed_methods))]
 
@@ -117,24 +118,30 @@ pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
 }
 
 /// Variables that make powershell.exe (.NET Framework) or Windows load
-/// other code, or change how a bare command name resolves (review L1).
+/// other code, or change how a bare command name resolves (review L1);
+/// `paths.loads_code` is the same list. Any non-ASCII name too: Windows
+/// matches some to ASCII ones (U+0131 is an I to it).
 fn dropped_variable(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_"].iter().any(|p| upper.starts_with(p))
+    !name.is_ascii()
+        || ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_"].iter().any(|p| upper.starts_with(p))
         || ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"]
             .contains(&upper.as_str())
 }
 
-/// The child's environment: pfx's own, minus [`dropped_variable`] (without
-/// PSModulePath, PowerShell rebuilds it from the registry), with the system
-/// values (from GetSystemDirectoryW / GetSystemWindowsDirectoryW, not the
-/// environment) for SystemRoot, windir, ComSpec and PATHEXT, and the System
-/// folders ahead of the inherited PATH (catalog commands call `winget`,
-/// which lives on the user's PATH).
+/// The child's environment: pfx's own, minus [`dropped_variable`], with the
+/// values of `paths.elevated_environment` for SystemRoot, windir, ComSpec,
+/// PATHEXT, PSModulePath and PATH, made from GetSystemDirectoryW,
+/// GetSystemWindowsDirectoryW and HKLM (`program_files`), not from the
+/// environment. An elevated child gets the Windows folders alone as PATH
+/// (`Get-PfWinget` finds winget by its checked package path); another one also
+/// the inherited PATH after them, where the user's own winget alias is.
 pub fn child_environment(
     current: impl Iterator<Item = (OsString, OsString)>,
     system32: &str,
     windows: &str,
+    program_files: Option<&str>,
+    elevated: bool,
 ) -> Vec<(OsString, OsString)> {
     const FIXED: [&str; 5] = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH"];
     let mut old_path = OsString::new();
@@ -147,10 +154,16 @@ pub fn child_environment(
             !dropped_variable(&name) && !FIXED.contains(&name.to_ascii_uppercase().as_str())
         })
         .collect();
-    let mut path = OsString::from(format!(
-        "{system32};{windows};{system32}\\Wbem;{system32}\\WindowsPowerShell\\v1.0\\;{system32}\\OpenSSH\\"
-    ));
-    if !old_path.is_empty() {
+    let powershell_dir = format!("{system32}\\WindowsPowerShell\\v1.0");
+    let mut path =
+        OsString::from(format!("{system32};{windows};{system32}\\Wbem;{powershell_dir};{system32}\\OpenSSH"));
+    // Windows' own folder leads, since PowerShell 5.1 puts the user's Documents
+    // folder back when the value equals the machine-wide default.
+    let mut modules = format!("{powershell_dir}\\Modules");
+    if let Some(root) = program_files {
+        modules += &format!(";{}", crate::plan::win_join(root, &["WindowsPowerShell", "Modules"]));
+    }
+    if !elevated && !old_path.is_empty() {
         path.push(";");
         path.push(&old_path);
     }
@@ -159,6 +172,7 @@ pub fn child_environment(
         ("windir", windows.to_owned()),
         ("ComSpec", format!("{system32}\\cmd.exe")),
         ("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".to_owned()),
+        ("PSModulePath", modules),
     ] {
         env.push((k.into(), v.into()));
     }
@@ -310,7 +324,16 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
     let (Some(system32), Some(windows)) = (crate::win::system_directory(), crate::win::windows_directory()) else {
         return Err(std::io::ErrorKind::NotFound.into());
     };
-    let env = child_environment(std::env::vars_os(), &system32, &windows);
+    let program_files = crate::integrity::program_files_dirs();
+    // The real token, also where a test opted out of the refusal.
+    let elevated = crate::win::is_elevated();
+    let env = child_environment(
+        std::env::vars_os(),
+        &system32,
+        &windows,
+        program_files.first().map(String::as_str),
+        elevated,
+    );
     let line = command_line(program, args);
     let stdin = std::io::stdin();
     let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
@@ -814,17 +837,33 @@ mod tests {
             ("COMPlus_ETWEnabled", "0"),
             ("APPDOMAIN_MANAGER_ASM", "evil"),
             ("__COMPAT_LAYER", "RunAsInvoker"),
+            ("COR_PROF\u{131}LER_PATH", r"C:\evil\x.dll"),
+            ("P\u{17f}ModulePath", r"C:\evil\Modules"),
             ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
             ("USERNAME", "u"),
         ]
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
-        let env = child_environment(current.into_iter(), r"C:\Windows\system32", r"C:\Windows");
+        let build = |elevated| {
+            let (system32, windows, program_files) = (r"C:\Windows\system32", r"C:\Windows", Some(r"C:\Program Files"));
+            child_environment(current.clone().into_iter(), system32, windows, program_files, elevated)
+        };
+        let path_of = |env: &[(OsString, OsString)]| {
+            env.iter().find(|(k, _)| k == "Path").unwrap().1.to_string_lossy().into_owned()
+        };
+        let env = build(true);
+        let windows_only = r"C:\Windows\system32;C:\Windows;C:\Windows\system32\Wbem;C:\Windows\system32\WindowsPowerShell\v1.0;C:\Windows\system32\OpenSSH";
+        assert_eq!(path_of(&env), windows_only);
+        assert_eq!(
+            path_of(&build(false)),
+            format!(r"{windows_only};C:\evil;C:\Users\u\AppData\Local\Microsoft\WindowsApps")
+        );
+        assert!(env.iter().all(|(k, _)| k.to_str().unwrap().is_ascii()));
         let get = |name: &str| {
             let found: Vec<_> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)).collect();
             assert!(found.len() <= 1, "{name} twice");
             found.first().map(|(_, v)| v.to_string_lossy().into_owned())
         };
-        for gone in ["PSModulePath", "COR_ENABLE_PROFILING", "cor_profiler_path", "COMPlus_ETWEnabled"] {
+        for gone in ["COR_ENABLE_PROFILING", "cor_profiler_path", "COMPlus_ETWEnabled"] {
             assert_eq!(get(gone), None, "{gone}");
         }
         assert_eq!(get("APPDOMAIN_MANAGER_ASM"), None);
@@ -833,9 +872,10 @@ mod tests {
         assert_eq!(get("windir").as_deref(), Some(r"C:\Windows"));
         assert_eq!(get("ComSpec").as_deref(), Some(r"C:\Windows\system32\cmd.exe"));
         assert!(get("PATHEXT").unwrap().starts_with(".COM;.EXE"));
-        let path = get("PATH").unwrap();
-        assert!(path.starts_with(r"C:\Windows\system32;C:\Windows;"), "{path}");
-        assert!(path.ends_with(r";C:\evil;C:\Users\u\AppData\Local\Microsoft\WindowsApps"), "{path}");
+        assert_eq!(
+            get("PSModulePath").as_deref(),
+            Some(r"C:\Windows\system32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules")
+        );
         assert_eq!(get("TEMP").as_deref(), Some(r"C:\Users\u\AppData\Local\Temp"));
         assert_eq!(get("USERNAME").as_deref(), Some("u"));
     }

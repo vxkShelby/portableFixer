@@ -25,8 +25,9 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 # Phase 2b: Console (Ctrl+C),
 # RemoteDesktop + Authorization + Registry (target-user detection, as target_user.py does).
 # System information: FileSystem (GetDiskFreeSpaceExW, GetDriveTypeW).
+# Visits, client data: Time (local time), FileSystem (GetFileInformationByHandle).
 # Pre-flight: Power (GetSystemPowerStatus), FileSystem (GetDiskFreeSpaceExW), ToolHelp (the running programs).
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time"] }
 
 [workspace.lints.rust]
 # No unsafe except pfx-core/src/win.rs (Win32 calls, each block justified there).

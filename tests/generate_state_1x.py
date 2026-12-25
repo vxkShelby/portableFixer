@@ -93,6 +93,8 @@ def invent_pc() -> None:
     datetime_module.datetime = Clock
     socket.gethostname = lambda: HOST
     platform.platform = lambda *a, **k: "Windows-11-10.0.26100-SP0"
+    sys.getwindowsversion = lambda: types.SimpleNamespace(
+        major=10, minor=0, build=26100, product_type=1, service_pack_major=0)
     numbers = itertools.count(1)
     uuid.uuid4 = lambda: uuid.UUID(int=next(numbers) << 96)
     # Only the QThread wrappers need Qt.

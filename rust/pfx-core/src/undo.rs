@@ -381,12 +381,34 @@ pub fn ops_undo_script(action_id: &str, op_list: &[Op], state: &Value, state_pat
     Ok(lines.join("\n"))
 }
 
+/// `ops.saved_state_sha256`: the hash the command printed for the state file it
+/// wrote. Only the first such record counts: it is printed before anything read
+/// from the PC.
+fn saved_state_sha256(payloads: &[Value]) -> Option<String> {
+    let value = payloads.iter().find_map(|p| p.get("ops_state_sha256"))?.as_str()?;
+    (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_ascii_lowercase())
+}
+
 /// `ops.undo_step`: None when the run never saved its state (it refused
-/// before changing anything); an error when the file is there but unusable.
-pub fn ops_undo_step(action_id: &str, op_list: &[Op], state_path: Option<&Path>) -> R<Option<String>> {
+/// before changing anything); an error when the file is there but unusable, or
+/// is not the file with `sha256` ([`saved_state_sha256`]) that the command wrote
+/// (None: the run printed none, so nothing shows that it is).
+pub fn ops_undo_step(
+    action_id: &str,
+    op_list: &[Op],
+    state_path: Option<&Path>,
+    sha256: Option<&str>,
+) -> R<Option<String>> {
     let Some(path) = state_path.filter(|p| p.is_file()) else { return Ok(None) };
     let shown = path.display().to_string();
     let text = read_capped_regular_file(path, MAX_STATE_FILE)
+        // The bytes that are checked are the bytes that are used.
+        .and_then(|b| match sha256 {
+            Some(want) if crate::integrity::sha256_hex(&b) == want => Ok(b),
+            Some(_) => Err(format!("state file {shown} was changed after the run saved it")),
+            // Python accepts it, for a run of an earlier version's command.
+            None => Err("the run printed no SHA-256 of it".into()),
+        })
         .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()))
         .map_err(|e| UndoError(format!("state file {shown} could not be read: {e}")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -588,7 +610,8 @@ pub struct RunResult<'a> {
 pub fn undo_outcome(action: &ActionDef, run: &RunResult, language: &str) -> UndoOutcome {
     let code = run.exit_code;
     if !action.ops.is_empty() {
-        return match ops_undo_step(&action.id, &action.ops, run.ops_state) {
+        let saved = saved_state_sha256(run.payloads);
+        return match ops_undo_step(&action.id, &action.ops, run.ops_state, saved.as_deref()) {
             Err(UndoError(problem)) => irreversible(action, language, code, &problem),
             Ok(Some(step)) => UndoOutcome { steps: vec![step], irreversible: String::new() },
             Ok(None) if code != 0 => UndoOutcome::default(),
@@ -670,9 +693,15 @@ pub fn undo_script_text(
     if steps.is_empty() {
         lines.push("# No reversible changes were made in this run.".into());
     } else {
+        let restore = &ps_text().undo_restore_paths;
+        lines.push(
+            "# Programs and modules from the Windows and Program Files folders only, until this script ends:".into(),
+        );
+        lines.push(format!("{}{}", ps_text().undo_save_paths, ps_text().undo_safe_paths.trim_end()));
+        lines.push(String::new());
         if steps.iter().any(|s| references_backup_dir(s)) {
             lines.push("# Secure the backup folder before importing from it:".into());
-            lines.push(ps_text().harden_ps.trim_end().to_owned());
+            lines.push(ps_text().harden_ps.trim_end().replace("exit 1", &format!("{restore}exit 1")));
             lines.push(String::new());
         }
         // Review3 H1: each step in its own scope and try/catch (undo.py).
@@ -687,12 +716,11 @@ pub fn undo_script_text(
                 "}} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}"
             ));
         }
-        lines.push(
-            "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed + ' failure(s) - see the FAILED lines above.'); exit 1 }"
-                .into(),
-        );
+        lines.push(format!(
+            "if ($__pfUndoFailed) {{ Write-Output ('Undo finished with ' + $__pfUndoFailed + ' failure(s) - see the FAILED lines above.'); {restore}exit 1 }}"
+        ));
         lines.push(format!("Write-Output 'Undo finished: all {total} step(s) ran without a failure.'"));
-        lines.push("exit 0".into());
+        lines.push(format!("{restore}exit 0"));
     }
     lines.join("\n") + "\n"
 }
@@ -934,13 +962,35 @@ mod tests {
         assert!(text.contains(
             "# NOT reversible - ran in this run but has no rollback available:\n#   - [MODERATE] X (x) - exit 1\n"
         ));
-        assert!(text.contains("# Secure the backup folder before importing from it:\n"));
+        // The paths come first: the folder step already calls cmdlets.
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("$env:PATH = ") < at("# Secure the backup folder before importing from it:\n"));
         assert!(text.contains(
             "# undo step 1 of 1\n& { try {\nstep $env:ProgramData\\PortableFix\n} catch { $script:__pfUndoFailed++; "
         ));
-        assert!(text.ends_with("ran without a failure.'\nexit 0\n"));
+        assert!(text.ends_with(
+            "ran without a failure.'\n$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 0\n"
+        ));
         assert!(undo_script_text(Path::new("C:\\S"), "R1", "PC", "T", &[], &[], &[])
             .ends_with("# No reversible changes were made in this run.\n"));
+    }
+
+    #[test]
+    fn a_state_file_changed_after_the_run_is_refused() {
+        let path = std::env::temp_dir().join(format!("pfx-ops-state-{}.json", std::process::id()));
+        std::fs::write(&path, "{}").unwrap();
+        let payload = |hash: &str| pyjson::loads(&format!("{{\"ops_state_sha256\": \"{hash}\"}}")).unwrap();
+        let hash = crate::integrity::sha256_hex(b"{}").to_uppercase();
+        let step = |payloads: &[Value]| {
+            ops_undo_step("a1", &op_list(), Some(&path), saved_state_sha256(payloads).as_deref()).unwrap_err().0
+        };
+        let changed = "was changed after the run saved it";
+        assert!(!step(&[payload(&hash)]).contains(changed), "the right file gets as far as its content");
+        // The first record counts: a later one may hold text read from the PC.
+        assert!(step(&[payload(&"0".repeat(64)), payload(&hash)]).contains(changed));
+        assert_eq!(saved_state_sha256(&[payload("x"), payload(&hash)]), None);
+        assert!(step(&[]).contains("the run printed no SHA-256 of it"));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -25,20 +25,23 @@
 //! * [`registry_values`], [`registry_subkeys`], [`disk_space`], [`local_drives`],
 //!   [`physical_memory`], [`processor_count`] - the read-only probes of
 //!   `snapshot.py` and `sysinfo.py`; None means "cannot tell".
-//! * [`local_time`], [`create_private_dir`] - `handoff.py`: the time in the
-//!   package, and `tempfile.mkdtemp`'s folder that no other account can open.
+//! * [`local_time`] - `time.localtime` (`visits.py`, `retention.py`).
+//! * [`file_id`] - which file an open handle is (`os.lstat`'s st_dev and st_ino).
+//! * [`final_path`], [`delete_open`] - where an open file really is, and deleting exactly it (the purge).
+//! * [`hold_mutex`] - `main._try_single_instance_lock`.
+//! * [`create_private_dir`] - `tempfile.mkdtemp`: a folder no other account can open (`handoff.py`).
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows_sys::core::{BOOL, PWSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -49,7 +52,10 @@ use windows_sys::Win32::Security::{
     TokenElevation, TokenUser, WinBuiltinAdministratorsSid, PSID, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_ELEVATION,
     TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, GetDiskFreeSpaceExW, GetDriveTypeW};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FileDispositionInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
+    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
+};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -69,16 +75,20 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS, WTS_PROCESS_INFOW,
 };
 use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetLocalTime, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemDirectoryW, GetSystemWindowsDirectoryW,
     GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenMutexW, OpenProcess, OpenProcessToken,
-    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetActiveProcessorCount, GetCurrentProcess,
+    GetCurrentProcessId, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenMutexW, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, SYNCHRONIZATION_SYNCHRONIZE,
+};
+use windows_sys::Win32::System::Time::{
+    FileTimeToSystemTime, GetTimeZoneInformation, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    TIME_ZONE_ID_INVALID,
 };
 
 /// `paths._system32_dir()` without the environment fallback (the caller adds it).
@@ -114,6 +124,85 @@ pub fn mutex_present(name: &str) -> bool {
     // SAFETY: the handle opened above, closed once.
     unsafe { CloseHandle(handle) };
     true
+}
+
+/// Creates the named mutex and holds it until this process ends; false when
+/// another process has it.
+pub fn hold_mutex(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated and outlives the call; no security attributes, not owned.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    // SAFETY: reads this thread's last error, set by the call above.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if existed && !handle.is_null() {
+        // SAFETY: the handle opened above, closed once.
+        unsafe { CloseHandle(handle) };
+    }
+    !handle.is_null() && !existed
+}
+
+/// Volume serial number and file index of an open file or folder.
+pub fn file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file is an open handle for the whole call; info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.dwVolumeSerialNumber, u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+/// The real path of an open file or folder, in the form `std::fs::canonicalize` gives.
+pub fn final_path(file: &std::fs::File) -> io::Result<std::path::PathBuf> {
+    let mut buf = vec![0u16; 32_768]; // the longest path Windows has
+                                      // SAFETY: file is an open handle; buf is writable for the length passed. 0: normalized, with a drive letter.
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0) };
+    match buf.get(..len as usize) {
+        Some(path) if len > 0 => Ok(OsString::from_wide(path).into()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Deletes the open file, link or empty folder itself once its handles are
+/// closed; `file` needs DELETE access. No path is looked up.
+pub fn delete_open(file: &std::fs::File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: file is an open handle; info is a FILE_DISPOSITION_INFO of the size passed.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `time.localtime` as Python has it from the C runtime: Unix time to the
+/// local wall clock, also counted in seconds from 1970. None outside the C
+/// runtime's range (1970 to the start of 3001). This year's
+/// summer-time rule applies to every year, as there.
+pub fn local_time(unix: i64) -> Option<i64> {
+    const EPOCH: i64 = 11_644_473_600; // 1601 to 1970
+    if !(0..=0x7_9358_2aff).contains(&unix) {
+        return None;
+    }
+    let ticks = ((unix + EPOCH) * 10_000_000) as u64;
+    let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut local, mut out) = (Default::default(), Default::default(), FILETIME::default());
+    let mut zone = Default::default();
+    // SAFETY: every pointer is to a local of the type the call names; each is read only once it was written.
+    let ok = unsafe {
+        GetTimeZoneInformation(&mut zone) != TIME_ZONE_ID_INVALID
+            && FileTimeToSystemTime(&time, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(&zone, &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut out) != 0
+    };
+    let ticks = u64::from(out.dwHighDateTime) << 32 | u64::from(out.dwLowDateTime);
+    ok.then(|| (ticks / 10_000_000) as i64 - EPOCH)
 }
 
 /// True when this process runs with an elevated (administrator) token.
@@ -583,14 +672,6 @@ pub fn registry_raw(hive: Hive, key: &str, name: &str) -> Option<Option<(u32, Ve
         Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(None),
         Err(_) => None,
     }
-}
-
-/// The local time now: year, month, day, hour, minute, second.
-pub fn local_time() -> [u16; 6] {
-    let mut now = SYSTEMTIME::default();
-    // SAFETY: now is a writable SYSTEMTIME; the call cannot fail.
-    unsafe { GetLocalTime(&mut now) };
-    [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond]
 }
 
 /// Creates a folder that only its owner, administrators and the system can

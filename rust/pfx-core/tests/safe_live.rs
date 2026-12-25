@@ -37,7 +37,10 @@ fn copy(from: &Path, to: &Path, rel: &str, manifest: &mut String) {
 
 /// A folder with a signed copy of Modules/, and the key that verifies it.
 fn signed_tree(name: &str) -> (PathBuf, [u8; 32]) {
-    let root = std::env::temp_dir().join(format!("pfx-{name}-{}", std::process::id()));
+    // On CI beside the checkout, where Python's copy is: in %TEMP% these 1.2 MB count
+    // as C:\Users in disk_space_by_folder_report, and only while Rust runs.
+    let base = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
+    let root = base.join(format!("pfx-{name}-{}", std::process::id()));
     let mut manifest = String::new();
     let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Modules");
     copy(&modules, &root.join("Modules"), "Modules", &mut manifest);
