@@ -8,16 +8,19 @@ name: Release build
 # reaches users until the maintainer has tested the draft's zip and
 # published it (README.md, "Release proces").
 #
-# Five jobs, so that each holds only what it needs:
+# Six jobs, so that each holds only what it needs:
+#   engine    - the Rust engine: cargo, build scripts and proc macros of the
+#               crates in rust/Cargo.lock; hands over App\pfx.exe and nothing
+#               else. No key, no Python package.
 #   build     - PyInstaller, its hooks and every build package; hands over
 #               App\PortableFix.exe and nothing else. No key.
 #   sign      - the only job with the signing key (the two sign steps), on a
 #               fresh machine that installs PyNaCl alone (review M6). It hashes
-#               its own checkout plus the exe, signs, and builds the zip.
+#               its own checkout plus the two exes, signs, and builds the zip.
 #   installer - Inno Setup, from the signed tree. No key; the zip it reads is
 #               checked, not passed on.
-#   attest    - build provenance for the zip and Setup.exe (id-token and
-#               attestations: write, nothing else). Runs no build code.
+#   attest    - build provenance for the zip, Setup.exe and pfx.exe (id-token
+#               and attestations: write, nothing else). Runs no build code.
 #   publish   - downloads the assets and drafts the release (contents: write).
 #               Has no secret and runs nothing but gh and sha256sum.
 on:
@@ -35,6 +38,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  engine:
+    # As the build job; the sign job needs both, so its guards hold for this too.
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+
+      # No cache: what ships is compiled from the locked sources every time.
+      - name: Install the pinned Rust and cargo-auditable
+        shell: pwsh
+        run: |
+          Push-Location rust
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\scripts\install_cargo_auditable.ps1
+
+      - name: Build the engine (no key)
+        shell: powershell
+        env:
+          TAG: ${{ inputs.tag }}
+        run: .\scripts\build.ps1 -Tag $env:TAG -Phase engine
+
+      - name: Hand over pfx.exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: engine-exe
+          path: App/pfx.exe
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     # Releases come from main only (README.md, "Release proces").
     if: github.ref == 'refs/heads/main'
@@ -45,7 +88,7 @@ jobs:
       # (the list hides them from a read-only token); nothing in this job
       # pushes or creates a release.
       contents: write
-      # "Tests passed for this commit" reads the Tests workflow's runs.
+      # "Tests passed for this commit" reads the Tests and Rust workflows' runs.
       actions: read
     # What this job builds is what every client runs, so third-party code, here
     # and in the jobs below, is pinned to what was reviewed: actions by commit
@@ -64,9 +107,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $green = gh run list --repo $env:GITHUB_REPOSITORY --workflow tests.yml --commit $env:GITHUB_SHA --status success --json conclusion --jq length
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::could not list the Tests runs for $env:GITHUB_SHA"; exit 1 }
-          if ([int]$green -lt 1) { Write-Host "::error::no successful Tests run for $env:GITHUB_SHA - wait for CI to pass on main"; exit 1 }
+          foreach ($workflow in "tests.yml", "rust.yml") {
+            $green = gh run list --repo $env:GITHUB_REPOSITORY --workflow $workflow --commit $env:GITHUB_SHA --status success --json conclusion --jq length
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::could not list the $workflow runs for $env:GITHUB_SHA"; exit 1 }
+            if ([int]$green -lt 1) { Write-Host "::error::no successful $workflow run for $env:GITHUB_SHA - wait for CI to pass on main"; exit 1 }
+          }
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -115,7 +160,7 @@ jobs:
           retention-days: 7
 
   sign:
-    needs: build
+    needs: [build, engine]
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -138,8 +183,21 @@ jobs:
           name: app-exe
           path: App
 
+      - name: Get pfx.exe
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: engine-exe
+          path: ${{ runner.temp }}/engine
+
+      # Only this one file, and over whatever the app artifact held under its
+      # name: neither build job can supply the other one's exe.
+      - name: Take pfx.exe from the engine job alone
+        shell: pwsh
+        run: Copy-Item -LiteralPath "$env:RUNNER_TEMP\engine\pfx.exe" -Destination App\pfx.exe -Force -ErrorAction Stop
+
       # From this job's own checkout, so the only thing the signature takes
-      # over from the build job is the exe.
+      # over from the build jobs is the two exes (build.ps1 -Phase zip and
+      # verify_release.py refuse anything else in App\).
       - name: Write SHA256SUMS
         run: python scripts/generate_sha256sums.py
 
@@ -181,6 +239,7 @@ jobs:
           name: signed-tree
           path: |
             App/PortableFix.exe
+            App/pfx.exe
             Data/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
@@ -287,8 +346,14 @@ jobs:
           name: release-setup
           path: Output
 
-      # Signed provenance (Sigstore) of the two files people run, tied to this
-      # workflow run and commit: verify with
+      - name: Get the signed tree
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: signed-tree
+          path: tree
+
+      # Signed provenance (Sigstore) of the two files people run and of the
+      # engine inside them, tied to this workflow run and commit: verify with
       #   gh attestation verify <file> --repo vxkShelby/portableFixer
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
@@ -296,6 +361,7 @@ jobs:
           subject-path: |
             Output/PortableFix-Portable.zip
             Output/PortableFix-Setup.exe
+            tree/App/pfx.exe
 
   publish:
     # A failed attestation stops the draft.

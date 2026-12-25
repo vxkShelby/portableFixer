@@ -1,0 +1,4 @@
+# pfx.exe ships to PCs that may not have the Visual C++ runtime: link it in, so
+# the exe needs no vcruntime140.dll (scripts/check_exe_budget.py checks).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

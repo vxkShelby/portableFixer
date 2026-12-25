@@ -826,7 +826,7 @@ gh attestation verify .\PortableFix-Portable.zip --repo vxkShelby/portableFixer
 gh attestation verify .\PortableFix-Setup.exe --repo vxkShelby/portableFixer
 ```
 
-Attestation majú zip a inštalátor. Hash samotného `App\PortableFix.exe`
+Attestation majú zip, inštalátor a `App\pfx.exe`. Hash samotného `App\PortableFix.exe`
 je po rozbalení v `Data\SHA256SUMS` (podpísaný release kľúčom), ktorý
 appka pri štarte sama kontroluje; ručne ho porovnáte cez
 `Get-FileHash .\App\PortableFix.exe`.
@@ -848,7 +848,7 @@ certificate by [SignPath Foundation](https://signpath.org/) (bezplatné
 podpisovanie kódu poskytuje SignPath.io, certifikát vydáva SignPath
 Foundation).
 
-- Podpisujú sa len `PortableFix.exe` a `PortableFix-Setup.exe` zostavené
+- Podpisujú sa len `PortableFix.exe`, `pfx.exe` a `PortableFix-Setup.exe` zostavené
   release workflowom v GitHub Actions z tohto repozitára; každú žiadosť
   o podpis schvaľuje človek ručne.
 - Committers and reviewers (autori a recenzenti):
@@ -952,7 +952,10 @@ pevne zoradená postupnosť krokov, ktorá sa zastaví pri prvom zlyhanom:
    ktorý vynechá nepoužívané Qt DLL, pluginy a preklady;
    `scripts/check_exe_budget.py` potom build zastaví, ak exe prekročí
    limit veľkosti alebo je v ňom vynechaný súbor; voliteľne podpísaný
-   (`-SignCommand`);
+   (`-SignCommand`). Ešte predtým `App/pfx.exe`, engine v Ruste
+   (`cargo auditable build --locked`): potrebuje rustup, MSVC linker a
+   `scripts\install_cargo_auditable.ps1`; vývojový build bez nich spusti s
+   `-NoEngine` (s `-Tag` sa nedá);
 3. `Data/SHA256SUMS` a jeho ed25519 podpis (`scripts/sign_release.py`),
    potom `scripts/verify_release.py --tree` (manifest presne zodpovedá
    `App/`, `Modules/` a `Vendor/`);
@@ -994,7 +997,7 @@ Tieto kroky vyžadujú zdroje mimo repozitára a robia sa ručne:
    `Data\PortableFix-SelfSigned.cer` nie je podpisom ničoho, čo sa
    distribuuje - neimportuj ho do žiadneho úložiska certifikátov. Na
    distribúciu bez varovaní treba komerčný certifikát na podpisovanie kódu
-   (OV/EV); `build.ps1` potom podpíše oba súbory na správnom mieste
+   (OV/EV); `build.ps1` potom podpíše tieto súbory aj `pfx.exe` na správnom mieste
    postupnosti - exe ešte pred vygenerovaním `Data/SHA256SUMS`, pretože exe
    podpísané dodatočne už nesedí so svojím manifestom a každá kópia ho
    hlási ako zmenený:
@@ -1033,9 +1036,10 @@ V tomto poradí - každý krok predpokladá, že predchádzajúci prešiel:
    administrátor“, cesta s `’` a `[ ]` a raz počas bežiacej winget
    aktualizácie (appka musí odovzdanie odmietnuť).
 4. CI musí byť pre commit releasu zelené: job `test` (vrátane testov so
-   skutočným spustením PowerShellu a odovzdaním aktualizácie) aj
+   skutočným spustením PowerShellu a odovzdaním aktualizácie),
    `frozen-update-e2e` (appka zbalená PyInstallerom sa sama aktualizuje a
-   znova spustí). Bez oboch nikdy netvrď, že je aktualizácia opravená.
+   znova spustí) aj workflow **Rust** (z neho je `App\pfx.exe`; bez jeho
+   zeleného behu release build nezačne). Bez prvých dvoch nikdy netvrď, že je aktualizácia opravená.
 5. Doplň poznámky k vydaniu (časť verzie z `CHANGELOG.md`) a draft
    zverejni (`Publish release`). Assety
    nemeň a nenahrádzaj - workflow ich nahral presne s menami, ktoré

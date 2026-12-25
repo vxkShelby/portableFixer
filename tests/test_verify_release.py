@@ -23,6 +23,7 @@ def _good_files() -> dict[str, bytes]:
     files = release_files()
     del files["Data/settings.json"]
     files["portablefix.ico"] = b"icon"
+    files["App/pfx.exe"] = b"engine"
     return files
 
 
@@ -179,6 +180,10 @@ def test_the_release_workflow_ships_the_setup_checksum_as_a_fourth_asset():
         ({**_good_files(), "Data/update_status.txt": b"ok"}, None, "Data/update_status.txt must not ship"),
         (_without("Vendor/"), None, "Vendor"),
         (_without("portablefix.ico"), None, "portablefix.ico is missing"),
+        (_without("App/pfx.exe"), None, "App/pfx.exe is missing"),
+        (_good_files(), sums_for({**_good_files(), "App/pfx.exe": b"other"}), "refuse this package: App/pfx.exe"),
+        # Clients install any file the signed manifest lists; the release does not.
+        ({**_good_files(), "App/version.dll": b"x"}, None, "App/version.dll must not ship"),
         # Signed (or rebuilt) after the manifest was generated.
         (_good_files(), sums_for({**_good_files(), "App/PortableFix.exe": b"unsigned"}), "refuse"),
         (_good_files(), sums_for(_good_files(), skip=("App/PortableFix.exe",)), "App/PortableFix.exe"),
@@ -186,7 +191,7 @@ def test_the_release_workflow_ships_the_setup_checksum_as_a_fourth_asset():
         (_good_files(), sums_for(_good_files(), skip=("Modules/m01_diagnostics/actions.yaml",)),
          "refuse this package: Modules/m01_diagnostics/actions.yaml is in the package but not in SHA256SUMS"),
     ],
-    ids=["settings", "update-status", "no-vendor", "no-icon", "stale-sums", "no-exe-in-sums", "unlisted-file"],
+    ids=["settings", "update-status", "no-vendor", "no-icon", "no-engine", "stale-engine", "extra-dll", "stale-sums", "no-exe-in-sums", "unlisted-file"],
 )
 def test_a_broken_zip_fails(tmp_path, capsys, files, sums, expected):
     zip_path = _release(tmp_path, files, sums=sums)
@@ -233,19 +238,29 @@ def test_an_unsigned_sha256_file_fails(tmp_path, capsys):
         (_good_files(), sums_for(_good_files(), skip=("App/PortableFix.exe",)),
          "Data/SHA256SUMS does not list App/PortableFix.exe"),
         (_without("Vendor/"), None, "Vendor/ is missing or empty"),
+        (_without("App/pfx.exe"), None, "App/pfx.exe is missing"),
+        ({**_good_files(), "App/version.dll": b"x"}, None, "App/version.dll must not ship"),
         (_good_files(), sums_for({**_good_files(), "App/gone.dll": b"x"}),
          "App/gone.dll is listed in Data/SHA256SUMS but missing"),
         # The shipped app refuses a package whose signed manifest names no
         # version (it could be any older release under a newer tag).
         (_good_files(), sums_for(_good_files(), version=None), "Data/SHA256SUMS names no version"),
     ],
-    ids=["stale-sums", "no-exe-in-sums", "no-vendor", "listed-but-missing", "no-version"],
+    ids=["stale-sums", "no-exe-in-sums", "no-vendor", "no-engine", "extra-dll", "listed-but-missing", "no-version"],
 )
 def test_a_broken_tree_fails(tmp_path, capsys, files, sums, expected):
     tree = _tree(tmp_path, files, sums=sums)
 
     assert verify_release.main(["--tree", str(tree)]) == 1
     assert expected in capsys.readouterr().err
+
+
+def test_only_a_development_tree_may_lack_the_engine(tmp_path):
+    tree = _tree(tmp_path, _without("App/pfx.exe"))
+
+    assert verify_release.main(["--tree", str(tree), "--no-engine"]) == 0
+    with pytest.raises(SystemExit):
+        verify_release.main(["--tree", str(tree), "--no-engine", "--zip", str(_release(tmp_path))])
 
 
 def test_a_tree_without_a_manifest_fails(tmp_path, capsys):
@@ -288,7 +303,7 @@ _PARSE_CHECK = (
 )
 
 
-@pytest.mark.parametrize("script", ["build.ps1", "build_release_zip.ps1"])
+@pytest.mark.parametrize("script", ["build.ps1", "build_release_zip.ps1", "install_cargo_auditable.ps1"])
 def test_packaging_scripts_parse_on_windows_powershell(script):
     env = dict(os.environ, PF_PARSE_FILE=str(ROOT / "scripts" / script))
     result = subprocess.run(
@@ -311,6 +326,18 @@ def test_build_refuses_a_tag_that_does_not_match_the_version_before_building():
     assert "==> PyInstaller" not in output
 
 
+def test_a_release_build_refuses_to_leave_out_the_engine():
+    from portablefix.version import APP_VERSION
+
+    result = subprocess.run(
+        [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-File", str(ROOT / "scripts" / "build.ps1"), "-Tag", f"v{APP_VERSION}", "-Phase", "build", "-NoEngine"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    assert "-NoEngine is for development builds only" in result.stdout + result.stderr
+
+
 def test_version_py_and_the_installer_agree():
     # build.ps1 enforces it too; this catches a half-done bump on every run.
     from portablefix.version import APP_VERSION
@@ -325,6 +352,9 @@ def test_build_runs_its_steps_in_the_release_order():
     steps = [
         "Version mismatch",
         "requirements-build.txt pins",
+        "cargo auditable build --locked --release -p pfx",
+        'check_exe_budget.py" "$distStage\\pfx.exe"',
+        'Invoke-Signing "$distStage\\pfx.exe"',
         '"PyInstaller" {',
         'Invoke-Signing "$distStage\\PortableFix.exe"',
         "generate_sha256sums.py",
@@ -393,10 +423,15 @@ def test_the_signing_job_runs_no_third_party_code_but_pynacl():
     assert "choco" not in text and "-Phase build" not in text and "-Phase installer" not in text
     assert {step["uses"].split("@")[0] for step in job["steps"] if "uses" in step} == {
         "actions/checkout", "actions/setup-python", "actions/download-artifact", "actions/upload-artifact"}
-    # It takes over the exe alone and hashes its own checkout.
+    assert "cargo" not in text and "rustup" not in text and "-Phase engine" not in text
+    # It takes over the two exes alone and hashes its own checkout.
     names = [step.get("name") for step in job["steps"]]
     assert _step(_release_jobs()["build"], "Hand over the exe")["with"]["path"] == "App/PortableFix.exe"
-    assert names.index("Get the exe") < names.index("Write SHA256SUMS") < names.index("Sign SHA256SUMS")
+    assert _step(_release_jobs()["engine"], "Hand over pfx.exe")["with"]["path"] == "App/pfx.exe"
+    # pfx.exe never lands in App\ straight from its artifact, and is copied last.
+    assert _step(job, "Get pfx.exe")["with"]["path"] == "${{ runner.temp }}/engine"
+    order = ["Get the exe", "Take pfx.exe from the engine job alone", "Write SHA256SUMS", "Sign SHA256SUMS"]
+    assert [names.index(name) for name in order] == sorted(names.index(name) for name in order)
 
 
 def test_the_scripts_the_signing_job_runs_need_only_pynacl():
@@ -419,12 +454,12 @@ def test_the_release_jobs_hold_only_the_permissions_they_use():
     assert jobs["publish"]["permissions"] == {"contents": "write"}
     assert jobs["attest"]["permissions"] == {"id-token": "write", "attestations": "write"}
     # Only the attesting job may mint tokens or write attestations.
-    assert jobs["sign"]["permissions"] == jobs["installer"]["permissions"] == {"contents": "read"}
+    assert jobs["sign"]["permissions"] == jobs["installer"]["permissions"] == jobs["engine"]["permissions"] == {"contents": "read"}
     for name in ("build", "publish"):
         assert not {"id-token", "attestations"} & set(jobs[name]["permissions"])
     # The job that runs build code never creates the release, and the job that
     # creates it never runs a build.
-    assert "gh release create" not in str([jobs["build"], jobs["sign"], jobs["installer"]])
+    assert "gh release create" not in str([jobs["engine"], jobs["build"], jobs["sign"], jobs["installer"]])
     assert "build.ps1" not in str(jobs["publish"]) + str(jobs["attest"])
     assert not any("checkout" in step.get("uses", "") for step in jobs["publish"]["steps"] + jobs["attest"]["steps"])
 
@@ -432,7 +467,7 @@ def test_the_release_jobs_hold_only_the_permissions_they_use():
 def test_the_release_jobs_hand_the_assets_over_in_order():
     jobs = _release_jobs()
     assert "needs" not in jobs["build"]
-    assert jobs["sign"]["needs"] == "build"
+    assert jobs["sign"]["needs"] == ["build", "engine"]
     assert jobs["installer"]["needs"] == "sign"
     assert jobs["attest"]["needs"] == "installer"
     # A failed attestation stops the draft.
@@ -448,24 +483,28 @@ def test_the_release_jobs_hand_the_assets_over_in_order():
         assert step["with"] == {"name": produced["with"]["name"], "path": "Output"}
     for source, sent, target, got in [
         ("build", "Hand over the exe", "sign", "Get the exe"),
+        ("engine", "Hand over pfx.exe", "sign", "Get pfx.exe"),
         ("sign", "Hand over the signed tree", "installer", "Get the signed tree"),
+        ("sign", "Hand over the signed tree", "attest", "Get the signed tree"),
     ]:
         assert _step(jobs[source], sent)["with"]["name"] == _step(jobs[target], got)["with"]["name"]
 
 
-def test_the_release_attests_the_zip_and_the_installer():
+def test_the_release_attests_the_zip_the_installer_and_the_engine():
     step = _step(_release_jobs()["attest"], "Attest build provenance")
     assert step["uses"].startswith("actions/attest-build-provenance@")
     assert step["with"]["subject-path"].split() == [
         "Output/PortableFix-Portable.zip",
         "Output/PortableFix-Setup.exe",
+        "tree/App/pfx.exe",
     ]
 
 
 def test_the_build_keeps_every_release_guard():
     jobs = _release_jobs()
     build = jobs["build"]
-    assert build["if"] == "github.ref == 'refs/heads/main'"
+    assert build["if"] == jobs["engine"]["if"] == "github.ref == 'refs/heads/main'"
+    assert '"tests.yml", "rust.yml"' in _step(build, "Tests passed for this commit")["run"]
     names = [step.get("name") for step in build["steps"]]
     assert names.index("Tests passed for this commit") < names.index("Build the app (no key)")
     assert names.index("The tag is new") < names.index("Build the app (no key)")
@@ -478,7 +517,7 @@ def test_the_build_keeps_every_release_guard():
     }.items():
         names = [step.get("name") for step in jobs[job]["steps"]]
         assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
-    for job, phase in {"build": "build", "sign": "zip", "installer": "installer"}.items():
+    for job, phase in {"engine": "engine", "build": "build", "sign": "zip", "installer": "installer"}.items():
         assert f"-Phase {phase}" in str(jobs[job]["steps"])
     assert "--draft" in _step(jobs["publish"], "Draft the release")["run"]
 

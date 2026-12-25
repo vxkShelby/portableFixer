@@ -359,6 +359,8 @@ jobs:
         shell: bash
         run: echo "::warning title=Python 3.14 tests failed::${{ matrix.part }} is red on Python 3.14 (not blocking yet) - see this job's log"
 
+  # Also from the last release before App\pfx.exe existed: the same probe over
+  # that tag's own portablefix\ code, which is what updates a client's stick.
   # A PyInstaller-built probe (tests/frozen/probe_app.py) updates itself from
   # v1 to v2 and v2 relaunches - the one test that covers the frozen app's
   # side of the update: the onefile bootloader parent, the inherited _PYI_*
@@ -379,18 +381,42 @@ jobs:
       - name: Install dependencies
         run: pip install --require-hashes -r requirements-dev.lock
 
-      - name: Build probe v1 and v2
+      - name: Get the code of the last release without pfx.exe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: v1.25.0
+          path: old-client
+
+      - name: Install the pinned Rust and cargo-auditable
         shell: pwsh
         run: |
-          foreach ($v in 1, 2) {
+          Push-Location rust
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\scripts\install_cargo_auditable.ps1
+
+      - name: Build pfx.exe as the release does
+        shell: powershell
+        run: .\scripts\build.ps1 -Phase engine
+
+      - name: Build probe v1, v2 and the old client
+        shell: pwsh
+        run: |
+          $root = "$PWD"
+          foreach ($v in 1, 2, "old") {
+            $code = if ($v -eq "old") { "$root\old-client" } else { $root }
             Set-Content -LiteralPath probe_version.txt -Value $v -NoNewline -Encoding ascii
-            # Absolute paths: with --specpath, PyInstaller resolves relative
+            # From $code: "python -m" puts the current folder first on the
+            # search path, before --paths. Absolute paths: with --specpath, PyInstaller resolves relative
             # --add-data sources against the spec folder.
+            Push-Location $code
             python -m PyInstaller --onefile --noconsole --noconfirm --name PortableFix `
-              --paths "$PWD" --add-data "$PWD\probe_version.txt;." --hidden-import _cffi_backend `
-              --distpath "$PWD\dist$v" --workpath "$PWD\build\probe$v" --specpath "$PWD\build\probe$v" `
-              "$PWD\tests\frozen\probe_app.py"
+              --paths $code --add-data "$root\probe_version.txt;." --hidden-import _cffi_backend `
+              --distpath "$root\dist$v" --workpath "$root\build\probe$v" --specpath "$root\build\probe$v" `
+              "$root\tests\frozen\probe_app.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Pop-Location
           }
 
       # The installs go to runner.temp (the work drive, D: on GitHub's
@@ -400,6 +426,10 @@ jobs:
         env:
           PF_E2E_V1: ${{ github.workspace }}\dist1\PortableFix.exe
           PF_E2E_V2: ${{ github.workspace }}\dist2\PortableFix.exe
+          PF_E2E_OLD: ${{ github.workspace }}\distold\PortableFix.exe
+          PF_E2E_OLD_VERSION: "1.25.0"
+          PF_E2E_OLD_CODE: ${{ github.workspace }}\old-client
+          PF_E2E_ENGINE: ${{ github.workspace }}\App\pfx.exe
           PF_E2E_WORKDIR: ${{ runner.temp }}\frozen-e2e
         run: python -m pytest tests/test_frozen_update_e2e.py -m frozen_e2e -s -q --timeout=300
 
@@ -434,6 +464,15 @@ jobs:
         run: |
           choco install innosetup --version=6.7.1 -y --no-progress --force --allow-downgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install the pinned Rust and cargo-auditable
+        shell: pwsh
+        run: |
+          Push-Location rust
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\scripts\install_cargo_auditable.ps1
 
       - name: Development build
         shell: powershell
