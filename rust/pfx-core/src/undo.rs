@@ -1103,7 +1103,8 @@ mod tests {
             "# undo step 1 of 1\n& { try {\nstep $env:ProgramData\\PortableFix\n} catch { $script:__pfUndoFailed++; "
         ));
         assert!(text.ends_with(
-            "ran without a failure.'\n$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; exit 0\n"
+            "ran without a failure.'\n$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; \
+             $env:SystemRoot, $env:windir, $env:SystemDrive, $env:ProgramData = $__pfOldEnv; exit 0\n"
         ));
         assert!(undo_script_text(Path::new("C:\\S"), "R1", "PC", "T", &[], &[], &[])
             .ends_with("# No reversible changes were made in this run.\n"));

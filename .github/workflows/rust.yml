@@ -201,6 +201,24 @@ jobs:
           ./target/release/pfx.exe undo p112-changed --state-dir "$st" | grep "^# NOT VERIFIED: "
           python ../scripts/rust_undo_oracle.py verify "$st"
 
+      # rust/pfx/build.rs: Windows looks for the DLLs pfx.exe is linked to in System32 only.
+      - name: pfx.exe is linked with /DEPENDENTLOADFLAG:0x800
+        if: runner.os == 'Windows'
+        run: |
+          python - <<'EOF'
+          import ctypes, struct
+          # Mapped, not run: DONT_RESOLVE_DLL_REFERENCES. Directory 10 is the load configuration.
+          load = ctypes.WinDLL("kernel32", use_last_error=True).LoadLibraryExW
+          load.restype, load.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint]
+          base = load("target/release/pfx.exe", None, 1)
+          assert base, ctypes.get_last_error()
+          pe = base + struct.unpack("<I", ctypes.string_at(base + 0x3C, 4))[0]
+          config = base + struct.unpack("<I", ctypes.string_at(pe + 24 + 112 + 10 * 8, 4))[0]
+          flags = struct.unpack("<H", ctypes.string_at(config + 78, 2))[0]
+          print(f"DependentLoadFlags: {flags:#x}")
+          assert config != base and flags == 0x800
+          EOF
+
       # P1.13: every command line of the three tables through main.py and pfx.exe: same stdout
       # bytes and exit code, also beside an "open window" and during an "update"; for
       # --visits, --purge-client-data and --export-preset the same files left in a copy of the

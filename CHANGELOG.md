@@ -10,6 +10,9 @@ this repository.
 
 ## Unreleased
 
+- Security: running as administrator, PortableFix and undo.ps1 take the Program
+  Files, ProgramData and system drive folders from Windows itself, not from
+  environment variables, which a user can change without administrator rights.
 - Window: when undo.ps1 cannot be written, the remaining actions that change
   the system are skipped. Uninstalling, leftover cleanup and program updates
   stop the same way. An action that restarts Windows does not run when

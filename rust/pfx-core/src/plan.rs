@@ -51,7 +51,7 @@ pub struct ExecutionPlan {
     /// scripts. [`crate::exec::run`] refuses a plan above SAFE unless
     /// [`ExecutionPlan::accept_risk`] covers it (review M3).
     #[serde(skip)]
-    pub risk: Option<RiskLevel>,
+    pub(crate) risk: Option<RiskLevel>,
     /// See [`ExecutionPlan::accept_risk`].
     #[serde(skip)]
     pub accepted_risk: Option<RiskLevel>,
@@ -64,6 +64,11 @@ impl ExecutionPlan {
     /// The arguments after the executable; None = nothing would run.
     pub fn args(&self) -> Option<&[String]> {
         self.args.as_deref()
+    }
+
+    /// The action's risk when this plan applies it; None when it only reads.
+    pub fn risk(&self) -> Option<RiskLevel> {
+        self.risk
     }
 
     pub fn cleanup_args(&self) -> Option<&[String]> {
@@ -80,6 +85,12 @@ impl ExecutionPlan {
             cleanup_args,
             ..Default::default()
         }
+    }
+
+    /// The same plan as if an action of this risk made it, for this crate's executor tests.
+    #[cfg(feature = "elevated-tests")]
+    pub fn stub_risk(self, risk: RiskLevel) -> ExecutionPlan {
+        ExecutionPlan { risk: Some(risk), ..self }
     }
 
     /// The risk the person accepted for this run (the review dialog, or
