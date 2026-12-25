@@ -76,6 +76,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `handoff` | `handoff.py` (without the Qt thread), `report.redact_report_data` | the ZIP for the client: the files of one run, masked on request, and Windows' own reports. |
 | `pfx-app` `visits` | `visits.py` | the visits log as CSV and HTML, byte for byte |
 | `pfx-app` `retention` | `retention.py` | what the stick keeps about client PCs, listed and deleted |
+| `pfx` `engine` | - | `pfx engine`: run, check, items, preview and cancel as JSON lines, for the program that started it |
 | `pfx` | `cli.py`, the headless part of `main.py` | every switch of PortableFix.exe's command line (`query.rs`, `preset.rs`, `client_data.rs`); its own `pfx catalog`, `plan`, `run`, `check`, `undo`, `verify`, `update-verify` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
@@ -114,6 +115,8 @@ pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]]
         [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--unverified]
 pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED / UNKNOWN
 pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1, its SHA-256 and whether that is the recorded one; never runs it
+pfx engine [--user SID [--profile PATH] [--admin-protection]] [--state-dir DIR]
+           [--language sk|en] [--root DIR] [--unverified]   # JSON lines, see "pfx engine"
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
@@ -181,8 +184,10 @@ that root is a junction. The target user is `--user` when given, else
 detected like `target_user.detect()` (audit: name, SID, status). Ctrl+C
 cancels the run (tree killed, cleanup command, audit entry written).
 
-`--root` is the PortableFix folder (default: the folder of pfx.exe, never
-the current one; made absolute before it reaches a script). The catalog is
+`--root` is the PortableFix folder. Default: the folder of pfx.exe, or, when
+that folder is called `App`, the one above it, as for `App\PortableFix.exe`
+(links in the path of pfx.exe are resolved first, as in Python). Never the
+current folder; made absolute before it reaches a script. The catalog is
 **verified** by default: only modules that match the signed manifest load,
 parsed from the very bytes that were hashed (`--verified` is still accepted).
 `--unverified` loads every module, UserModules/ too, for development from a
@@ -194,6 +199,96 @@ script only); the executable is shown as
 `<System32>\WindowsPowerShell\v1.0\powershell.exe` because `exec` resolves
 it with `GetSystemDirectoryW`, never `%PATH%`, and runs nothing when that
 file is missing (exit -4).
+
+## pfx engine
+
+One long-lived child that runs actions for the program that started it (plan
+P2.1; the window will use it from P2.2 on). Requests are JSON lines on its
+standard input, replies are JSON lines on its standard output. There is no
+pipe name and no pairing: only the parent holds the two ends. The message
+shapes are those of section 5 of the broker document, without `catalog`,
+`undo`, `bye` and the consent window, and with `accept_risk`.
+
+**Start.** `--root`, `--state-dir`, `--language` (default `en`) and `--user` mean what they
+mean for `pfx run` and hold for every request. The catalog is loaded and
+verified once. The first line is
+
+```
+{"type": "hello", "seq": null, "protocol": 1, "version": "1.25.0", "errors": []}
+```
+
+`errors` names the modules that did not load. Without that line (exit code 1
+or 2, the reason on stderr) nothing was started: the caller uses its own engine.
+A caller that knows another `protocol` must not go on.
+
+**Requests**, one object per line, at most 1 MiB, UTF-8:
+
+| `type` | Fields | Does |
+|---|---|---|
+| `check` | `action` | the action's state check |
+| `items` | `action` | the action's item listing |
+| `preview` | `action`, `items`? | `pfx run`: the DRY-RUN |
+| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`) | `pfx run --apply` |
+| `cancel` | `run_id` | ends the run in progress: the whole process tree, then the cleanup command; a second one ends the cleanup too |
+
+Each has a `seq`, a whole number higher than in every accepted request before.
+An unknown, missing or repeated field or a wrong type refuses the request. No
+request can carry command text, a path, a folder or a setting.
+
+**Replies.** A request gets exactly one `result` or `error` with its `seq`,
+and it is the last one of that request. In between, for all but `cancel`:
+
+| `type` | Fields |
+|---|---|
+| `started` | `run_id`, for `cancel`. Sent before the gates are asked: an `error` can still follow |
+| `line` | `text`: a line for the console, progress redraws too |
+| `finding` | `finding`: the object, as in the audit log |
+| `result` | `run_id`; for all but `cancel` also `exit_code`, `output` (the lines worth keeping), `pfjson` (the records), `check_state` (`APPLIED`, `NOT_APPLIED`, `UNKNOWN` or null) and `already_applied`: the fields of Python's `PlanRun`. For `items` also `items` (the ids; `output` has the objects with their labels). For `preview` and `run` also `undo_steps`, `irreversible` (as `action_service.undo_outcome`) and `recorded` |
+| `error` | `code`, `text` |
+
+An action that fails is a `result` with its exit code (-2 time-out, -3
+cancelled, -4 no PowerShell). `recorded` false: the audit entry or undo.ps1
+could not be written, so the parent should change nothing more. An `error`
+means the action was not started and nothing was changed:
+
+| `code` | Meaning |
+|---|---|
+| `bad_request` | malformed; `seq` is null when it could not be read. The engine goes on |
+| `too_long` | a line over 1 MiB; the engine ends |
+| `unknown_action` | not in the catalog the engine trusts (an edited one, `UserModules/`) |
+| `refused` | a gate said no, or the run could not be prepared |
+| `busy` | one action at a time |
+| `not_running` | `cancel` for a run that is not in progress (it may just have ended) |
+| `internal_error` | a bug: pfx ends with code 1. The one code that says nothing about what was changed |
+
+Replies are ASCII and have no upper limit in length (`output` alone can be over
+1 MiB), so the parent must keep reading, also while it writes.
+
+**The end.** When its input ends, because the parent closed it or died, the
+engine cancels the run in progress, runs its cleanup command, writes its
+records and ends with code 0. A last line without a line break is ignored. If the engine
+itself dies, the tree it started ends with it. A run with `started` but no
+`result` or `error` may have changed the system: it must not be run again by
+another engine without asking.
+
+**Gates** are those of `pfx run`, in the same functions (`main.rs`
+`run_one`, `exec::run`): only a verified catalog, and never `--unverified`
+elevated or in a release build; the %TEMP% protection; items only while they
+are still listed; `action_started` on record before anything changes; the audit
+entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action, and is written
+into `action_started`. An action that restarts Windows is refused, whatever was accepted.
+
+**What stays with the parent**, as `pfx run` does not do it either: asking the technician
+(`accept_risk` is the answer, the engine cannot check that somebody gave it),
+the pre-flight checks, the restore point and the registry backup before a
+change, the order of a batch, masking what it shows for a client
+(`--redact` is refused, because `output` is the full record).
+
+**Records.** Every `preview` and `run` has a run id of its own, with its own
+`Logs/<run_id>.jsonl` and `Backups/<run_id>/` (undo.ps1, the ops state, the
+logs of a scanner). They never touch the files of the parent's run. A
+parent that keeps one record for a whole session adds the result to it:
+`undo_steps` holds the text for its undo.ps1.
 
 ## Build and test
 
@@ -256,6 +351,11 @@ the Windows Python wrote. The differential test is skipped when
   nothing: also the same audit log, undo.ps1 and report.json without times and
   measurements; each page is byte for byte the one Python makes of its
   report.json). Only exit code 3 is not in them (it needs an older Windows);
+- `pfx engine`: unit tests with a made-up parent (`engine.rs`: about 40 malformed
+  requests, `busy`, `cancel`, a cut-off line, the end of the input), and `compare-cli`
+  starts it from `App\` without `--root`: every action of the made-up catalog as
+  `preview` and as `run`, with the lines, records, exit code, state and undo steps
+  of Python's executor, then the refusals and the parent going away in mid-run;
 - `query.rs` reads 6,000 random command lines (`rust_oracle.py cli-args`) as
   argparse does: same values or the same refusal;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
@@ -353,7 +453,7 @@ is a Rust bug unless the Python behaviour is clearly wrong.
 
 ## Dependencies
 
-Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`; `pfx-app` only `base64`, `zip` and `flate2`):
+Direct dependencies of `pfx-core` (`pfx` adds only `serde` and `serde_json`; `pfx-app` only `base64`, `zip` and `flate2`):
 
 | Crate | Why | Alternatives rejected |
 |---|---|---|
@@ -512,9 +612,10 @@ tests do not exercise at these sizes or inputs):
   elevated Python passes its environment unchanged. The working
   folder is still inherited: `user_restore_from_other_pc` reads the drive
   PortableFix runs from with `Get-Location`.
-- **Inherited handles**: the child gets copies of its stdin and its output
-  pipe and nothing else (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Python also
-  passes only the standard handles.
+- **Inherited handles**: the child gets NUL as its stdin and a copy of its output
+  pipe and nothing else (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Python passes
+  its own stdin on; that of `pfx engine` holds the requests, which a command
+  must neither read nor wait for.
 - **Kill on close**: the Job Object has KILL_ON_JOB_CLOSE, cleared on a
   normal end; if pfx dies mid-run the tree dies with it (Python's child
   runs on).
@@ -743,8 +844,9 @@ Phase 1, hand-over package (`handoff.rs`):
   every module is blocked) and `pfx verify` reports it as listing no module.
 - `pfx verify` is never vacuously ok: a missing `Modules/`, or a signed
   manifest that lists no `Modules/*/actions.yaml`, is a finding.
-- **Default root**: the folder of pfx.exe, not the current folder (a shell
-  opened in a downloaded folder no longer supplies the catalog), and the
+- **Default root**: the folder of pfx.exe (above it in `App\`), not the current folder (a shell
+  opened in a downloaded folder no longer supplies the catalog). It only says
+  where to look: `load_modules` applies the same rule to it as to a `--root`. The
   catalog is verified unless `--unverified`; a release build runs nothing
   from an unverified catalog, DRY-RUN previews included.
 
@@ -785,7 +887,7 @@ Phase 1, hand-over package (`handoff.rs`):
   an action unless `accept_risk` on that plan covers it (`cli._RISK_RANK`:
   REQUIRES_REBOOT counts as MODERATE), elevated or not. The caller writes the
   answer to the audit log. `pfx run` has no way to accept a risk and
-  refuses; `pfx --preset` takes `--accept-risk`.
+  refuses; `pfx --preset` takes `--accept-risk`, a `run` request of `pfx engine` `accept_risk`.
 - **The former blockers for a shipped elevated build** (security review of
   P1.3), as they are now:
   - **M1, module path** (fixed): the child gets `PSModulePath` with the
@@ -812,7 +914,7 @@ Phase 1, hand-over package (`handoff.rs`):
     `pub(crate)`; other crates read them through `args()` / `cleanup_args()`.
 - Left as in 1.x: variables such as `ProgramData` and `TEMP` reach the child.
 - The child runs with a sanitized environment (see Deviations), no handle of
-  pfx but its own stdin and output pipe, and in a Job Object with
+  pfx but its output pipe, and in a Job Object with
   KILL_ON_JOB_CLOSE:
   if pfx is killed, closed or aborts on a panic, the tree ends with it;
   `--apply` writes an `action_started` audit entry first, so an unfinished

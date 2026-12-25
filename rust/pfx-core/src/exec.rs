@@ -4,8 +4,8 @@
 //! the cleanup command after a kill, and the state check before and after.
 //!
 //! The same rules as Python, in the same order:
-//! * stdout and stderr share one pipe; stdin is inherited (the cleanup gets
-//!   none); no console window (CREATE_NO_WINDOW);
+//! * stdout and stderr share one pipe; stdin is empty (of `pfx engine` it holds
+//!   the requests, and nobody answers a question here); no console window (CREATE_NO_WINDOW);
 //! * output is decoded and split by [`crate::output::Segmenter`]; progress
 //!   redraws are shown but not kept; `PFJSON:` lines are parsed, never shown;
 //! * no new line for `inactivity` or a run longer than `hard_cap` = timeout
@@ -35,7 +35,7 @@
 //! * the child gets System32's powershell.exe or nothing (no bare-name
 //!   search), no code-loading CLR/compat variables, PowerShell modules and
 //!   (elevated) programs from folders only an administrator can write, and
-//!   no handle of pfx but its own stdin and output pipe.
+//!   no handle of pfx but its output pipe.
 // The one module that starts processes; std's Command only off Windows (the tests on Linux).
 #![cfg_attr(not(windows), allow(clippy::disallowed_types, clippy::disallowed_methods))]
 
@@ -309,14 +309,14 @@ use std::process::Child;
 /// Where a child's stdout and stderr go.
 enum Output {
     Nowhere,
-    /// Both into one pipe; stdin is pfx's own.
+    /// Both into one pipe.
     Joined(PipeWriter),
     /// stdout, stderr.
     Separate(PipeWriter, PipeWriter),
 }
 
 /// Starts `program`, on Windows suspended ([`Killer::attach`] resumes it).
-/// stdin is empty except for [`Output::Joined`]. Our copies of the pipes'
+/// stdin is empty. Our copies of the pipes'
 /// write ends close here, or EOF would never come.
 #[cfg(windows)]
 fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
@@ -335,11 +335,10 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
         elevated,
     );
     let line = command_line(program, args);
-    let stdin = std::io::stdin();
     let nul = std::fs::File::options().read(true).write(true).open(r"\\.\NUL")?;
     let stdio = match &output {
         Output::Nowhere => [nul.as_handle(); 3],
-        Output::Joined(both) => [stdin.as_handle(), both.as_handle(), both.as_handle()],
+        Output::Joined(both) => [nul.as_handle(), both.as_handle(), both.as_handle()],
         Output::Separate(out, err) => [nul.as_handle(), out.as_handle(), err.as_handle()],
     };
     crate::win::start_suspended(program, &line, &env, stdio)
@@ -349,11 +348,11 @@ fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Chil
 fn start(program: &str, args: &[String], output: Output) -> std::io::Result<Child> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args).stdin(Stdio::null());
     match output {
         Output::Joined(both) => cmd.stdout(both.try_clone()?).stderr(both),
-        Output::Separate(out, err) => cmd.stdin(Stdio::null()).stdout(out).stderr(err),
-        Output::Nowhere => cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
+        Output::Separate(out, err) => cmd.stdout(out).stderr(err),
+        Output::Nowhere => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
     cmd.spawn()
 }
