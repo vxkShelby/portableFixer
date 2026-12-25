@@ -63,7 +63,8 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
-| `pfx-app` `settings`, `branding` | `settings.py`, the checks of `branding.py` it needs | `Data/settings.json`: the same values and the same saved bytes |
+| `pfx-app` `settings`, `branding` | `settings.py`, `branding.py` | `Data/settings.json`: the same values and the same saved bytes; the technician's logo and company |
+| `pfx-app` `report::data` | `report.build_report_data`, `health.py`, `history.py`, `intake.py` | what report.json holds, from the audit log and the earlier reports; the page comes with P1.9 |
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
@@ -71,6 +72,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |
 | `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
 | `pfx-app` `batch`, `batch_resume` | `cli._Run`, `cli.load_preset`; `batch_resume.py` | a preset run unattended: the gates, restore point, registry backup, undo.ps1, the stop at a restart; `Data/pending_batch.json` (no caller yet: `cli.py` never writes it either, only the window does) |
+| `pfx-app` `handoff` | `handoff.py` (without the Qt thread), `report.redact_report_data` | the ZIP for the client: the files of one run, masked on request, and Windows' own reports. The caller passes the page renderer (P1.9) |
 | `pfx-app` `visits` | `visits.py` | the visits log as CSV and HTML, byte for byte |
 | `pfx-app` `retention` | `retention.py` | what the stick keeps about client PCs, listed and deleted |
 | `pfx` | part of `cli.py` | `pfx --preset`, `pfx --visits`, `pfx --purge-client-data`, `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
@@ -123,7 +125,7 @@ pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--r
 refusals (above `--accept-risk`, a pre-flight blocker, an action that restarts
 Windows), lines, audit entries, undo.ps1 and exit codes (0, 1 failed or refused,
 2 something skipped or found, 4 a restart is pending, 5 running from %TEMP%).
-It holds the window's mutex while it runs. There is no report yet (P1.8, P1.9),
+It holds the window's mutex while it runs. There is no report yet (P1.9),
 so `--job-client`, which only the report shows, has no effect.
 
 `--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
@@ -195,13 +197,17 @@ python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs r
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
 python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
 python ../scripts/rust_batch_oracle.py cases %TEMP%\batch.json                   # Windows
+python ../scripts/rust_handoff_oracle.py %TEMP%\handoff.json %TEMP%\handoff          # Windows, a new folder
 python ../scripts/rust_visits_oracle.py %TEMP%\visits.json %TEMP%\visits-trees   # Windows
+python ../scripts/rust_report_oracle.py %TEMP%\report.json %TEMP%\report-trees   # Windows
+set PFX_REPORT_ORACLE=%TEMP%\report.json
 set PFX_VISITS_ORACLE=%TEMP%\visits.json
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
 set PFX_STATE_ORACLE=%TEMP%\state.json
 set PFX_BATCH_ORACLE=%TEMP%\batch.json
+set PFX_HANDOFF_ORACLE=%TEMP%\handoff.json
 cargo test --locked -- --nocapture
 ```
 
@@ -254,6 +260,10 @@ the Windows Python wrote. The differential test is skipped when
   `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
   of batch profile x probe values - same issues, texts, audit line and probes
   asked - the profile of every catalog action, and 7,800 programs for the panels);
+  `report_data_differential.rs` (`rust_report_oracle.py`: about 1,500 runs, the
+  `state_1x` fixtures and made-up ones with damaged lines and earlier reports,
+  a fixed clock: report.json byte for byte, as `generate_report` writes it; the
+  earlier runs, 2,000 forms, logos, the Windows version);
   `sysinfo_differential.rs` (`rust_sysinfo_oracle.py`: about 3,000 pairs of
   snapshots, 400 startup registries, folder walks), and both engines measure the
   same runner: every field equal, except the ten in `CHANGING` (times, free
@@ -277,6 +287,14 @@ the Windows Python wrote. The differential test is skipped when
   of the two Python runs differs, Rust must have every line that both have.
   Output that still differs (a CPU load, the order of the disks) is asked for again, both engines, up to five
   rounds: each action's output must be right in one of them, everything else in all of them;
+- `handoff_differential.rs` (`rust_handoff_oracle.py`): the runs of every
+  `state_1x` fixture and 200 made-up ones (torn audit lines, damaged or foreign
+  reports, scanner logs in UTF-8, UTF-16 and cp1250, also mixed, shifted or cut) packed by both, plain and redacted:
+  same files, same order, same bytes. The report page itself is P1.9's:
+  Python's is used, and only for byte-identical redacted data. Also 58 odd
+  computer names and run ids, the commands and texts of all nine Windows
+  reports, and one package with seven of them from the runner (not msinfo32 and
+  dxdiag, which take minutes);
 
 - **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
   your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
@@ -312,7 +330,7 @@ is a Rust bug unless the Python behaviour is clearly wrong.
 
 ## Dependencies
 
-Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only `base64`):
+Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`; `pfx-app` only `base64`, `zip` and `flate2`):
 
 | Crate | Why | Alternatives rejected |
 |---|---|---|
@@ -323,6 +341,15 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
 | `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading, Time) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType; visits and purge: SystemTimeToTzSpecificLocalTime, GetFileInformationByHandle, CreateMutexW - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+
+`pfx-app` writes the hand-over package with `zip` (zip-rs/zip2, MIT; feature
+`deflate-flate2` only: no encryption, bzip2, zstd or time crate). Its default
+deflate, zlib-rs, has the Zlib licence that `deny.toml` does not allow, so
+`flate2` is named to choose `miniz_oxide`. Locked at 9.9.0, a month old when
+it was added. `zip` always brings `getrandom`, `constant_time_eq`, `zeroize`,
+`indexmap` and `typed-path`; the build scripts of `constant_time_eq`,
+`crc32fast` and `getrandom` were read (they only set compiler flags) and
+allowed. `pfx-core` gets none of these crates.
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -342,7 +369,7 @@ every CI cargo call uses `--locked`.
   crate (reqwest, hyper, h2, ureq, curl, isahc, attohttpc, minreq, surf,
   socket2, mio), process crates (duct, subprocess, command-group),
   `serde_yaml`; the networking, WinHTTP/WinINet, Shell and COM features of
-  `windows-sys`; and any build script outside the twelve crates that have
+  `windows-sys`; and any build script outside the fifteen crates that have
   one today (`[bans.build]`);
 - sources: crates.io only, no git.
 
@@ -530,6 +557,15 @@ Phase 1, pre-flight and panels (`preflight.rs`):
 - Paths: `C:.\a` is read as `C:a`, and a few letters without a Windows
   lower-case form (Cherokee, Georgian capitals) are folded.
 
+Phase 1, report data (`report/data.rs`):
+
+- A damaged log that stops Python (a list as an action id) still gives a report.
+- The restart sentences are read with ASCII digits, a finding's `fix` only as a list.
+- A lone surrogate in the log, which stops Python when it writes report.json,
+  is written as the private-use character `json.rs` keeps it as.
+- The Windows version comes from the registry, not GetVersionEx; "Windows" when
+  it cannot be read.
+
 Phase 1, `pfx-app` (`safety.rs`):
 
 - Without System32's PowerShell the restore point fails with "PowerShell was
@@ -564,14 +600,14 @@ Phase 1, preset batches (`batch.rs`, `batch_resume.rs`, `pfx/src/preset.rs`):
 Blockers for whatever resumes `pending_batch.json` first (security review of
 P1.6, M2). The file lies unsigned on a stick, so nothing in it is an approval:
 
-1. its undo steps enter a script recorded as verified only after Python's
-   `undo.saved_steps_verified` (P1.12) found them in the run's own verified
-   undo.ps1; otherwise the script stays unverified;
-2. its action ids go through the whole gate again - signed catalog, pre-flight,
-   and a new `--accept-risk` or question; the file never carries an accepted risk;
-3. its item ids are listed again and only those still listed run;
-4. its `dry_run` never turns a DRY-RUN into a real run without a person being
-   told, and hive backup paths outside the state folder or missing are reported.
+1. the SHA-256 of `pending_batch.json` is recorded in an admin-only HKLM key
+   when it is saved, and the file is dropped when it does not match;
+2. live or dry-run and `--accept-risk` come from the invocation that resumes,
+   never from the file, and `plan_queue` runs again;
+3. only relative hive paths under `Backups/<run_id>/` are accepted, with no `..`
+   and no root;
+4. the file is dropped when `dry_run` is not a boolean (today anything but
+   `true` reads as a real run, as in Python).
 
 `--list-actions`, `--symptom` (`pfx/src/query.rs`):
 
@@ -596,6 +632,21 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   start with the RAM speed and the disk health, 30 s in all; without an answer it is "N/A".
 - `%NAME%` in a service's path is expanded; Python also expands `$NAME`.
 - A snapshot number that is not finite is unknown; Python raises.
+
+Phase 1, hand-over package (`handoff.rs`):
+
+- A redacted package is refused when the account names of this PC cannot be
+  read (`Get-LocalUser`; `deny.toml` bans NetUserEnum's API). Python masks less
+  and does not say so.
+- winget is started through the catalog's `Get-PfWinget`, which also tries
+  `winget --version`: a broken winget is "skipped", in Python "failed".
+- A report a command prints is left out when it reaches 1 MiB (Python: 200 MB).
+- A tool that does not start is noted as "not started", not by the name of a
+  Python exception.
+- As administrator the reports are written to a private folder in Windows' own
+  temp folder, not in the user's.
+- Every file in the package carries the time of packing; Python keeps the time
+  of the files it copies unchanged.
 
 ## Threat notes
 

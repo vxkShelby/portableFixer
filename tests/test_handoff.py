@@ -816,3 +816,54 @@ def test_redacted_audit_log_re_hashes_the_metric_device_ids(tmp_path):
     metrics = [{"device": "0123456789abcdef"}]
     report.rehash_device_ids(metrics, "R1")
     assert metrics[0]["device"] == device
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be"])
+def test_scanner_logs_are_masked_in_every_encoding(tmp_path, encoding):
+    # UTF-16 read as UTF-8 has a NUL between any two letters: no name matched.
+    state = tmp_path / "state"
+    _write_run(state)
+    logs = state / "Backups" / RUN / "scanners" / "kvrt_scan" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "scan.log").write_bytes("Threat in C:\\Users\\jnovak\\a.exe\r\n".encode(encoding))
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert files["scanners/kvrt_scan/scan.log"] == b"Threat in C:\\Users\\<user>\\a.exe\n"
+
+
+def test_torn_audit_line_with_an_emoji_does_not_fail_the_redacted_package(tmp_path):
+    # Half of an escaped surrogate pair cannot be encoded as UTF-8.
+    state = tmp_path / "state"
+    _write_run(state)
+    (state / "Logs" / f"{RUN}.jsonl").write_bytes(b'{"output": "\\ud83d\\ude00 ok \\ud83d')
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert files["audit_log.jsonl"].decode("utf-8") == '{"output": "\U0001f600 ok \ufffd\n'
+
+
+_LE = "C:\\Users\\jnovak\\a.exe".encode("utf-16-le")
+_BE = "C:\\Users\\jnovak\\a.exe".encode("utf-16-be")
+
+
+@pytest.mark.parametrize("data", [
+    _LE + b"\0\0", b"C:\\Users\\jnovak\0",
+    # 8-bit text in between, also after a byte order mark.
+    _LE + b"jnovak", b"\xff\xfe" + _LE + b"jnovak", b"\xfe\xff" + _BE + b"jnovak",
+    # Shifted by an odd byte in the middle; the length stays even in the second of each.
+    _LE[:8] + b"x" + _LE[8:], _LE[:8] + b"x" + _LE[8:] + b"\n",
+    b"\xff\xfe" + _LE[:8] + b"x" + _LE[8:] + b"\n", b"\xfe\xff" + _BE[:8] + b"\0" + _BE[8:] + b"\n",
+    # The wrong mark, half a surrogate pair, a legacy code page.
+    b"\xff\xfe" + _BE, b"\xff\xfe" + _LE + b"\x01\xd8", "C:\\Users\\Ji\u0159\u00ed".encode("cp1250"),
+])
+def test_scanner_log_that_is_not_readable_text_is_left_out_of_a_redacted_package(tmp_path, data):
+    state = tmp_path / "state"
+    _write_run(state)
+    logs = state / "Backups" / RUN / "scanners" / "kvrt_scan" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "scan.log").write_bytes(data)
+    arcname = "scanners/kvrt_scan/scan.log"
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert arcname not in files
+    readme = files["README.txt"].decode("utf-8-sig")
+    assert "Files left out" in readme and arcname in readme
+    # The technician's own package has it, and says nothing about it.
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "plain.zip"))
+    assert arcname in files and "Files left out" not in files["README.txt"].decode("utf-8-sig")

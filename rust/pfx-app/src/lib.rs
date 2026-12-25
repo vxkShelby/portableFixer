@@ -6,10 +6,12 @@
 pub mod batch;
 pub mod batch_resume;
 pub mod branding;
+pub mod handoff;
 #[cfg(windows)]
 pub mod install_registry;
 pub mod json;
 pub mod preflight;
+pub mod report;
 #[cfg(windows)]
 pub mod retention;
 pub mod safety;

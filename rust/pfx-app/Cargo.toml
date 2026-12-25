@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 pfx-core = { path = "../pfx-core" }
+zip.workspace = true
 
 [lints]
 workspace = true

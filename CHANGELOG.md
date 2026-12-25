@@ -17,6 +17,10 @@ this repository.
 - Command line: when undo.ps1 cannot be written, the remaining actions that
   change the system are skipped; a live run whose pre-flight result cannot be
   written to the audit log does not start.
+- A client package with "Redact for the client" also masks names in scanner logs
+  saved as UTF-16. A scanner log that is not readable text is left out, and the
+  package's README names it. Such a package is no longer refused when an
+  unfinished audit line holds an emoji.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can
