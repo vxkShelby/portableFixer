@@ -7,6 +7,7 @@
 //!     pfx undo <run-id> [--state-dir DIR]
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+//!     pfx --visits | --purge-client-data [--yes]   (as PortableFix.exe)
 //!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
 //!
 //! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (there
@@ -36,6 +37,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod client_data;
 mod query;
 
 const USAGE: &str = "usage:
@@ -51,6 +54,8 @@ const USAGE: &str = "usage:
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
   pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --symptom \"<text>\" [--json] [--language sk|en] [--root DIR] [--unverified]
+  pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
+  pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
 
 --root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
 The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
@@ -64,7 +69,9 @@ check prints APPLIED / NOT_APPLIED / UNKNOWN. undo shows a run's undo.ps1; it ne
 update-verify runs the updater's checks on files already on disk (no network, no download, no
 swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, optionally the zip
 (--file) and an extracted package folder (--stage, the folder holding App\\).
---list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.";
+--list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.
+--visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
+of --out (default: --root). The purge only lists what it would delete unless --yes.";
 
 #[derive(Default)]
 struct Args {
