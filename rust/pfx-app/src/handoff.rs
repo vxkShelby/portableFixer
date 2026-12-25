@@ -8,7 +8,7 @@
 //! exactly) and the Windows reports are not, and the README says so.
 
 use crate::json;
-use crate::preflight::{built_in_argv, run_built_in};
+use crate::preflight::built_in_argv;
 use crate::report::html::render_report_html;
 use pfx_core::exec::{run_bounded, CancelHandle, RunError, MAX_CAPTURED_BYTES};
 use pfx_core::integrity::sha256_hex;
@@ -16,7 +16,7 @@ use pfx_core::ops::ps_str;
 use pfx_core::plan::win_join;
 use pfx_core::ps_helpers::helpers_for;
 use pfx_core::pyjson::{dumps_indented_unicode, repr};
-use pfx_core::pystr::{splitlines, strip};
+use pfx_core::pystr::strip;
 use pfx_core::redaction::{self, redact_data, redact_text};
 use pfx_core::value::Value;
 use pfx_core::{audit, temp};
@@ -289,33 +289,11 @@ impl LocalNames {
     /// Refuses when the accounts cannot be read: Python then masks less and
     /// tells nobody.
     pub fn read() -> io::Result<LocalNames> {
-        let mut hosts: Vec<String> = Vec::new();
-        for name in [std::env::var("COMPUTERNAME").unwrap_or_default(), audit::hostname()] {
-            hosts.push(name.split('.').next().unwrap_or_default().to_owned());
-            hosts.push(name);
-        }
-        hosts.retain(|name| !strip(name).is_empty());
         let mut people = redaction::local_profile_names(None);
-        people.extend(local_account_names()?);
-        Ok(LocalNames { hosts, people })
-    }
-}
-
-/// The local accounts: one that never signed in, or was renamed, has no
-/// profile folder of its name. (Python asks NetUserEnum; deny.toml keeps the
-/// network-management calls out.)
-fn local_account_names() -> io::Result<Vec<String>> {
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        Import-Module \"$PSHOME\\Modules\\Microsoft.PowerShell.LocalAccounts\"; (Get-LocalUser).Name";
-    if !cfg!(windows) {
-        return Ok(Vec::new());
-    }
-    match run_built_in(SCRIPT, Duration::from_secs(30)) {
-        Ok(ended) if ended.exit_code == 0 => {
-            let names = String::from_utf8_lossy(&ended.stdout).into_owned();
-            Ok(splitlines(&names).into_iter().map(strip).filter(|n| !n.is_empty()).map(str::to_owned).collect())
-        }
-        _ => Err(io::Error::other("the account names of this PC could not be read, so they could not be masked")),
+        people.extend(redaction::local_account_names().ok_or_else(|| {
+            io::Error::other("the account names of this PC could not be read, so they could not be masked")
+        })?);
+        Ok(LocalNames { hosts: redaction::local_hostnames(), people })
     }
 }
 

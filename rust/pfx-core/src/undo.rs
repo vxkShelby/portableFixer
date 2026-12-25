@@ -24,7 +24,7 @@ use crate::ops::{
 use crate::plan::{is_item_id, references_backup_dir, undo_step as plain_undo_step, TargetUser};
 use crate::ps_helpers::helpers_for;
 use crate::pyjson::{self, repr, repr_opt};
-use crate::pystr::{collapse_whitespace, py_len};
+use crate::pystr::{collapse_whitespace, py_len, splitlines};
 use crate::resources::ps_text;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
@@ -418,8 +418,8 @@ pub fn ops_undo_step(
 
 /// An ops state file is a few KiB; anything bigger was not written by a run.
 pub const MAX_STATE_FILE: u64 = 1 << 20;
-/// undo.ps1 of the largest run stays far below this.
-pub const MAX_UNDO_SCRIPT: u64 = 4 << 20;
+/// `undo._MAX_SCRIPT_BYTES`: far above any real script.
+pub const MAX_UNDO_SCRIPT: u64 = 10 << 20;
 
 /// The file's bytes, refused when it is a link or junction (the folder is
 /// user-writable: review M5), not a plain file, or longer than `cap`.
@@ -449,7 +449,7 @@ pub fn check_undo_script(data: &[u8], run_id: &str) -> Result<String, String> {
     let body = data.strip_prefix(b"\xef\xbb\xbf").ok_or("no UTF-8 BOM - not written by PortableFix")?;
     let text = std::str::from_utf8(body).map_err(|_| "not UTF-8 - not written by PortableFix")?;
     let mut lines = text.lines();
-    if lines.next() != Some("# PortableFix undo script") || lines.next() != Some(&format!("# run_id: {run_id}")) {
+    if lines.next() != Some(TITLE_LINE) || lines.next() != Some(&format!("# run_id: {run_id}")) {
         return Err(format!("the header is not the one PortableFix writes for run {run_id}"));
     }
     // A CR only as part of CRLF (what Python's text mode writes on Windows): a
@@ -652,6 +652,102 @@ pub fn undo_outcome(action: &ActionDef, run: &RunResult, language: &str) -> Undo
 
 // --- undo.ps1 (undo.py) ----------------------------------------------------------
 
+const TITLE_LINE: &str = "# PortableFix undo script";
+/// Scripts of the first versions name no computer.
+const COMPUTER_LINE: &str = "# computer: ";
+const NO_STEPS_LINE: &str = "# No reversible changes were made in this run.";
+/// SHA-256 of each script by run id. HKLM: the state folder may be writable
+/// without administrator rights, this key is not, and it can be read without them.
+#[cfg(windows)]
+const HASH_KEY: &str = r"SOFTWARE\PortableFix\UndoScripts";
+
+/// `undo._record_sha256`: not possible without administrator rights, that script stays unverified.
+fn record_sha256(run_id: &str, sha256: &str) {
+    #[cfg(windows)]
+    if crate::win::create_registry_key(crate::win::Hive::LocalMachine, HASH_KEY) {
+        crate::win::set_registry_text(crate::win::Hive::LocalMachine, HASH_KEY, run_id, sha256);
+    }
+    #[cfg(not(windows))]
+    let _ = (run_id, sha256);
+}
+
+/// The script's SHA-256 when it is the one recorded as administrator when
+/// that run's undo.ps1 was written. None: the file was changed or planted, or
+/// the run was made without administrator rights or by an earlier version.
+pub fn verified_sha256(run_id: &str, script: &[u8]) -> Option<String> {
+    #[cfg(windows)]
+    let recorded = crate::win::registry_text(crate::win::Hive::LocalMachine, HASH_KEY, run_id).flatten();
+    #[cfg(not(windows))]
+    let recorded: Option<String> = None;
+    let sha256 = crate::integrity::sha256_hex(script);
+    (recorded.is_some_and(|r| !run_id.is_empty() && r == sha256)).then_some(sha256)
+}
+
+pub fn undo_script_path(state_dir: &Path, run_id: &str) -> PathBuf {
+    state_dir.join("Backups").join(run_id).join("undo.ps1")
+}
+
+/// `undo.read_run_script`: the text of the run's undo.ps1 on this PC and its
+/// [`verified_sha256`]; None when there is none or it has nothing to undo.
+/// Unlike Python a link is not followed.
+pub fn read_run_script(state_dir: &Path, run_id: &str) -> Option<(String, Option<String>)> {
+    if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let raw = read_capped_regular_file(&undo_script_path(state_dir, run_id), MAX_UNDO_SCRIPT).ok()?;
+    let text = std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)).ok()?;
+    let lines = splitlines(text);
+    if lines.first() != Some(&TITLE_LINE)
+        || lines.get(1).and_then(|l| l.strip_prefix("# run_id: ")) != Some(run_id)
+        || lines.contains(&NO_STEPS_LINE)
+        || lines.get(2).and_then(|l| l.strip_prefix(COMPUTER_LINE)).is_some_and(|pc| pc != crate::audit::hostname())
+    {
+        return None;
+    }
+    Some((text.to_owned(), verified_sha256(run_id, &raw)))
+}
+
+/// `undo.saved_steps_verified`: whether `steps` (newest first), read back from
+/// the resume file, are those of the run's verified undo.ps1. That file lies in
+/// the same folder, so its steps must not get into a recorded script unchecked.
+pub fn saved_steps_verified(state_dir: &Path, run_id: &str, steps: &[String]) -> bool {
+    steps.is_empty()
+        || matches!(read_run_script(state_dir, run_id), Some((text, Some(_)))
+            if text.replace("\r\n", "\n").contains(&step_lines(steps).join("\n")))
+}
+
+/// `undo.run_command`: the PowerShell line that runs exactly the script that
+/// was reviewed - read once, and the same bytes checked and run. None: this PC
+/// has no Windows PowerShell where it belongs.
+pub fn run_command(path: &Path, sha256: &str) -> Option<String> {
+    Some(format!(
+        "{} -NoProfile -ExecutionPolicy Bypass -Command {{ {}$b = [IO.File]::ReadAllBytes({}); \
+         $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; \
+         if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; \
+         . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))) }}",
+        crate::exec::powershell_executable()?,
+        ps_text().undo_safe_paths,
+        ps_str(&path.display().to_string()),
+    ))
+}
+
+/// Review3 H1: each step in its own scope and try/catch (undo.py).
+fn step_lines(steps: &[String]) -> Vec<String> {
+    let total = steps.len();
+    let step_lines = |(i, step): (usize, &String)| {
+        let number = i + 1;
+        [
+            format!("# undo step {number} of {total}"),
+            "& { try {".into(),
+            step.clone(),
+            format!(
+                "}} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}"
+            ),
+        ]
+    };
+    steps.iter().enumerate().flat_map(step_lines).collect()
+}
+
 /// `undo.create_undo_script`'s text; `generated` is the ISO timestamp line.
 pub fn undo_script_text(
     state_dir: &Path,
@@ -664,9 +760,9 @@ pub fn undo_script_text(
 ) -> String {
     let report = state_dir.join("Reports").join(format!("{hostname}_{run_id}.html"));
     let mut lines = vec![
-        "# PortableFix undo script".to_owned(),
+        TITLE_LINE.to_owned(),
         format!("# run_id: {run_id}"),
-        format!("# computer: {hostname}"),
+        format!("{COMPUTER_LINE}{hostname}"),
         format!("# generated: {generated}"),
         format!("# full report: {}", report.display()),
         format!("# audit log:   {}", crate::audit::audit_log_path(state_dir, run_id).display()),
@@ -691,7 +787,7 @@ pub fn undo_script_text(
         ]);
     }
     if steps.is_empty() {
-        lines.push("# No reversible changes were made in this run.".into());
+        lines.push(NO_STEPS_LINE.into());
     } else {
         let restore = &ps_text().undo_restore_paths;
         lines.push(
@@ -704,18 +800,9 @@ pub fn undo_script_text(
             lines.push(ps_text().harden_ps.trim_end().replace("exit 1", &format!("{restore}exit 1")));
             lines.push(String::new());
         }
-        // Review3 H1: each step in its own scope and try/catch (undo.py).
         lines.push("$__pfUndoFailed = 0".into());
+        lines.extend(step_lines(steps));
         let total = steps.len();
-        for (i, step) in steps.iter().enumerate() {
-            let number = i + 1;
-            lines.push(format!("# undo step {number} of {total}"));
-            lines.push("& { try {".into());
-            lines.push(step.clone());
-            lines.push(format!(
-                "}} catch {{ $script:__pfUndoFailed++; Write-Output ('FAILED: undo step {number} of {total}: ' + $_.Exception.Message) }} }}"
-            ));
-        }
         lines.push(format!(
             "if ($__pfUndoFailed) {{ Write-Output ('Undo finished with ' + $__pfUndoFailed + ' failure(s) - see the FAILED lines above.'); {restore}exit 1 }}"
         ));
@@ -726,13 +813,28 @@ pub fn undo_script_text(
 }
 
 /// `undo.create_undo_script`: Backups/<run_id>/undo.ps1, UTF-8 with BOM
-/// (Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page).
+/// (Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page). For
+/// steps of this run: [`undo_outcome`] gives none that Python calls unverified,
+/// [`ops_undo_step`] refuses a state file without the hash the run printed.
 pub fn create_undo_script(
     state_dir: &Path,
     run_id: &str,
     steps: &[String],
     irreversible: &[String],
     hive_backups: &[PathBuf],
+) -> std::io::Result<PathBuf> {
+    write_undo_script(state_dir, run_id, steps, irreversible, hive_backups, true)
+}
+
+/// [`create_undo_script`]; `verified` false: some step comes from a file that
+/// could have been changed, so the script's hash is not recorded.
+pub fn write_undo_script(
+    state_dir: &Path,
+    run_id: &str,
+    steps: &[String],
+    irreversible: &[String],
+    hive_backups: &[PathBuf],
+    verified: bool,
 ) -> std::io::Result<PathBuf> {
     let text = undo_script_text(
         state_dir,
@@ -743,11 +845,16 @@ pub fn create_undo_script(
         irreversible,
         hive_backups,
     );
-    let path = state_dir.join("Backups").join(run_id).join("undo.ps1");
+    let path = undo_script_path(state_dir, run_id);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, undo_script_bytes(&text))?;
+    // Hashed from memory, never read back from the folder.
+    let raw = undo_script_bytes(&text);
+    std::fs::write(&path, &raw)?;
+    if verified {
+        record_sha256(run_id, &crate::integrity::sha256_hex(&raw));
+    }
     Ok(path)
 }
 
@@ -796,7 +903,7 @@ mod tests {
     #[test]
     fn only_what_create_undo_script_writes_is_shown() {
         let dir = std::env::temp_dir().join(format!("pfx-undo-check-{}", std::process::id()));
-        let path = create_undo_script(&dir, "r1", &["Write-Output undo".into()], &[], &[]).unwrap();
+        let path = write_undo_script(&dir, "r1", &["Write-Output undo".into()], &[], &[], false).unwrap();
         let data = read_capped_regular_file(&path, MAX_UNDO_SCRIPT).unwrap();
         let text = check_undo_script(&data, "r1").unwrap();
         assert!(text.starts_with("# PortableFix undo script"));
@@ -996,7 +1103,7 @@ mod tests {
     #[test]
     fn undo_ps1_file_has_a_bom_and_the_os_line_separator() {
         let dir = std::env::temp_dir().join(format!("pfx-undo-{}", std::process::id()));
-        let path = create_undo_script(&dir, "R1", &["a\nb".into()], &[], &[]).unwrap();
+        let path = write_undo_script(&dir, "R1", &["a\nb".into()], &[], &[], false).unwrap();
         let raw = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(raw.starts_with(b"\xef\xbb\xbf"));

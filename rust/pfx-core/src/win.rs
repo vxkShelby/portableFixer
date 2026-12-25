@@ -28,6 +28,8 @@
 //! * [`local_time`] - `time.localtime` (`visits.py`, `retention.py`).
 //! * [`file_id`] - which file an open handle is (`os.lstat`'s st_dev and st_ino).
 //! * [`final_path`], [`delete_open`] - where an open file really is, and deleting exactly it (the purge).
+//! * [`create_registry_key`] - the key of the undo script hashes (`undo.py`).
+//! * [`local_accounts`] - NetUserEnum on this PC (`redaction.local_account_names`).
 //! * [`hold_mutex`] - `main._try_single_instance_lock`.
 //! * [`create_private_dir`] - `tempfile.mkdtemp`: a folder no other account can open (`handoff.py`).
 #![allow(unsafe_code)]
@@ -42,6 +44,9 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    NetApiBufferFree, NetUserEnum, FILTER_NORMAL_ACCOUNT, MAX_PREFERRED_LENGTH, USER_INFO_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -68,9 +73,9 @@ use windows_sys::Win32::System::Power::{
     GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
-    REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_SET_VALUE,
+    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSDomainName, WTSEnumerateProcessesW, WTSFreeMemory, WTSGetActiveConsoleSessionId,
@@ -919,6 +924,62 @@ pub fn process_images() -> Option<Vec<(u32, String)>> {
     Some(images)
 }
 
+/// The names of the local user accounts. None: Windows did not give (all of) them.
+pub fn local_accounts() -> Option<Vec<String>> {
+    let (mut buffer, mut read, mut total) = (std::ptr::null_mut(), 0u32, 0u32);
+    // SAFETY: a null server is this PC; buffer receives an array NetApi allocates, freed below;
+    // both counts are valid out pointers and the resume handle is optional.
+    let status = unsafe {
+        NetUserEnum(
+            std::ptr::null(),
+            0,
+            FILTER_NORMAL_ACCOUNT,
+            &mut buffer,
+            MAX_PREFERRED_LENGTH,
+            &mut read,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    let mut names = Vec::new();
+    if !buffer.is_null() {
+        for i in 0..read as usize {
+            // SAFETY: at level 0 buffer holds `read` USER_INFO_0, each with a NUL-terminated
+            // name in the same allocation.
+            names.push(unsafe { from_pwstr((*buffer.cast::<USER_INFO_0>().add(i)).usri0_name) });
+        }
+        // SAFETY: allocated by NetUserEnum, freed once, after the last use.
+        unsafe { NetApiBufferFree(buffer.cast()) };
+    }
+    (status == ERROR_SUCCESS).then_some(names)
+}
+
+/// Makes sure a key is there (and its parents); false when Windows refused.
+pub fn create_registry_key(hive: Hive, key: &str) -> bool {
+    let key = wide(key);
+    let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: key is NUL-terminated; handle receives a key handle, closed below; the rest is optional.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            hive.key(),
+            key.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut handle,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return false;
+    }
+    // SAFETY: the key this function opened, closed once.
+    unsafe { RegCloseKey(handle) };
+    true
+}
+
 /// Writes a REG_SZ value into an existing key; false when Windows refused.
 pub fn set_registry_text(hive: Hive, key: &str, name: &str, text: &str) -> bool {
     let data: Vec<u8> = wide(text).iter().flat_map(|unit| unit.to_le_bytes()).collect();
@@ -1218,15 +1279,10 @@ mod tests {
 
     #[test]
     fn registry_text_is_written_and_read_back() {
-        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteKeyW, REG_MULTI_SZ};
+        use windows_sys::Win32::System::Registry::{RegDeleteKeyW, REG_MULTI_SZ};
         let key = format!(r"Software\pfx-core-test-{}", std::process::id());
         assert!(!set_registry_text(Hive::CurrentUser, &key, "V", "x"), "a missing key is not created");
-        let mut handle: HKEY = std::ptr::null_mut();
-        // SAFETY: a NUL-terminated name and a valid out pointer; the handle is closed at once.
-        unsafe {
-            assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr(), &mut handle), 0);
-            RegCloseKey(handle);
-        }
+        assert!(create_registry_key(Hive::CurrentUser, &key));
         let missing = registry_text(Hive::CurrentUser, &key, "V");
         let written = set_registry_text(Hive::CurrentUser, &key, "V", "%TEMP% \u{17e}");
         let read = registry_text(Hive::CurrentUser, &key, "V");
