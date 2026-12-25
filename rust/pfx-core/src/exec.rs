@@ -44,7 +44,7 @@ use crate::plan::ExecutionPlan;
 use crate::value::Value;
 use std::ffi::OsString;
 use std::io::{PipeWriter, Read};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,7 +82,7 @@ pub fn powershell_executable() -> Option<String> {
 }
 
 #[cfg(feature = "elevated-tests")]
-static ALLOW_ELEVATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ALLOW_ELEVATED: AtomicBool = AtomicBool::new(false);
 
 /// Test-only opt-out of the elevation refusal: hosted CI runners are
 /// elevated, and the tests that run stub plans must still run there. Exists only with
@@ -183,17 +183,26 @@ pub fn child_environment(
 /// Lets another thread end the run (`ProcessCanceller`): a cancel before the
 /// process starts is remembered, so a click can never be lost to that race.
 #[derive(Clone, Default)]
-pub struct CancelHandle(Arc<AtomicU32>);
+pub struct CancelHandle {
+    cancels: Arc<AtomicU32>,
+    stopped: Arc<AtomicBool>,
+}
 
 impl CancelHandle {
+    /// A person's Cancel. One more during the cleanup command ends that too.
     pub fn cancel(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+    /// Nobody waits for the run any more: ends the action, never its cleanup.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.count() > 0
+        self.count() > 0 || self.stopped.load(Ordering::SeqCst)
     }
+    /// Only of [`CancelHandle::cancel`].
     fn count(&self) -> u32 {
-        self.0.load(Ordering::SeqCst)
+        self.cancels.load(Ordering::SeqCst)
     }
 }
 
@@ -436,11 +445,11 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
             sink.say("[PortableFix] Already applied - nothing to do (state check: APPLIED). Skipped.", true);
             return sink.out;
         }
-        if cancel.count() > 0 {
-            sink.say("[PortableFix] Action cancelled by user.", false);
-            sink.out.exit_code = CANCELLED_EXIT_CODE;
-            return sink.out;
-        }
+    }
+    if cancel.is_cancelled() {
+        sink.say("[PortableFix] Action cancelled by user.", false);
+        sink.out.exit_code = CANCELLED_EXIT_CODE;
+        return sink.out;
     }
     let inactivity = opts.inactivity.unwrap_or(INACTIVITY_TIMEOUT);
     let hard_cap = opts.hard_cap.unwrap_or(HARD_CAP);
@@ -457,7 +466,7 @@ pub fn run(plan: &ExecutionPlan, opts: &RunOptions, cancel: &CancelHandle, emit:
             cleanup(plan, &program, cancel, &mut |l| sink.say(l, false));
             TIMEOUT_EXIT_CODE
         }
-        End::Exited(_) if cancel.count() > 0 => {
+        End::Exited(_) if cancel.is_cancelled() => {
             sink.say("[PortableFix] Action cancelled by user.", false);
             cleanup(plan, &program, cancel, &mut |l| sink.say(l, false));
             CANCELLED_EXIT_CODE
@@ -575,7 +584,7 @@ fn run_process(
             std::thread::sleep(POLL);
         }
         let now = Instant::now();
-        if !killed && cancel.count() > 0 {
+        if !killed && cancel.is_cancelled() {
             killer.kill(&mut child);
             killed = true;
         }
@@ -672,7 +681,7 @@ pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) ->
                 break -1;
             }
         }
-        if !killed && cancel.count() > 0 {
+        if !killed && cancel.is_cancelled() {
             killer.kill(&mut child);
             killed = true;
         }
@@ -685,7 +694,7 @@ pub fn run_bounded(argv: &[String], timeout: Duration, cancel: &CancelHandle) ->
     // One PIPE_DRAIN for both: a grandchild may hold them open.
     let until = Instant::now() + PIPE_DRAIN;
     let (stdout, stderr) = (stdout.take(until), stderr.take(until));
-    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.count() > 0 })
+    Ok(Finished { exit_code, stdout, stderr, cancelled: cancel.is_cancelled() })
 }
 
 /// A pipe read on its own thread, as the output arrives.

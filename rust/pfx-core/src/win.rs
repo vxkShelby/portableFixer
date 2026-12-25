@@ -148,6 +148,14 @@ pub fn hold_mutex(name: &str) -> bool {
     !handle.is_null() && !existed
 }
 
+/// Holds the named mutex until this process ends, beside whoever has it
+/// already. False: Windows does not let this process have it.
+pub fn share_mutex(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated and outlives the call; no security attributes, not owned.
+    !unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) }.is_null()
+}
+
 /// `batch_resume.KeepAwake`: holds off sleep for this thread, or lets go.
 pub fn keep_awake(on: bool) {
     let required = if on { ES_SYSTEM_REQUIRED } else { 0 };

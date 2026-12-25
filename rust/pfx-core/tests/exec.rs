@@ -158,11 +158,15 @@ fn runs_started_together_keep_their_output() {
 fn cancel_before_the_start_is_not_lost() {
     let cancel = CancelHandle::default();
     cancel.cancel();
-    let script = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
-    let (out, shown, took) = run_with(script, RunOptions::default(), &cancel);
-    assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
-    assert_eq!(shown.last().map(String::as_str), Some("[PortableFix] Action cancelled by user."));
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    let stopped = CancelHandle::default();
+    stopped.stop();
+    let marker = std::env::temp_dir().join(format!("pfx-never-{}.txt", std::process::id()));
+    for cancel in [cancel, stopped] {
+        let (out, shown, _) = run_with(&format!("echo x> {}", marker.display()), RunOptions::default(), &cancel);
+        assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
+        assert_eq!(shown, ["[PortableFix] Action cancelled by user."]);
+        assert!(!marker.exists(), "the action was started");
+    }
 }
 
 #[test]
@@ -267,15 +271,48 @@ mod windows {
         let _ = std::fs::remove_file(&marker);
     }
 
+    /// What comes while the cleanup command runs, after a Cancel or a timeout:
+    /// the parent going away leaves it alone, one more Cancel ends it.
+    #[test]
+    fn only_a_further_cancel_ends_the_cleanup() {
+        exec::allow_elevated_for_tests();
+        for (timeout, again) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (program, args) = shell("ping -n 60 127.0.0.1");
+            let plan = ExecutionPlan::stub("x", args, Some(shell("ping -n 4 127.0.0.1").1));
+            let cancel = CancelHandle::default();
+            let hard_cap = Duration::from_secs(if timeout { 1 } else { 60 });
+            let opts = RunOptions { program: Some(program), hard_cap: Some(hard_cap), ..Default::default() };
+            let (canceller, mut last) = (cancel.clone(), String::new());
+            let out = exec::run(&plan, &opts, &cancel, &mut |line| {
+                last = line.to_owned();
+                let later = canceller.clone();
+                if line.contains("Cleaning up") {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(1));
+                        if again {
+                            later.cancel()
+                        } else {
+                            later.stop()
+                        }
+                    });
+                } else if !timeout && !line.starts_with("[PortableFix]") && !canceller.is_cancelled() {
+                    canceller.cancel();
+                }
+            });
+            assert_eq!(out.exit_code, if timeout { TIMEOUT_EXIT_CODE } else { CANCELLED_EXIT_CODE });
+            let whole = last == "[PortableFix] Cleanup after termination finished (exit 0).";
+            assert_eq!(whole, !again, "timeout {timeout}, another Cancel {again}: {last}");
+        }
+    }
+
     #[test]
     fn a_grandchild_started_at_once_is_in_the_job_too() {
         // The child starts suspended and runs only once the job holds it: a
         // grandchild it starts in its very first instant must die with it.
-        let cancel = CancelHandle::default();
-        cancel.cancel();
+        let opts = RunOptions { hard_cap: Some(Duration::ZERO), ..Default::default() };
         let (out, _, took) =
-            run_with("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1", RunOptions::default(), &cancel);
-        assert_eq!(out.exit_code, CANCELLED_EXIT_CODE);
+            run_with("start /b ping -n 60 127.0.0.1& ping -n 60 127.0.0.1", opts, &CancelHandle::default());
+        assert_eq!(out.exit_code, TIMEOUT_EXIT_CODE);
         assert!(!out.pipe_held, "a grandchild escaped the job");
         assert!(took < Duration::from_secs(10), "{took:?}");
     }

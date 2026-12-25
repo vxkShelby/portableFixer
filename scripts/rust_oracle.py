@@ -1132,7 +1132,9 @@ def compare_run_cli(pfx: Path) -> int:
 ENGINE_MODULE = """module_id: m93_engine
 category: DIAGNOSTICS
 actions:
-  - {id: t_wait, label_sk: \u010cakaj, label_en: Wait, risk: SAFE, command: "Write-Output 'going'; Start-Sleep 600", cleanup_command: "Write-Output 'cleaned up'"}
+  - {id: t_wait, label_sk: \u010cakaj, label_en: Wait, risk: SAFE, command: "Write-Output 'going'; Start-Sleep 600", cleanup_command: "Start-Sleep 4"}
+  - {id: t_slow, label_sk: Pomaly, label_en: Slow, risk: SAFE, hard_cap_sec: 25, command: "Write-Output 'going'; Start-Sleep 600", cleanup_command: "Start-Sleep 4"}
+  - {id: t_tick, label_sk: Tik, label_en: Tick, risk: SAFE, command: "Write-Output 'going'; while (1) { Start-Sleep 1; Write-Output 'tick' }"}
 """
 
 
@@ -1217,7 +1219,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
             }
             fields = {"items": item_ids} if item_ids else {}
             if not dry_run:
-                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE"})
+                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE", "backup": "declined"})
             started, *told, result = engine.ask(kind, action=action_id, **fields)
             rust = {k: v for k, v in result.items() if k not in ("type", "seq", "run_id")}
             rust["lines"] = [r["text"] for r in told if r["type"] == "line"]
@@ -1229,7 +1231,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 continue
             log = engine.log(result["run_id"])
             assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
-            assert dry_run or log[0]["warned"] == (action.risk.value != "SAFE"), log
+            assert dry_run or log[0]["warning_text"] == ("" if action.risk.value == "SAFE" else "accept_risk MODERATE, backup declined"), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
     checked = engine.ask("check", action="t_change")[-1]
@@ -1241,10 +1243,12 @@ def compare_engine(pfx: Path, app: Path) -> int:
     before = sorted(engine.state.rglob("*"))
     for code, kind, fields in [
         ("refused", "run", {"action": "t_change"}), ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE"}), ("refused", "check", {"action": "t_read"}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["gone"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"]}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done"}), ("refused", "check", {"action": "t_read"}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done", "items": ["gone"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
+        ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
         ("unknown_action", "run", {"action": "no_such"}),
     ]:
         reply = engine.ask(kind, **fields)[-1]
@@ -1253,8 +1257,8 @@ def compare_engine(pfx: Path, app: Path) -> int:
     assert bad["code"] == "bad_request", bad
     assert sorted(engine.state.rglob("*")) == before, "a refused request left a file"
 
-    def start_waiting() -> tuple[int, str]:
-        seq = engine.send("run", action="t_wait")
+    def start_waiting(action_id="t_wait") -> tuple[int, str]:
+        seq = engine.send("run", action=action_id)
         started, going = engine.read(), engine.read()
         assert going["text"] == "going", going
         return seq, started["run_id"]
@@ -1275,6 +1279,38 @@ def compare_engine(pfx: Path, app: Path) -> int:
         "[PortableFix] Action cancelled by user.", "[PortableFix] Cleanup after termination finished (exit 0)."], rest
     assert rest[-1]["exit_code"] == executor.CANCELLED_EXIT_CODE, rest
     assert [(e["action_id"], e["exit_code"]) for e in engine.log(run_id)] == [("action_started", None), ("t_wait", -3)]
+    # It goes away while the cleanup of a cancelled or timed-out run is at work: that one is finished.
+    for action_id, code in (("t_wait", executor.CANCELLED_EXIT_CODE), ("t_slow", executor.TIMEOUT_EXIT_CODE)):
+        engine = Engine(app, pfx)
+        _, run_id = start_waiting(action_id)
+        if action_id == "t_wait":
+            engine.send("cancel", run_id=run_id)
+        while not engine.read().get("text", "").startswith("[PortableFix] Cleaning up"):
+            pass
+        rest = [r for r in engine.close() if r["type"] != "result" or "exit_code" in r]
+        assert rest[0]["text"] == "[PortableFix] Cleanup after termination finished (exit 0).", rest
+        assert rest[-1]["exit_code"] == code, rest
+    # Nobody reads the replies any more, stdin is still open: the run is ended. No window can open meanwhile.
+    engine = Engine(app, pfx)
+    _, run_id = start_waiting("t_tick")
+    engine.process.stdout.close()
+    until = time.monotonic() + 60
+    while len(engine.log(run_id)) < 2 and time.monotonic() < until:
+        time.sleep(1)
+    assert [e["exit_code"] for e in engine.log(run_id)] == [None, executor.CANCELLED_EXIT_CODE]
+    assert update_swap.mutex_present(WINDOW_MUTEX)
+    engine.process.stdin.close()
+    assert engine.process.wait(60) == 0
+    engine.guard.cancel()
+    assert not update_swap.mutex_present(WINDOW_MUTEX)
+    # During an update it does not start; beside its parent's window it does.
+    for mutex, code in ((UPDATE_MUTEX, 1), (WINDOW_MUTEX, 0)):
+        handle, _ = update_swap.create_mutex(mutex)
+        try:
+            done = subprocess.run([str(app / "App" / "pfx.exe"), "engine"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60)
+        finally:
+            update_swap.close_handle(handle)
+        assert (done.returncode, bool(done.stdout)) == (code, code == 0), (mutex, done)
 
     # The same catalog in a folder anyone can write, without a signed manifest: the folder above App\\ is
     # found, and nothing of it is trusted.

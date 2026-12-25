@@ -208,7 +208,7 @@ P2.1; the window will use it from P2.2 on). Requests are JSON lines on its
 standard input, replies are JSON lines on its standard output. There is no
 pipe name and no pairing: only the parent holds the two ends. The message
 shapes are those of section 5 of the broker document, without `catalog`,
-`undo`, `bye` and the consent window, and with `accept_risk`.
+`undo`, `bye` and the consent window, and with `accept_risk` and `backup`.
 
 **Start.** `--root`, `--state-dir`, `--language` (default `en`) and `--user` mean what they
 mean for `pfx run` and hold for every request. The catalog is loaded and
@@ -218,7 +218,8 @@ verified once. The first line is
 {"type": "hello", "seq": null, "protocol": 1, "version": "1.25.0", "errors": []}
 ```
 
-`errors` names the modules that did not load. Without that line (exit code 1
+`errors` names the modules that did not load. It does not start while an
+update is being installed. Without that line (exit code 1
 or 2, the reason on stderr) nothing was started: the caller uses its own engine.
 A caller that knows another `protocol` must not go on.
 
@@ -229,7 +230,7 @@ A caller that knows another `protocol` must not go on.
 | `check` | `action` | the action's state check |
 | `items` | `action` | the action's item listing |
 | `preview` | `action`, `items`? | `pfx run`: the DRY-RUN |
-| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`) | `pfx run --apply` |
+| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `backup`? (`done`, `declined`) | `pfx run --apply` |
 | `cancel` | `run_id` | ends the run in progress: the whole process tree, then the cleanup command; a second one ends the cleanup too |
 
 Each has a `seq`, a whole number higher than in every accepted request before.
@@ -266,8 +267,10 @@ Replies are ASCII and have no upper limit in length (`output` alone can be over
 1 MiB), so the parent must keep reading, also while it writes.
 
 **The end.** When its input ends, because the parent closed it or died, the
-engine cancels the run in progress, runs its cleanup command, writes its
-records and ends with code 0. A last line without a line break is ignored. If the engine
+engine ends the run in progress, lets its cleanup command finish (also when a
+Cancel or a time-out had started it), writes the records and ends with code 0.
+A reply that cannot be written ends the run too. The engine holds the window's
+mutex from its start to its end, beside the window: until it is done no new window opens. A last line without a line break is ignored. If the engine
 itself dies, the tree it started ends with it. A run with `started` but no
 `result` or `error` may have changed the system: it must not be run again by
 another engine without asking.
@@ -276,11 +279,14 @@ another engine without asking.
 `run_one`, `exec::run`): only a verified catalog, and never `--unverified`
 elevated or in a release build; the %TEMP% protection; items only while they
 are still listed; `action_started` on record before anything changes; the audit
-entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action, and is written
-into `action_started`. An action that restarts Windows is refused, whatever was accepted.
+entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `backup` must say
+what became of the restore point (for DESTRUCTIVE also of the registry backup):
+`done`, or `declined` when a person chose to go on without it. DESTRUCTIVE
+runs only with `done`, which is stricter than the 1.x window: a parent must not
+send such a refusal on to another engine. Both are written into `action_started`. An action that restarts Windows is refused, whatever was accepted.
 
 **What stays with the parent**, as `pfx run` does not do it either: asking the technician
-(`accept_risk` is the answer, the engine cannot check that somebody gave it),
+(`accept_risk` and `backup` are the answers, the engine cannot check them),
 the pre-flight checks, the restore point and the registry backup before a
 change, the order of a batch, masking what it shows for a client
 (`--redact` is refused, because `output` is the full record).
@@ -289,7 +295,22 @@ change, the order of a batch, masking what it shows for a client
 `Logs/<run_id>.jsonl` and `Backups/<run_id>/` (undo.ps1, the ops state, the
 logs of a scanner). They never touch the files of the parent's run. A
 parent that keeps one record for a whole session adds the result to it:
-`undo_steps` holds the text for its undo.ps1.
+`undo_steps` holds the text for its undo.ps1. Whatever collects the files of a
+run (the hand-over package: scanner logs) must look under the engine's run ids too.
+
+**For the parent (P2.2):**
+
+- Pass `--user` and `--profile` (and `--admin-protection`) of the user the window
+  found, so that both work on the same profile. They, the settings and the
+  catalog are read once: end the engine and start a new one when the
+  language, `allow_modified_modules` or the target user changes.
+- Read stdout on a thread of its own, from the start; a parent that only reads
+  between its writes can block both. Give a request a deadline (longer than the action's
+  hard cap plus 120 s for the cleanup) after which the engine is killed; its
+  tree ends with it.
+- Before an update or "Restart as administrator": close the engine's stdin and
+  wait until the process has ended. It holds the window's mutex, and
+  `App\pfx.exe` cannot be replaced while it runs.
 
 ## Build and test
 
@@ -568,6 +589,7 @@ Phase 2a:
 - **undo.ps1** is written byte for byte like Python's text-mode
   `write_text`: BOM, CRLF on Windows (every `\n`, also inside a step), LF
   on other systems (`undo::undo_script_bytes`).
+- **A Cancel before the start** starts nothing (Python starts the process and ends it).
 - **Ctrl+C** (phase 2b) cancels like Python's KeyboardInterrupt handler; then
   Python stops, while `pfx` still writes the audit entry (exit code -3).
 - **Reading undo.ps1** never follows a link (Python does), and `pfx run

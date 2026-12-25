@@ -108,6 +108,8 @@ struct Args {
     apply: bool,
     /// What the program that drives the engine accepted for this run; no switch sets it.
     accept_risk: Option<RiskLevel>,
+    /// What it says about the backup before an action above SAFE.
+    backup: Option<engine::Backup>,
     language: String,
     redact: bool,
     positional: Vec<String>,
@@ -363,13 +365,19 @@ fn is_elevated() -> bool {
 }
 
 /// Why this action must not be applied, if it must not.
-fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>) -> Option<String> {
+fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>, backup: Option<engine::Backup>) -> Option<String> {
     let accepted = accepted.unwrap_or(RiskLevel::Safe);
     if action.risk.rank() > accepted.rank() {
         return Some(format!("{} is {} - the accepted risk is {}", action.id, action.risk.as_str(), accepted.as_str()));
     }
     if action.restarts_pc {
         return Some(format!("{} restarts Windows - not run headless", action.id));
+    }
+    if action.risk != RiskLevel::Safe && backup.is_none() {
+        return Some(format!("{} is {} - backup must be given: done or declined", action.id, action.risk.as_str()));
+    }
+    if action.risk == RiskLevel::Destructive && backup != Some(engine::Backup::Done) {
+        return Some(format!("{} is DESTRUCTIVE - not run without a backup", action.id));
     }
     None
 }
@@ -511,7 +519,7 @@ fn run_one(
 ) -> Result<Option<Ran>, String> {
     let (module, action) = find_action(args, catalog)?;
     if args.apply {
-        if let Some(why) = apply_refusal(action, args.accept_risk) {
+        if let Some(why) = apply_refusal(action, args.accept_risk, args.backup) {
             return Err(format!("refused: {why}"));
         }
     }
@@ -624,7 +632,8 @@ fn run_action(
         if let Some(accepted) = args.accept_risk.filter(|_| action.risk != RiskLevel::Safe) {
             begun.decision = "proceed".into();
             begun.warned = true;
-            begun.warning_text = format!("accept_risk {}", accepted.as_str());
+            let backup = args.backup.map_or("not given", engine::Backup::as_str);
+            begun.warning_text = format!("accept_risk {}, backup {backup}", accepted.as_str());
         }
         audit::append_entry(&state_dir, run_id, &begun)
             .map_err(|e| format!("refused: the audit log could not be written, nothing was changed: {e}"))?;
@@ -929,14 +938,23 @@ mod tests {
     #[test]
     fn temp_cleanups_are_no_longer_refused_but_above_safe_still_is() {
         let temp = action(|a| a.id == "user_temp");
-        assert_eq!(apply_refusal(&temp, None), None);
+        use engine::Backup::{Declined, Done};
+        assert_eq!(apply_refusal(&temp, None, None), None);
         let moderate = action(|a| a.risk == RiskLevel::Moderate && !a.restarts_pc);
-        assert!(apply_refusal(&moderate, None).unwrap().contains("SAFE"));
-        assert_eq!(apply_refusal(&moderate, Some(RiskLevel::Moderate)), None);
-        let destructive = action(|a| a.risk == RiskLevel::Destructive);
-        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate)).unwrap().contains("MODERATE"));
+        assert!(apply_refusal(&moderate, None, Some(Done)).unwrap().contains("SAFE"));
+        assert!(apply_refusal(&moderate, Some(RiskLevel::Moderate), None).unwrap().contains("backup must be given"));
+        for backup in [Done, Declined] {
+            assert_eq!(apply_refusal(&moderate, Some(RiskLevel::Moderate), Some(backup)), None);
+        }
+        let destructive = action(|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
+        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(Done)).unwrap().contains("MODERATE"));
+        assert_eq!(apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Done)), None);
+        let without = apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Declined));
+        assert!(without.unwrap().contains("not run without a backup"));
         let restarts = action(|a| a.restarts_pc);
-        assert!(apply_refusal(&restarts, Some(RiskLevel::Destructive)).unwrap().contains("restarts Windows"));
+        assert!(apply_refusal(&restarts, Some(RiskLevel::Destructive), Some(Done))
+            .unwrap()
+            .contains("restarts Windows"));
     }
 
     #[test]

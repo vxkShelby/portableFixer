@@ -10,7 +10,7 @@
 //! and verified once, at the start.
 //!
 //! When stdin ends (the parent closed it or died) the run in progress is
-//! cancelled, its records are written, and pfx ends.
+//! ended, its cleanup command finishes, its records are written, and pfx ends.
 
 use crate::{Args, Catalog, Event};
 use pfx_core::exec::{CancelHandle, RunOutcome};
@@ -53,6 +53,7 @@ enum Request {
         items: Vec<String>,
         language: Option<Language>,
         accept_risk: Option<AcceptRisk>,
+        backup: Option<Backup>,
     },
     Cancel {
         seq: u64,
@@ -72,6 +73,25 @@ enum Language {
 enum AcceptRisk {
     Moderate,
     Destructive,
+}
+
+/// The restore point (and for DESTRUCTIVE the registry backup) before the
+/// action, as the parent tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backup {
+    Done,
+    /// Not made, and a person chose to go on.
+    Declined,
+}
+
+impl Backup {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Backup::Done => "done",
+            Backup::Declined => "declined",
+        }
+    }
 }
 
 type Fields = Vec<(&'static str, Value)>;
@@ -100,33 +120,34 @@ pub fn error(seq: Option<u64>, code: &str, why: &str) -> Value {
     reply("error", seq, vec![("code", text(code)), ("text", text(why))])
 }
 
-/// One line, ASCII only: the parent's code page does not matter.
-pub fn send(reply: &Value) {
+/// One line, ASCII only: the parent's code page does not matter. False: nobody
+/// can read it any more.
+pub fn send(reply: &Value) -> bool {
     let line = pyjson::dumps(reply, true) + "\n";
     let mut stdout = std::io::stdout().lock();
-    // A parent that is gone also closed stdin, which ends the engine.
-    let _ = stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush());
+    stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()).is_ok()
 }
 
 fn lock(current: &Current) -> MutexGuard<'_, Option<(String, CancelHandle)>> {
     current.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn cancel(current: &Current) {
+/// The parent is gone: ends the run in progress, but not its cleanup.
+fn stop(current: &Current) {
     if let Some((_, run)) = &*lock(current) {
-        run.cancel();
+        run.stop();
     }
 }
 
 /// The request as the command line of the same command of pfx. `start` gives
 /// the folders and the user; everything of a single run comes from the request.
 fn job(request: Request, start: &Args) -> (u64, Args) {
-    let (command, apply, seq, action, items, language, accepted) = match request {
-        Request::Check { seq, action } => ("check", false, seq, action, vec![], None, None),
-        Request::Items { seq, action } => ("items", false, seq, action, vec![], None, None),
-        Request::Preview { seq, action, items } => ("run", false, seq, action, items, None, None),
-        Request::Run { seq, action, items, language, accept_risk } => {
-            ("run", true, seq, action, items, language, accept_risk)
+    let (command, apply, seq, action, items, language, accepted, backup) = match request {
+        Request::Check { seq, action } => ("check", false, seq, action, vec![], None, None, None),
+        Request::Items { seq, action } => ("items", false, seq, action, vec![], None, None, None),
+        Request::Preview { seq, action, items } => ("run", false, seq, action, items, None, None, None),
+        Request::Run { seq, action, items, language, accept_risk, backup } => {
+            ("run", true, seq, action, items, language, accept_risk, backup)
         }
         Request::Cancel { .. } => unreachable!("answered by serve"),
     };
@@ -144,6 +165,7 @@ fn job(request: Request, start: &Args) -> (u64, Args) {
             AcceptRisk::Moderate => RiskLevel::Moderate,
             AcceptRisk::Destructive => RiskLevel::Destructive,
         }),
+        backup,
         ..start.clone()
     };
     (seq, args)
@@ -217,7 +239,7 @@ fn serve(mut input: impl BufRead, send: Send, start: &Args, current: &Current, w
                 });
             }));
         }
-        cancel(current);
+        stop(current);
     });
 }
 
@@ -274,14 +296,26 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
     if args.redact {
         return Err("--redact: a result holds the full output, the program that shows it masks it".into());
     }
+    if let Some(why) = crate::query::engine_refusal() {
+        return Err(format!("refused: {why}"));
+    }
     let catalog = crate::runnable_catalog(args)?;
     crate::note_state_dir(args.state_dir.as_ref().map_or(&args.root, |dir| Path::new(dir)));
     let current = Current::default();
     #[cfg(windows)]
     {
         let current = current.clone();
-        pfx_core::win::on_ctrl_c(move || cancel(&current));
+        pfx_core::win::on_ctrl_c(move || {
+            if let Some((_, run)) = &*lock(&current) {
+                run.cancel();
+            }
+        });
     }
+    let send = |reply: &Value| {
+        if !send(reply) {
+            stop(&current);
+        }
+    };
     send(&reply(
         "hello",
         None,
@@ -420,6 +454,8 @@ mod tests {
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":"moderate"}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":"REQUIRES_REBOOT"}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":true}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","backup":"no"}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","backup":true}"#, Some(1)),
             // Repeated and unknown keys, and what a request may never carry.
             (r#"{"type":"run","seq":1,"action":"a","action":"b"}"#, Some(1)),
             (r#"{"type":"check","type":"run","seq":1,"action":"a"}"#, Some(1)),
@@ -513,10 +549,13 @@ mod tests {
         assert_eq!(ask(r#"{"type":"check","seq":1,"action":"../x"}"#.into()).0, "unknown_action");
         let moderate = id(&|a| a.risk == RiskLevel::Moderate && !a.restarts_pc);
         assert!(run(&moderate, "").1.contains("the accepted risk is SAFE"));
-        let destructive = id(&|a| a.risk == RiskLevel::Destructive);
+        let destructive = id(&|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
         assert!(run(&destructive, r#","accept_risk":"MODERATE""#).1.contains("the accepted risk is MODERATE"));
         let restarts = id(&|a| a.restarts_pc);
-        assert!(run(&restarts, r#","accept_risk":"DESTRUCTIVE""#).1.contains("restarts Windows"));
+        assert!(run(&moderate, r#","accept_risk":"MODERATE""#).1.contains("backup must be given"));
+        let declined = run(&destructive, r#","accept_risk":"DESTRUCTIVE","backup":"declined""#);
+        assert!(declined.1.contains("not run without a backup"));
+        assert!(run(&restarts, r#","accept_risk":"DESTRUCTIVE","backup":"done""#).1.contains("restarts Windows"));
         let plain = id(&|a| a.risk == RiskLevel::Safe && a.items_command.is_none() && a.check_command.is_none());
         assert!(run(&plain, r#","items":["x"]"#).1.contains("takes no items"));
         for kind in ["check", "items"] {
