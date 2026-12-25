@@ -997,7 +997,7 @@ Tieto kroky vyžadujú zdroje mimo repozitára a robia sa ručne:
    `Data\PortableFix-SelfSigned.cer` nie je podpisom ničoho, čo sa
    distribuuje - neimportuj ho do žiadneho úložiska certifikátov. Na
    distribúciu bez varovaní treba komerčný certifikát na podpisovanie kódu
-   (OV/EV); `build.ps1` potom podpíše oba súbory na správnom mieste
+   (OV/EV); `build.ps1` potom podpíše tieto súbory aj `pfx.exe` na správnom mieste
    postupnosti - exe ešte pred vygenerovaním `Data/SHA256SUMS`, pretože exe
    podpísané dodatočne už nesedí so svojím manifestom a každá kópia ho
    hlási ako zmenený:

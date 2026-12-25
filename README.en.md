@@ -1009,7 +1009,7 @@ These steps need resources outside the repo and are done by hand:
    SmartScreen and Smart App Control may warn on the first start.
    `Data\PortableFix-SelfSigned.cer` is not the signature of anything
    shipped - do not import it into any certificate store. Warning-free distribution needs a commercial
-   code-signing certificate (OV/EV); `build.ps1` then signs both files at
+   code-signing certificate (OV/EV); `build.ps1` then signs them and `pfx.exe` at
    the right point of the pipeline - the exe before `Data/SHA256SUMS` is
    generated, because an exe signed afterwards no longer matches its
    manifest and every copy reports it as tampered:
