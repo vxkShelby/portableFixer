@@ -105,7 +105,7 @@ def test_selected_ids_reach_the_command_as_data_not_code(tmp_path):
 def test_a_list_changed_after_it_was_written_stops_the_command_and_its_cleanup(tmp_path, swapped):
     # The state folder is often a USB stick: the elevated child must not act on
     # ids nobody chose, nor run on when the file is gone.
-    path = items.write_items_file(tmp_path / "it's $x.txt", ["one"])
+    path = items.write_items_file(tmp_path / "it's $x žšč.txt", ["one"])
     plan = build_execution_plan("Write-Output ('RAN ' + $__pfItems)", dry_run=False, items_file=path, item_ids=["one"],
                                 cleanup_command="Write-Output ('RAN ' + $__pfItems)")
     if swapped is None:
@@ -117,6 +117,7 @@ def test_a_list_changed_after_it_was_written_stops_the_command_and_its_cleanup(t
         run = PlanRun(plan)
         assert run.run() == 1
         assert len(run.captured_output) == 1 and "the action was not run" in run.captured_output[0], run.captured_output
+        assert str(path) in run.captured_output[0], run.captured_output
 
 
 def test_an_empty_list_runs_with_no_items(tmp_path):

@@ -107,7 +107,9 @@ def ps_text() -> dict:
     return {
         "helpers": [[name, body] for name, body in ps_helpers.HELPERS.items()],
         "harden_ps": backup_acl.HARDEN_PS,
+        "undo_save_paths": undo.SAVE_PATHS_PS,
         "undo_safe_paths": undo.SAFE_PATHS_PS,
+        "undo_restore_paths": undo.RESTORE_PATHS_PS,
         "ops_engine": ops._ENGINE,
         "ops_apply": ops._APPLY,
         "ops_hive_funcs": ops._HIVE_FUNCS,

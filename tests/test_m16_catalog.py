@@ -592,13 +592,13 @@ def test_m16_machine_wide_uses_literal_paths_for_registry_access():
 
 def test_m16_machine_wide_undo_script_starts_with_the_backup_folder_hardening(tmp_path):
     from portablefix import undo
-    from portablefix.backup_acl import HARDEN_PS, references_backup_dir
+    from portablefix.backup_acl import references_backup_dir
 
     step = _m16(MW_ID).undo_command
     assert references_backup_dir(step)
     text = undo.create_undo_script(tmp_path, "run1", steps=[step]).read_text(encoding="utf-8-sig")
-    assert HARDEN_PS.rstrip() in text
-    assert text.index(HARDEN_PS.rstrip()) < text.index(step)
+    assert undo.SECURE_BACKUP_DIR_PS in text
+    assert text.index(undo.SECURE_BACKUP_DIR_PS) < text.index(step)
 
 
 # --- M9 / M15: whose hive the reports read; repairs check what they started ---

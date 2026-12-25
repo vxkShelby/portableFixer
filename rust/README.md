@@ -607,7 +607,9 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
     differ or cannot be read. The hash is made from the ids in memory, never
     from the file. The ops state goes the other way: the command prints the
     hash of what it saved, `undo::undo_outcome` refuses another file (as
-    `ops.undo_step`). undo.ps1 itself lies there too (P1.12, below).
+    `ops.undo_step`), and also any file when the run printed no hash (Python
+    accepts that one, for commands of its earlier versions).
+    undo.ps1 itself lies there too (P1.12, below).
   - **M3, PATH (CWE-426)** (fixed): an elevated child gets the Windows folders
     only. The catalog starts winget through `Get-PfWinget`, which returns the
     App Installer package under Program Files after an ACL check. Not elevated,
@@ -655,9 +657,11 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   them, so signing or an HMAC is out of scope until the broker keeps state
   under ACL-protected `%ProgramData%`. What is done: state-file values are
   type-checked and quoted (keys, services and tasks come from the catalog
-  only); a state file is compared with the hash its run printed; undo.ps1
-  takes programs and modules from the Windows folders only (its first lines
-  set PATH and PSModulePath, `undo.SAFE_PATHS_PS`); both files are size-capped and refused when they are a link;
+  only); a state file is used only when it has the hash its run printed;
+  undo.ps1 takes programs from the Windows folders and modules from Windows
+  and Program Files only (its first lines set PATH and PSModulePath,
+  `undo.SAFE_PATHS_PS`; its exits put the window's own values back);
+  both files are size-capped and refused when they are a link;
   `pfx undo` shows only a file shaped like the one PortableFix writes
   (BOM, UTF-8, this run's header, no control, bare-CR or bidi/format
   characters) and prints its
