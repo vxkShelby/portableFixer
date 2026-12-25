@@ -7,6 +7,7 @@
 //!     pfx undo <run-id> [--state-dir DIR]
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+//!     pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE]   (as PortableFix.exe)
 //!     pfx --visits | --purge-client-data [--yes]   (as PortableFix.exe)
 //!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
 //!
@@ -39,6 +40,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod client_data;
+#[cfg(windows)]
+mod preset;
 mod query;
 
 const USAGE: &str = "usage:
@@ -52,6 +55,8 @@ const USAGE: &str = "usage:
   pfx undo <run-id> [--state-dir DIR]
   pfx verify [--root DIR]
   pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
+  pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
+      [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --symptom \"<text>\" [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
@@ -69,6 +74,9 @@ check prints APPLIED / NOT_APPLIED / UNKNOWN. undo shows a run's undo.ps1; it ne
 update-verify runs the updater's checks on files already on disk (no network, no download, no
 swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, optionally the zip
 (--file) and an extracted package folder (--stage, the folder holding App\\).
+--preset runs a built-in or saved preset, or a preset file, as PortableFix.exe does: a DRY-RUN
+unless --live, which refuses everything above SAFE that --accept-risk does not cover (MODERATE also
+covers REQUIRES_REBOOT). A value is a file only when it ends in .json or contains \\ or /. No report yet.
 --list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.
 --visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
 of --out (default: --root). The purge only lists what it would delete unless --yes.";
