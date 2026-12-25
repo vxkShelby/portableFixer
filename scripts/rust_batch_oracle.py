@@ -400,6 +400,8 @@ def cases(out: Path) -> int:
 # --- full_diagnostic for real ------------------------------------------------
 
 PRESET = "full_diagnostic"
+# Get-PhysicalDisk gives the disks in no fixed order.
+ANY_ORDER = {"physical_disks", "disk_reliability_counters"}
 
 
 def _audit(state: Path) -> list[dict]:
@@ -428,6 +430,10 @@ def compare(first: Path, rust: Path, last: Path) -> int:
         name = ours["action_id"]
         for field in before.keys() | ours.keys():
             a, r, b = before.get(field), ours.get(field), after.get(field)
+            if name in ANY_ORDER and field == "output":
+                a, r, b = ("\n".join(sorted((x or "").split("\n"))) for x in (a, r, b))
+            elif name in ANY_ORDER and field in ("findings", "metrics"):
+                a, r, b = (x and sorted(x, key=repr) for x in (a, r, b))
             if field in ("timestamp", "run_id", "duration_sec") or r in (a, b):
                 continue
             if field == "output" and name != "batch_duration":
