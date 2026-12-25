@@ -4,7 +4,7 @@ runner, with winget itself stubbed out."""
 
 import json
 
-from PySide6.QtWidgets import QCheckBox, QLabel, QMessageBox
+from PySide6.QtWidgets import QLabel, QMessageBox
 
 from portablefix import winget_updates
 from portablefix.audit_log import audit_log_path
@@ -12,7 +12,10 @@ from portablefix.gui.main_window import MainWindow, _thread_running
 from portablefix.models import ModuleCategory
 from portablefix.settings import Settings
 
-from test_gui_main_window import _audit_entries, _make_base_dir, _panel_button, _panel_console_text, _stub_restore_point
+from test_gui_main_window import (
+    _audit_entries, _make_base_dir, _panel_button, _panel_console_text, _panel_rows, _primary_button,
+    _stub_restore_point, _tool_page,
+)
 
 _EXPORT = {
     "Sources": [
@@ -44,11 +47,11 @@ def _window(qtbot, tmp_path, monkeypatch, run_id, dry_run, write_file=True, igno
 
 
 def _rows(card):
-    return {cb.toolTip(): cb for cb in card.findChildren(QCheckBox) if cb.toolTip().startswith("Fake.")}
+    return {cb.toolTip(): cb for cb in _panel_rows(card) if cb.toolTip().startswith("Fake.")}
 
 
 def _open_set(qtbot, window, card):
-    _panel_button(card, window._t("winget_std_button")).click()
+    _tool_page(card).tabs.setCurrentIndex(1)
     qtbot.waitUntil(lambda: len(_rows(card)) == 3, timeout=10000)
     return _rows(card)
 
@@ -62,14 +65,14 @@ def test_standard_set_lists_apps_with_the_installed_one_unticked(qtbot, tmp_path
     # An unknown source is listed but can never be ticked or installed.
     assert not rows["Fake.Corp"].isChecked() and not rows["Fake.Corp"].isEnabled()
     assert window._t("winget_std_unsupported_suffix") in rows["Fake.Corp"].text()
-    assert _panel_button(card, window._t("winget_std_install_button")).isEnabled()
+    assert _primary_button(card).isEnabled()
     banner = window._t("winget_std_listed").format(count=3, installed=1)
     assert any(lb.text() == banner for lb in card.findChildren(QLabel))
 
 
 def test_standard_set_missing_file_says_where_to_put_it(qtbot, tmp_path, monkeypatch):
     window, card = _window(qtbot, tmp_path, monkeypatch, "run_std_missing", True, write_file=False)
-    _panel_button(card, window._t("winget_std_button")).click()
+    _tool_page(card).tabs.setCurrentIndex(1)
     text = window._t("winget_std_missing").format(path=winget_updates.standard_apps_path(tmp_path))
     assert any(lb.text() == text for lb in card.findChildren(QLabel))
     assert _rows(card) == {}
@@ -80,7 +83,7 @@ def test_standard_set_dry_run_only_previews_the_install_commands(qtbot, tmp_path
     monkeypatch.setattr(winget_updates, "install_package", lambda app, **_: installed.append(app) or (True, "", 0))
     window, card = _window(qtbot, tmp_path, monkeypatch, "run_std_dry", True)
     _open_set(qtbot, window, card)
-    _panel_button(card, window._t("winget_std_install_button")).click()
+    _primary_button(card).click()
     assert installed == [] and window._winget_update_runner is None
     console = _panel_console_text(card)
     assert "[DRY-RUN] winget install --id Fake.Browser --exact --source winget --scope machine" in console
@@ -103,7 +106,7 @@ def test_standard_set_installs_the_ticked_apps_one_by_one_through_the_runner(qtb
     shown = []
     monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *a: shown.append(text) or QMessageBox.Yes)
 
-    _panel_button(card, window._t("winget_std_install_button")).click()
+    _primary_button(card).click()
 
     summary = window._t("winget_std_summary").format(ok=2, failed=0)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
@@ -115,15 +118,13 @@ def test_standard_set_installs_the_ticked_apps_one_by_one_through_the_runner(qtb
     assert [e["action_id"] for e in entries] == ["Fake.Browser", "Fake.Zip"]
     assert entries[0]["command"].startswith("winget install --id Fake.Browser --exact")
     # The run ends with a fresh update scan, which leaves the install mode.
-    assert _panel_button(card, window._t("winget_update_selected_button"))
+    assert _primary_button(card).text() == window._t("winget_update_selected_button")
 
 
 def test_unignore_during_a_standard_set_install_neither_rescans_nor_loses_the_audit_entry(qtbot, tmp_path, monkeypatch):
     # G2-1: an Unignore click mid-run rescanned, wiped the rows and the run's
     # package lookup, and the finished install was never logged.
     import threading
-
-    from PySide6.QtWidgets import QPushButton
 
     _stub_restore_point(monkeypatch)
     release = threading.Event()
@@ -141,11 +142,11 @@ def test_unignore_during_a_standard_set_install_neither_rescans_nor_loses_the_au
     monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: scans.append(1) or [])
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
 
-    _panel_button(card, window._t("winget_std_install_button")).click()
+    _primary_button(card).click()
     qtbot.waitUntil(lambda: installed == ["Fake.Browser"], timeout=10000)
-    name = window._t("a11y_winget_unignore").format(name="Fake.Old")
-    next(b for b in card.findChildren(QPushButton) if b.accessibleName() == name).click()
-    assert scans == [] and "Fake.Old" not in window.settings.winget_ignored_ids
+    # The ignored list is a tab now, and the tabs are locked while a run goes on.
+    assert not _tool_page(card).tabs.isEnabled()
+    assert scans == []
     release.set()
 
     qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)

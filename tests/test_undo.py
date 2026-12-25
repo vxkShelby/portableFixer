@@ -329,3 +329,24 @@ def test_script_hashes_are_kept_in_the_registry(monkeypatch):
         assert _recorded_sha256("run_r") == "ab" * 32 and _recorded_sha256("run_x") is None
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
+
+def test_script_outline_reads_back_the_steps_and_what_cannot_be_reverted(tmp_path):
+    from portablefix.undo import script_outline
+
+    path = create_undo_script(
+        tmp_path, "run_outline", steps=["Undo-Two\nWrite-Output 'second line'", "Undo-One"],
+        irreversible=["Uninstall: Some Toolbar", "Reset the\nfirewall"],
+    )
+    steps, irreversible = script_outline(path.read_text(encoding="utf-8-sig"))
+    assert steps == ["Undo-Two\nWrite-Output 'second line'", "Undo-One"]
+    assert irreversible == ["Uninstall: Some Toolbar", "Reset the firewall"]
+
+
+def test_script_outline_of_a_text_without_steps_is_none(tmp_path):
+    from portablefix.undo import script_outline
+
+    assert script_outline(create_undo_script(tmp_path, "run_empty").read_text(encoding="utf-8-sig")) is None
+    assert script_outline("Remove-Item C:\\ -Recurse") is None
+    # A step marker without the wrapper this app writes is not taken for a step.
+    assert script_outline("# undo step 1 of 1\nRemove-Item C:\\ -Recurse") is None

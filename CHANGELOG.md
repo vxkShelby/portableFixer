@@ -10,6 +10,86 @@ this repository.
 
 ## Unreleased
 
+- The interface has a new look: calmer colours, one accent, and red only for
+  what really changes the PC.
+- Hardware tests: every test has a "Not tested" button, the keyboard test can
+  be left with the keyboard (hold Esc for one second), and pressed keys and
+  finished touchpad targets get a check mark and a count, not only a colour.
+- Hardware tests: a checklist of all nine checks with their results, ready to
+  be placed on the job page.
+- Uninstaller and program updates are real lists: sortable columns, a details
+  line for the focused row, a count of what is ticked, and the result of each
+  item in its row. Uninstalling asks for a tick before the red button works;
+  a per-user uninstall command is confirmed one entry at a time.
+- Batch results: one sentence says what happened, failed actions come first,
+  "Open report" is the one main button. "Select the failed ones" replaces the
+  selection and asks first if you ticked something else since; recommended
+  fixes are added to the selection.
+- Client package: a dialog with the path, the Windows diagnostics tick (off
+  every time) and whether the copy is redacted.
+- Undo view: lists what the script reverts and what it cannot, then the
+  script, then numbered steps to run it.
+- Delete old client data: a checklist, so single items can be kept, and a
+  confirmation with a tick; the result stays in the dialog.
+- New Reports page in the navigation: saved runs as a list with report, undo
+  and client package for the focused run. The Reports folder, the visits log
+  and "Purge client data" moved from the settings menu to its "More" menu.
+  The Job page shows the hardware tests as a checklist.
+- PortableFix update: the questions have "Download update" / "Restart and
+  update" buttons, and work that blocks the restart is named before the click.
+- A bar at the bottom always shows what is selected (count, highest risk,
+  actions without an undo script, restarts) next to the Run button. While a
+  batch runs it shows the progress and Cancel; afterwards the result, with
+  the summary, the report and "Select failed".
+- The output panel is closed until something writes to it and then takes no
+  height; the "Output" button in the bottom bar opens it.
+- The navigation has a find box, the number of ticked actions on each entry
+  and an "All actions" page. Search results show on "All actions"; a click on
+  any entry ends the search.
+- Each page has a header with its name, how many actions it has and how many
+  are selected, the risk filter (for that page) and one "Select" menu.
+- The Dashboard shows the health of the PC right under "Analyze", with "Select
+  all recommended". The category tiles are gone; the navigation has them.
+- "Job and hand-over" is a page: the job, the hand-over forms and the hardware
+  tests. The saved runs are on the Reports page. "Winget updates" is now called
+  "Program updates".
+- "This PC" (the system panel) opens from the top bar and takes no width when
+  closed. It starts closed on screens narrower than 1440 px.
+- A preset asks before it replaces a selection made by hand. Health fixes and
+  symptoms add to the selection instead of replacing it. Each says in the
+  bottom bar what it did.
+- Ctrl+A selects the actions of the current page only. On "All actions" it
+  needs a search or a risk filter first.
+- The settings button opens one Settings dialog: language, look and view,
+  technician and company, updates and network, data on this stick, help. The
+  settings menu is gone.
+- A newer version of PortableFix is a dot on the settings button and a line
+  on the Dashboard, not a banner. The language button is gone from the top
+  bar; the language is in the settings and on Ctrl+L.
+- Whose profile the settings go to is on the account chip in the top bar. A
+  row appears only when the signed-in user could not be told for sure or
+  under Administrator Protection.
+- An internal error shows as a notice with "Open log" until dismissed.
+- "Job" is one window with three tabs: the job, the intake and the hand-over.
+  Technician, company and redaction are shown there and changed in Settings;
+  the separate report branding dialog is gone. A hardware test started from
+  the hand-over tab is saved at once.
+- Check boxes show a tick, radio buttons a dot, and lists, number and date
+  fields have arrows in the theme's colours. The calendar uses the app's
+  language and colours.
+- The preview of one action opens with its whole output in a box that scrolls
+  and has a Copy button. Notices use the same dialog as the questions.
+- Deleting a saved preset asks first. Overwriting a preset and exporting
+  diagnostics ask with named buttons instead of Yes / No.
+- On a small screen with two notices every navigation entry still shows: "+1"
+  sits beside the second notice and the list drops the gaps between its groups.
+- The HTML report is headed "Service report" with the client, the device and
+  the date, and has two parts: the customer's page (what to do, what was found
+  and fixed, the state of the PC, intake and hand-over side by side with two
+  lines to sign in print) and a folded "Technical record" with everything else,
+  on its own pages in print. A run of previews says "Preview only - nothing on
+  this PC was changed" at the top. Restart and failures are named once at the
+  top and link into the record.
 - Security: running as administrator, PortableFix no longer lets a program or
   PowerShell module planted in one of your own folders run with administrator
   rights. The winget actions start only the App Installer package under

@@ -15,9 +15,11 @@ import zipfile
 
 import pytest
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QLabel, QMessageBox, QPushButton
 
 from portablefix import handoff
+from portablefix.gui.mw_reports import PackageDialog
+from reports_page import reports_buttons, reports_page
 
 RUN_ID = "20260924T100000-abcd"
 REPORT_COMMANDS = {os.path.basename(spec.argv[0]).lower() for spec in handoff.DIAGNOSTIC_REPORTS}
@@ -95,10 +97,23 @@ def _package(tmp_path):
 
 
 def _history_handoff_button(window):
-    rows = [window._history_layout.itemAt(i).widget() for i in range(window._history_layout.count())]
-    assert len(rows) == 1
-    [button] = [b for b in rows[0].findChildren(QPushButton) if b.text() == "Save client package"]
-    return button
+    assert reports_page(window).keys() == [(socket.gethostname(), RUN_ID)]
+    return reports_buttons(window)["Save client package"]
+
+
+@pytest.fixture(autouse=True)
+def package_dialog(monkeypatch):
+    """The package dialog, answered with Save: set ["diagnostics"] to tick
+    "Add Windows diagnostics"; ["paths"] are the paths it offered."""
+    state = {"diagnostics": False, "paths": []}
+
+    def answer(dialog):
+        state["paths"].append(dialog.path_edit.text())
+        dialog.diagnostics_checkbox.setChecked(state["diagnostics"])
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(PackageDialog, "exec", answer)
+    return state
 
 
 def _wait_idle(qtbot, window):
@@ -107,11 +122,19 @@ def _wait_idle(qtbot, window):
 
 def test_diagnostics_checkboxes_are_off_by_default_and_off_runs_no_report(tmp_path, fake_reports, make_window):
     window = _window(make_window)
-    assert window._history_handoff_diag_checkbox.objectName() == "handoffDiagnostics"
-    assert not window._history_handoff_diag_checkbox.isChecked()
+    # No tick on any page: each package asks in its own dialog.
+    assert window.findChildren(QCheckBox, "handoffDiagnostics") == []
+    # The results dialog asks through the package dialog: the tick is off
+    # every time one opens, and no longer sits between the buttons.
     window._show_batch_summary(tmp_path / "report.html")
-    [summary_box] = window._summary_dialog.findChildren(QCheckBox, "handoffDiagnostics")
-    assert not summary_box.isChecked()
+    assert window._summary_dialog.findChildren(QCheckBox, "handoffDiagnostics") == []
+    package_dialog = PackageDialog(tmp_path / "x.zip", language="en", redact=False)
+    assert not package_dialog.diagnostics_checkbox.isChecked()
+    assert package_dialog.diagnostics_checkbox.objectName() == "handoffDiagnostics"
+    assert window._t("package_not_redacted") in [label.text() for label in package_dialog.findChildren(QLabel)]
+    assert package_dialog.confirm_button.isEnabled()
+    package_dialog.path_edit.setText(" ")
+    assert not package_dialog.confirm_button.isEnabled() and not package_dialog.reason_label.isHidden()
 
     _history_handoff_button(window).click()
 
@@ -122,9 +145,10 @@ def test_diagnostics_checkboxes_are_off_by_default_and_off_runs_no_report(tmp_pa
         assert not any(n.startswith("diagnostics/") for n in zf.namelist())
 
 
-def test_history_checkbox_collects_diagnostics_in_worker_with_dry_run_note(qtbot, tmp_path, fake_reports, make_window):
+def test_reports_page_package_collects_diagnostics_in_worker_with_dry_run_note(
+        qtbot, tmp_path, fake_reports, make_window, package_dialog):
     window = _window(make_window, dry_run=True)
-    window._history_handoff_diag_checkbox.setChecked(True)
+    package_dialog["diagnostics"] = True
 
     _history_handoff_button(window).click()
 
@@ -140,13 +164,18 @@ def test_history_checkbox_collects_diagnostics_in_worker_with_dry_run_note(qtbot
     assert not window._handoff_folder_button.isHidden()
 
 
-def test_summary_dialog_checkbox_collects_diagnostics(qtbot, tmp_path, fake_reports, make_window):
+def test_package_dialog_tick_collects_diagnostics(qtbot, tmp_path, fake_reports, make_window, monkeypatch):
     window = _window(make_window)
     window._show_batch_summary(tmp_path / "report.html")
     dialog = window._summary_dialog
-    [checkbox] = dialog.findChildren(QCheckBox, "handoffDiagnostics")
-    checkbox.setChecked(True)
     [button] = [b for b in dialog.findChildren(QPushButton) if b.text() == "Save client package"]
+
+    def answer(package_dialog):
+        assert package_dialog.path_edit.text() == str(_package(tmp_path))
+        package_dialog.diagnostics_checkbox.setChecked(True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(PackageDialog, "exec", answer)
 
     button.click()
 
@@ -158,17 +187,13 @@ def test_summary_dialog_checkbox_collects_diagnostics(qtbot, tmp_path, fake_repo
     assert window._t("handoff_diag_dry_run_note") not in window.console.toPlainText()
 
 
-def test_second_diagnostics_package_is_refused_while_one_runs(qtbot, tmp_path, fake_reports, monkeypatch, make_window):
+def test_second_diagnostics_package_is_refused_while_one_runs(
+        qtbot, tmp_path, fake_reports, monkeypatch, make_window, package_dialog):
     window = _window(make_window)
     fake_reports.hang = True
     infos = []
     monkeypatch.setattr(QMessageBox, "information", lambda parent, title, text: infos.append(text))
-    asked = []
-    monkeypatch.setattr(
-        QFileDialog, "getSaveFileName",
-        lambda parent, title, default, filters: (asked.append(default), (default, filters))[1],
-    )
-    window._history_handoff_diag_checkbox.setChecked(True)
+    package_dialog["diagnostics"] = True
     button = _history_handoff_button(window)
 
     button.click()
@@ -176,9 +201,10 @@ def test_second_diagnostics_package_is_refused_while_one_runs(qtbot, tmp_path, f
     qtbot.waitUntil(lambda: bool(fake_reports.procs), timeout=5000)
     button.click()
 
-    # Told to wait, not even asked where to save; the first one untouched.
+    # Told to wait (the tick is chosen in the dialog, so it was asked); the
+    # first one untouched.
     assert infos == [window._t("handoff_diag_busy")]
-    assert len(asked) == 1
+    assert len(package_dialog["paths"]) == 2
     assert window._handoff_runner is first and first.isRunning()
     fake_reports.hang = False
     _wait_idle(qtbot, window)
@@ -213,10 +239,10 @@ def test_cancelled_handoff_result_shows_nothing(make_window):
     assert window._handoff_runner is None
 
 
-def test_closing_window_stops_diagnostics_and_kills_report(qtbot, tmp_path, fake_reports, make_window):
+def test_closing_window_stops_diagnostics_and_kills_report(qtbot, tmp_path, fake_reports, make_window, package_dialog):
     window = _window(make_window)
     fake_reports.hang = True
-    window._history_handoff_diag_checkbox.setChecked(True)
+    package_dialog["diagnostics"] = True
     _history_handoff_button(window).click()
     runner = window._handoff_runner
     qtbot.waitUntil(lambda: bool(fake_reports.procs), timeout=5000)

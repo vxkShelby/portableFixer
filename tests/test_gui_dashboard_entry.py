@@ -3,7 +3,7 @@ not working?" box with one-click complaints, a dismissible first-run hint,
 "not checked yet" instead of seven identical Unknown tiles, and one
 settings menu that forwards to the existing handlers."""
 
-from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QToolButton
 
 from portablefix import i18n
 from portablefix.gui.main_window import MainWindow
@@ -38,8 +38,9 @@ def _toggle_language(qtbot, window):
     window._on_toggle_language()
 
 
-def _menu_action(window, text):
-    return next(a for a in window._settings_menu.actions() if a.text() == text)
+def _settings(window):
+    window.settings_button.click()
+    return window._settings_dialog
 
 
 def test_the_dashboard_opens_with_the_symptom_box_and_one_click_complaints(make_window, monkeypatch):
@@ -70,9 +71,10 @@ def test_first_run_card_explains_mode_risk_and_undo(qtbot, tmp_path):
     # newcomer must know before the first live run, for Narrator too.
     window = _plain_window(qtbot, tmp_path)
     texts = " ".join(label.text() for label in window.first_run_banner.findChildren(QLabel))
-    for key in ("first_run_hint", "first_run_point_mode", "first_run_point_risk", "first_run_point_undo"):
+    for key in ("shell_first_step_1", "shell_first_step_2", "shell_first_step_3", "shell_first_restore"):
         assert i18n.translate(key, "en") in texts
-    assert i18n.translate("first_run_point_undo", "en") in window.first_run_banner.accessibleDescription()
+    assert "Irreversible" in texts  # the risk legend
+    assert i18n.translate("shell_first_restore", "en") in window.first_run_banner.accessibleDescription()
 
 
 def test_help_in_the_gear_menu_brings_the_dismissed_card_back_on_the_dashboard(qtbot, tmp_path):
@@ -80,7 +82,8 @@ def test_help_in_the_gear_menu_brings_the_dismissed_card_back_on_the_dashboard(q
     window.show()
     window._dismiss_first_run_hint()
     window.category_list.setCurrentRow(window.category_list.count() - 1)
-    _menu_action(window, "Help - getting started").trigger()
+    assert window.category_list.currentRow() != 0
+    _settings(window).buttons_by_action["show_guide"].click()
     assert window.first_run_banner.isVisibleTo(window)
     assert window.category_list.currentRow() == 0
     # Reopening is not a reset: the next start opens without the card.
@@ -154,34 +157,44 @@ def test_dashboard_tile_columns_follow_the_card_width(qtbot, tmp_path):
     for width, columns in ((1000, 4), (700, 3), (420, 2), (200, 2)):
         window._on_dashboard_resized(width)
         assert window._dashboard_columns == columns
-        placed = [window._category_grid.getItemPosition(i)[1] for i in range(window._category_grid.count())]
+        placed = [window._health_grid.getItemPosition(i)[1] for i in range(window._health_grid.count())]
         assert max(placed) < columns
 
 
-def test_settings_menu_forwards_to_the_existing_settings(qtbot, tmp_path, monkeypatch):
+def test_settings_dialog_forwards_to_the_existing_settings(qtbot, tmp_path, monkeypatch):
     window = _plain_window(qtbot, tmp_path, redact_for_client=True)
-    window._settings_menu.aboutToShow.emit()
-    # The check marks mirror the live state each time the menu opens.
-    assert _menu_action(window, "Redact for the client").isChecked()
-    assert not _menu_action(window, "Quiet mode (no background network)").isChecked()
+    dialog = _settings(window)
+    # The dialog shows the live state each time it opens.
+    assert dialog.redact_checkbox.isChecked() and not dialog.quiet_checkbox.isChecked()
 
-    _menu_action(window, "Quiet mode (no background network)").setChecked(True)
-    assert window.settings.quiet_mode is True and window.quiet_mode_checkbox.isChecked()
+    dialog.quiet_checkbox.setChecked(True)
+    assert window.settings.quiet_mode is True
     assert load_settings(tmp_path).quiet_mode is True
 
-    _menu_action(window, "Redact for the client").setChecked(False)
+    dialog.redact_checkbox.setChecked(False)
     assert load_settings(tmp_path).redact_for_client is False
 
-    _menu_action(window, "Automatic check for program updates (winget)").setChecked(True)
+    dialog.winget_checkbox.setChecked(True)
     assert window.winget_auto_check_checkbox.isChecked()
     assert window.settings.winget_auto_check_minutes == 15
 
-    opened = []
-    monkeypatch.setattr(window, "_open_job_dialog", lambda: opened.append("job"))
-    monkeypatch.setattr(window, "_open_branding_dialog", lambda: opened.append("branding"))
-    _menu_action(window, "Technician and job details…").trigger()
-    _menu_action(window, "Report branding…").trigger()
-    assert opened == ["job", "branding"]
+    # C3: export and deletion are on the Reports page; Settings leads there.
+    assert not {"export_visits", "purge_data"} & set(dialog.buttons_by_action)
+    assert "open_reports_page" in dialog.buttons_by_action
+
+    dialog.technician_edit.setText("Jana Nova")
+    dialog.reject()
+    assert load_settings(tmp_path).technician_name == "Jana Nova"
+    assert _settings(window).quiet_checkbox.isChecked()
+    window._settings_dialog.reject()
+
+
+def test_f1_opens_the_shortcuts_in_the_settings_dialog(qtbot, tmp_path):
+    window = _plain_window(qtbot, tmp_path)
+    window._show_shortcuts_help()
+    dialog = window._settings_dialog
+    assert dialog.sections[dialog.stack.currentIndex()] == "help"
+    dialog.reject()
 
 
 def test_appearance_menu_switches_the_theme_live_and_remembers_it(qtbot, tmp_path):
@@ -189,41 +202,40 @@ def test_appearance_menu_switches_the_theme_live_and_remembers_it(qtbot, tmp_pat
 
     try:
         window = _plain_window(qtbot, tmp_path, theme="dark")
-        window._settings_menu.aboutToShow.emit()
-        theme_menu = _menu_action(window, "Appearance").menu()
-        assert theme_menu is not None
-        by_text = {a.text(): a for a in theme_menu.actions()}
+        dialog = _settings(window)
+        by_text = {radio.text(): radio for radio in dialog.theme_radios.values()}
         assert list(by_text) == ["Follow system", "Light", "Dark"]
         assert by_text["Dark"].isChecked() and not by_text["Light"].isChecked()
 
-        by_text["Light"].trigger()
+        by_text["Light"].setChecked(True)
         assert window.settings.theme == "light"
         assert load_settings(tmp_path).theme == "light"
         assert window.styleSheet() == style.build_stylesheet("light")
-        window._settings_menu.aboutToShow.emit()
-        assert by_text["Light"].isChecked() and not by_text["Dark"].isChecked()
+        # The open dialog changes with the window.
+        assert dialog.styleSheet() == window.styleSheet()
 
         # "auto" has no OS scheme under the offscreen platform: dark.
-        by_text["Follow system"].trigger()
+        by_text["Follow system"].setChecked(True)
         assert window.settings.theme == "auto"
         assert window.styleSheet() == style.build_stylesheet("dark")
+        dialog.reject()
     finally:
         style.set_theme("dark")
 
 
-def test_console_starts_folded_and_a_batch_unfolds_it(qtbot, tmp_path):
+def test_console_starts_closed_and_a_batch_opens_it(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path, dry_run=True)
     window.show()
     assert window._console_collapsed and window.console.isHidden()
-    assert window.console_collapse_button.text() == "▸ Show output"
-    # Folded to its toolbar row: the action list gets the height.
-    assert window._main_splitter.sizes()[1] <= window.console_collapse_button.sizeHint().height() + 20
+    assert window.console_collapse_button.text() == "Output ▴"
+    # Closed it takes no height: the action list gets all of it.
+    assert window._main_splitter.sizes()[1] == 0
 
     window._action_checkboxes["hello"].setChecked(True)
     window.run_selected_actions()
     assert not window._console_collapsed and not window.console.isHidden()
-    assert window.console_collapse_button.text() == "▾ Hide output"
-    assert window._main_splitter.sizes()[1] > window.console_collapse_button.sizeHint().height() + 20
+    assert window.console_collapse_button.text() == "Output ▾"
+    assert window._main_splitter.sizes()[1] > 20
     # The batch ends with the selection cleared: Run goes back to neutral.
     qtbot.waitUntil(lambda: not window._batch_start_blocked(), timeout=15000)
     assert window.run_button.text() == "Preview selected (no changes)" and not window.run_button.isEnabled()
@@ -240,16 +252,25 @@ def test_a_language_toggle_keeps_the_console_as_the_technician_left_it(qtbot, tm
     assert not window._console_collapsed and not window.console.isHidden()
 
 
-def test_presets_and_my_presets_share_one_row_next_to_the_select_menu(qtbot, tmp_path):
+def test_presets_and_my_presets_share_one_row_and_the_selection_menu(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path, custom_presets={"Mine": ["hello"]})
     window.resize(2400, 1000)  # the row wraps when it does not fit; letters are wide without real fonts
     window.show()
     built_in = window._preset_buttons["quick_clean"]
     custom = window._preset_buttons["custom:Mine"]
-    assert built_in.geometry().center().y() == custom.geometry().center().y()
-    assert window.save_preset_button.geometry().center().y() == built_in.geometry().center().y()
-    # The search box moved up beside the Select menu, off the presets row.
-    assert window.search_box.geometry().center().y() == window.global_select_button.geometry().center().y()
+
+    def row_y(widget):
+        return widget.mapTo(window, widget.rect().center()).y()
+
+    assert row_y(built_in) == row_y(custom) == row_y(window.save_preset_button)
+    # The preset says how many actions it ticks, and has a visible way to delete it.
+    assert custom.text() == "Mine · 1"
+    menus = [b for b in custom.parentWidget().findChildren(QToolButton) if b.menu() is not None]
+    assert [a.text() for a in menus[0].menu().actions()] == [window._t("preset_delete").format(name="Mine")]
+    assert "Mine" in menus[0].accessibleName()
+    # The same presets are in the run bar's Selection menu, reachable from any page.
+    window._load_preset_menu.aboutToShow.emit()
+    assert "Mine" in [a.text() for a in window._load_preset_menu.actions()]
 
 
 def test_run_button_names_the_count_and_mode_and_is_neutral_at_zero(qtbot, tmp_path):
@@ -384,19 +405,6 @@ def test_analyze_runs_all_safe_checks_for_real_even_in_dry_run_mode(
         window._keep_awake.release()
 
 
-def test_category_pills_stay_neutral_until_something_was_analyzed(qtbot, tmp_path, no_winget_scan):
-    window = _plain_window(qtbot, tmp_path)
-    window._refresh_dashboard()  # what a language toggle or any batch end does
-    pills = window._dashboard_tile_count_labels.values()
-    assert all(p.property("state") == "idle" for p in pills)
-    window._findings = {
-        "disk.health": {"id": "disk.health", "severity": "ok", "area": "disk", "msg_sk": "s", "msg_en": "Healthy",
-                        "fix": []},
-    }
-    window._refresh_dashboard()
-    assert all(p.property("state") == "ok" for p in pills)
-
-
 def test_close_during_batch_defaults_to_no(qtbot, tmp_path, monkeypatch, no_winget_scan):
     window = _plain_window(qtbot, tmp_path)
     asked = []
@@ -475,6 +483,7 @@ def test_shortcuts_do_not_reach_past_locked_controls(qtbot, tmp_path, no_winget_
     window._on_select_all_shortcut()
     assert not window._action_checkboxes["hello"].isChecked()
     assert window.statusBar().currentMessage() == window._t("select_all_shortcut_refused")  # G2-6
+    window._reveal_actions(["hello"])
     window._action_checkboxes["hello"].setFocus()
     qtbot.waitUntil(lambda: window._action_checkboxes["hello"].hasFocus(), timeout=5000)
     window._on_select_all_shortcut()
