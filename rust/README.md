@@ -71,7 +71,9 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |
 | `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
 | `pfx-app` `batch`, `batch_resume` | `cli._Run`, `cli.load_preset`; `batch_resume.py` | a preset run unattended: the gates, restore point, registry backup, undo.ps1, the stop at a restart; `Data/pending_batch.json` (no caller yet: `cli.py` never writes it either, only the window does) |
-| `pfx` | part of `cli.py` | `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --preset`, `pfx --list-actions`, `pfx --symptom` |
+| `pfx-app` `visits` | `visits.py` | the visits log as CSV and HTML, byte for byte |
+| `pfx-app` `retention` | `retention.py` | what the stick keeps about client PCs, listed and deleted |
+| `pfx` | part of `cli.py` | `pfx --preset`, `pfx --visits`, `pfx --purge-client-data`, `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -113,6 +115,8 @@ pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--o
     [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --symptom "<text>" [--json] [--language sk|en] [--root DIR] [--unverified]
+pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
+pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
 ```
 
 `--preset` is `cli.py`'s headless batch: a DRY-RUN unless `--live`, the same
@@ -127,6 +131,14 @@ so `--job-client`, which only the report shows, has no effect.
 catalog did not load, 5 running from %TEMP%). They run nothing, so they answer
 while the PortableFix window is open and in an elevated process, and are
 refused only while an update is being installed.
+
+`--visits` and `--purge-client-data` are `cli.py`'s too, on the Reports, Logs
+and Backups of `--out` (default: `--root`). The purge lists; it deletes only
+with `--yes`, never while a PortableFix window is open, and holds the window's
+mutex so that none opens meanwhile. **It deletes client data for good**: try it
+on a copy of a state folder. Like Python it also covers `PortableFix_Backups`
+and `PortableFix_ReinstallPrep` at the root of the drive `--root` is on,
+whatever `--out` says.
 
 `update-verify` takes what the updater downloads, already on disk:
 `<release.json>` is the GitHub "latest release" response (the release
@@ -183,6 +195,8 @@ python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs r
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
 python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
 python ../scripts/rust_batch_oracle.py cases %TEMP%\batch.json                   # Windows
+python ../scripts/rust_visits_oracle.py %TEMP%\visits.json %TEMP%\visits-trees   # Windows
+set PFX_VISITS_ORACLE=%TEMP%\visits.json
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
@@ -244,6 +258,12 @@ the Windows Python wrote. The differential test is skipped when
   snapshots, 400 startup registries, folder walks), and both engines measure the
   same runner: every field equal, except the ten in `CHANGING` (times, free
   space, free memory, the temp folders), which must only be known in both.
+  `visits_differential.rs` (`rust_visits_oracle.py`: about 3,600 reports, whole
+  and damaged, as CSV and HTML with the same bytes, the dates around the clock
+  changes included; 41 purges of a state folder built from the fixtures, with
+  junctions, read-only and open files: same listing, same files left, same
+  errors; a folder swapped for a junction after the listing). The runner is set
+  to a zone with summer time for it;
 
 - preset batches: `batch_differential.rs` (`rust_batch_oracle.py cases`: 900
   batches on a made-up catalog, every process, probe, restore point and backup a
@@ -300,7 +320,7 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading, Time) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType; visits and purge: SystemTimeToTzSpecificLocalTime, GetFileInformationByHandle, CreateMutexW - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -405,6 +425,19 @@ Phase 2a:
   and the union of their spans is masked): a command-line value runs to the
   next blank (over-masks a following option); an unquoted assignment value
   ends at ";" or a blank.
+- **Purge**: while it empties a folder, Rust holds it open without delete
+  sharing, so neither it nor a folder above it can be renamed or deleted. An
+  empty folder can still be turned into a junction in place, so each entry is
+  opened first, the real path of that handle compared, and the entry deleted
+  through the same handle. Python deletes by path after comparing twice; the
+  short race left there is named in `retention._remove`. A name with
+  an impossible date (`20261399T...`) is left out; Python stops with an error.
+  The window's own run and open crash log are not known here: that part of
+  `retention.py` comes with the window. An interrupted update is not repaired
+  first (`updater.recover_interrupted_swap`).
+- **Visits**: ISO week dates in `generated_at` are not read (the app writes
+  none); a report that stops Python (an infinite number, a lone surrogate in a
+  name) gives a row or is skipped.
 - `local_hostnames` / `local_account_names` are not ported; `pfx run
   --redact` masks the profile folder names and this PC's host name.
 
@@ -648,7 +681,9 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
     differ or cannot be read. The hash is made from the ids in memory, never
     from the file. The ops state goes the other way: the command prints the
     hash of what it saved, `undo::undo_outcome` refuses another file (as
-    `ops.undo_step`). undo.ps1 itself lies there too (P1.12, below).
+    `ops.undo_step`), and also any file when the run printed no hash (Python
+    accepts that one, for commands of its earlier versions).
+    undo.ps1 itself lies there too (P1.12, below).
   - **M3, PATH (CWE-426)** (fixed): an elevated child gets the Windows folders
     only. The catalog starts winget through `Get-PfWinget`, which returns the
     App Installer package under Program Files after an ACL check. Not elevated,
@@ -696,9 +731,11 @@ Phase 1, system information (`snapshot.rs`, `sysinfo.rs`):
   them, so signing or an HMAC is out of scope until the broker keeps state
   under ACL-protected `%ProgramData%`. What is done: state-file values are
   type-checked and quoted (keys, services and tasks come from the catalog
-  only); a state file is compared with the hash its run printed; undo.ps1
-  takes programs and modules from the Windows folders only (its first lines
-  set PATH and PSModulePath, `undo.SAFE_PATHS_PS`); both files are size-capped and refused when they are a link;
+  only); a state file is used only when it has the hash its run printed;
+  undo.ps1 takes programs from the Windows folders and modules from Windows
+  and Program Files only (its first lines set PATH and PSModulePath,
+  `undo.SAFE_PATHS_PS`; its exits put the window's own values back);
+  both files are size-capped and refused when they are a link;
   `pfx undo` shows only a file shaped like the one PortableFix writes
   (BOM, UTF-8, this run's header, no control, bare-CR or bidi/format
   characters) and prints its

@@ -476,11 +476,11 @@ impl<'a> Run<'a, '_> {
         if let Some(accepted) = self.opts.accept_risk.filter(|_| self.opts.live) {
             prepared = prepared.accept_risk(accepted);
         }
-        if action.items_command.is_some() {
-            let path = PathBuf::from(plan::items_file_path(&state_dir, self.opts.run_id, &action.id));
+        if let Some(items) = &prepared.items {
+            let path = Path::new(&items.path);
             path.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, plan::items_file_text(item_ids)))
+                .and_then(|()| std::fs::write(path, plan::items_file_text(&items.ids)))
                 .map_err(|e| failed(e.to_string()))?;
         }
         let check = plan::check_plan(action, self.target.as_ref()).filter(|_| self.opts.live);

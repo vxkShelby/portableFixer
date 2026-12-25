@@ -53,8 +53,8 @@ def test_build_execution_plan_with_temp_protect_prepends_escaped_variable_assign
         "Write-Output 'hi'", dry_run=False, temp_protect=Path("C:/Users/O'Brien/PortableFix")
     )
     assert plan.argv == POWERSHELL_PREFIX + [
-        "$__pfProtect = 'C:\\Users\\O''Brien\\PortableFix'; "
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output 'hi'"
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        "$__pfProtect = 'C:\\Users\\O''Brien\\PortableFix'; Write-Output 'hi'"
     ]
     assert plan.display_command == "Write-Output 'hi'"
 
@@ -520,9 +520,9 @@ def test_cleanup_command_gets_the_same_prelude_as_its_command():
     plan = build_execution_plan(
         "x", dry_run=False, temp_protect=Path("C:/PF"), variables={"pfFolder": "C:/F"}, cleanup_command="Remove-Item y",
     )
-    prelude = plan.argv[-1].split("[Console]::OutputEncoding")[0]
+    prelude = plan.argv[-1].removesuffix("x")
     assert "$pfFolder = " in prelude and "$__pfProtect = " in prelude
-    assert plan.cleanup_argv[-1] == prelude + "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Remove-Item y"
+    assert plan.cleanup_argv[-1] == prelude + "Remove-Item y"
 
 
 def test_a_command_gets_the_shared_helpers_it_calls_and_shows_without_them():
@@ -534,7 +534,7 @@ def test_a_command_gets_the_shared_helpers_it_calls_and_shows_without_them():
     command = "$v = Get-PfVal 'HKLM:\\X' 'Y'"
     plan = build_execution_plan(command, dry_run=False, temp_protect=Path("C:/PF"))
     assert plan.argv[-1] == (
-        "$__pfProtect = 'C:\\PF'; " + HELPERS["Get-PfVal"] + "; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $__pfProtect = 'C:\\PF'; " + HELPERS["Get-PfVal"] + "; " + command
     )
     assert plan.display_command == command
     assert build_execution_plan(command, dry_run=True).display_command == command

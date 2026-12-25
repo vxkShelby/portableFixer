@@ -134,7 +134,10 @@ PowerShell.
   `UserModules/<id>/actions.yaml` (same format as `Modules/`) load next to
   the built-in ones, carry a **custom** badge in the window and the report,
   and are never changed or removed by an update. They cannot override a
-  built-in module or action id. As administrator, PortableFix loads them
+  built-in module or action id. An `undo_command` must name programs that
+  are not part of Windows by full path: `undo.ps1` looks for programs in the
+  Windows folders only and for PowerShell modules in Windows and Program
+  Files only, not in `PATH`. As administrator, PortableFix loads them
   only from an install for all users (Program Files), where only an
   administrator can write. From a USB stick or a per-user install they are
   not loaded as administrator (any program on that PC could have written

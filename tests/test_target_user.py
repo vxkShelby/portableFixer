@@ -285,8 +285,8 @@ def test_prelude_refuses_anything_but_a_sid(bad):
 def test_execution_plan_puts_the_prelude_first():
     plan = build_execution_plan("Write-Output 'hi'", dry_run=False, target_user=_different())
     assert plan.argv == POWERSHELL_PREFIX + [
-        f"$__pfUserHive = 'Registry::HKEY_USERS\\{CLIENT}'; $__pfUserSid = '{CLIENT}'; "
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output 'hi'"
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        f"$__pfUserHive = 'Registry::HKEY_USERS\\{CLIENT}'; $__pfUserSid = '{CLIENT}'; Write-Output 'hi'"
     ]
     assert plan.display_command == "Write-Output 'hi'"
 

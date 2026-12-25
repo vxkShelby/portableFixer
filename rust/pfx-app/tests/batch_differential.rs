@@ -24,6 +24,7 @@ use pfx_core::target::Detected;
 use pfx_core::value::Value;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn oracle() -> Option<Value> {
@@ -70,8 +71,10 @@ fn seq(items: &[String]) -> Value {
 }
 
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pfx-batch-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // The tests run side by side.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("pfx-batch-{name}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(dir.join("Data")).unwrap();
     dir
 }

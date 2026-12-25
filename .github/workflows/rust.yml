@@ -125,6 +125,8 @@ jobs:
             echo "::error::Stale generated files: $(echo $stale). Run 'python scripts/rust_oracle.py resources' in the repository root and commit rust/."
             exit 1
           fi
+          # The runner's zone is UTC: one with summer time for everything shown in local time.
+          tzutil //s "Central Europe Standard Time"
           python scripts/rust_oracle.py oracle "$RUNNER_TEMP/oracle.json"
           echo "PFX_ORACLE=$RUNNER_TEMP/oracle.json" >> "$GITHUB_ENV"
           # Phase 2b: the updater's checks on a generated corpus (no network: urlopen is stubbed).
@@ -139,6 +141,9 @@ jobs:
           # Snapshot and system information: generated cases, and what Python measures on this runner (read-only).
           python scripts/rust_sysinfo_oracle.py "$RUNNER_TEMP/sysinfo.json" "$RUNNER_TEMP/sysinfo-tree"
           echo "PFX_SYSINFO_ORACLE=$RUNNER_TEMP/sysinfo.json" >> "$GITHUB_ENV"
+          # Visits log and client-data purge: made-up state folders, one copy for each engine.
+          python scripts/rust_visits_oracle.py "$RUNNER_TEMP/visits.json" "$RUNNER_TEMP/visits-trees"
+          echo "PFX_VISITS_ORACLE=$RUNNER_TEMP/visits.json" >> "$GITHUB_ENV"
           # Preset batches and pending_batch.json: every process, probe, restore point and backup is a fake.
           python scripts/rust_batch_oracle.py cases "$RUNNER_TEMP/batch.json"
           echo "PFX_BATCH_ORACLE=$RUNNER_TEMP/batch.json" >> "$GITHUB_ENV"
@@ -177,7 +182,8 @@ jobs:
 
       # Every command line of CLI_CASES through main.py and pfx.exe: same stdout
       # bytes and exit code, also beside an "open window" and during an "update".
-      - name: pfx --list-actions / --symptom / --json against PortableFix's own command line
+      # --visits and --purge-client-data: also the same files left in a copy of the fixture state folder.
+      - name: pfx --list-actions / --symptom / --visits / --purge-client-data / --json against PortableFix's own command line
         if: runner.os == 'Windows'
         run: python ../scripts/rust_oracle.py compare-cli target/debug/pfx.exe
 

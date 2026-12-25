@@ -10,9 +10,13 @@ pub mod branding;
 pub mod install_registry;
 pub mod json;
 pub mod preflight;
+#[cfg(windows)]
+pub mod retention;
 pub mod safety;
 pub mod settings;
 pub mod snapshot;
 pub mod state;
 #[cfg(windows)]
 pub mod sysinfo;
+#[cfg(windows)]
+pub mod visits;

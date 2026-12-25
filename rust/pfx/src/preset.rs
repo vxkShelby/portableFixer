@@ -19,7 +19,6 @@ pub fn run(query: &Query, name: &str, json: bool) -> Result<Answer, String> {
     let settings = load_settings(&state_dir);
     if !query.out.is_empty() {
         state_dir = std::path::absolute(&query.out).map_err(|e| format!("--out: {e}"))?;
-        std::fs::create_dir_all(&state_dir).map_err(|e| format!("--out: {}: {e}", state_dir.display()))?;
     }
     let preset = load_preset(name, &settings)?;
     if let Some(why) = crate::exec_refusal(crate::is_elevated(), !query.unverified) {

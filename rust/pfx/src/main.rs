@@ -8,6 +8,7 @@
 //!     pfx verify [--root DIR]
 //!     pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 //!     pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE]   (as PortableFix.exe)
+//!     pfx --visits | --purge-client-data [--yes]   (as PortableFix.exe)
 //!     pfx --list-actions | --symptom "<text>" [--json] [--language sk|en]   (as PortableFix.exe)
 //!
 //! `run` is a DRY-RUN unless `--apply`, which applies SAFE actions only (there
@@ -38,6 +39,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
+mod client_data;
+#[cfg(windows)]
 mod preset;
 mod query;
 
@@ -56,6 +59,8 @@ const USAGE: &str = "usage:
       [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
   pfx --symptom \"<text>\" [--json] [--language sk|en] [--root DIR] [--unverified]
+  pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
+  pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
 
 --root is the PortableFix folder (with Modules/ and Data/), default: the folder of pfx.exe.
 The catalog is verified: only modules that match the signed Data/SHA256SUMS load, from the
@@ -71,7 +76,9 @@ swap): the GitHub release JSON, the signed PortableFix-Portable.zip.sha256, opti
 (--file) and an extracted package folder (--stage, the folder holding App\\).
 --preset runs a built-in or saved preset, or a preset file, as PortableFix.exe does: a DRY-RUN
 unless --live, which refuses everything above SAFE that --accept-risk does not cover. No report yet.
---list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.";
+--list-actions and --symptom print what PortableFix.exe prints for them; they run nothing.
+--visits and --purge-client-data do what they do in PortableFix.exe, on the Reports, Logs and Backups
+of --out (default: --root). The purge only lists what it would delete unless --yes.";
 
 #[derive(Default)]
 struct Args {
@@ -403,12 +410,12 @@ fn listed_items(
     Ok(wanted.into_iter().filter(|i| present.contains(i)).collect())
 }
 
-fn write_items_file(path: &str, ids: &[String]) -> Result<(), String> {
-    let path = Path::new(path);
+fn write_items_file(items: &plan::ItemsFile) -> Result<(), String> {
+    let path = Path::new(&items.path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not prepare the run: {e}"))?;
     }
-    std::fs::write(path, plan::items_file_text(ids)).map_err(|e| format!("could not prepare the run: {e}"))
+    std::fs::write(path, plan::items_file_text(&items.ids)).map_err(|e| format!("could not prepare the run: {e}"))
 }
 
 /// One action through the same steps as `cli._Run.run_action`.
@@ -460,7 +467,6 @@ fn run_action(
             out(&format!("[PortableFix] {}: no item (--item) to work on - skipped.", action.id));
             return Ok(ExitCode::from(2));
         }
-        write_items_file(&plan::items_file_path(&state_s, &run_id, &action.id), &item_ids)?;
     }
     let scanners_lib = scanners.as_ref().map(|p| p.display().to_string());
     let ctx = RunContext {
@@ -473,6 +479,9 @@ fn run_action(
         scanners_lib: scanners_lib.as_deref(),
     };
     let prepared = plan::prepare_plan(action, dry_run, &ctx).map_err(|e| e.to_string())?;
+    if let Some(items) = &prepared.items {
+        write_items_file(items)?;
+    }
     let check = if dry_run { None } else { plan::check_plan(action, user) };
     let check = check.transpose().map_err(|e| e.to_string())?;
     let hosts = [audit::hostname()];
