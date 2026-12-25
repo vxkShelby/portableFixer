@@ -1,22 +1,23 @@
-//! `cli.py --list-actions` and `--symptom` (with `--json`): they read the
-//! catalog and run nothing. `--visits` and `--purge-client-data` are parsed
-//! here too and done in `client_data.rs`. Same lines, same JSON bytes, same exit codes;
-//! `scripts/rust_oracle.py compare-cli` runs both programs and compares.
-//! The command line of `--preset` is read here too; `preset.rs` runs it.
+//! `cli._run_command`: the command line of PortableFix.exe - every switch of
+//! `cli.build_parser`, in the same order, with the same lines, JSON bytes and
+//! exit codes. `--list-actions` and `--symptom` are answered here, `preset.rs`
+//! and `client_data.rs` do the rest. `scripts/rust_oracle.py compare-cli` runs
+//! a table of command lines through both programs and compares.
 
 use pfx_app::settings::{load_settings, Settings};
-use pfx_app::state::{os_error, resolve_writable_base_dir};
+use pfx_app::state::{os_error, python_path, resolve_writable_base_dir};
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
 use pfx_core::value::Value;
 use pfx_core::{pyjson, pystr, symptoms, temp};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_ERROR: u8 = 1;
 const EXIT_WARNING: u8 = 2;
+const EXIT_UNSUPPORTED_OS: u8 = 3;
 const EXIT_FROM_TEMP: u8 = 5;
 
 #[cfg(windows)]
@@ -24,13 +25,11 @@ const UPDATE_MUTEX: &str = "Global\\PortableFix_UpdateInProgress";
 #[cfg(windows)]
 const WINDOW_MUTEX: &str = "Global\\PortableFix_SingleInstance_Mutex";
 
-/// Every option of `cli.build_parser` with its number of values, then the
-/// two of pfx itself.
-const OPTIONS: [(&str, usize); 19] = [
-    ("--list-actions", 0),
-    ("--symptom", 1),
-    ("--json", 0),
-    ("--language", 1),
+/// `cli.__doc__`, written by `scripts/rust_oracle.py resources`.
+const HELP: &str = include_str!("../resources/cli_help.txt");
+
+/// Every option of `cli.build_parser`, in its order, with its number of values.
+const OPTIONS: [(&str, usize); 18] = [
     ("--preset", 1),
     ("--export-preset", 2),
     ("--visits", 0),
@@ -41,28 +40,21 @@ const OPTIONS: [(&str, usize); 19] = [
     ("--older-than", 1),
     ("--pc", 1),
     ("--yes", 0),
+    ("--list-actions", 0),
+    ("--symptom", 1),
+    ("--json", 0),
     ("--live", 0),
     ("--out", 1),
     ("--accept-risk", 1),
     ("--job-client", 1),
-    ("--root", 1),
+    ("--language", 1),
 ];
 
 #[derive(Default)]
 #[cfg_attr(not(windows), allow(dead_code))] // client_data.rs and preset.rs are Windows only
 pub struct Query {
-    list_actions: bool,
-    symptom: Option<String>,
-    pub language: Option<String>,
-    pub root: PathBuf,
-    pub unverified: bool,
-    /// An option `cli.py` acts on before the query.
-    more_than_a_query: bool,
-    /// The first option that would do something pfx cannot do yet.
-    not_ported: Option<&'static str>,
-    preset: Option<String>,
-    pub live: bool,
-    pub accept_risk: Option<RiskLevel>,
+    pub preset: String,
+    export_preset: Option<(String, String)>,
     visits: bool,
     pub csv: String,
     pub html: String,
@@ -71,7 +63,26 @@ pub struct Query {
     pub older_than: Option<i64>,
     pub pc: String,
     pub yes: bool,
+    list_actions: bool,
+    symptom: Option<String>,
+    pub live: bool,
     pub out: String,
+    pub accept_risk: Option<RiskLevel>,
+    pub job_client: String,
+    pub language: Option<String>,
+    /// The two of pfx itself.
+    pub root: PathBuf,
+    pub unverified: bool,
+}
+
+/// What every command of [`answer`] works with.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct App {
+    pub settings: Settings,
+    /// `--out`, else the folder of the settings.
+    pub state_dir: PathBuf,
+    /// The app's own folder is not writable, and there is no `--out`.
+    pub storage_fallback: bool,
 }
 
 /// What a command prints: the exit code, the JSON fields and the text lines.
@@ -81,28 +92,55 @@ fn text(s: &str) -> Value {
     Value::Str(s.to_owned())
 }
 
-/// `cli.wants_cli` for what is ported; an action id first is a pfx command.
+/// `cli.wants_cli`; an action id or a word first is a command of pfx itself.
 pub fn wanted(argv: &[String]) -> bool {
-    let is_query = |a: &String| {
-        matches!(
-            a.split('=').next(),
-            Some("--list-actions" | "--symptom" | "--visits" | "--purge-client-data" | "--preset")
-        )
-    };
-    argv.first().is_some_and(|a| a.starts_with('-')) && argv.iter().any(is_query)
+    const SWITCHES: [&str; 8] = [
+        "--preset",
+        "--export-preset",
+        "--visits",
+        "--purge-client-data",
+        "--list-actions",
+        "--symptom",
+        "--help",
+        "-h",
+    ];
+    let is_switch = |a: &String| SWITCHES.contains(&a.split('=').next().unwrap_or(a));
+    argv.first().is_some_and(|a| a.starts_with('-')) && argv.iter().any(is_switch)
 }
 
-fn option(name: &str) -> Option<(&'static str, usize)> {
-    OPTIONS.iter().copied().find(|(o, _)| *o == name)
+/// What argparse takes an argument for.
+enum Arg<'a> {
+    /// A value, or nothing it knows a place for.
+    Value,
+    /// The options it can mean (a unique beginning is enough) and the text after "=".
+    Option(Vec<(&'static str, usize)>, Option<&'a str>),
+    Unknown,
 }
 
-/// argparse: an argument that cannot be the value of the option before it.
-fn looks_like_option(arg: &str) -> bool {
-    let Some(rest) = arg.strip_prefix('-').filter(|r| !r.is_empty()) else { return false };
+/// `ArgumentParser._parse_optional`.
+fn classify(arg: &str) -> Arg<'_> {
+    if !arg.starts_with('-') || arg == "-" {
+        return Arg::Value;
+    }
+    let (name, inline) = arg.split_once('=').map_or((arg, None), |(name, value)| (name, Some(value)));
+    if let Some(option) = OPTIONS.iter().find(|(option, _)| *option == name) {
+        return Arg::Option(vec![*option], inline);
+    }
+    if arg.starts_with("--") {
+        let meant: Vec<_> = OPTIONS.iter().copied().filter(|(option, _)| option.starts_with(name)).collect();
+        if !meant.is_empty() {
+            return Arg::Option(meant, inline);
+        }
+    }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = &arg[1..];
     let number = digits(rest)
         || rest.split_once('.').is_some_and(|(whole, part)| (whole.is_empty() || digits(whole)) && digits(part));
-    arg == "--unverified" || option(arg.split('=').next().unwrap_or(arg)).is_some() || !(number || arg.contains(' '))
+    if number || arg.contains(' ') {
+        Arg::Value
+    } else {
+        Arg::Unknown
+    }
 }
 
 /// Python's `int(text)`; beyond 64 bits the largest number there is.
@@ -123,74 +161,90 @@ fn parse_int(text: &str) -> Option<i64> {
 fn parse(argv: &[String]) -> Result<Query, String> {
     let mut query = Query::default();
     let mut unknown: Vec<&str> = Vec::new();
-    let mut args = argv.iter().map(String::as_str).peekable();
-    while let Some(arg) = args.next() {
+    let repr = |value: &str| pyjson::repr(&text(value));
+    // Nothing after "--" is an option or its value.
+    let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let mut i = 0;
+    while i < end {
+        let arg = argv[i].as_str();
+        i += 1;
+        // pfx's own two, never shortened.
         if arg == "--unverified" {
             query.unverified = true;
             continue;
         }
-        let (name, inline) = arg.split_once('=').map_or((arg, None), |(n, v)| (n, Some(v)));
-        let Some((name, count)) = option(name) else {
-            unknown.push(arg);
+        if let Some(root) = arg.strip_prefix("--root=") {
+            query.root = PathBuf::from(root);
             continue;
-        };
-        let mut values: Vec<&str> = inline.into_iter().collect();
-        if let (0, Some(value)) = (count, inline) {
-            return Err(format!("argument {name}: ignored explicit argument {}", pyjson::repr(&text(value))));
         }
-        while inline.is_none() && values.len() < count {
-            match args.next_if(|a| !looks_like_option(a)) {
-                Some(value) => values.push(value),
-                None => break,
+        if arg == "--root" {
+            query.root = PathBuf::from(argv[..end].get(i).ok_or("argument --root: expected one argument")?);
+            i += 1;
+            continue;
+        }
+        let (meant, inline) = match classify(arg) {
+            Arg::Option(meant, inline) => (meant, inline),
+            Arg::Value | Arg::Unknown => {
+                unknown.push(arg);
+                continue;
+            }
+        };
+        let [(name, count)] = meant[..] else {
+            let names: Vec<&str> = meant.iter().map(|(name, _)| *name).collect();
+            return Err(format!("ambiguous option: {arg} could match {}", names.join(", ")));
+        };
+        let mut values: Vec<&str> = Vec::new();
+        match inline {
+            Some(value) if count == 0 => {
+                return Err(format!("argument {name}: ignored explicit argument {}", repr(value)));
+            }
+            Some(value) => values.push(value),
+            None => {
+                // Only an option with one value leaves the next option alone.
+                let is_value = |arg: &String| count > 1 || matches!(classify(arg), Arg::Value);
+                values.extend(argv[i..end].iter().take(count).take_while(|a| is_value(a)).map(String::as_str));
+                i += values.len();
             }
         }
         if values.len() < count {
             let expected = if count == 1 { "one argument".to_owned() } else { format!("{count} arguments") };
             return Err(format!("argument {name}: expected {expected}"));
         }
+        let value = values.first().copied().unwrap_or_default();
+        let choice =
+            |choices: &str| format!("argument {name}: invalid choice: {} (choose from {choices})", repr(value));
         match name {
-            "--list-actions" => query.list_actions = true,
-            "--symptom" => query.symptom = Some(values[0].to_owned()),
-            "--json" => {}
-            "--language" if !matches!(values[0], "sk" | "en") => {
-                let choice = pyjson::repr(&text(values[0]));
-                return Err(format!("argument --language: invalid choice: {choice} (choose from sk, en)"));
-            }
-            "--language" => query.language = Some(values[0].to_owned()),
-            "--root" => query.root = PathBuf::from(values[0]),
-            "--preset" => query.preset = Some(values[0].to_owned()),
-            "--live" => query.live = true,
-            "--accept-risk" => {
-                let choice = pyjson::repr(&text(values[0]));
-                let risk = RiskLevel::parse(values[0])
-                    .filter(|risk| matches!(risk, RiskLevel::Moderate | RiskLevel::Destructive));
-                query.accept_risk = Some(risk.ok_or(format!(
-                    "argument --accept-risk: invalid choice: {choice} (choose from MODERATE, DESTRUCTIVE)"
-                ))?);
-            }
-            "--csv" => query.csv = values[0].to_owned(),
-            "--html" => query.html = values[0].to_owned(),
-            "--since" => query.since = values[0].to_owned(),
-            "--pc" => query.pc = values[0].to_owned(),
-            "--out" => query.out = values[0].to_owned(),
-            "--yes" => query.yes = true,
+            "--preset" => query.preset = value.into(),
+            "--export-preset" => query.export_preset = Some((value.into(), values[1].into())),
+            "--visits" => query.visits = true,
+            "--csv" => query.csv = value.into(),
+            "--html" => query.html = value.into(),
+            "--since" => query.since = value.into(),
+            "--purge-client-data" => query.purge = true,
             "--older-than" => {
-                let invalid =
-                    || format!("argument --older-than: invalid int value: {}", pyjson::repr(&text(values[0])));
-                query.older_than = Some(parse_int(values[0]).ok_or_else(invalid)?);
+                let days = parse_int(value);
+                query.older_than =
+                    Some(days.ok_or_else(|| format!("argument {name}: invalid int value: {}", repr(value)))?);
             }
-            "--export-preset" | "--visits" | "--purge-client-data" => {
-                query.more_than_a_query = true;
-                match name {
-                    "--visits" => query.visits = true,
-                    "--purge-client-data" => query.purge = true,
-                    _ => query.not_ported = Some(name),
-                }
+            "--pc" => query.pc = value.into(),
+            "--yes" => query.yes = true,
+            "--list-actions" => query.list_actions = true,
+            "--symptom" => query.symptom = Some(value.into()),
+            "--live" => query.live = true,
+            "--out" => query.out = value.into(),
+            "--accept-risk" => {
+                let risk =
+                    RiskLevel::parse(value).filter(|risk| matches!(risk, RiskLevel::Moderate | RiskLevel::Destructive));
+                query.accept_risk = Some(risk.ok_or_else(|| choice("MODERATE, DESTRUCTIVE"))?);
             }
-            // The other commands' options and --job-client, which only the report shows.
+            "--job-client" => query.job_client = value.into(),
+            "--language" if matches!(value, "sk" | "en") => query.language = Some(value.into()),
+            "--language" => return Err(choice("sk, en")),
+            // --json is read from the whole command line, a refused one too.
             _ => {}
         }
     }
+    unknown.extend(argv[end..].iter().map(String::as_str));
     if unknown.is_empty() {
         Ok(query)
     } else {
@@ -200,28 +254,26 @@ fn parse(argv: &[String]) -> Result<Query, String> {
 
 /// `main._main_cli`: an update replaces the catalog, so it refuses the two
 /// queries too; an open window refuses only what is more than a query.
-/// `--visits` waits for neither.
-fn refusal(argv: &[String], more_than_a_query: bool, held: impl Fn(&str) -> bool) -> Option<&'static str> {
+/// `--visits` waits for neither. `taken`: the mutex is not ours.
+fn refusal(argv: &[String], runs_nothing: bool, taken: impl Fn(&str) -> bool) -> Option<&'static str> {
     if argv.iter().any(|a| a == "--visits") {
         return None;
     }
-    if held("update") {
+    if taken("update") {
         return Some("An update is being installed - try again in a minute.");
     }
-    (more_than_a_query && held("window")).then_some("PortableFix is already running.")
+    (!runs_nothing && taken("window")).then_some("PortableFix is already running.")
 }
 
-/// `main._acquire_single_instance_lock`: no window opens beside a batch or while data is deleted.
-fn hold_window_mutex() -> bool {
+/// The window's mutex is taken and held to the end
+/// (`main._acquire_single_instance_lock`): no window opens beside a batch or
+/// while data is deleted.
+fn mutex_taken(what: &str) -> bool {
     #[cfg(windows)]
-    return pfx_core::win::hold_mutex(WINDOW_MUTEX);
-    #[cfg(not(windows))]
-    true
-}
-
-fn mutex_held(what: &str) -> bool {
-    #[cfg(windows)]
-    return pfx_core::win::mutex_present(if what == "update" { UPDATE_MUTEX } else { WINDOW_MUTEX });
+    return match what {
+        "update" => pfx_core::win::mutex_present(UPDATE_MUTEX),
+        _ => !pfx_core::win::hold_mutex(WINDOW_MUTEX),
+    };
     #[cfg(not(windows))]
     {
         let _ = what;
@@ -286,11 +338,6 @@ fn suggest(
     (code, Value::Seq(found))
 }
 
-/// `Path(text)`: one kind of separator, no "." parts.
-pub fn python_path(text: &str) -> PathBuf {
-    Path::new(text).components().filter(|c| *c != Component::CurDir).collect()
-}
-
 /// The saved settings. With no writable folder there are none: the defaults.
 pub fn saved_settings(root: &Path) -> Settings {
     // A mistyped --root must not be created by the search for a writable folder.
@@ -299,47 +346,64 @@ pub fn saved_settings(root: &Path) -> Settings {
     state_dir.map_or_else(Settings::default, |(dir, _)| load_settings(&dir))
 }
 
+fn unsupported_os() -> bool {
+    #[cfg(windows)]
+    return !pfx_app::sysinfo::is_windows_10_or_later();
+    #[cfg(not(windows))]
+    true
+}
+
 /// `cli._run_command`; Err is one refusal line with exit code 1.
 fn answer(argv: &[String]) -> Result<Answer, String> {
     let mut query = parse(argv)?;
-    if let Some(why) = refusal(argv, query.more_than_a_query, mutex_held) {
+    let is_query = query.list_actions || query.symptom.is_some();
+    let runs_nothing = is_query && !(query.export_preset.is_some() || query.visits || query.purge);
+    if let Some(why) = refusal(argv, runs_nothing, mutex_taken) {
         return Err(why.into());
     }
-    let is_query = query.list_actions || query.symptom.is_some();
-    let preset = query.preset.take().filter(|_| !is_query && !query.more_than_a_query);
-    if (preset.is_some() || (query.purge && !query.visits)) && !hold_window_mutex() {
-        return Err("PortableFix is already running.".into());
-    }
-    if let Some(option) = query.not_ported {
-        return Err(format!("{option}: pfx does not have this option yet - use PortableFix.exe"));
+    let refused = |code, why: &str| Ok((code, vec![], vec![format!("[PortableFix] {why}")]));
+    if unsupported_os() {
+        return refused(EXIT_UNSUPPORTED_OS, "Windows 10 or later is required.");
     }
     query.root = crate::absolute_root(query.root)?;
     let raw_temp = temp::raw_temp_dir();
     if temp::compute_protected_child(&query.root, &raw_temp, temp::resolve(&raw_temp).as_deref()).is_some() {
-        let why = "[PortableFix] Refusing to run from the temp folder - copy PortableFix elsewhere first.";
-        return Ok((EXIT_FROM_TEMP, vec![], vec![why.into()]));
+        return refused(EXIT_FROM_TEMP, "Refusing to run from the temp folder - copy PortableFix elsewhere first.");
     }
+    // A mistyped --root must not be created by the search for a writable folder.
+    if !query.root.is_dir() {
+        return Err(format!("--root: no such folder: {}", query.root.display()));
+    }
+    // The settings are the app's own; --out only moves Reports, Logs and Backups.
+    let (state_dir, storage_fallback) = resolve_writable_base_dir(&query.root, &|name| std::env::var_os(name))
+        .map_err(|e| format!("internal error: RuntimeError({})", pyjson::repr(&text(&e))))?;
+    let mut app = App { settings: load_settings(&state_dir), state_dir, storage_fallback };
     if !query.out.is_empty() {
-        let out = python_path(&query.out);
-        std::fs::create_dir_all(&out).map_err(|e| os_error(&e, &out))?;
+        app.state_dir = python_path(&query.out);
+        app.storage_fallback = false;
+        std::fs::create_dir_all(&app.state_dir).map_err(|e| os_error(&e, &app.state_dir))?;
     }
-    if query.visits || query.purge {
-        #[cfg(windows)]
-        return if query.visits { crate::client_data::visits(&query) } else { crate::client_data::purge(&query) };
-        #[cfg(not(windows))]
-        return Err("--visits and --purge-client-data need Windows".into());
-    }
-    if let Some(name) = preset {
-        if name.is_empty() {
+    crate::note_state_dir(&app.state_dir);
+    #[cfg(windows)]
+    {
+        if let Some((name, file)) = &query.export_preset {
+            return crate::preset::export(name, file, &app.settings);
+        }
+        if query.visits {
+            return crate::client_data::visits(&query, &app);
+        }
+        if query.purge {
+            return crate::client_data::purge(&query, &app.state_dir);
+        }
+        if !is_query && query.preset.is_empty() {
             return Err("--preset is required".into());
         }
-        #[cfg(windows)]
-        return crate::preset::run(&query, &name, argv.iter().any(|a| a == "--json"));
-        #[cfg(not(windows))]
-        return Err(format!("--preset {name}: needs Windows"));
+        if !is_query {
+            return crate::preset::run(&query, app, argv.iter().any(|a| a == "--json"));
+        }
     }
     let (modules, errors) = crate::load_modules(&query.root, !query.unverified);
-    let language = query.language.take().unwrap_or_else(|| saved_settings(&query.root).language);
+    let language = query.language.take().unwrap_or(app.settings.language);
     let mut lines: Vec<String> = errors.iter().map(|e| format!("[PortableFix] Module not loaded: {e}")).collect();
     let (code, field, value) = match &query.symptom {
         Some(complaint) if !query.list_actions => {
@@ -353,24 +417,34 @@ fn answer(argv: &[String]) -> Result<Answer, String> {
 
 /// `cli.run`: text lines, or one JSON object at the end.
 pub fn run(argv: &[String]) -> ExitCode {
-    let (code, fields, lines) =
-        answer(argv).unwrap_or_else(|e| (EXIT_ERROR, vec![], vec![format!("[PortableFix] {e}")]));
-    // From argv, not the parsed line: a refused command line is JSON too.
-    let mut output = if argv.iter().any(|a| a == "--json") {
-        let mut object = vec![(text("exit_code"), Value::Int(code.into()))];
-        object.extend(fields);
-        object.push((text("messages"), Value::Seq(lines.iter().map(|l| text(l)).collect())));
-        pyjson::dumps_indented(&Value::Map(object)) + "\n"
+    let help = argv.iter().any(|a| a == "--help" || a == "-h");
+    let (code, fields, lines) = if help {
+        (EXIT_OK, vec![], vec![HELP.trim_end().to_owned()])
     } else {
-        lines.iter().map(|l| format!("{l}\n")).collect()
+        answer(argv).unwrap_or_else(|e| (EXIT_ERROR, vec![], vec![format!("[PortableFix] {e}")]))
     };
-    if cfg!(windows) {
-        // Python's text-mode stdout.
-        output = output.replace('\n', "\r\n");
-    }
-    // A closed pipe is not an error (`pfx --list-actions | head`).
-    let _ = std::io::stdout().lock().write_all(output.as_bytes());
+    // From argv, not the parsed line: a refused command line is JSON too.
+    print(&output(!help && argv.iter().any(|a| a == "--json"), code, fields, &lines));
     ExitCode::from(code)
+}
+
+/// What a command prints, as text or as the object of `--json`.
+pub fn output(json: bool, code: u8, fields: Vec<(Value, Value)>, lines: &[String]) -> String {
+    if !json {
+        return lines.iter().map(|line| format!("{line}\n")).collect();
+    }
+    let mut object = vec![(text("exit_code"), Value::Int(code.into()))];
+    object.extend(fields);
+    object.push((text("messages"), Value::Seq(lines.iter().map(|line| text(line)).collect())));
+    pyjson::dumps_indented(&Value::Map(object)) + "\n"
+}
+
+/// Python's text-mode stdout. A closed pipe is not an error (`pfx --list-actions
+/// | head`) and must not stop a batch.
+pub fn print(output: &str) {
+    let output = if cfg!(windows) { output.replace('\n', "\r\n") } else { output.to_owned() };
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(output.as_bytes()).and_then(|()| stdout.flush());
 }
 
 #[cfg(test)]
@@ -382,11 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_query_without_a_command_is_taken() {
+    fn only_a_command_line_of_portablefix_without_a_command_is_taken() {
         assert!(wanted(&argv(&["--json", "--symptom=x"])));
         assert!(wanted(&argv(&["--live", "--preset", "quick_clean"])));
         assert!(!wanted(&argv(&["run", "x", "--symptom", "y"])));
         assert!(!wanted(&argv(&["--root", "x"])));
+        assert!(wanted(&argv(&["--help"])) && wanted(&argv(&["-h"])));
     }
 
     #[test]
@@ -416,11 +491,63 @@ mod tests {
 
     #[test]
     fn an_update_refuses_everything_and_a_window_only_more_than_a_query() {
-        let query = argv(&["--list-actions"]);
-        let refused = |more, held: &str| refusal(&query, more, |what| what == held);
-        assert!(refused(false, "update").unwrap().starts_with("An update is being installed"));
-        assert_eq!(refused(false, "window"), None);
-        assert_eq!(refused(true, "window"), Some("PortableFix is already running."));
-        assert_eq!(refused(true, "nothing"), None);
+        let line = argv(&["--list-actions"]);
+        let refused = |runs_nothing, taken: &str| refusal(&line, runs_nothing, |what| what == taken);
+        assert!(refused(true, "update").unwrap().starts_with("An update is being installed"));
+        assert_eq!(refused(true, "window"), None);
+        assert_eq!(refused(false, "window"), Some("PortableFix is already running."));
+        assert_eq!(refused(false, "nothing"), None);
+        assert_eq!(refusal(&argv(&["--visits"]), false, |_| true), None);
+    }
+    /// The same command lines through argparse (`rust_oracle.py cli-args`).
+    #[test]
+    fn random_command_lines_are_read_like_argparse_reads_them() {
+        let Some(path) = std::env::var_os("PFX_CLI_ORACLE") else {
+            assert!(std::env::var_os("PFX_REQUIRE_ORACLE").is_none(), "PFX_CLI_ORACLE is not set");
+            eprintln!("skipped: PFX_CLI_ORACLE is not set (scripts/rust_oracle.py cli-args)");
+            return;
+        };
+        let Value::Seq(cases) = pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap() else { panic!() };
+        let (mut read, mut refused) = (0, 0);
+        for case in &cases {
+            let Some(Value::Seq(line)) = case.get("argv") else { panic!("{case:?}") };
+            let line: Vec<String> = line.iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+            let expected = case.get("args").unwrap();
+            match parse(&line) {
+                Err(why) => {
+                    assert_eq!(case.get("error").and_then(Value::as_str), Some(why.as_str()), "{line:?}");
+                    refused += 1;
+                }
+                Ok(q) => {
+                    let or_none = |s: &str| if s.is_empty() { Value::Null } else { text(s) };
+                    let export = q.export_preset.map(|(name, file)| Value::Seq(vec![text(&name), text(&file)]));
+                    let ours = [
+                        ("preset", or_none(&q.preset)),
+                        ("export_preset", export.unwrap_or(Value::Null)),
+                        ("visits", Value::Bool(q.visits)),
+                        ("csv", or_none(&q.csv)),
+                        ("html", or_none(&q.html)),
+                        ("since", or_none(&q.since)),
+                        ("purge_client_data", Value::Bool(q.purge)),
+                        ("older_than", q.older_than.map_or(Value::Null, |days| Value::Int(days.into()))),
+                        ("pc", or_none(&q.pc)),
+                        ("yes", Value::Bool(q.yes)),
+                        ("list_actions", Value::Bool(q.list_actions)),
+                        ("symptom", q.symptom.map_or(Value::Null, |complaint| text(&complaint))),
+                        ("live", Value::Bool(q.live)),
+                        ("out", or_none(&q.out)),
+                        ("accept_risk", q.accept_risk.map_or(Value::Null, |risk| text(risk.as_str()))),
+                        ("job_client", or_none(&q.job_client)),
+                        ("language", q.language.map_or(Value::Null, |language| text(&language))),
+                    ];
+                    for (name, value) in ours {
+                        assert_eq!(expected.get(name), Some(&value), "{name} of {line:?}");
+                    }
+                    read += 1;
+                }
+            }
+        }
+        println!("command lines: {read} read the same, {refused} refused the same");
+        assert!(read > 1000 && refused > 1000);
     }
 }

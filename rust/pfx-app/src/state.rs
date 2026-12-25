@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
@@ -77,6 +77,35 @@ pub fn resolve_writable_base_dir(base_dir: &Path, env: Env) -> Result<(PathBuf, 
         base_dir.display(),
         if tried.is_empty() { "%LOCALAPPDATA%, %TEMP%" } else { &tried }
     ))
+}
+
+/// `Path(text)`: one kind of separator, no "." parts.
+pub fn python_path(text: &str) -> PathBuf {
+    Path::new(text).components().filter(|c| *c != Component::CurDir).collect()
+}
+
+/// [`python_path`] of a file to open, where the current folder has a name.
+pub fn python_file(text: &str) -> PathBuf {
+    let path = python_path(text);
+    if path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        path
+    }
+}
+
+/// `str(OSError)` of Python's `open()`, which reports the C runtime's errors.
+pub fn open_error(error: &io::Error, path: &Path) -> String {
+    let what = match error.raw_os_error() {
+        Some(2 | 3 | 15 | 18 | 53 | 67 | 161 | 206) => "[Errno 2] No such file or directory",
+        Some(5 | 16 | 19..=36 | 65 | 108) => "[Errno 13] Permission denied",
+        Some(80 | 183) => "[Errno 17] File exists",
+        // Python learns of a full disk only when it writes, and names no file then.
+        Some(39 | 112) => return "[Errno 28] No space left on device".into(),
+        Some(_) if cfg!(windows) => "[Errno 22] Invalid argument",
+        _ => return os_error(error, path),
+    };
+    format!("{what}: {}", pfx_core::pyjson::repr(&pfx_core::value::Value::Str(path.display().to_string())))
 }
 
 /// `str(OSError)` of a Win32 call on `path`.

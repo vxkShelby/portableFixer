@@ -1,5 +1,5 @@
 //! `cli._Run`: one preset run unattended, with the same gates, the same audit
-//! lines and the same undo.ps1. It does not write the report (`report.rs`) yet.
+//! lines, the same undo.ps1 and the same report.
 //!
 //! Stricter than Python, on purpose:
 //! * a real batch that stresses a disk is refused when the disks' health
@@ -9,13 +9,19 @@
 //!   above SAFE that entry also holds the risk the caller accepted;
 //! * Ctrl+C ends the whole batch, with everything done until then on record;
 //! * a repeated action of a preset saved in the settings runs once: its second
-//!   run would overwrite the state the first one's undo needs.
+//!   run would overwrite the state the first one's undo needs;
+//! * a masked report for the client is not written when the account names of
+//!   this PC could not be read (Python masks less).
 
 use crate::batch_resume::{check_item_ids, KeepAwake};
+use crate::handoff::LocalNames;
 use crate::json;
 use crate::preflight::{changes_system, profile_for, run_preflight, Probes, Severity};
+use crate::report::data::ReportInput;
+use crate::report::html::generate_report;
 use crate::safety::{self, HiveBackupResult, RestorePointResult};
 use crate::settings::{Settings, PRESETS};
+use crate::state::{open_error, python_file};
 use pfx_core::audit::{self, AuditEntry};
 use pfx_core::exec::{CancelHandle, RunOptions, RunOutcome};
 use pfx_core::model::{ActionDef, ModuleDef, RiskLevel};
@@ -83,9 +89,9 @@ pub fn load_preset(value: &str, settings: &Settings) -> Result<Preset, String> {
         return Ok(Preset { name: value.to_owned(), action_ids: unique(ids), items: Vec::new() });
     }
     if value.to_lowercase().ends_with(".json") || value.contains(['/', '\\']) {
-        let path = Path::new(value);
-        let raw = std::fs::read(path)
-            .map_err(|e| e.to_string())
+        let path = python_file(value);
+        let raw = std::fs::read(&path)
+            .map_err(|e| open_error(&e, &path))
             .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
             .and_then(|content| json::loads(&content))
             .map_err(|e| format!("cannot read preset file {value}: {e}"))?;
@@ -118,6 +124,7 @@ pub fn load_preset(value: &str, settings: &Settings) -> Result<Preset, String> {
 // --- The run -----------------------------------------------------------------
 
 pub type Exec<'a> = Box<dyn Fn(&ExecutionPlan, &RunOptions, &CancelHandle, &mut dyn FnMut(&str)) -> RunOutcome + 'a>;
+pub type Snapshot<'a> = Box<dyn Fn(Option<&Value>) -> Value + 'a>;
 
 /// What the run touches outside its state folder - replaced in the tests.
 pub struct Deps<'a> {
@@ -132,11 +139,16 @@ pub struct Deps<'a> {
     /// [`pfx_core::exec::run`], which has its own gate (signed catalog, accepted risk).
     pub exec: Exec<'a>,
     pub cancel: CancelHandle,
+    /// `snapshot.take_snapshot`, given the last known state of each checked action.
+    pub take_snapshot: Snapshot<'a>,
+    /// For the report: `paths.os_version_text`.
+    pub os: String,
 }
 
 impl<'a> Deps<'a> {
     #[cfg(windows)]
     pub fn system(app_dir: &'a Path, cancel: CancelHandle) -> Deps<'a> {
+        use crate::sysinfo;
         use pfx_core::{exec, target, win};
         // `elevation.is_admin`: not known is no.
         let is_admin = win::is_admin().unwrap_or(false);
@@ -155,6 +167,10 @@ impl<'a> Deps<'a> {
             }),
             exec: Box::new(exec::run),
             cancel,
+            take_snapshot: Box::new(|checks| {
+                sysinfo::take_snapshot(&|name| std::env::var_os(name), checks, &sysinfo::Budgets::default())
+            }),
+            os: sysinfo::os_version_text(),
         }
     }
 }
@@ -170,6 +186,12 @@ pub struct Options<'a> {
     pub live: bool,
     /// `--accept-risk`; None: SAFE actions only.
     pub accept_risk: Option<RiskLevel>,
+    /// Whose name, branding and masking the report has.
+    pub settings: &'a Settings,
+    /// `--job-client`, for the report.
+    pub job_client: &'a str,
+    /// The app's own folder is not writable (the report says so).
+    pub storage_fallback: bool,
 }
 
 /// The exit code and what `--json` prints of the run.
@@ -179,6 +201,8 @@ pub struct BatchResult {
     pub results: Vec<Value>,
     /// The latest state of each finding; None when nothing was run.
     pub findings: Option<Vec<Value>>,
+    /// The page of the report, when it was written.
+    pub report: Option<PathBuf>,
 }
 
 struct Run<'a, 'say> {
@@ -197,6 +221,9 @@ struct Run<'a, 'say> {
     scanners: Option<PathBuf>,
     results: Vec<Value>,
     findings: Vec<Value>,
+    /// Action id -> its last known "already applied?" state.
+    checks: Vec<(Value, Value)>,
+    report: Option<PathBuf>,
     failed: bool,
     warned: bool,
     reboot_pending: bool,
@@ -218,6 +245,8 @@ pub fn run_batch(opts: &Options, deps: &Deps, say: &mut dyn FnMut(&str)) -> Batc
         scanners: None,
         results: Vec::new(),
         findings: Vec::new(),
+        checks: Vec::new(),
+        report: None,
         failed: false,
         warned: false,
         reboot_pending: false,
@@ -229,7 +258,7 @@ pub fn run_batch(opts: &Options, deps: &Deps, say: &mut dyn FnMut(&str)) -> Batc
     if let Some(copy) = &run.scanners {
         let _ = std::fs::remove_file(copy);
     }
-    BatchResult { exit_code, results: run.results, findings: ran.then_some(run.findings) }
+    BatchResult { exit_code, results: run.results, findings: ran.then_some(run.findings), report: run.report }
 }
 
 impl<'a> Run<'a, '_> {
@@ -582,6 +611,12 @@ impl<'a> Run<'a, '_> {
             self.findings.retain(|known| known.get("id") != finding.get("id"));
             self.findings.push(finding);
         }
+        if let Some(state) = ended.check_state.filter(|_| code == 0) {
+            match self.checks.iter_mut().find(|(of, _)| of.as_str() == Some(id)) {
+                Some((_, known)) => *known = text(state),
+                None => self.checks.push((text(id), text(state))),
+            }
+        }
         if self.opts.live && !skipped {
             let state_dir = self.opts.state_dir.display().to_string();
             let ops_state =
@@ -614,6 +649,52 @@ impl<'a> Run<'a, '_> {
         Some((code, skipped))
     }
 
+    fn write_report(&mut self, snapshot_before: &Value) {
+        let checks = Value::Map(std::mem::take(&mut self.checks));
+        let snapshot_after = (self.deps.take_snapshot)(Some(&checks));
+        let settings = self.opts.settings;
+        let entry = |key: &str, value: &str| (text(key), text(value));
+        let client: String = self.opts.job_client.chars().take(120).collect();
+        let job = Value::Map(vec![entry("technician", &settings.technician_name), entry("client", &client)]);
+        let branding = Value::Map(vec![
+            entry("company", &settings.branding_company),
+            entry("company_id", &settings.branding_company_id),
+            entry("contact", &settings.branding_contact),
+            entry("logo", &settings.branding_logo),
+        ]);
+        let hostname = audit::hostname();
+        let input = ReportInput {
+            base_dir: self.opts.state_dir,
+            run_id: self.opts.run_id,
+            modules: self.opts.modules,
+            language: self.opts.language,
+            snapshot_before,
+            snapshot_after: &snapshot_after,
+            job: &job,
+            storage_fallback: self.opts.storage_fallback,
+            branding: &branding,
+            app_version: crate::app_version(),
+            hostname: &hostname,
+            os: &self.deps.os,
+            now: SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as i64,
+        };
+        let names = settings.redact_for_client.then(LocalNames::read).transpose().unwrap_or_else(|e| {
+            self.line(&format!("Could not write the client's copy of the report: {e}"));
+            self.failed = true;
+            None
+        });
+        match generate_report(&input, names.as_ref()) {
+            Ok((html, _)) => {
+                self.line(&format!("Report: {}", html.display()));
+                self.report = Some(html);
+            }
+            Err(e) => {
+                self.line(&format!("Could not write the report: {e}"));
+                self.failed = true;
+            }
+        }
+    }
+
     /// The exit code, and whether the batch was started.
     fn execute(&mut self) -> Result<(u8, bool), String> {
         let queue = self.plan_queue()?;
@@ -627,6 +708,7 @@ impl<'a> Run<'a, '_> {
         }
         let _awake = KeepAwake::acquire();
         let started = Instant::now();
+        let snapshot_before = (self.deps.take_snapshot)(None);
         let (mut restore_point_done, mut hive_backup_done) = (false, false);
         while !queue.is_empty() && !self.interrupted() {
             let id = queue.remove(0);
@@ -683,11 +765,10 @@ impl<'a> Run<'a, '_> {
         let seconds = started.elapsed().as_secs_f64().round_ties_even() as u64;
         let duration = format!("{{\"seconds\": {seconds}}}");
         self.log(AuditEntry::new("_system", "batch_duration", "", Some(0), &duration));
-        let log = audit::audit_log_path(self.opts.state_dir, self.opts.run_id);
-        self.line(&format!("No report: pfx does not write one yet. Audit log: {}", log.display()));
         if self.interrupted() {
             return Err("Interrupted.".into());
         }
+        self.write_report(&snapshot_before);
         // `health.problems`.
         let problem = self
             .findings
