@@ -129,7 +129,7 @@ def test_report_shows_the_trend_table_against_the_last_visit(tmp_path):
     assert data["trends"][0]["values"] == [{"field": "wear_pct", "now": 19, "before": 12, "change": 7}]
     html_path, _ = generate_report(tmp_path, "20260601T000000Z_r", _modules(), "sk", {}, {})
     page = html_path.read_text(encoding="utf-8")
-    assert '<h2 id="pf-h-trends">Vývoj od poslednej návštevy</h2>' in page
+    assert '<h3 id="pf-h-trends">Vývoj od poslednej návštevy</h3>' in page
     assert "Disk WDC WD10EZEX: opotrebenie (%)" in page
     assert '<td class="n">19</td><td class="n">12</td><td class="n delta">+7</td>' in page
 

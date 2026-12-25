@@ -5,13 +5,13 @@ import shutil
 import sys
 import tempfile
 
-from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 
+from . import confirm_dialog
 from .. import elevation, paths, update_swap, updater
 from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
-from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, plain_tooltip, set_plain_tooltip
+from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, set_plain_tooltip
 
 
 class UpdatesMixin:
@@ -85,11 +85,22 @@ class UpdatesMixin:
             # was refused) - straight to the restart question.
             self._confirm_and_launch_update()
             return
-        confirmed = QMessageBox.question(
-            self, self._t("app_title"),
-            self._t("update_confirm_download").format(version=info.version),
-        )
-        if confirmed != QMessageBox.Yes:
+        # "Details...": what is new, what the update does, what is in its way.
+        # Verbs on the buttons, and not red: nothing on the PC is at risk.
+        text = self._t("update_confirm_download").format(version=info.version)
+        # Plain text from the release page, cut to what fits a dialog.
+        notes = (info.notes or "").strip()
+        if notes:
+            text += "\n\n" + self._t("update_notes_heading") + "\n" + notes[:1500]
+        notices = [(confirm_dialog.INFO, self._t("update_steps"))]
+        busy = self._long_running_tasks()
+        if busy:
+            notices.append((confirm_dialog.WARNING, self._t("update_blocked_now").format(tasks=", ".join(busy))))
+        if not confirm_dialog.ask(
+            self, self._t("update_dialog_title"), text, self._t("update_download_button"),
+            cancel_text=self._t("update_not_now"), language=self.settings.language, notices=notices,
+            width=confirm_dialog.MEDIUM,
+        ):
             return
         self._start_update_download(info)
 
@@ -216,11 +227,10 @@ class UpdatesMixin:
             self._end_update_step()
             self.update_banner_label.setText(self._t("update_stage_failed"))
             set_plain_tooltip(self.update_banner_label, error)
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self, self._t("app_title"),
-                plain_tooltip(
-                    self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL)
-                ),
+                self._t("update_stage_failed_detail").format(detail=error, url=updater.RELEASES_PAGE_URL),
+                language=self.settings.language, warning=True,
             )
             return
         self._staged_update = staged
@@ -259,22 +269,29 @@ class UpdatesMixin:
         staged = self._staged_update
         if info is None or staged is None:
             return
-        confirmed = QMessageBox.question(
-            self, self._t("app_title"),
-            self._t("update_confirm_restart").format(version=info.version),
-        )
-        if confirmed != QMessageBox.Yes or self._closed:
+        def refused_busy() -> bool:
+            busy = self._long_running_tasks()
+            if busy:
+                self._show_update_available()
+                confirm_dialog.notify(
+                    self, self._t("app_title"),
+                    self._t("update_busy_tasks").format(tasks="\n".join(f"• {task}" for task in busy)),
+                    language=self.settings.language, warning=True,
+                )
+            return bool(busy)
+
+        # What blocks the restart is said before the click, not after it.
+        if refused_busy():
+            return
+        if not confirm_dialog.ask(
+            self, self._t("update_dialog_title"), self._t("update_confirm_restart").format(version=info.version),
+            self._t("update_restart_button"), cancel_text=self._t("update_later"), language=self.settings.language,
+        ) or self._closed:
             self._show_update_available()
             return
-        # Checked after the question: its nested event loop keeps timers
-        # (the winget auto-check) running.
-        busy = self._long_running_tasks()
-        if busy:
-            self._show_update_available()
-            QMessageBox.warning(
-                self, self._t("app_title"),
-                self._t("update_busy_tasks").format(tasks="\n".join(f"• {task}" for task in busy)),
-            )
+        # Checked again after the question: its nested event loop keeps
+        # timers (the winget auto-check) running.
+        if refused_busy():
             return
         self._begin_update_step("launch")
         runner = updater.UpdateLaunchRunner(staged, paths.get_base_dir(), parent=self)
@@ -300,14 +317,15 @@ class UpdatesMixin:
             # The full launch-log tail is in the diagnostics file.
             detail = "..." + detail[-800:]
         log_dir = result.log_dir or updater.update_log_dir() or "%TEMP%\\PortableFixUpdate"
-        QMessageBox.warning(
+        confirm_dialog.notify(
             self, self._t("app_title"),
-            plain_tooltip(self._t("update_launch_failed_detail").format(
+            (self._t("update_launch_failed_detail").format(
                 reason=self._t(f"update_reason_{result.reason}"),
                 detail=detail,
                 log_dir=log_dir,
                 url=updater.RELEASES_PAGE_URL,
             )),
+            language=self.settings.language, warning=True,
         )
 
     def _on_restart_as_admin(self) -> None:
@@ -331,11 +349,12 @@ class UpdatesMixin:
     def _restart_as_admin_verified(self, blockers: list) -> None:
         self.statusBar().clearMessage()
         if blockers:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self, self._t("app_title"),
-                plain_tooltip(self._t("elevation_refused_integrity").format(
+                (self._t("elevation_refused_integrity").format(
                     files=format_mismatches(blockers, self._t("integrity_more"))
                 )),
+                language=self.settings.language, warning=True,
             )
             return
         if self._long_running_tasks():  # a batch may have started during the check
@@ -354,10 +373,11 @@ class UpdatesMixin:
             wait_pids.append(parent_pid)
         result = elevation.relaunch_as_admin(sys.executable, args, wait_pids=wait_pids)
         if result <= 32:
-            QMessageBox.warning(
+            confirm_dialog.notify(
                 self,
                 self._t("app_title"),
                 self._t("elevation_failed"),
+                language=self.settings.language, warning=True,
             )
         else:
             self.close()

@@ -1,5 +1,11 @@
 
 (function () {
+  // A link into a folded section (the technical record) opens it first.
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    var d = a && document.getElementById(a.getAttribute('href').slice(1));
+    while (d) { if (d.tagName === 'DETAILS') d.open = true; d = d.parentElement; }
+  });
   var bar = document.getElementById('pf-toolbar');
   if (!bar) return;
   var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-status]'));

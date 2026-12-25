@@ -561,27 +561,23 @@ def _clean_job(job: dict | None) -> dict:
     return cleaned
 
 
-def _render_job(job: dict, t, target_user: dict | None = None) -> str:
-    target_line = _render_target_user(target_user or {}, t)
-    if not job and not target_line:
-        return ""
-    parts = []
-    if job.get("technician"):
-        parts.append(f"{t('report_job_technician')}: <strong>{html.escape(job['technician'])}</strong>")
-    if job.get("client"):
-        parts.append(f"{t('report_job_client')}: <strong>{html.escape(job['client'])}</strong>")
-    line = " &middot; ".join(parts)
-    note = ""
-    if job.get("note"):
-        note = f'<div class="job-note"><span class="lbl">{t("report_job_note")}</span>{html.escape(job["note"])}</div>'
-    if target_line:
-        line = f"{line}<br>{target_line}" if line else target_line
-    return f'<div class="job">{line}{note}</div>'
+def _render_facts(data: dict, t, language: str) -> str:
+    """The rows under the heading: for whom, which device, who did the work
+    and how long. A row without a value is left out."""
+    job = data.get("job") if isinstance(data.get("job"), dict) else {}
+    device = ", ".join(part for part in (str(data.get("hostname") or ""), str(data.get("os") or "")) if part)
+    rows = [
+        ("report_job_client", html.escape(str(job.get("client") or "")), ""),
+        ("report_device", html.escape(device), ""),
+        ("report_job_technician", html.escape(str(job.get("technician") or "")), ""),
+        ("report_work_time", _work_time_text(data.get("work_time"), language), ""),
+        ("report_job_note", html.escape(str(job.get("note") or "")), ' class="wide"'),
+    ]
+    return '<dl class="facts">' + "".join(f"<dt>{t(key)}</dt><dd{css}>{value}</dd>" for key, value, css in rows if value) + "</dl>"
 
 
 def _render_target_user(target: dict, t) -> str:
-    """The profile per-user settings went to - next to the technician's
-    name, where a reader sees at once that it was the client's profile."""
+    """The profile per-user settings went to (a run fact of the technical record)."""
     user = target.get("user") or target.get("sid")
     if not user:
         return ""
@@ -624,27 +620,33 @@ _CSS = """
 body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--fg);
        margin: 0; padding: 32px; font-size: 14px; }
 .wrap { max-width: 900px; margin: 0 auto; }
-h1 { color: var(--accent); font-size: 22px; margin: 0 0 4px 0; }
+h1 { color: var(--accent); font-size: 22px; margin: 0; }
 h2 { color: var(--purple); font-size: 16px; margin: 28px 0 10px 0; }
+h3 { color: var(--purple); font-size: 14px; margin: 22px 0 8px 0; }
+.head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+        margin: 0 0 8px 0; }
+.head .date { color: var(--muted); font-size: 15px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 4px 14px;
+           background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+           margin: 0 0 14px 0; }
+dl.facts dt { color: var(--muted); font-size: 12px; align-self: center; }
+dl.facts dd { margin: 0; font-weight: 600; word-break: break-word; }
+dl.facts dd.wide { grid-column: 2 / -1; font-weight: normal; white-space: pre-wrap; }
+@media (max-width: 600px) { dl.facts { grid-template-columns: max-content 1fr; } }
+.handover { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 16px; }
+.sign { display: none; }
 details.sec > summary { list-style: none; cursor: pointer; }
 details.sec > summary::-webkit-details-marker { display: none; }
-details.sec > summary h2 { display: inline-block; }
-details.sec > summary h2::before { content: '\\25BE '; color: var(--muted); }
-details.sec:not([open]) > summary h2::before { content: '\\25B8 '; }
+details.sec > summary h2, details.sec > summary h3 { display: inline-block; }
+details.sec > summary h2::before, details.sec > summary h3::before { content: '\\25BE '; color: var(--muted); }
+details.sec:not([open]) > summary h2::before, details.sec:not([open]) > summary h3::before { content: '\\25B8 '; }
 .meta { color: var(--muted); margin-bottom: 20px; line-height: 1.6; }
-.attention { background: var(--banner); color: var(--banner-fg); border-left: 4px solid var(--warn);
+section.attention { background: var(--banner); color: var(--banner-fg); border-left: 4px solid var(--warn);
              border-radius: 8px; padding: 10px 16px; margin: 0 0 14px 0; }
 .attention h2 { margin: 0 0 6px 0; color: inherit; font-size: 15px; }
 .attention ul { margin: 0; padding-left: 20px; color: inherit; }
 .attention a { color: inherit; }
-.chips { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
-.chip { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px;
-        text-align: center; min-width: 88px; }
-.chip .num { font-size: 20px; font-weight: bold; display: block; }
-.chip.ok .num { color: var(--ok); }
-.chip.fail .num { color: var(--fail); }
-.chip.dry .num { color: var(--warn); }
-.chip .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+h3 .count { color: var(--muted); font-weight: normal; }
 .client-summary .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
 .client-summary .cols > div { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; }
 .client-summary h3 { margin: 4px 0; font-size: 14px; }
@@ -730,11 +732,6 @@ input[type="search"]::placeholder { color: var(--faint); }
 .empty { color: var(--muted); font-style: italic; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
            clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.job { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
-       margin: 0 0 14px 0; line-height: 1.6; }
-.job strong { color: var(--fg); }
-.job-note { white-space: pre-wrap; margin-top: 4px; color: var(--fg); }
-.job-note .lbl { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
 .banner { background: var(--banner); border-left: 3px solid var(--warn); color: var(--banner-fg); border-radius: 8px;
           padding: 10px 14px; margin: 0 0 14px 0; font-weight: 600; }
 .banner.redacted { background: var(--banner-info); border-left-color: var(--accent); color: var(--fg); font-weight: normal; }
@@ -772,7 +769,16 @@ footer.foot { color: var(--muted); font-size: 11px; border-top: 1px solid var(--
   body { padding: 0; font-size: 11pt; }
   .wrap { max-width: none; }
   h2 { border-bottom: 1px solid #999; padding-bottom: 2px; break-after: avoid; }
-  details.sec > summary h2::before { content: none !important; }
+  h3 { break-after: avoid; }
+  details.sec > summary h2::before, details.sec > summary h3::before { content: none !important; }
+  /* The customer's part should fit one sheet: tighter headings, the summary in one row. */
+  h2 { margin-top: 14px; }
+  .meta { margin-bottom: 8px; }
+  .client-summary .cols { grid-template-columns: repeat(4, 1fr); }
+  /* Two columns on paper whatever the width, with a line to sign under each. */
+  .handover { grid-template-columns: 1fr 1fr; break-inside: avoid; }
+  .sign { display: grid; margin-top: 14mm; }
+  .sign p { border-top: 1px solid #111; margin: 0; padding-top: 3px; font-size: 9pt; }
   .toolbar, .no-print, nav.toc, #pf-no-match { display: none !important; }
   /* Print the whole log even if a screen filter is active. */
   .card[hidden] { display: block !important; }
@@ -784,7 +790,8 @@ footer.foot { color: var(--muted); font-size: 11px; border-top: 1px solid var(--
   /* PowerShell is noise for the client; outputs only where something failed. */
   /* The toolbar checkbox (body.print-full) brings them back. */
   body:not(.print-full) details.cmd, body:not(.print-full) .card:not(.fail) details { display: none; }
-  section.actions { break-before: page; }
+  /* The customer's sheet ends here; the technical record starts its own page. */
+  details.tech { break-before: page; }
   footer.foot { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; }
   .status, .badge, .tile { border: 1px solid #555; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
@@ -795,6 +802,12 @@ footer.foot { color: var(--muted); font-size: 11px; border-top: 1px solid var(--
 # the page is simply the full, unfiltered log.
 _JS = """
 (function () {
+  // A link into a folded section (the technical record) opens it first.
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    var d = a && document.getElementById(a.getAttribute('href').slice(1));
+    while (d) { if (d.tagName === 'DETAILS') d.open = true; d = d.parentElement; }
+  });
   var bar = document.getElementById('pf-toolbar');
   if (!bar) return;
   var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-status]'));
@@ -859,6 +872,15 @@ _JS_SHA256 = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).deco
 
 def _local_tz():
     return None  # datetime.astimezone(None) = the system's local zone.
+
+
+def _format_date(value, language: str = "sk") -> str:
+    """The local day of an audit timestamp, for the heading and the tab title."""
+    try:
+        local = datetime.fromisoformat(str(value)).astimezone(_local_tz())
+    except ValueError:
+        return str(value)
+    return local.strftime("%d.%m.%Y" if language == "sk" else "%Y-%m-%d")
 
 
 def _format_timestamp(value, language: str = "sk") -> str:
@@ -947,7 +969,8 @@ def _render_action_card(a: dict, language: str, index: int) -> str:
         f'<span class="badge risk-{risk_key.lower()}" data-risk="{html.escape(risk, quote=True)}">'
         f'<span aria-hidden="true">{_RISK_SYMBOLS[risk_key]}</span> {t("report_risk_" + risk_key.lower())}</span>'
     )
-    dry_tag = '<span class="dry-tag">DRY-RUN</span>' if a["dry_run"] else ""
+    # The badge of a preview that went through already says so.
+    dry_tag = f'<span class="dry-tag">{t("report_status_preview")}</span>' if a["dry_run"] and not ok else ""
     output_block = ""
     if a.get("output"):
         output_block = (
@@ -1045,7 +1068,7 @@ def _render_module_summary(rows: list[dict], language: str) -> str:
 def _open_details(heading_id: str, heading: str) -> str:
     # A long section the reader can fold away; open by default, and the
     # print script opens every <details> anyway.
-    return f'<details class="sec" open><summary><h2 id="{heading_id}">{heading}</h2></summary>'
+    return f'<details class="sec" open><summary><h3 id="{heading_id}">{heading}</h3></summary>'
 
 
 def _render_snapshot_table(before, after, language: str) -> str:
@@ -1084,7 +1107,7 @@ def _render_snapshot_table(before, after, language: str) -> str:
     if any(r["lower_bound"] for r in rows):
         note = f'<p class="snap-note">{t("snapshot_lower_bound_note")}</p>'
     return (
-        f'<section aria-labelledby="pf-h-snapshot"><h2 id="pf-h-snapshot">{t("snapshot_heading")}</h2>'
+        f'<section aria-labelledby="pf-h-snapshot"><h3 id="pf-h-snapshot">{t("snapshot_heading")}</h3>'
         '<div class="table-wrap"><table class="summary snapshot"><thead><tr>'
         f'<th scope="col">{t("snapshot_col_metric")}</th>'
         f'<th scope="col" class="n">{t("snapshot_col_before")}</th>'
@@ -1128,7 +1151,7 @@ def _render_trends(rows, language: str) -> str:
                 f'<td>{when}</td></tr>'
             )
     return (
-        f'<section aria-labelledby="pf-h-trends"><h2 id="pf-h-trends">{t("trend_heading")}</h2>'
+        f'<section aria-labelledby="pf-h-trends"><h3 id="pf-h-trends">{t("trend_heading")}</h3>'
         '<div class="table-wrap"><table class="summary snapshot"><thead><tr>'
         f'<th scope="col">{t("snapshot_col_metric")}</th>'
         f'<th scope="col" class="n">{t("trend_col_now")}</th>'
@@ -1150,8 +1173,8 @@ def _render_failed_list(actions: list[dict], language: str) -> str:
         for i, a in failed
     )
     return (
-        f'<section aria-labelledby="pf-h-failed"><h2 id="pf-h-failed">{html.escape(translate("report_failed_actions", language))}'
-        f" ({len(failed)})</h2><ol class=\"failed-list\">{items}</ol></section>"
+        f'<section aria-labelledby="pf-h-failed"><h3 id="pf-h-failed">{html.escape(translate("report_failed_actions", language))}'
+        f" ({len(failed)})</h3><ol class=\"failed-list\">{items}</ol></section>"
     )
 
 
@@ -1470,7 +1493,7 @@ def _seconds(value) -> int:
 
 
 def _work_time_text(work, language: str) -> str:
-    """The meta line with the run's work time (G20): the sum of its
+    """The run's work time for the header (G20): the sum of its
     batches and, when used, the manual timer - shown apart, since the timer
     usually runs through the batches too."""
     if not isinstance(work, dict) or not work:
@@ -1487,9 +1510,7 @@ def _work_time_text(work, language: str) -> str:
         if work.get("timer_running"):
             timer += f" ({t('report_work_timer_running')})"
         parts.append(timer)
-    if not parts:
-        return ""
-    return f"{t('report_work_time')}: {' &middot; '.join(parts)}"
+    return " &middot; ".join(parts)
 
 
 def _render_toolbar(language: str) -> str:
@@ -1537,7 +1558,7 @@ def _render_attention(data: dict, restart_labels: list[str], language: str) -> s
 
     items = []
     if restart_labels:
-        items.append(f'<li><span aria-hidden="true">&#9888;</span> {t("report_requires_restart")}: '
+        items.append(f'<li><span aria-hidden="true">&#9888;</span> <a href="#pf-h-restart">{t("report_requires_restart")}</a>: '
                      f'{html.escape(", ".join(restart_labels))}</li>')
     failed = sum(1 for a in data.get("actions") or [] if isinstance(a, dict) and a.get("exit_code") != 0)
     if failed:
@@ -1579,7 +1600,7 @@ def _render_client_summary(summary, language: str, actions: list | None = None) 
 
     failed = [a for a in actions or [] if isinstance(a, dict) and a.get("exit_code") != 0 and not a.get("dry_run")]
     return (
-        f'<section class="client-summary"><h2>{t("report_client_summary")}</h2><div class="cols">'
+        f'<section class="client-summary" aria-labelledby="pf-h-summary"><h2 id="pf-h-summary">{t("report_client_summary")}</h2><div class="cols">'
         + column("report_summary_found", summary.get("found") or [], "report_summary_none_found", found)
         + column("report_summary_fixed", summary.get("fixed") or [], "report_summary_none_fixed", action)
         + column("report_summary_recommended", summary.get("recommended") or [], "report_summary_none_recommended", action)
@@ -1618,17 +1639,56 @@ def _output_excerpt(output: str, language: str) -> str:
             + html.escape("\n".join(lines[-_OUTPUT_TAIL_LINES:])))
 
 
+def _is_preview_run(data: dict) -> bool:
+    """Every action was a preview, and no restore point or registry backup
+    was made: only then may the page say that nothing was changed."""
+    actions = [a for a in data.get("actions") or [] if isinstance(a, dict)]
+    if not actions or not all(a.get("dry_run") for a in actions):
+        return False
+    return not any(
+        isinstance(e, dict) and e.get("kind") in ("restore_point", "hive_backup")
+        and e.get("exit_code") == 0 and not e.get("dry_run")
+        for e in data.get("events") or []
+    )
+
+
+def _render_handover(data: dict, t, language: str) -> str:
+    """Received and handed back side by side, with a line to sign under
+    each on paper. A half nobody filled in says so; with both empty there
+    is no section."""
+    halves = [
+        (_render_intake(data.get("intake"), language), "pf-h-intake", "report_intake_heading"),
+        (_render_outtake(data.get("outtake"), language), "pf-h-outtake", "report_outtake_heading"),
+    ]
+    if not any(section for section, _, _ in halves):
+        return ""
+    body = "".join(
+        section or f'<section aria-labelledby="{anchor}"><h2 id="{anchor}">{t(key)}</h2>'
+                   f'<p class="empty">{t("report_not_recorded")}</p></section>'
+        for section, anchor, key in halves
+    )
+    return (
+        f'<div class="handover">{body}</div>'
+        f'<div class="handover sign"><p>{t("report_sign_technician")}</p><p>{t("report_sign_client")}</p></div>'
+    )
+
+
 def _render_html(data: dict) -> str:
+    """Two parts in one file: the customer's page (what it is, for whom,
+    what to do, what was found and done, the state of the PC, the hand-over)
+    and the technical record, folded on screen and on its own pages in print.
+    Module ids, risk tiers and commands appear only in the record."""
     language = data.get("language", "sk")
 
     def t(key: str) -> str:
         return html.escape(translate(key, language))
 
     actions = data["actions"]
-    # A dry-run changed nothing, so it is neither OK nor failed on the chips.
+    # A dry-run changed nothing, so it is neither done nor failed in the counts.
     ok_count = sum(1 for a in actions if a["exit_code"] == 0 and not a["dry_run"])
     fail_count = sum(1 for a in actions if a["exit_code"] != 0)
     dry_count = sum(1 for a in actions if a["dry_run"])
+    counts = t("report_actions_counts").format(total=len(actions), ok=ok_count, failed=fail_count, dry=dry_count)
     cards = "\n".join(_render_action_card(a, language, i) for i, a in enumerate(actions, start=1))
     if not cards:
         cards = f'<p class="empty">{t("report_no_actions")}</p>'
@@ -1637,25 +1697,31 @@ def _render_html(data: dict) -> str:
         module_rows = _build_module_summary(actions)
     module_section = _render_module_summary(module_rows, language)
     failed_section = _render_failed_list(actions, language)
-    snapshot_section = _render_snapshot_table(data.get("snapshot_before"), data.get("snapshot_after"), language)
     toolbar = _render_toolbar(language) if actions else ""
 
-    raw_before = data["snapshot_before"].get("free_gb")
-    raw_after = data["snapshot_after"].get("free_gb")
-    # None = the snapshot couldn't measure it (snapshot.py never raises).
-    free_before = html.escape("?" if raw_before is None else _gb(raw_before, language))
-    free_after = html.escape("?" if raw_after is None else _gb(raw_after, language))
-    delta = ""
-    if isinstance(raw_before, (int, float)) and isinstance(raw_after, (int, float)):
-        diff = round(raw_after - raw_before, 2)
-        sign = "+" if diff >= 0 else ""
-        delta = f" ({sign}{_gb(diff, language)} GB)"
+    state = _render_snapshot_table(data.get("snapshot_before"), data.get("snapshot_after"), language)
+    if not state:
+        # The table is left out when free space would be its only row.
+        raw_before = data["snapshot_before"].get("free_gb")
+        raw_after = data["snapshot_after"].get("free_gb")
+        # None = the snapshot couldn't measure it (snapshot.py never raises).
+        free_before = html.escape("?" if raw_before is None else _gb(raw_before, language))
+        free_after = html.escape("?" if raw_after is None else _gb(raw_after, language))
+        delta = ""
+        if isinstance(raw_before, (int, float)) and isinstance(raw_after, (int, float)):
+            diff = round(raw_after - raw_before, 2)
+            sign = "+" if diff >= 0 else ""
+            delta = f" ({sign}{_gb(diff, language)} GB)"
+        state = f'<p class="meta">{t("report_free_space")}: {free_before} GB &rarr; {free_after} GB{delta}</p>'
 
     restart_section = ""
     restart_labels = _restart_labels(data)
     if restart_labels:
         items = "".join(f"<li>{html.escape(label)}</li>" for label in restart_labels)
-        restart_section = f"<section><h2>{t('report_requires_restart')}</h2><ul>{items}</ul></section>"
+        restart_section = (
+            f'<section aria-labelledby="pf-h-restart"><h3 id="pf-h-restart">{t("report_requires_restart")}</h3>'
+            f"<ul>{items}</ul></section>"
+        )
 
     extra_meta = ""
     for point in data.get("restore_points") or []:
@@ -1663,19 +1729,23 @@ def _render_html(data: dict) -> str:
     elevated = data.get("elevated")
     if isinstance(elevated, bool):
         extra_meta += f"<br>\n{t('report_elevated')}: {t('report_yes') if elevated else t('report_no')}"
+    target_line = _render_target_user(data.get("target_user") or {}, t)
+    if target_line:
+        extra_meta += f"<br>\n{target_line}"
     safety_section = _render_safety_section(data.get("events") or [], language)
-    work_time = _work_time_text(data.get("work_time"), language)
-    if work_time:
-        extra_meta += f"<br>\n{work_time}"
     storage_banner = ""
     if data.get("storage_fallback"):
-        # The report lives on the client's disk - say so where
-        # the technician will actually see it, not only in a startup popup.
+        # The report lives on the client's disk - the technician's concern,
+        # so it heads the technical record.
         storage_banner = f'<div class="banner" role="note">{t("report_storage_fallback")}</div>'
+    banners = ""
+    if _is_preview_run(data):
+        # Once, at the top: a page of "OK" rows must not read as finished work.
+        banners += f'<div class="banner preview" role="note">{t("report_preview_banner")}</div>'
     if data.get("redacted"):
         # Said on the page itself: a client or a colleague reading "<ip>"
         # must know it was masked on purpose, not lost.
-        storage_banner += (
+        banners += (
             f'<div class="banner redacted" role="note"><strong>{t("report_redacted")}</strong> &mdash; '
             f'{t("report_redacted_detail")}</div>'
         )
@@ -1707,9 +1777,17 @@ def _render_html(data: dict) -> str:
     drift = [d for d in data.get("drift") or [] if isinstance(d, dict)]
     if drift:
         comparison_section += (
-            f"<section><h2>{t('report_drift')}</h2><p>{t('report_drift_intro')}</p><ul>"
+            f"<section><h3>{t('report_drift')}</h3><p>{t('report_drift_intro')}</p><ul>"
             + "".join(f"<li>{html.escape(str(d.get('label', '')))}</li>" for d in drift) + "</ul></section>"
         )
+
+    job = data.get("job") if isinstance(data.get("job"), dict) else {}
+    date = html.escape(_format_date(data["generated_at"], language))
+    # Rendered from the data as given: in a redacted copy the device name is already masked.
+    title_for = html.escape(str(job.get("client") or data["hostname"]))
+    run_line = (f"{t('report_run')} {html.escape(data['run_id'])} &middot; {html.escape(data['os'])} &middot; "
+                f"PortableFix v{html.escape(str(data.get('app_version') or '?'))}")
+    generated = f"{t('report_generated')}: {html.escape(_format_timestamp(data['generated_at'], language))}"
 
     page = f"""<!DOCTYPE html>
 <html lang="{html.escape(language)}"><head><meta charset="utf-8">
@@ -1717,41 +1795,40 @@ def _render_html(data: dict) -> str:
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-{_JS_SHA256}'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>PortableFix report {html.escape(data['run_id'])}</title>
+<title>{t('report_title')} - {title_for} - {date}</title>
 <style>{_CSS}</style></head>
 <body><main class="wrap">
 {_render_branding(data.get('branding'), language)}
-<h1>PortableFix &mdash; {html.escape(data['hostname'])}</h1>
-{storage_banner}
+<div class="head"><h1>{t('report_title')}</h1><span class="date">{date}</span></div>
+{_render_facts(data, t, language)}
+{banners}
 <!--pf-toc-->
-{_render_job(data.get('job') or dict(), t, data.get('target_user'))}
 {_render_attention(data, restart_labels, language)}
-<div class="meta">{t('report_run')} {html.escape(data['run_id'])} &middot; {html.escape(data['os'])} &middot; PortableFix v{html.escape(str(data.get('app_version') or '?'))}<br>
-{t('report_generated')}: {html.escape(_format_timestamp(data['generated_at'], language))}<br>
-{t('report_free_space')}: {free_before} GB &rarr; {free_after} GB{delta}{extra_meta}</div>
 {_render_client_summary(data.get('client_summary'), language, actions)}
+<section aria-labelledby="pf-h-state"><h2 id="pf-h-state">{t('report_state_heading')}</h2>
 {_render_health_tiles(data.get('health_areas'), language)}
-<div class="chips">
-<div class="chip"><span class="num">{len(actions)}</span><span class="lbl">{t('report_chip_actions')}</span></div>
-<div class="chip ok"><span class="num">{ok_count}</span><span class="lbl">{t('report_chip_ok')}</span></div>
-<div class="chip fail"><span class="num">{fail_count}</span><span class="lbl">{t('report_chip_failed')}</span></div>
-<div class="chip dry"><span class="num">{dry_count}</span><span class="lbl">{t('report_chip_dry_run')}</span></div>
-</div>
-{_render_intake(data.get('intake'), language)}
-{snapshot_section}
+{state}
+</section>
+{_render_handover(data, t, language)}
+<details class="sec tech"><summary><h2 id="pf-h-tech">{t('report_tech_heading')}</h2></summary>
+<section aria-labelledby="pf-h-run"><h3 id="pf-h-run">{t('report_run_facts')}</h3>
+{storage_banner}
+<div class="meta">{run_line}<br>
+{generated}{extra_meta}</div>
+</section>
 {failed_section}
+{restart_section}
 {safety_section}
 {module_section}
 {comparison_section}
 {_render_trends(data.get('trends'), language)}
-<section class="actions" aria-labelledby="pf-h-actions"><h2 id="pf-h-actions">{t('report_actions_heading')}</h2>
+<section class="actions" aria-labelledby="pf-h-actions"><h3 id="pf-h-actions">{t('report_actions_heading')} <span class="count">({counts})</span></h3>
 {toolbar}
 <p class="empty" id="pf-no-match" hidden>{t('report_no_match')}</p>
 {cards}
 </section>
-{restart_section}
-{_render_outtake(data.get('outtake'), language)}
-<footer class="foot">{t('report_run')} {html.escape(data['run_id'])} &middot; {t('report_generated')}: {html.escape(_format_timestamp(data['generated_at'], language))} &middot; PortableFix v{html.escape(str(data.get('app_version') or '?'))}{' &middot; ' + t('report_redacted') if data.get('redacted') else ''}</footer>
+</details>
+<footer class="foot">{t('report_run')} {html.escape(data['run_id'])} &middot; {generated} &middot; PortableFix v{html.escape(str(data.get('app_version') or '?'))}{' &middot; ' + t('report_redacted') if data.get('redacted') else ''}</footer>
 </main>
 <script>{_JS}</script>
 </body></html>
