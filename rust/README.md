@@ -2,15 +2,16 @@
 
 The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
-`research/fable-2026-12/RUST_REWRITE_PROPOSAL.md` section 4, row 3). Nothing
-here is shipped: not in the zip, not in the installer, not in `release.yml`.
+`research/fable-2026-12/RUST_REWRITE_PROPOSAL.md` section 4, row 3). `release.yml` builds `pfx.exe` with
+`cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3); the
+Python app does not start it yet.
 
 Phase 1 is pure: it loads and checks the catalog, verifies the signed
 manifest, and builds the exact PowerShell a run would start.
 
 Phase 2a adds the **executor** (`executor.PlanRun`), undo (`ops:` state
 files, per-item records, undo.ps1), the audit log and redaction, and the
-commands `pfx run`, `pfx check`, `pfx undo`. It is still **not shipped**:
+commands `pfx run`, `pfx check`, `pfx undo`. Limits:
 `pfx run --apply` refuses anything above SAFE; `pfx undo` only shows
 undo.ps1. Only `pfx-core/src/exec.rs` may start a process, through the one
 `CreateProcessW` call in `win.rs` (`clippy.toml` forbids
@@ -482,6 +483,11 @@ and sizes (no zip parser; the differential gets them from Python's
 About 55 crates end up in the binary's graph (`cargo tree -e normal`),
 mostly the RustCrypto and serde families. `Cargo.lock` is committed and
 every CI cargo call uses `--locked`.
+
+**What ships**: `scripts/build.ps1 -Phase engine`, with the static C runtime
+(`.cargo/config.toml`), a size budget and the crate list inside the exe
+(`cargo audit bin App\pfx.exe` reads it). After a change of `Cargo.lock` run
+`python scripts/rust_licenses.py`; CI fails when the licence file is stale.
 
 **Supply chain** (`deny.toml`, cargo-deny in CI; review M7):
 
