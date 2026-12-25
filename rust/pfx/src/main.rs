@@ -477,8 +477,14 @@ fn run_action(
     }
     let check = if dry_run { None } else { plan::check_plan(action, user) };
     let check = check.transpose().map_err(|e| e.to_string())?;
-    let hosts = [audit::hostname()];
-    let mask = redaction::local_profile_names(None);
+    let hosts = redaction::local_hostnames();
+    let mut mask = redaction::local_profile_names(None);
+    if args.redact {
+        mask.extend(
+            redaction::local_account_names()
+                .ok_or("refused: the account names of this PC could not be read, so --redact could not mask them")?,
+        );
+    }
     let redact = |line: &str| {
         let mask: Vec<&str> = mask.iter().map(String::as_str).collect();
         let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
@@ -605,25 +611,26 @@ fn undo_cmd(args: &Args) -> Result<ExitCode, String> {
         return Err(format!("{run_id:?} is not a run id"));
     }
     let state_dir = args.state_dir.as_ref().map_or_else(|| args.root.clone(), PathBuf::from);
-    let path = state_dir.join("Backups").join(run_id).join("undo.ps1");
+    let path = undo::undo_script_path(&state_dir, run_id);
     let fail = |e: String| format!("{}: {e}", path.display());
     let data = undo::read_capped_regular_file(&path, undo::MAX_UNDO_SCRIPT).map_err(fail)?;
     let text = undo::check_undo_script(&data, run_id).map_err(fail)?;
     // Review M5: not signed - anyone who can write the state folder can
-    // replace it. The hash lets the user check that the file they run as
-    // administrator later is still the one shown here.
-    let hash = sha256_hex(&data).to_uppercase();
-    out(&format!("# {}\n# SHA-256: {hash}", path.display()));
+    // replace it, but not the hash recorded as administrator.
+    let verified = undo::verified_sha256(run_id, &data);
+    out(&format!("# {}\n# SHA-256: {}", path.display(), sha256_hex(&data).to_uppercase()));
+    out(if verified.is_some() {
+        "# Verified: PortableFix wrote this file and it has not changed since."
+    } else {
+        "# NOT VERIFIED: PortableFix cannot confirm that it wrote this file and that it has not changed since."
+    });
     out(text.trim_end_matches('\n'));
     if args.apply {
-        return Err(format!(
-            "pfx undo never runs undo.ps1 in phase 2a (it changes the system as an administrator; the broker \
-             comes later). Check it is unchanged - (Get-FileHash \"{0}\").Hash must be {hash} - then run it \
-             yourself: {1} -NoProfile -ExecutionPolicy Bypass -File \"{0}\"",
-            path.display(),
-            // Never a bare name: the user's PATH may lead it elsewhere.
-            exec::powershell_executable().unwrap_or_else(|| POWERSHELL_EXE.into())
-        ));
+        let why = "pfx undo never runs undo.ps1 (it changes the system as an administrator)";
+        return Err(match verified.and_then(|sha256| undo::run_command(&path, &sha256)) {
+            Some(command) => format!("{why}. Read it, then run it yourself in a console as administrator: {command}"),
+            None => format!("{why}, and offers no command for a script that is not verified"),
+        });
     }
     Ok(ExitCode::SUCCESS)
 }

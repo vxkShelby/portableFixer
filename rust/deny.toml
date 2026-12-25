@@ -52,7 +52,9 @@ deny = [
 ]
 
 # Win32 bindings stay on the calls pfx makes: no sockets, HTTP, shell
-# execution or COM (review M7: clippy cannot see FFI).
+# execution or COM (review M7: clippy cannot see FFI). Of Win32_NetworkManagement
+# only NetManagement is allowed, for NetUserEnum on this PC (win.rs local_accounts):
+# the names --redact must mask. Its parent feature is empty but comes with it.
 [[bans.features]]
 crate = "windows-sys"
 deny = [
@@ -60,7 +62,26 @@ deny = [
     "Win32_Networking_WinSock",
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinInet",
-    "Win32_NetworkManagement",
+    "Win32_NetworkManagement_Dhcp",
+    "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_InternetConnectionWizard",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Multicast",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_NetBios",
+    "Win32_NetworkManagement_NetShell",
+    "Win32_NetworkManagement_NetworkDiagnosticsFramework",
+    "Win32_NetworkManagement_P2P",
+    "Win32_NetworkManagement_QoS",
+    "Win32_NetworkManagement_Rras",
+    "Win32_NetworkManagement_Snmp",
+    "Win32_NetworkManagement_WNet",
+    "Win32_NetworkManagement_WebDav",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_WindowsConnectionManager",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_NetworkManagement_WindowsNetworkVirtualization",
     "Win32_UI_Shell",
     "Win32_System_Com",
     "Win32_System_RemoteManagement",

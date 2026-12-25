@@ -56,10 +56,10 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `symptoms`, `fold_table` | `symptoms.py` | `Modules/symptoms.yaml` and the complaint matcher (`suggest`, `plan`) |
 | `pfx-core` `exec` | `executor.PlanRun`, `ProcessCanceller`, `paths.powershell_executable`, `run_bounded`, `kill_process_tree` | runs a plan: pipe, watchdog, Cancel, Job Object kill-tree, cleanup command, state check before/after |
 | `pfx-core` `output` | `executor._iter_output_segments`, `_looks_utf16`, `parse_check_state`, `pfjson.py`, `disk_health.parse_verdicts` | UTF-8/UTF-16LE decoding, `\r` progress, PFJSON, findings, metrics, verdicts |
-| `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.create_undo_script` | undo.ps1 steps and the file |
+| `pfx-core` `undo` | `ops.undo_step`/`undo_script`, `items.undo_records`/`undo_step`, `action_service.undo_outcome`, `undo.py` | undo.ps1 steps, the file, and its SHA-256 recorded in `HKLM\SOFTWARE\PortableFix\UndoScripts` when it is written as administrator (`read_run_script`, `saved_steps_verified`, `run_command`) |
 | `pfx-core` `audit`, `pyjson` | `audit_log.py`, Python's `json` | audit lines byte-identical to `json.dumps(asdict(entry))` |
-| `pfx-core` `redaction` | `redaction.py` | masking for the client (`redact_text`, `redact_data`) |
-| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `target_user.Win32Api`, `socket.gethostname` | GetSystemDirectoryW, GetSystemWindowsDirectoryW, token elevation, host name, Job Object, `CreateProcessW` with a handle list, Ctrl+C, WTS/LSA/registry calls of target-user detection |
+| `pfx-core` `redaction` | `redaction.py` | masking for the client (`redact_text`, `redact_data`), this PC's host and account names |
+| `pfx-core` `win` | ctypes calls in `paths.py`, `elevation.py`, `target_user.Win32Api`, `socket.gethostname` | GetSystemDirectoryW, GetSystemWindowsDirectoryW, token elevation, host name, Job Object, `CreateProcessW` with a handle list, Ctrl+C, WTS/LSA/registry calls of target-user detection, NetUserEnum |
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
@@ -107,7 +107,7 @@ pfx plan <action-id> [--mode run|dry-run|check|items|undo] [--user SID]
 pfx run <action-id> [--apply] [--user SID [--profile PATH] [--admin-protection]] [--item ID]...
         [--state-dir DIR] [--language sk|en] [--redact] [--root DIR] [--unverified]
 pfx check <action-id> [--user SID ...] [--unverified]   # APPLIED / NOT_APPLIED / UNKNOWN
-pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1 + SHA-256, never runs it
+pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps1, its SHA-256 and whether that is the recorded one; never runs it
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
@@ -252,6 +252,9 @@ the Windows Python wrote. The differential test is skipped when
   junctions, read-only and open files: same listing, same files left, same
   errors; a folder swapped for a junction after the listing). The runner is set
   to a zone with summer time for it;
+- `undo_record_differential.rs` (`rust_undo_oracle.py`, CI only: it writes to
+  HKLM): about 30 undo scripts, recorded, changed, planted or damaged, read and
+  verified alike; then Python verifies what Rust recorded; host and account names;
 
 - **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
   your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
@@ -297,7 +300,7 @@ Direct dependencies of `pfx-core` (`pfx` adds only `serde_json`, `pfx-app` only 
 | `sha2` | SHA-256 of manifest entries and module files | - |
 | `base64` | the signature line and `ps_str`'s base64 form | hand-written decoder in a security path |
 | `fancy-regex` (std + unicode, no default features) | `redaction.py`'s patterns need look-behind and back-references; built on `regex-automata` | `regex` alone (no look-around: every pattern rewritten by hand, higher risk of masking less), pcre2 (C) |
-| `windows-sys` (Windows only; Foundation, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading, Time) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType; visits and purge: SystemTimeToTzSpecificLocalTime, GetFileInformationByHandle, CreateMutexW - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
+| `windows-sys` (Windows only; Foundation, NetworkManagement_NetManagement, Security, Security_Authorization, Storage_FileSystem, Console, Diagnostics_ToolHelp, JobObjects, Power, Registry, RemoteDesktop, SystemInformation, Threading, Time) | Job Objects, GetSystemDirectoryW, TokenElevation, GetComputerNameExW; CreateProcessW with PROC_THREAD_ATTRIBUTE_HANDLE_LIST; phase 2b: SetConsoleCtrlHandler, WTSEnumerateProcesses/LookupAccountSid/RegGetValue (target user); pre-flight: GetSystemPowerStatus, GetDiskFreeSpaceEx, Process32First; system information: RegEnumValue, GlobalMemoryStatusEx, GetDriveType; visits and purge: SystemTimeToTzSpecificLocalTime, GetFileInformationByHandle, CreateMutexW; redaction: NetUserEnum on this PC - raw bindings, no runtime, fast to build. Phase 2b adds features of the same crate, no new crate | `windows` (larger; its "safe" wrappers are still `unsafe fn` for these calls), shelling out to `taskkill` (misses orphans, it was Python's way) |
 
 Phase 2b adds **no new crate**: zip entries are checked from their names
 and sizes (no zip parser; the differential gets them from Python's
@@ -317,7 +320,8 @@ every CI cargo call uses `--locked`.
   crate (reqwest, hyper, h2, ureq, curl, isahc, attohttpc, minreq, surf,
   socket2, mio), process crates (duct, subprocess, command-group),
   `serde_yaml`; the networking, WinHTTP/WinINet, Shell and COM features of
-  `windows-sys`; and any build script outside the twelve crates that have
+  `windows-sys` (of `Win32_NetworkManagement` everything but `NetManagement`,
+  which `redaction.local_account_names` needs for NetUserEnum); and any build script outside the twelve crates that have
   one today (`[bans.build]`);
 - sources: crates.io only, no git.
 
@@ -387,6 +391,8 @@ Phase 2a:
   on other systems (`undo::undo_script_bytes`).
 - **Ctrl+C** (phase 2b) cancels like Python's KeyboardInterrupt handler; then
   Python stops, while `pfx` still writes the audit entry (exit code -3).
+- **Reading undo.ps1** never follows a link (Python does), and `pfx run
+  --redact` refuses when the account names cannot be read (Python masks less).
 - **JSON**: integers beyond 64 bits read as floats, `NaN`/`Infinity` are
   refused (`pyjson.rs`); an unreadable ops state file gives another error
   text than Python's (`json` messages are not ported) - the undo outcome is

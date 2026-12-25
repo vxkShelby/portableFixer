@@ -25,9 +25,9 @@
 //!   never skipping a true match, but still marked experimental upstream):
 //!   without it the lookbehind-led patterns ran the backtracking VM at
 //!   every position and a large log took ~10x longer.
-//! * `local_hostnames` (needs `gethostname`) and `local_account_names`
-//!   (NetUserEnum, unsafe FFI) are not ported: callers pass `hosts` and
-//!   `mask` in. `account_names` takes `&[&str]`, so there is no `None` to skip.
+//! * `local_account_names` says when the accounts cannot be read (Python
+//!   then masks less and tells nobody). `account_names` takes `&[&str]`, so
+//!   there is no `None` to skip.
 
 use crate::pystr::{is_space, split_whitespace, strip};
 use crate::value::Value;
@@ -1142,6 +1142,40 @@ pub fn local_profile_names(users_dir: Option<&Path>) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// This PC's own name (COMPUTERNAME and the host name, plus the short label
+/// of a dotted one), for `hosts`.
+pub fn local_hostnames() -> Vec<String> {
+    let computer = std::env::var_os("COMPUTERNAME").unwrap_or_default();
+    host_names(&[&computer.to_string_lossy(), &crate::audit::hostname()])
+}
+
+/// [`local_hostnames`] of the names given; of two that differ only in case, the first.
+pub fn host_names(names: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for raw in names {
+        for name in [strip(raw), strip(raw.split('.').next().unwrap_or(raw))] {
+            if !name.is_empty() && !found.iter().any(|f| f.to_lowercase() == name.to_lowercase()) {
+                found.push(name.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The local account names apart from the built-in ones: an account that
+/// never signed in, or was renamed, has no matching profile folder. Empty off
+/// Windows; None when they cannot be read, so they could not be masked.
+pub fn local_account_names() -> Option<Vec<String>> {
+    #[cfg(windows)]
+    let mut names = crate::win::local_accounts()?;
+    #[cfg(not(windows))]
+    let mut names: Vec<String> = Vec::new();
+    names.retain(|name| !name.is_empty() && !GENERIC_ACCOUNTS.contains(&name.to_lowercase().as_str()));
+    names.sort();
+    Some(names)
 }
 
 /// The account part of "DOMAIN\user" names, for `mask`: an AzureAD or

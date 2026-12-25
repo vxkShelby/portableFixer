@@ -144,6 +144,9 @@ jobs:
           # Visits log and client-data purge: made-up state folders, one copy for each engine.
           python scripts/rust_visits_oracle.py "$RUNNER_TEMP/visits.json" "$RUNNER_TEMP/visits-trees"
           echo "PFX_VISITS_ORACLE=$RUNNER_TEMP/visits.json" >> "$GITHUB_ENV"
+          # P1.12: undo.ps1 hashes in the real HKLM key (the runner is elevated), host and account names.
+          python scripts/rust_undo_oracle.py write "$RUNNER_TEMP/undo.json" "$RUNNER_TEMP/undo-state"
+          echo "PFX_UNDO_ORACLE=$RUNNER_TEMP/undo.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
@@ -169,6 +172,15 @@ jobs:
           ./target/release/pfx.exe plan user_temp --root .. --unverified --mode dry-run > /dev/null
           # The development build: the only one that runs a catalog from source (--unverified).
           cargo build --locked -p pfx
+
+      # Python's records shown by pfx, then the scripts the Rust test recorded checked by Python.
+      - name: undo.ps1 recorded by one engine verifies with the other (elevated)
+        if: runner.os == 'Windows'
+        run: |
+          st="$RUNNER_TEMP/undo-state"
+          ./target/release/pfx.exe undo p112-plain --state-dir "$st" | grep "^# Verified: "
+          ./target/release/pfx.exe undo p112-changed --state-dir "$st" | grep "^# NOT VERIFIED: "
+          python ../scripts/rust_undo_oracle.py verify "$st"
 
       # Every command line of CLI_CASES through main.py and pfx.exe: same stdout
       # bytes and exit code, also beside an "open window" and during an "update".
