@@ -64,7 +64,8 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
 | `pfx-app` `settings`, `branding` | `settings.py`, `branding.py` | `Data/settings.json`: the same values and the same saved bytes; the technician's logo and company |
-| `pfx-app` `report::data` | `report.build_report_data`, `health.py`, `history.py`, `intake.py` | what report.json holds, from the audit log and the earlier reports; the page comes with P1.9 |
+| `pfx-app` `report::data` | `report.build_report_data`, `health.py`, `history.py`, `intake.py` | what report.json holds, from the audit log and the earlier reports |
+| `pfx-app` `report::html` | the rest of `report.py` (without the Qt thread) | the page of a report, byte for byte, and the files of a run: the technician's and the masked copy for the client |
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
@@ -72,7 +73,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |
 | `pfx-app` `snapshot`, `sysinfo` | `snapshot.py`, `sysinfo.get_static_info` | the before/after measurement of a batch and its comparison; Windows, processor, address, RAM speed, disk health |
 | `pfx-app` `batch`, `batch_resume` | `cli._Run`, `cli.load_preset`; `batch_resume.py` | a preset run unattended: the gates, restore point, registry backup, undo.ps1, the stop at a restart; `Data/pending_batch.json` (no caller yet: `cli.py` never writes it either, only the window does) |
-| `pfx-app` `handoff` | `handoff.py` (without the Qt thread), `report.redact_report_data` | the ZIP for the client: the files of one run, masked on request, and Windows' own reports. The caller passes the page renderer (P1.9) |
+| `pfx-app` `handoff` | `handoff.py` (without the Qt thread), `report.redact_report_data` | the ZIP for the client: the files of one run, masked on request, and Windows' own reports. |
 | `pfx-app` `visits` | `visits.py` | the visits log as CSV and HTML, byte for byte |
 | `pfx-app` `retention` | `retention.py` | what the stick keeps about client PCs, listed and deleted |
 | `pfx` | part of `cli.py` | `pfx --preset`, `pfx --visits`, `pfx --purge-client-data`, `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
@@ -125,7 +126,7 @@ pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--r
 refusals (above `--accept-risk`, a pre-flight blocker, an action that restarts
 Windows), lines, audit entries, undo.ps1 and exit codes (0, 1 failed or refused,
 2 something skipped or found, 4 a restart is pending, 5 running from %TEMP%).
-It holds the window's mutex while it runs. There is no report yet (P1.9),
+It holds the window's mutex while it runs. It does not write the report yet,
 so `--job-client`, which only the report shows, has no effect.
 
 `--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
@@ -262,8 +263,11 @@ the Windows Python wrote. The differential test is skipped when
   asked - the profile of every catalog action, and 7,800 programs for the panels);
   `report_data_differential.rs` (`rust_report_oracle.py`: about 1,500 runs, the
   `state_1x` fixtures and made-up ones with damaged lines and earlier reports,
-  a fixed clock: report.json byte for byte, as `generate_report` writes it; the
-  earlier runs, 2,000 forms, logos, the Windows version);
+  a fixed clock: the page and report.json, plain and redacted for the client,
+  byte for byte as `generate_report` writes them, in Slovak and English; 700
+  saved reports, whole and edited, rendered again; the oracle fails when a text
+  of the page is on no page; the earlier runs, 2,000 forms, logos, the Windows
+  version);
   `sysinfo_differential.rs` (`rust_sysinfo_oracle.py`: about 3,000 pairs of
   snapshots, 400 startup registries, folder walks), and both engines measure the
   same runner: every field equal, except the ten in `CHANGING` (times, free
@@ -290,8 +294,7 @@ the Windows Python wrote. The differential test is skipped when
 - `handoff_differential.rs` (`rust_handoff_oracle.py`): the runs of every
   `state_1x` fixture and 200 made-up ones (torn audit lines, damaged or foreign
   reports, scanner logs in UTF-8, UTF-16 and cp1250, also mixed, shifted or cut) packed by both, plain and redacted:
-  same files, same order, same bytes. The report page itself is P1.9's:
-  Python's is used, and only for byte-identical redacted data. Also 58 odd
+  same files, same order, same bytes, the report page made again included. Also 58 odd
   computer names and run ids, the commands and texts of all nine Windows
   reports, and one package with seven of them from the runner (not msinfo32 and
   dxdiag, which take minutes);
@@ -565,6 +568,14 @@ Phase 1, report data (`report/data.rs`):
   is written as the private-use character `json.rs` keeps it as.
 - The Windows version comes from the registry, not GetVersionEx; "Windows" when
   it cannot be read.
+
+Phase 1, report page (`report/html.rs`):
+
+- A damaged log that stops Python (a number as an action id) still gives a page;
+  a saved report without a needed field gives none, as in Python.
+- A text or mapping where a list belongs counts as an empty list (Python walks
+  its characters or keys). An action's duration is exact up to 2^127 seconds.
+- Outside Windows the page shows UTC: only Windows is asked for the local time.
 
 Phase 1, `pfx-app` (`safety.rs`):
 

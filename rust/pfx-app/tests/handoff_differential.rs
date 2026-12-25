@@ -5,12 +5,11 @@
 
 use pfx_app::handoff::{
     build_handoff_zip, diagnostics_readme, package_sources, DiagnosticResult, DiagnosticSpec, HandoffError, LocalNames,
-    Options, Redaction, Requires, Status, DIAGNOSTIC_REPORTS,
+    Options, Requires, Status, DIAGNOSTIC_REPORTS,
 };
 use pfx_app::json;
 use pfx_core::exec::CancelHandle;
 use pfx_core::value::Value;
-use std::cell::Cell;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -63,15 +62,7 @@ fn unpack(path: &Path) -> Vec<(String, Vec<u8>)> {
 /// Rust's package for a case; None when it is refused.
 fn pack(case: &Value, names: &LocalNames, diagnostics: &[DiagnosticSpec]) -> Option<Vec<(String, Vec<u8>)>> {
     let dest = std::env::temp_dir().join(format!("pfx-handoff-{}-{}.zip", std::process::id(), diagnostics.len()));
-    let rendered = Cell::new(false);
-    // The page is P1.9's: Python's stands in for it, given for the same data only.
-    let render = |data: &Value| {
-        rendered.set(true);
-        let call = case.get("rendered").filter(|c| **c != Value::Null).expect("Python did not render a page");
-        assert_eq!(json::dumps(data), text(call, "data"));
-        call.get("html").and_then(Value::as_str).map(str::to_owned)
-    };
-    let redact = flag(case, "redact").then_some(Redaction { names, render_report: &render });
+    let redact = flag(case, "redact").then_some(names);
     let options = Options { diagnostics, dry_run: !diagnostics.is_empty(), redact };
     let mut asked = Vec::new();
     let built = build_handoff_zip(
@@ -91,7 +82,6 @@ fn pack(case: &Value, names: &LocalNames, diagnostics: &[DiagnosticSpec]) -> Opt
         Err(HandoffError::Refused(_)) => return None,
         Err(error) => panic!("{error:?}: {case:?}"),
     }
-    assert_eq!(rendered.get(), case.get("rendered") != Some(&Value::Null));
     let files = unpack(&dest);
     std::fs::remove_file(dest).unwrap();
     Some(files)

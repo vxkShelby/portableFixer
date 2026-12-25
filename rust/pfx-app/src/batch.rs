@@ -1,5 +1,5 @@
 //! `cli._Run`: one preset run unattended, with the same gates, the same audit
-//! lines and the same undo.ps1. The report is not ported yet (P1.8, P1.9).
+//! lines and the same undo.ps1. It does not write the report (`report.rs`) yet.
 //!
 //! Stricter than Python, on purpose:
 //! * a real batch that stresses a disk is refused when the disks' health
