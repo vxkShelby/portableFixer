@@ -406,6 +406,37 @@ pub fn os_name(product: Option<&str>, build: Option<&str>, display_version: Opti
     }
 }
 
+/// `paths.os_version_text`: "Windows-11-10.0.26200-SP0". Windows 10 and later
+/// have no service packs.
+pub fn os_version(workstation: bool, [major, minor, build]: [u32; 3]) -> String {
+    let release = match (workstation, build) {
+        (true, 22000..) => "11",
+        (true, _) => "10",
+        (false, 26100..) => "2025Server",
+        (false, 20348..) => "2022Server",
+        (false, 17763..) => "2019Server",
+        (false, _) => "2016Server",
+    };
+    format!("Windows-{release}-{major}.{minor}.{build}-SP0")
+}
+
+/// [`os_version`] of this PC; "Windows" when the registry does not say.
+pub fn os_version_text() -> String {
+    const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    const PRODUCT: &str = r"SYSTEM\CurrentControlSet\Control\ProductOptions";
+    let number = |name| match registry_raw(Hive::LocalMachine, VERSION, name)?? {
+        (REG_DWORD, data) => Some(u32::from_le_bytes(data.try_into().ok()?)),
+        _ => None,
+    };
+    let read = || {
+        let build = registry_text(Hive::LocalMachine, VERSION, "CurrentBuildNumber")??.parse().ok()?;
+        let product = registry_text(Hive::LocalMachine, PRODUCT, "ProductType")??;
+        let version = [number("CurrentMajorVersionNumber")?, number("CurrentMinorVersionNumber")?, build];
+        Some(os_version(product == "WinNT", version))
+    };
+    read().unwrap_or_else(|| "Windows".into())
+}
+
 /// Address, RAM speed and disk health from [`STATIC_PS`]'s output. Of a run
 /// that did not finish only a complete address counts: a disk may be missing.
 fn parse_static(output: &str, finished: bool) -> (String, Option<i64>, Option<String>) {
