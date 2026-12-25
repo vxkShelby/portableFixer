@@ -153,6 +153,9 @@ jobs:
           # P1.12: undo.ps1 hashes in the real HKLM key (the runner is elevated), host and account names.
           python scripts/rust_undo_oracle.py write "$RUNNER_TEMP/undo.json" "$RUNNER_TEMP/undo-state"
           echo "PFX_UNDO_ORACLE=$RUNNER_TEMP/undo.json" >> "$GITHUB_ENV"
+          # Preset batches and pending_batch.json: every process, probe, restore point and backup is a fake.
+          python scripts/rust_batch_oracle.py cases "$RUNNER_TEMP/batch.json"
+          echo "PFX_BATCH_ORACLE=$RUNNER_TEMP/batch.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
@@ -167,6 +170,13 @@ jobs:
 
       - name: Test (unit, executor stubs, differential and live against Python)
         run: cargo test --locked -- --nocapture
+
+      # P1.6: the read-only preset for real, elevated: Python, Rust (signed copy of the catalog), Python.
+      - name: full_diagnostic --live through both engines, elevated
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/batch-live"
+          python ../scripts/rust_batch_oracle.py live "$RUNNER_TEMP/batch-live"
 
       - name: Build pfx.exe (release) and report its size
         if: runner.os == 'Windows'
@@ -223,6 +233,8 @@ jobs:
               if $pfx $cmd $src --state-dir "$st" 2> "$RUNNER_TEMP/run.err"; then echo "$cmd ran elevated"; exit 1; fi
               grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.err" || { cat "$RUNNER_TEMP/run.err"; exit 1; }
             done
+            if $pfx --preset full_diagnostic --live $src --out "$st" > "$RUNNER_TEMP/run.out"; then echo "a preset ran elevated"; exit 1; fi
+            grep -q "refused: this process is elevated" "$RUNNER_TEMP/run.out" || { cat "$RUNNER_TEMP/run.out"; exit 1; }
             test ! -d "$st/Logs" || { echo "an elevated refusal wrote an audit log"; exit 1; }
             echo "elevated runner: every pfx command that starts PowerShell refused --unverified, as it must"
           fi
@@ -288,6 +300,49 @@ jobs:
           $logs = @(Get-ChildItem (Join-Path $st 'Logs') -Filter *.jsonl)
           if (-not $logs) { throw 'no audit log written' }
           $logs | ForEach-Object { python scripts/rust_oracle.py check-audit $_.FullName; if ($LASTEXITCODE) { throw "audit $($_.Name)" } }
+
+      # The whole program this time: main.py, pfx.exe, main.py, each as the same standard user.
+      - name: full_diagnostic --live through both programs, not elevated
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        env:
+          PFXCI_STATE: C:\pfxci-state\preset
+        run: |
+          # The password of the step before is gone: a new one.
+          $bytes = [byte[]]::new(24); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $pw = 'Aa1!' + [Convert]::ToBase64String($bytes)
+          "::add-mask::$pw"
+          $secure = ConvertTo-SecureString $pw -AsPlainText -Force
+          Import-Module Microsoft.PowerShell.LocalAccounts -UseWindowsPowerShell -WarningAction SilentlyContinue
+          Set-LocalUser -Name pfxci -Password $secure
+          $cred = [pscredential]::new("$env:COMPUTERNAME\pfxci", $secure)
+          $root = (Get-Location).Path
+          $python = (Get-Command python).Source
+          $pfx = Join-Path $root 'rust\target\debug\pfx.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'preset'
+          New-Item -ItemType Directory -Force $out, $env:PFXCI_STATE | Out-Null
+          $line = '--preset full_diagnostic --live --json --language en --out'
+          function Invoke-Run($run) {
+            $exe, $start = if ($run -like 'rust*') { $pfx, "--root `"$root`" --unverified" } else { $python, "`"$root\main.py`"" }
+            $p = Start-Process -FilePath $exe -ArgumentList "$start $line `"$env:PFXCI_STATE\$run`"" -Credential $cred `
+              -LoadUserProfile -WorkingDirectory C:\pfxci-state -NoNewWindow -Wait -PassThru `
+              -RedirectStandardOutput "$out\$run.json" -RedirectStandardError "$out\$run.err"
+            "$run`: exit $($p.ExitCode)"
+            Get-Content "$out\$run.err"
+            Copy-Item -Recurse "$env:PFXCI_STATE\$run" "$out\$run"
+          }
+          # Command output that differs is asked for again (compare's exit code 1), like ROUNDS in the script.
+          Invoke-Run python0
+          $runs = @("$out\python0")
+          foreach ($n in 1..5) {
+            Invoke-Run "rust$n"
+            Invoke-Run "python$n"
+            $runs += "$out\rust$n", "$out\python$n"
+            python scripts/rust_batch_oracle.py compare @runs
+            if ($LASTEXITCODE -ne 1) { break }
+          }
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: Delete the standard test user
         if: always() && runner.os == 'Windows'

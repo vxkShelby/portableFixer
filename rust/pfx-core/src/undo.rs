@@ -813,7 +813,9 @@ pub fn undo_script_text(
 }
 
 /// `undo.create_undo_script`: Backups/<run_id>/undo.ps1, UTF-8 with BOM
-/// (Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page).
+/// (Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page). For
+/// steps of this run: [`undo_outcome`] gives none that Python calls unverified,
+/// [`ops_undo_step`] refuses a state file without the hash the run printed.
 pub fn create_undo_script(
     state_dir: &Path,
     run_id: &str,
