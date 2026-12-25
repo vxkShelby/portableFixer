@@ -326,6 +326,9 @@ class UninstallRunner(QThread):
         # program_key -> UninstallPlan, built once by the panel so what runs is
         # exactly what the confirmation showed and the audit records.
         self._plans = plans or {}
+        # A semaphore the panel releases once a finished program is on record;
+        # the next one waits for it. None: no waiting.
+        self.recorded = None
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
@@ -341,6 +344,9 @@ class UninstallRunner(QThread):
             result = uninstall_program(program, timeout_sec=timeout, plan=plan)
             outcome = getattr(result, "outcome", "") or ""
             self.program_finished.emit(uninstall_plan.program_key(program), bool(result[0]), str(result[1]), outcome)
+            if self.recorded is not None:
+                while not self.recorded.acquire(timeout=0.2) and not self.isInterruptionRequested():
+                    pass
         self.all_finished.emit()
 
 

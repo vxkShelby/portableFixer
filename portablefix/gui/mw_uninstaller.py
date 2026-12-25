@@ -1,5 +1,6 @@
 """The uninstaller page."""
 
+import threading
 from datetime import datetime
 
 from PySide6.QtCore import Qt
@@ -336,7 +337,7 @@ class UninstallerPanelMixin:
                 secured = backup_acl.secured_backup_dir()
                 backup_dir = (secured or self.state_dir / "Backups") / self.run_id
                 removed = 0
-                for orphan in chosen:
+                for index, orphan in enumerate(chosen):
                     command = delete_command(orphan)
                     action_id = f"orphan_cleanup:{orphan.name}"
                     backup_path = uninstaller.orphan_backup_path(backup_dir, orphan.name)
@@ -371,9 +372,15 @@ class UninstallerPanelMixin:
                         "_uninstaller", action_id, command, 0 if deleted else 1, output,
                         False, risk, True, warning_text,
                     )
+                    if deleted and not self._write_undo_script():
+                        left = chosen[index + 1:]
+                        if left:
+                            self._report_skipped_without_undo(
+                                [f"_uninstaller/orphan_cleanup:{o.name}" for o in left], [o.name for o in left],
+                                console.appendPlainText,
+                            )
+                        break
                 console.appendPlainText(self._t("uninstaller_leftovers_removed").format(count=removed))
-                if removed:
-                    self._write_undo_script()
                 # Rescan: deleted entries drop off the list, anything that
                 # failed or was left unticked stays for another try.
                 show_orphan_cleanup()
@@ -527,6 +534,9 @@ class UninstallerPanelMixin:
             # Still installed after msiexec 1618 - the row stays for a retry.
             keep_rows: set[str] = set()
             counts = {"ok": 0, "failed": 0}
+            # What has not run yet, and whether undo.ps1 was lost on the way.
+            waiting = {uninstall_plan.program_key(program): program for program in selected}
+            undo_state = {"lost": False, "error": False}
             set_controls_enabled(False)
             page.set_result("")
             for program in selected:
@@ -539,9 +549,23 @@ class UninstallerPanelMixin:
             # On self, not the card: closeEvent and the app update's hand-off
             # guard must both know an uninstall is still running.
             runner = uninstaller.UninstallRunner(selected, parent=self, plans=plans)
+            # The next program starts only once this one is in undo.ps1.
+            runner.recorded = threading.Semaphore(0)
             self._uninstall_runner = runner
 
             def on_program_finished(key: str, ok: bool, output: str, outcome: str) -> None:
+                try:
+                    record_program(key, ok, output, outcome)
+                except Exception:
+                    # Not on record: the rest must not run.
+                    undo_state["error"] = True
+                    runner.requestInterruption()
+                    raise
+                finally:
+                    runner.recorded.release()
+
+            def record_program(key: str, ok: bool, output: str, outcome: str) -> None:
+                waiting.pop(key, None)
                 name = program_by_key[key].name
                 # Recorded before any widget is touched, so a console error
                 # can never leave a real uninstall out of the log.
@@ -560,7 +584,9 @@ class UninstallerPanelMixin:
                     if not ok:
                         irreversible += " - exit 1"
                     self._irreversible_actions.append(irreversible)
-                    self._write_undo_script()
+                    if not self._write_undo_script():
+                        undo_state["lost"] = True
+                        runner.requestInterruption()
                 if outcome == uninstall_plan.OUTCOME_BUSY_RETRY or not ok:
                     # G19: a failed uninstall is probably still installed -
                     # keep its row for another try.
@@ -580,6 +606,14 @@ class UninstallerPanelMixin:
                     console.appendPlainText(output)
 
             def on_all_finished() -> None:
+                if any(undo_state.values()) and waiting:
+                    names = [program.name for program in waiting.values()]
+                    self._report_rest_not_run(
+                        undo_state["lost"], [f"_uninstaller/{name}" for name in names], names, console.appendPlainText,
+                    )
+                    for key in waiting:
+                        keep_rows.add(key)
+                        page.set_text(key, note_column, "")
                 for program in selected:
                     key = uninstall_plan.program_key(program)
                     if key in keep_rows:

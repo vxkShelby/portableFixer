@@ -274,7 +274,7 @@ class _Run:
                 self.state_dir, self.run_id, steps=list(reversed(self.undo_steps)), irreversible=self.irreversible,
                 hive_backups=self.hive_backups, verified=self.undo_verified,
             )
-        except OSError:
+        except (OSError, ValueError):
             self.say("[PortableFix] Could not write undo.ps1.")
             self.failed = self.undo_lost = True
         return not self.undo_lost

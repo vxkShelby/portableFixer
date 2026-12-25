@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import socket
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -250,8 +251,30 @@ def create_undo_script(
     # undo command. The file is always rewritten whole (LIFO puts the newest
     # step on top), so the BOM appears exactly once, at the start.
     # Hashed from memory, never read back from the folder.
-    raw = ("\n".join(lines) + "\n").replace("\n", os.linesep).encode("utf-8-sig")
-    path.write_bytes(raw)
+    # "replace": a program's name in the registry can hold half a surrogate pair.
+    raw = ("\n".join(lines) + "\n").replace("\n", os.linesep).encode("utf-8-sig", errors="replace")
+    # Beside it first: a full disk must not cost the steps already saved.
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with tmp.open("wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(3):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # A scanner or an editor can hold the old file open for a moment.
+                if attempt == 2:
+                    raise
+                time.sleep(0.1)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     if verified:
         _record_sha256(run_id, hashlib.sha256(raw).hexdigest())
     return path

@@ -792,6 +792,9 @@ class ReportsMixin:
         except OSError:
             self.statusBar().showMessage(self._t("write_retry_failed"))
             return
+        if (self._undo_steps or self._irreversible_actions or self._hive_backups) and not self._write_undo_script():
+            self.statusBar().showMessage(self._t("write_retry_failed"))
+            return
         self._write_failures = 0
         self._refresh_write_banner()
         self.statusBar().showMessage(self._t("write_retry_ok"))

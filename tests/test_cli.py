@@ -375,14 +375,15 @@ def test_a_file_named_like_a_preset_does_not_replace_it(tmp_path, monkeypatch):
     assert cli.load_preset("./other", settings).action_ids == ["planted"]
 
 
-def test_nothing_more_changes_the_system_once_undo_cannot_be_written(app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_nothing_more_changes_the_system_once_undo_cannot_be_written(app, tmp_path, monkeypatch, error):
     real, writes = cli.undo.create_undo_script, []
 
     def fails_from(number):
         def write(*args, **kwargs):
             writes.append(1)
             if len(writes) >= number:
-                raise OSError("disk full")
+                raise error("not written")
             return real(*args, **kwargs)
         return write
 
