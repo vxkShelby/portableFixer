@@ -22,7 +22,7 @@ const SCHEMA_VERSION: i128 = 1;
 
 // --- Values as Python treats them ---------------------------------------------
 
-fn string(text: impl Into<String>) -> Value {
+pub(super) fn string(text: impl Into<String>) -> Value {
     Value::Str(text.into())
 }
 
@@ -34,7 +34,7 @@ fn count(n: usize) -> Value {
     Value::Int(n as i128)
 }
 
-fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
+pub(super) fn map<const N: usize>(entries: [(&str, Value); N]) -> Value {
     Value::Map(entries.into_iter().map(|(key, value)| (string(key), value)).collect())
 }
 
@@ -44,7 +44,7 @@ fn get_or(value: &Value, key: &str, default: Value) -> Value {
 }
 
 /// The items of a list, none when it is not one.
-fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+pub(super) fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     match value.get(key) {
         Some(Value::Seq(items)) => items,
         _ => &[],
@@ -55,17 +55,17 @@ fn is_true(value: &Value, key: &str) -> bool {
     value.get(key) == Some(&Value::Bool(true))
 }
 
-fn truthy<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+pub(super) fn truthy<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key).filter(|v| v.is_truthy())
 }
 
 /// `str(value.get(key) or "")`.
-fn text_or_empty(value: &Value, key: &str) -> String {
+pub(super) fn text_or_empty(value: &Value, key: &str) -> String {
     truthy(value, key).map(str_of).unwrap_or_default()
 }
 
 /// `isinstance(value, (int, float))`: a bool is an int in Python.
-fn number(value: &Value) -> Option<f64> {
+pub(super) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Bool(b) => Some(f64::from(u8::from(*b))),
         Value::Int(i) => Some(*i as f64),
@@ -75,19 +75,19 @@ fn number(value: &Value) -> Option<f64> {
 }
 
 /// `a == b`: 0, 0.0 and False are equal.
-fn same(a: &Value, b: &Value) -> bool {
+pub(super) fn same(a: &Value, b: &Value) -> bool {
     match (number(a), number(b)) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,
     }
 }
 
-fn succeeded(action: &Value) -> bool {
+pub(super) fn succeeded(action: &Value) -> bool {
     action.get("exit_code").is_some_and(|code| same(code, &Value::Int(0)))
 }
 
 /// `round(now - before, 2)`: an int when both are.
-fn change(now: &Value, before: &Value) -> Option<Value> {
+pub(super) fn change(now: &Value, before: &Value) -> Option<Value> {
     let int = |value: &Value| match value {
         Value::Bool(b) => Some(i128::from(*b)),
         other => other.as_int(),
@@ -546,7 +546,7 @@ const BACKUP_CHOICES: [&str; 2] = ["requested", "waiver"];
 const PASSWORD_CHOICES: [&str; 3] = ["not_needed", "given_by_client", "reset"];
 const OUTTAKE_CHECKS: [&str; 9] =
     ["wifi", "sound", "camera", "keyboard", "usb", "charging", "display", "microphone", "touchpad"];
-const CHECK_RESULTS: [&str; 3] = ["pass", "fail", "na"];
+pub(super) const CHECK_RESULTS: [&str; 3] = ["pass", "fail", "na"];
 /// One batch longer than this is a clock jump or a damaged entry, not work.
 const MAX_BATCH_SECONDS: i128 = 7 * 24 * 3600;
 
@@ -789,7 +789,7 @@ fn work_time(entries: &[Value], now: i64) -> Option<Value> {
 // --- Safety events ----------------------------------------------------------------
 
 /// Subjects of the Programs and winget panels; no catalog module id starts with "_".
-const UNINSTALL: &str = "_uninstaller/";
+pub(super) const UNINSTALL: &str = "_uninstaller/";
 const LEFTOVER: &str = "_uninstaller/orphan_cleanup:";
 const WINGET: &str = "_winget/";
 /// The leftover prefix is itself an uninstaller one, so it goes first.
@@ -825,24 +825,42 @@ fn subject_label(subject: &str, subjects: &[String], modules: &[ModuleDef], lang
     find_action(modules, module_id, action_id).map_or(action_id, |a| a.label(language)).to_owned()
 }
 
-/// The action ids a restart or resume event names in PortableFix's own
-/// English sentence (`_RESUME_PATTERNS`); None for another kind of event.
+/// What one of PortableFix's own English sentences names between `prefix` and
+/// `end`; the sentence ends the text, only white space may follow.
+fn named_last<'a>(output: &'a str, prefix: &str, end: &str) -> Option<&'a str> {
+    let text = output.trim_end_matches(pystr::is_space).strip_suffix(end)?;
+    text.match_indices(prefix).map(|(at, _)| &text[at + prefix.len()..]).find(|named| is_one_line(named))
+}
+
+fn is_one_line(text: &str) -> bool {
+    !text.is_empty() && !text.contains('\n')
+}
+
+/// `_RESTART_SAVED`.
+pub(super) fn restart_saved(output: &str) -> Option<&str> {
+    named_last(output, "Saved to continue after the restart: ", ".")
+}
+
+/// `_RESTART_NOT_SAVED`.
+pub(super) fn restart_unsaved(output: &str) -> Option<&str> {
+    let prefix = "Could not save the rest of the batch (";
+    output.match_indices(prefix).find_map(|(at, _)| {
+        let ids = output[at + prefix.len()..].split_once(") - start it again by hand")?.0;
+        Some(ids).filter(|ids| is_one_line(ids))
+    })
+}
+
+/// `_RESUME_HIVE_MISSING`.
+pub(super) fn hive_backup_missing(output: &str) -> Option<&str> {
+    named_last(output, "Registry hive backup of the first half not found: ", ".")
+}
+
+/// The action ids a restart or resume event names (`_RESUME_PATTERNS`); None
+/// for another kind of event.
 fn resumed_ids<'a>(kind: &str, output: &'a str) -> Option<Option<&'a str>> {
-    let valid = |ids: &&str| !ids.is_empty() && !ids.contains('\n');
-    // The sentence ends the text, only white space may follow.
-    let last = |prefix: &str, end: &str| {
-        let text = output.trim_end_matches(pystr::is_space).strip_suffix(end)?;
-        text.match_indices(prefix).map(|(at, _)| &text[at + prefix.len()..]).find(valid)
-    };
-    let not_saved = || {
-        let prefix = "Could not save the rest of the batch (";
-        output.match_indices(prefix).find_map(|(at, _)| {
-            let ids = output[at + prefix.len()..].split_once(") - start it again by hand")?.0;
-            Some(ids).filter(valid)
-        })
-    };
+    let last = |prefix, end| named_last(output, prefix, end);
     Some(match kind {
-        "restart_pending" => last("Saved to continue after the restart: ", ".").or_else(not_saved),
+        "restart_pending" => restart_saved(output).or_else(|| restart_unsaved(output)),
         "resumed_after_reboot" => last("Continuing the batch after a restart (", ").").and_then(|text| {
             let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
             rest.strip_prefix(" action(s): ").filter(|ids| !ids.is_empty() && rest.len() < text.len())
@@ -973,7 +991,7 @@ fn build_action(entry: &Value, modules: &[ModuleDef], language: &str) -> Value {
 }
 
 /// `_build_module_summary`: a row per module, in the order they first ran.
-fn module_summary(actions: &[Value]) -> Value {
+pub(super) fn module_summary(actions: &[Value]) -> Value {
     let mut rows: Vec<(&Value, Vec<&Value>)> = Vec::new();
     for action in actions {
         let Some(id) = action.get("module_id") else { continue };
@@ -986,7 +1004,7 @@ fn module_summary(actions: &[Value]) -> Value {
         let ok = actions.iter().filter(|a| succeeded(a)).count();
         map([
             ("module_id", id.clone()),
-            ("category", get_or(actions[0], "category", Value::Null)),
+            ("category", get_or(actions[0], "category", string("UNKNOWN"))),
             ("total", count(actions.len())),
             ("ok", count(ok)),
             ("failed", count(actions.len() - ok)),
@@ -1131,9 +1149,13 @@ pub fn build_report_data(input: &ReportInput) -> std::io::Result<Value> {
     Ok(Value::Map(data.into_iter().map(|(key, value)| (string(key), value)).collect()))
 }
 
-/// report.json as `generate_report` writes it (text mode: CRLF on Windows).
+/// report.json as `generate_report` writes it.
 pub fn json_text(data: &Value) -> String {
-    let text = pyjson::dumps_indented_unicode(data);
+    text_file(pyjson::dumps_indented_unicode(data))
+}
+
+/// What Python's text mode writes: CRLF on Windows.
+pub(super) fn text_file(text: String) -> String {
     if cfg!(windows) {
         text.replace('\n', "\r\n")
     } else {

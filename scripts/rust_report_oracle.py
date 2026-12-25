@@ -1,5 +1,5 @@
-"""Differential oracle for the report data of the Rust port
-(rust/pfx-app/src/report/data.rs, branding.rs). Not shipped; runs the real
+"""Differential oracle for the reports of the Rust port
+(rust/pfx-app/src/report/, branding.rs). Not shipped; runs the real
 Python code and writes every result to JSON:
 
     python scripts/rust_report_oracle.py OUT.json TREE_DIR     # Windows
@@ -9,8 +9,10 @@ reads again: keep it beside OUT.json. The clock, the computer name and the
 Windows version of the reports are fixed.
 """
 import base64
+import copy
 import json
 import random
+import re
 import shutil
 import sys
 import types
@@ -31,13 +33,15 @@ except ImportError:
     sys.modules["PySide6"] = types.ModuleType("PySide6")
     sys.modules["PySide6.QtCore"] = qtcore
 
-from portablefix import branding, history, intake, paths, report  # noqa: E402
+from portablefix import branding, history, intake, paths, redaction, report  # noqa: E402
+from portablefix.i18n import translate  # noqa: E402
 from portablefix.module_engine import load_all_modules  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
 OS = "Windows-11-10.0.26200-SP0"
 NOW = datetime(2026, 12, 20, 12, 30, 15, 123456, tzinfo=timezone.utc)
 PNG = b"\x89PNG\r\n\x1a\n"
+NAMES = {"people": ["Jan Novak", "servis-old"], "hosts": ["DESKTOP-AB12C", "dielna-pc01"]}
 RUNS = [f"202612{day:02}T080000-0000000{day % 10}" for day in range(1, 7)]
 rng = random.Random(8)
 
@@ -67,7 +71,17 @@ SENTENCES = [
     "m restarts Windows immediately. Saved to continue after the restart: {}.\n", "Saved to continue after the restart: {}. More.",
     "Saved to continue after the restart: a\nSaved to continue after the restart: {}.  \x1f\r\n", "Could not save the rest of the batch ({}", "{}"]
 EVENTS = ["restore_point", "restore_point_decision", "restart_pending", "resumed_after_reboot", "resume_skipped", "resume_declined", "preflight",
-          "hive_backup", "intake", "outtake", "work_timer", "work_timer", "batch_duration"]
+          "hive_backup", "intake", "outtake", "work_timer", "work_timer", "batch_duration", "risk_declined", "running_programs_decision",
+          "protected_program", "hive_backup_decision", "batch_review", "integrity_guard", "resume_hive_backup_missing"]
+# What the window writes for them, and nearly that.
+OUTPUTS = [
+    "System Restore Point creation failed: <x> 'denied'", "System Restore Point creation failed.", "System Restore Point creation failed. \n",
+    "\n System Restore Point creation failed 5", "System Restore Point creation failed\n", "System Restore Point creation failedX",
+    "System Restore Point creation failed. More", "Registry hive backup saved: C:\\Backups\\<x>", "Registry hive backup saved.", "Registry hive backup saved\n",
+    "Registry hive backup failed: disk full", "Registry hive backup failed", "Registry hive backup failed now", "Registry hive backup failed.\x1f",
+    "Uninstall refused - protected program (gpu_driver).", "Uninstall refused (no_such_code)", "refused (Bad).", "refused ((a) ().", "refused (gpu_driver).. ",
+    "Full registry hive backup requested; low_disk", "Registry hive backup of the first half not found: C:\\a.b, D:\\c.\n",
+    "Registry hive backup of the first half not found: ", ""]
 FINDINGS = ["disk.wear", "disk.smart", "boot.x", "sec.av", "upd"]
 
 
@@ -110,9 +124,11 @@ def outtake_form():
 def event(ids):
     kind = rng.choice(EVENTS)
     entry = {"module_id": "_system", "action_id": kind, "timestamp": rng.choice(TIMES), "exit_code": rng.choice([0, 0, 1, None]),
-             "dry_run": rng.random() < 0.2, "output": "Text \u201e\u0160\u201c", "subject": rng.choice(SUBJECTS), "decision": rng.choice(["continue", "stop", "", "start"]),
-             "risk": rng.choice(["", "MODERATE"]), "warning_text": "", "restore_point_sequence": some([5, 6]), "target_user": "PC\\Jana",
-             "target_user_sid": "S-1-5-21-1", "target_user_status": rng.choice(["", "unknown", "same", "different"]), "elevated": True}
+             "dry_run": rng.random() < 0.2, "output": "Text \u201e\u0160\u201c", "subject": rng.choice(SUBJECTS), "decision": rng.choice(["proceed", "skip", "confirmed", "override", "", "start"]),
+             "risk": rng.choice(["", "MODERATE"]), "warning_text": rng.choice(["", "Zavrie \u201eChrome\u201c & <b>"]), "restore_point_sequence": some([5, 6]), "target_user": "PC\\Jana",
+             "target_user_sid": "S-1-5-21-1", "target_user_status": rng.choice(["", "unknown", "same", "different", "no_user"]), "elevated": True}
+    if rng.random() < 0.6:
+        entry["output"] = rng.choice(OUTPUTS)
     if rng.random() < 0.5:
         entry["subjects"] = [rng.choice(SUBJECTS) for _ in range(rng.randrange(5))]
     if kind.startswith("res") and "point" not in kind:
@@ -129,11 +145,12 @@ def event(ids):
 
 def action(ids):
     entry = {"module_id": rng.choice(["m01_fixture_basic", "m01_fixture_basic", "m02_fixture_state", "u01_shop", "m99_gone"]), "action_id": rng.choice([*ids, "fx_gone"]),
-             "timestamp": rng.choice(TIMES), "exit_code": rng.choice([0, 0, 0, 0, 7, -3, 4294967295, None, 0.0, False]),
-             "dry_run": rng.random() < 0.2, "output": rng.choice(["ok", "a\r\nb\t\x00\x7f\u2028", "\u017elt\u00fd <b>&", "\U0001f600"]),
-             "command": "Write-Output 'x'\n", "risk": rng.choice(["", "SAFE", "MODERATE", "REQUIRES_REBOOT", "REQUIRES_REBOOT", "UNKNOWN"]), "warned": rng.random() < 0.5,
+             "timestamp": rng.choice(TIMES), "exit_code": rng.choice([0, 0, 0, 0, 7, -2, -3, -4, 4294967295, None, 0.0, False]),
+             "dry_run": rng.random() < 0.2, "output": rng.choice(["ok", "a\r\nb\t\x00\x7f\u2028", "\u017elt\u00fd <b>&", "\U0001f600", "C:\\Users\\jnovak\\x 192.168.1.23 Jan Novak",
+                                                                 "l<1>\r\n" * rng.choice([249, 250, 251, 400])]),
+             "command": rng.choice(["Write-Output 'x'\n", "", "Get-Item  \"a\" |\n  " * 9, "x" * 79 + " y z"]), "risk": rng.choice(["", "SAFE", "MODERATE", "REQUIRES_REBOOT", "REQUIRES_REBOOT", "UNKNOWN"]), "warned": rng.random() < 0.5,
              "elevated": rng.random() < 0.95, "warning_text": "W", "decision": rng.choice(["", "", "already_applied"]), "items": ["a", "b"],
-             "duration_sec": rng.choice([0, 1, 2.35, 3600.5, -1, None, True]), "target_user_status": "same", "target_user": "PC\\Jan"}
+             "duration_sec": rng.choice([0, 1, 2.35, 0.25, 59.96, 75, 3600.5, -1, None, True]), "target_user_status": "same", "target_user": "PC\\Jan"}
     entry["findings"] = [finding(ids) for _ in range(rng.choice([0, 0, 1, 3]))]
     entry["metrics"] = [metric() for _ in range(rng.choice([0, 0, 1, 3]))]
     return entry
@@ -145,7 +162,8 @@ def damage(entry):
     if rng.random() < 0.4:
         del entry[key]
     else:
-        entry[key] = rng.choice(ODD)
+        # shortcut: Rust counts seconds up to 2**127.
+        entry[key] = rng.choice([value for value in ODD if key != "duration_sec" or value != 1e300])
     return entry
 
 
@@ -166,6 +184,9 @@ def log_bytes(ids):
 def snapshot(ids):
     free = rng.choice([100, 100.5, 99.99, 0.1, 12.345, None, "x", True])
     snap = {"taken_at": "x", "free_gb": free}
+    if rng.random() < 0.5:
+        snap.update({key: rng.choice([0, 5, 900.5, 2048, None]) for key in ("temp_user_mb", "recycle_bin_mb", "startup_entries", "mem_available_mb")},
+                    temp_user_complete=rng.random() < 0.7)
     if rng.random() < 0.7:
         snap["autostart"] = rng.choice([rng.sample(["Run (user): A", "Task: \\B", "Service: \u010c", 5, "D"], 3), None, "x"])
     if rng.random() < 0.7:
@@ -226,22 +247,79 @@ class Clock(datetime):
 
 
 def report_case(out, state, host, run, modules, given):
-    """report.json as generate_report writes it, or how it failed. The folder is left as it was."""
-    kept = {path: path.read_bytes() if path.exists() else None for path in history.run_report_paths(state / "Reports", host, run)}
+    """The files of generate_report, or how it failed. The folder is left as it was."""
+    folder = state / "Reports"
+    files = dict(zip(("html", "json", "client_html", "client_json"),
+                     (*history.run_report_paths(folder, host, run), *history.client_report_paths(folder, run))))
+    kept = {path: path.read_bytes() if path.exists() else None for path in files.values()}
     case = {"base": state.relative_to(out).as_posix(), "host": host, "run": run, **given, "now": (Clock.moment - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)}
-    # The page is P1.9's.
-    with mock.patch.object(report.socket, "gethostname", return_value=host), mock.patch.object(report, "_render_html", return_value=""):
+
+    def written(redact):
+        report.generate_report(state, run, modules, given["language"], given["before"], given["after"], given["job"], given["fallback"], redact, given["branding"])
+        return {name: short(path.read_bytes().decode("utf-8")) for name, path in files.items() if redact or name == "json"}
+
+    with mock.patch.object(report.socket, "gethostname", return_value=host):
         try:
-            _, path = report.generate_report(state, run, modules, given["language"], given["before"], given["after"], given["job"], given["fallback"], False, given["branding"])
-        except (TypeError, KeyError, AttributeError, ValueError, OverflowError) as exc:
-            return {**case, "error": repr(exc)}
-        case["json"] = path.read_bytes().decode("utf-8")
+            case.update(written(True))
+        except ERRORS as exc:
+            case["error"] = repr(exc)
+            # A page that cannot be made still leaves the data to compare.
+            with mock.patch.object(report, "_render_html", return_value=""):
+                try:
+                    case.update(written(False))
+                except ERRORS:
+                    pass
     for path, before in kept.items():
         if before is None:
-            path.unlink()
+            path.unlink(missing_ok=True)
         else:
             path.write_bytes(before)
     return case
+
+
+ERRORS = (TypeError, KeyError, AttributeError, ValueError, OverflowError, OSError)
+
+
+def short(page):
+    """A page without its constant CSS and script (resources/ holds both)."""
+    for name, constant in (("css", report._CSS), ("js", report._JS)):
+        page = page.replace(constant.replace("\n", "\r\n"), f"{{{{{name}}}}}", 1).replace(constant, f"{{{{{name}}}}}", 1)
+    return page
+
+
+def edited(value):
+    """A report.json somebody changed: one field, at any depth, gone or of another type."""
+    while True:
+        keys = list(value) if isinstance(value, dict) else range(len(value))
+        key = rng.choice(keys)
+        if not value[key] or not isinstance(value[key], (dict, list)) or rng.random() < 0.2:
+            break
+        value = value[key]
+    if rng.random() < 0.3:
+        del value[key]
+    else:
+        # Python walks a text or a mapping where a list belongs; Rust takes it as empty.
+        odd = [value for value in ODD if isinstance(value, list)] if isinstance(value[key], list) else ODD
+        value[key] = copy.deepcopy(rng.choice([value for value in odd if key != "duration_sec" or value != 1e300]))
+
+
+def saved_cases(reports):
+    """Pages made again from a saved report.json: the fixtures', of every version, and edited ones."""
+    texts = [path.read_text(encoding="utf-8") for path in sorted(FIXTURES.glob("*/Reports/*.json"))]
+    for case in rng.sample([c for c in reports if "client_json" in c], 700):
+        data = json.loads(case[rng.choice(["json", "client_json"])])
+        for _ in range(rng.randrange(1, 4)):
+            edited(data)
+        texts.append(json.dumps(data))
+    cases = []
+    for text in texts:
+        case = {"json": text}
+        try:
+            case["html"] = short(report.render_report_html(json.loads(text)))
+        except ERRORS as exc:
+            case["error"] = repr(exc)
+        cases.append(case)
+    return cases
 
 
 def given_by_the_window(ids):
@@ -249,7 +327,7 @@ def given_by_the_window(ids):
     brand = {"company": rng.choice(["  Servis \u017dilina ", "", "x" * 130, 5]), "company_id": rng.choice(["123", None]), "contact": rng.choice(["a\nb", " "]),
              "logo": rng.choice([logo, logo + "=", "", None, base64.b64encode(b"GIF89a").decode(), base64.b64encode(b"\xff\xd8\xff" + b"0" * (256 * 1024 - 3)).decode() if rng.random() < 0.02 else logo])}
     return {"language": rng.choice(["sk", "en", "de"]), "before": some([snapshot(ids)], 0.95, {}), "after": some([snapshot(ids)], 0.95, {}),
-            "job": rng.choice([None, "x", {}, {"technician": " J\u00e1n ", "client": "", "note": "a\nb", "x": 1}, {"client": 5, "note": "\u00a0"}]),
+            "job": rng.choice([None, "x", {}, {"technician": " J\u00e1n ", "client": rng.choice(["", "Klient <s.r.o.>"]), "note": "a\nb", "x": 1}, {"client": 5, "note": "\u00a0"}]),
             "fallback": rng.random() < 0.2, "branding": rng.choice([None, brand, brand, "x"])}
 
 
@@ -313,14 +391,18 @@ def main(argv):
     for name in ("v1.5.0", "v1.23.0", "current", "damaged"):
         shutil.copytree(FIXTURES / name, tree / name)
         states.append((tree / name, "DIELNA-PC01"))
-    data = {"modules": app.relative_to(out).as_posix(), "app_version": report.APP_VERSION, "os": OS, "real_os": paths.os_version_text(),
+    data = {"modules": app.relative_to(out).as_posix(), "app_version": report.APP_VERSION, "os": OS, "real_os": paths.os_version_text(), "names": NAMES,
             "history": [history_case(out, state, host) for state, host in states], "reports": []}
-    with mock.patch.object(report, "datetime", Clock), mock.patch.object(report, "os_version_text", return_value=OS):
+    with mock.patch.object(report, "datetime", Clock), mock.patch.object(report, "os_version_text", return_value=OS), \
+            mock.patch.object(redaction, "local_profile_names", return_value=NAMES["people"]), \
+            mock.patch.object(redaction, "local_account_names", return_value=[]), \
+            mock.patch.object(redaction, "local_hostnames", return_value=NAMES["hosts"]):
         for state, host in states:
             runs = sorted(p.stem for p in (state / "Logs").glob("*.jsonl")) or [RUNS[5]]
             for run in [*runs, "none"]:
                 Clock.moment = rng.choice([NOW, NOW.replace(microsecond=0), NOW - timedelta(days=30)])
                 data["reports"].append(report_case(out, state, host, run, modules, given_by_the_window(ids)))
+    data["saved"] = saved_cases(data["reports"])
     data.update({"forms": form_cases(), "logos": logo_cases(out, tree), "os_versions": os_cases(),
                  "durations": [[s, intake.format_duration(s)] for s in (-1, 0, 59, 60, 3599, 3600, 3900, 360000)]})
     whole = [json.loads(c["json"]) for c in data["reports"] if "json" in c]
@@ -328,6 +410,14 @@ def main(argv):
     counts = {key: sum(key in r for r in whole) for key in ("intake", "outtake", "work_time", "branding", "trends", "new_autostart", "drift")}
     print({key: len(value) for key, value in data.items()}, counts, f"stopped Python: {len(failed)}", sorted(set(failed))[:20])
     assert min(counts.values()) > 20 and len(failed) < len(whole) / 10
+    errors = [c["error"] for c in data["saved"] if "error" in c]
+    print(f"saved reports: {len(data['saved'])}, stopped Python: {len(errors)}")
+    # Every text the page can show is on some page.
+    pages = "\n".join(c["html"] + c["client_html"] for c in data["reports"] if "html" in c and c["language"] == "en")
+    source = (ROOT / "portablefix" / "report.py").read_text(encoding="utf-8").split("def _render_facts", 1)[1]
+    texts = {key: report.html.escape(translate(key, "en")).split("{")[0] for key in re.findall(r'"((?:report|snapshot|trend)_[a-z_]+)"', source)}
+    unseen = {key for key, text in texts.items() if text != key and text not in pages}
+    assert not unseen, unseen
     Path(argv[1]).write_text(json.dumps(data), encoding="utf-8")
     return 0
 
