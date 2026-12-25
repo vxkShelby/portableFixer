@@ -264,8 +264,8 @@ pub fn records<'a>(payloads: &'a [Value], key: &str) -> Vec<&'a Value> {
     found
 }
 
-const AREAS: [&str; 7] = ["disk", "crashes", "security", "updates", "battery", "boot", "hardware"];
-const SEVERITIES: [&str; 3] = ["ok", "attention", "critical"];
+pub const AREAS: [&str; 7] = ["disk", "crashes", "security", "updates", "battery", "boot", "hardware"];
+pub const SEVERITIES: [&str; 3] = ["ok", "attention", "critical"];
 const MAX_FINDINGS: usize = 50;
 const MAX_METRICS: usize = 20;
 const MAX_MESSAGE_CHARS: usize = 500;

@@ -11,8 +11,9 @@
 //! ([`open_inside`]), so a folder turned into a junction leads nowhere.
 
 use crate::json;
+use crate::report::data::{seconds_of, split_name, CLIENT_SUFFIX};
 use crate::state::os_error;
-use crate::visits::{local_iso, local_to_unix, minute_text, read_visit, seconds_of, split_name, CLIENT_SUFFIX};
+use crate::visits::{local_iso, local_to_unix, minute_text, read_visit};
 use pfx_core::casefold::casefold;
 use pfx_core::exec::{run_bounded, CancelHandle};
 use pfx_core::pystr;

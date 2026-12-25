@@ -162,6 +162,13 @@ pub fn dumps_indented(v: &Value) -> String {
     out
 }
 
+/// `json.dumps(value, indent=2, ensure_ascii=False)`.
+pub fn dumps_indented_unicode(v: &Value) -> String {
+    let mut out = String::new();
+    write_value(&mut out, v, false, Some(0));
+    out
+}
+
 /// `str.isprintable()` for one character, closely enough for error texts:
 /// control, format, separator (other than space), surrogate-free.
 fn printable(c: char) -> bool {

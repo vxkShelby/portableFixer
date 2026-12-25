@@ -63,7 +63,8 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-core` `update`, `casefold` | `updater.check_for_update`, `download_update`'s checks, `update_swap._safe_parts`, `_extract_and_verify`'s entry loop, `_verify_layout`, `_verify_manifest`, `stage_update`'s tag rule, `version.py`; `str.casefold` | update verification (phase 2b) |
 | `pfx-core` `target` | `target_user.resolve`, `pick_session`, `detect` | whose hive and profile (phase 2b) |
 | `pfx-core` `temp` | `paths._compute_protected_child`, `action_service.temp_protection` | %TEMP% self-protection (phase 2b) |
-| `pfx-app` `settings`, `branding` | `settings.py`, the checks of `branding.py` it needs | `Data/settings.json`: the same values and the same saved bytes |
+| `pfx-app` `settings`, `branding` | `settings.py`, `branding.py` | `Data/settings.json`: the same values and the same saved bytes; the technician's logo and company |
+| `pfx-app` `report::data` | `report.build_report_data`, `health.py`, `history.py`, `intake.py` | what report.json holds, from the audit log and the earlier reports; the page comes with P1.9 |
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
 | `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
@@ -185,6 +186,8 @@ python ../scripts/rust_oracle.py live %TEMP%\live.json         # Windows, runs r
 python ../scripts/rust_update_oracle.py %TEMP%\update.json %TEMP%\update-trees   # any OS
 python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees      # Windows
 python ../scripts/rust_visits_oracle.py %TEMP%\visits.json %TEMP%\visits-trees   # Windows
+python ../scripts/rust_report_oracle.py %TEMP%\report.json %TEMP%\report-trees   # Windows
+set PFX_REPORT_ORACLE=%TEMP%\report.json
 set PFX_VISITS_ORACLE=%TEMP%\visits.json
 set PFX_ORACLE=%TEMP%\oracle.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
@@ -242,6 +245,10 @@ the Windows Python wrote. The differential test is skipped when
   `preflight_differential.rs` (`rust_preflight_oracle.py`: about 62,000 cases
   of batch profile x probe values - same issues, texts, audit line and probes
   asked - the profile of every catalog action, and 7,800 programs for the panels);
+  `report_data_differential.rs` (`rust_report_oracle.py`: about 1,500 runs, the
+  `state_1x` fixtures and made-up ones with damaged lines and earlier reports,
+  a fixed clock: report.json byte for byte, as `generate_report` writes it; the
+  earlier runs, 2,000 forms, logos, the Windows version);
   `sysinfo_differential.rs` (`rust_sysinfo_oracle.py`: about 3,000 pairs of
   snapshots, 400 startup registries, folder walks), and both engines measure the
   same runner: every field equal, except the ten in `CHANGING` (times, free
@@ -504,6 +511,15 @@ Phase 1, pre-flight and panels (`preflight.rs`):
 - A `PendingFileRenameOperations` value of the wrong type is read as text.
 - Paths: `C:.\a` is read as `C:a`, and a few letters without a Windows
   lower-case form (Cherokee, Georgian capitals) are folded.
+
+Phase 1, report data (`report/data.rs`):
+
+- A damaged log that stops Python (a list as an action id) still gives a report.
+- The restart sentences are read with ASCII digits, a finding's `fix` only as a list.
+- A lone surrogate in the log, which stops Python when it writes report.json,
+  is written as the private-use character `json.rs` keeps it as.
+- The Windows version comes from the registry, not GetVersionEx; "Windows" when
+  it cannot be read.
 
 Phase 1, `pfx-app` (`safety.rs`):
 
