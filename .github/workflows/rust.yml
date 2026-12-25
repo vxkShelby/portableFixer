@@ -36,7 +36,7 @@ jobs:
         # Windows-only by accident and runs cargo-deny.
         os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -156,6 +156,9 @@ jobs:
           # Preset batches and pending_batch.json: every process, probe, restore point and backup is a fake.
           python scripts/rust_batch_oracle.py cases "$RUNNER_TEMP/batch.json"
           echo "PFX_BATCH_ORACLE=$RUNNER_TEMP/batch.json" >> "$GITHUB_ENV"
+          # What argparse reads in 6000 random command lines.
+          python scripts/rust_oracle.py cli-args "$RUNNER_TEMP/cli.json"
+          echo "PFX_CLI_ORACLE=$RUNNER_TEMP/cli.json" >> "$GITHUB_ENV"
           echo "PFX_REQUIRE_ORACLE=1" >> "$GITHUB_ENV"
 
       - name: Python executor, live (read-only checks, previews, SAFE reads, target user, %TEMP% protection)
@@ -198,10 +201,12 @@ jobs:
           ./target/release/pfx.exe undo p112-changed --state-dir "$st" | grep "^# NOT VERIFIED: "
           python ../scripts/rust_undo_oracle.py verify "$st"
 
-      # Every command line of CLI_CASES through main.py and pfx.exe: same stdout
-      # bytes and exit code, also beside an "open window" and during an "update".
-      # --visits and --purge-client-data: also the same files left in a copy of the fixture state folder.
-      - name: pfx --list-actions / --symptom / --visits / --purge-client-data / --json against PortableFix's own command line
+      # P1.13: every command line of the three tables through main.py and pfx.exe: same stdout
+      # bytes and exit code, also beside an "open window" and during an "update"; for
+      # --visits, --purge-client-data and --export-preset the same files left in a copy of the
+      # fixture state folder; for --preset the same audit log, undo.ps1 and report (a made-up
+      # catalog under Program Files that changes nothing, elevated).
+      - name: Every switch of PortableFix's own command line through both programs
         if: runner.os == 'Windows'
         run: python ../scripts/rust_oracle.py compare-cli target/debug/pfx.exe
 

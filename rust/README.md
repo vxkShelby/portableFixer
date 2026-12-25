@@ -76,7 +76,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `handoff` | `handoff.py` (without the Qt thread), `report.redact_report_data` | the ZIP for the client: the files of one run, masked on request, and Windows' own reports. |
 | `pfx-app` `visits` | `visits.py` | the visits log as CSV and HTML, byte for byte |
 | `pfx-app` `retention` | `retention.py` | what the stick keeps about client PCs, listed and deleted |
-| `pfx` | part of `cli.py` | `pfx --preset`, `pfx --visits`, `pfx --purge-client-data`, `pfx catalog`, `pfx plan`, `pfx run`, `pfx check`, `pfx undo`, `pfx verify`, `pfx update-verify`, `pfx --list-actions`, `pfx --symptom` |
+| `pfx` | `cli.py`, the headless part of `main.py` | every switch of PortableFix.exe's command line (`query.rs`, `preset.rs`, `client_data.rs`); its own `pfx catalog`, `plan`, `run`, `check`, `undo`, `verify`, `update-verify` |
 
 `pfx-core/resources/ps_text.json` holds the constant PowerShell texts
 (helpers, the backup-folder ACL step, the ops engine) generated from the
@@ -92,7 +92,9 @@ The same command writes `pfx-app/resources/`, for the coming parts of `pfx-app`:
 | `report.css`, `report.js` | `report.py` `_CSS`, `_JS` (the text between the tags, first and last line break included) |
 | `update_swap.ps1` | `update_swap_script.py` `SWAP_SCRIPT` |
 
-Never edit these files by hand. After a change to `i18n.py`, `report.py`,
+and `pfx/resources/cli_help.txt`, the text of `--help` (the first text of `cli.py`).
+
+Never edit these files by hand. After a change to that text of `cli.py`, to `i18n.py`, `report.py`,
 `update_swap_script.py`, `ps_helpers.py`, `backup_acl.py` or `ops.py`, or to
 settle a merge conflict in them, run this and commit the result (no Qt
 needed); CI runs it too and fails when a file is stale:
@@ -115,23 +117,29 @@ pfx undo <run-id> [--state-dir DIR]             # shows Backups/<run-id>/undo.ps
 pfx verify [--root DIR]                        # signed Data/SHA256SUMS against the tree
 pfx update-verify <release.json> <zip.sha256> --current VER [--file ZIP] [--stage DIR]
 pfx --preset <name|file.json> [--live] [--accept-risk MODERATE|DESTRUCTIVE] [--out DIR]
-    [--json] [--language sk|en] [--root DIR] [--unverified]
+    [--job-client X] [--json] [--language sk|en] [--root DIR] [--unverified]
+pfx --export-preset <name> <file.json> [--root DIR]
 pfx --list-actions [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --symptom "<text>" [--json] [--language sk|en] [--root DIR] [--unverified]
 pfx --visits [--csv FILE] [--html FILE] [--since YYYY-MM-DD] [--out DIR] [--language sk|en] [--root DIR]
 pfx --purge-client-data [--older-than DAYS] [--pc NAME] [--yes] [--out DIR] [--root DIR]
+pfx --help                                     # PortableFix.exe's help; `pfx help`: this list
 ```
+
+A command line that starts with an option and holds a switch of PortableFix.exe is
+read as `cli.py` reads it: the same options (also shortened: `--lang`), the same
+order of the checks, the same refusals. With `--json` a refusal is an object too.
+Exit codes: 0 OK, 1 failed or refused, 2 something skipped or found, 3 Windows
+older than 10, 4 a restart is pending, 5 running from %TEMP%.
 
 `--preset` is `cli.py`'s headless batch: a DRY-RUN unless `--live`, the same
 refusals (above `--accept-risk`, a pre-flight blocker, an action that restarts
-Windows), lines, audit entries, undo.ps1 and exit codes (0, 1 failed or refused,
-2 something skipped or found, 4 a restart is pending, 5 running from %TEMP%).
-It holds the window's mutex while it runs. It does not write the report yet,
-so `--job-client`, which only the report shows, has no effect.
+Windows), lines, audit entries, undo.ps1, report (with the masked copy when
+"Redact for the client" is on) and exit codes. It holds the window's mutex while
+it runs.
 
 `--list-actions` and `--symptom` are `cli.py`'s: same lines, same JSON bytes
-(`--json`), same exit codes (0, 1 refused, 2 nothing matched or part of the
-catalog did not load, 5 running from %TEMP%). They run nothing, so they answer
+(`--json`), same exit codes. They run nothing, so they answer
 while the PortableFix window is open and in an elevated process, and are
 refused only while an update is being installed.
 
@@ -200,10 +208,12 @@ python ../scripts/rust_state_oracle.py %TEMP%\state.json %TEMP%\state-trees     
 python ../scripts/rust_batch_oracle.py cases %TEMP%\batch.json                   # Windows
 python ../scripts/rust_handoff_oracle.py %TEMP%\handoff.json %TEMP%\handoff          # Windows, a new folder
 python ../scripts/rust_visits_oracle.py %TEMP%\visits.json %TEMP%\visits-trees   # Windows
+python ../scripts/rust_oracle.py cli-args %TEMP%\cli.json                         # any OS
 python ../scripts/rust_report_oracle.py %TEMP%\report.json %TEMP%\report-trees   # Windows
 set PFX_REPORT_ORACLE=%TEMP%\report.json
 set PFX_VISITS_ORACLE=%TEMP%\visits.json
 set PFX_ORACLE=%TEMP%\oracle.json
+set PFX_CLI_ORACLE=%TEMP%\cli.json
 set PFX_LIVE_ORACLE=%TEMP%\live.json
 set PFX_UPDATE_ORACLE=%TEMP%\update.json
 set PFX_STATE_ORACLE=%TEMP%\state.json
@@ -238,9 +248,16 @@ the Windows Python wrote. The differential test is skipped when
   manifest, plus the release build's refusal of an unverified catalog) and
   `rust_oracle.py check-audit` reads every line Rust wrote back with
   Python's `AuditEntry` and requires the same bytes;
-- `rust_oracle.py compare-cli` runs a table of `--list-actions` / `--symptom`
-  command lines (SK, EN, text, JSON, refused ones, beside a held window or
-  update mutex) through `main.py` and `pfx.exe`: same stdout bytes and exit code;
+- `rust_oracle.py compare-cli` runs three tables of command lines through
+  `main.py` and `pfx.exe`: `CLI_CASES` (SK, EN, text, JSON, refused ones, beside a
+  held window or update mutex: same stdout bytes and exit code), `STATE_CASES` (also
+  the same files left in a copy of a fixture state folder) and `RUN_CASES` (whole
+  preset runs of a made-up catalog under Program Files, elevated, that changes
+  nothing: also the same audit log, undo.ps1 and report.json without times and
+  measurements; each page is byte for byte the one Python makes of its
+  report.json). Only exit code 3 is not in them (it needs an older Windows);
+- `query.rs` reads 6,000 random command lines (`rust_oracle.py cli-args`) as
+  argparse does: same values or the same refusal;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
   `check_for_update`, `download_update`, `_safe_parts` and `stage_update`
   with urlopen stubbed and test keys on ~330 generated cases: valid, bad
@@ -607,11 +624,18 @@ Phase 1, preset batches (`batch.rs`, `batch_resume.rs`, `pfx/src/preset.rs`):
 - A repeated action of a preset saved in the settings runs once: a second run
   would overwrite the state file the first one's undo needs.
 - Windows is kept from going to sleep while a batch runs, as the window does it.
-- undo.ps1 is not recorded as verified (P1.12), so the window shows it as unverified.
+- The report shows an `action_started` entry only when the action never ended.
+- With "Redact for the client" on, the masked copy is not written, and the run
+  ends with exit code 1, when the account names of this PC cannot be read (Python
+  masks less and does not say so). The technician's report is written.
+- A relative `--out` is made absolute first, so the lines, undo.ps1 and the report
+  name full paths.
+- After Ctrl+C there is no report, as in Python.
 - pending_batch.json is dropped when its run id is not a plain name (it becomes a
   folder name), its time is not in the form PortableFix writes, or its version is
   `true` or `1.0`.
-- The reason after "cannot read preset file" is worded by Rust.
+- Of a preset file that is not valid JSON or not UTF-8, the reason after "cannot
+  read preset file" is worded by Rust. A file that cannot be opened: as in Python.
 
 Blockers for whatever resumes `pending_batch.json` first (security review of
 P1.6, M2). The file lies unsigned on a stick, so nothing in it is an approval:
@@ -625,16 +649,24 @@ P1.6, M2). The file lies unsigned on a stick, so nothing in it is an approval:
 4. the file is dropped when `dry_run` is not a boolean (today anything but
    `true` reads as a real run, as in Python).
 
-`--list-actions`, `--symptom` (`pfx/src/query.rs`):
+Phase 1, the command line (`pfx/src/query.rs`, `main.rs`):
 
-- With no writable folder for the settings, the texts are in the default
-  language (Python: exit 1, "internal error").
-- `--export-preset`, `--visits`, `--purge-client-data` and `--out` beside a
-  query are refused (exit 1): pfx cannot do them yet. Values of the options a
-  query ignores (`--older-than`, ...) are not checked, and
-  argparse's shortened options (`--sym`) and `--` are "unrecognized arguments".
-- pfx does not take the single-instance mutex and does not put back a
-  `Modules.old` left by an interrupted update; it reports the missing catalog.
+- `--root` and `--unverified` are pfx's own and cannot be shortened. A missing
+  `--root` folder is an error; Python has no such option.
+- `--list-actions` and `--symptom` do not take the single-instance mutex (Python
+  holds it for the moment they take).
+- `Modules.old` left by an interrupted update is not put back first
+  (`updater.recover_interrupted_swap`); the missing catalog is reported.
+- When `--out` cannot be created, the reason can name another folder of the path.
+- `--older-than` with a number beyond 64 bits lists nothing (Python: "internal
+  error", exit 1); its digits must be ASCII.
+- A Windows whose version cannot be read counts as older than 10 (exit 3).
+- "Module not loaded" lines read as in Python, except: errors of the YAML itself,
+  of an unreadable file and of an unknown key are worded by Rust; a module blocked
+  by the signed manifest is named without the advice to set `allow_modified_modules`.
+- A bug (panic) ends with exit code 1, an "internal error" line or object and an
+  entry in `Logs/crash.log`, as in Python, but the lines and results from before
+  it are not in the `--json` object, and the text is Rust's.
 - Word characters and folding: Python 3.12 has Unicode 15.0, Rust a newer
   one; characters added since are word characters in Rust only.
 

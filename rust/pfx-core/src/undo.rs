@@ -27,6 +27,7 @@ use crate::pyjson::{self, repr, repr_opt};
 use crate::pystr::{collapse_whitespace, py_len, splitlines};
 use crate::resources::ps_text;
 use crate::value::Value;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const SC_EXE_CALL: &str = "& (Join-Path ([Environment]::SystemDirectory) 'sc.exe')";
@@ -851,11 +852,37 @@ pub fn write_undo_script(
     }
     // Hashed from memory, never read back from the folder.
     let raw = undo_script_bytes(&text);
-    std::fs::write(&path, &raw)?;
+    replace_file(&path, &raw)?;
     if verified {
         record_sha256(run_id, &crate::integrity::sha256_hex(&raw));
     }
     Ok(path)
+}
+
+/// Beside it first: a full disk must not cost the steps already saved.
+fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let write = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        for _ in 0..2 {
+            match std::fs::rename(&tmp, path) {
+                // A scanner or an editor can hold the old file open for a moment; a folder there stays.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !path.is_dir() => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                done => return done,
+            }
+        }
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// undo.ps1's bytes exactly as Python's `write_text(..., encoding="utf-8-sig")`
@@ -1098,6 +1125,23 @@ mod tests {
         assert_eq!(saved_state_sha256(&[payload("x"), payload(&hash)]), None);
         assert!(step(&[]).contains("the run printed no SHA-256 of it"));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A full disk or a held file: what was saved before stays.
+    #[test]
+    fn a_failed_write_keeps_the_previous_undo_ps1() {
+        let dir = std::env::temp_dir().join(format!("pfx-undo-keep-{}", std::process::id()));
+        let write = |step: &str| write_undo_script(&dir, "R1", &[step.to_owned()], &[], &[], false);
+        let path = write("'first'").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let tmp = path.with_file_name("undo.ps1.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(write("'second'").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir(&tmp).unwrap();
+        write("'second'").unwrap();
+        assert!(std::fs::read(&path).unwrap() != before && !tmp.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use crate::integrity::{self, Hashes, ALL_MODULES};
 use crate::model::{ActionDef, ModuleDef, Provenance, RiskLevel, CATEGORIES};
 use crate::ops;
+use crate::pyjson::repr;
 use crate::value::{parse_yaml, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,15 @@ pub const USER_MODULES_DIR: &str = "UserModules";
 
 type R<T> = Result<T, String>;
 
+/// `str(value)` and `repr(list)` of Python.
+fn str_of(value: &Value) -> String {
+    value.as_str().map_or_else(|| repr(value), str::to_owned)
+}
+
+fn repr_list(items: &[&str]) -> String {
+    repr(&Value::Seq(items.iter().map(|s| Value::Str((*s).to_owned())).collect()))
+}
+
 struct Ctx<'a> {
     path: &'a str,
     action_id: &'a str,
@@ -52,7 +62,8 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn err(&self, what: &str) -> String {
-        format!("{}: action '{}' {what}", self.path, self.action_id)
+        let space = if what.starts_with(':') { "" } else { " " };
+        format!("{}: action '{}'{space}{what}", self.path, self.action_id)
     }
 
     fn positive_int(&self, key: &str) -> R<Option<u64>> {
@@ -61,7 +72,7 @@ impl Ctx<'_> {
             // A bool is not a timeout; 0 would kill the action at the first tick (K14).
             Some(v) => match v.as_int().and_then(|i| u64::try_from(i).ok()).filter(|&i| i > 0) {
                 Some(i) => Ok(Some(i)),
-                None => Err(self.err(&format!("has invalid {key} {}", v.describe()))),
+                None => Err(self.err(&format!("has invalid {key} {}", repr(v)))),
             },
         }
     }
@@ -70,7 +81,7 @@ impl Ctx<'_> {
         match self.raw.get_some(key) {
             None => Ok(None),
             Some(Value::Bool(b)) => Ok(Some(*b)),
-            Some(v) => Err(self.err(&format!("has invalid {key} {} (expected true or false)", v.describe()))),
+            Some(v) => Err(self.err(&format!("has invalid {key} {} (expected true or false)", repr(v)))),
         }
     }
 
@@ -86,7 +97,7 @@ impl Ctx<'_> {
         match self.raw.get(key) {
             None => Ok(String::new()),
             Some(Value::Str(s)) => Ok(s.clone()),
-            Some(v) => Err(self.err(&format!("has a non-text {key} {}", v.describe()))),
+            Some(v) => Err(self.err(&format!("has a non-text {key} {} (quote it)", repr(v)))),
         }
     }
 }
@@ -136,19 +147,22 @@ fn command_or_ops(c: &Ctx, risk: RiskLevel, changes_system: Option<bool>) -> R<C
 
 fn load_action(path: &str, raw: &Value) -> R<ActionDef> {
     let Value::Map(entries) = raw else {
-        return Err(format!("{path}: action entry must be a mapping, got {}", raw.describe()));
+        return Err(format!("{path}: action entry must be a mapping, got {}", repr(raw)));
     };
     let missing: Vec<&str> =
         ["id", "label_sk", "label_en", "risk"].into_iter().filter(|f| raw.get(f).is_none()).collect();
     if !missing.is_empty() {
-        return Err(format!("{path}: action missing fields {missing:?}"));
+        return Err(format!("{path}: action missing fields {}", repr_list(&missing)));
     }
-    let risk_raw = raw.get("risk").and_then(Value::as_str).unwrap_or("");
-    let risk = RiskLevel::parse(risk_raw).ok_or_else(|| format!("{path}: unknown risk '{risk_raw}'"))?;
+    let risk_raw = raw.get("risk").unwrap_or(&Value::Null);
+    let risk = risk_raw
+        .as_str()
+        .and_then(RiskLevel::parse)
+        .ok_or_else(|| format!("{path}: unknown risk '{}'", str_of(risk_raw)))?;
     let action_id = match raw.get("id") {
         Some(Value::Str(s)) if !s.is_empty() => s.as_str(),
         other => {
-            let shown = other.map_or_else(String::new, Value::describe);
+            let shown = other.map_or_else(String::new, repr);
             return Err(format!("{path}: action id must be a non-empty string, got {shown}"));
         }
     };
@@ -165,7 +179,7 @@ fn load_action(path: &str, raw: &Value) -> R<ActionDef> {
     }
     if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k, Value::Str(s) if ACTION_KEYS.contains(&s.as_str())))
     {
-        return Err(c.err(&format!("has unknown key {}", k.describe())));
+        return Err(c.err(&format!("has unknown key {}", repr(k))));
     }
     let changes_system = c.opt_bool("changes_system")?;
     let items_command = c.command("items_command")?;
@@ -230,16 +244,19 @@ pub fn load_module(path: &str, text: &str) -> R<ModuleDef> {
     };
     if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k, Value::Str(s) if MODULE_KEYS.contains(&s.as_str())))
     {
-        return Err(format!("{path}: unknown top-level key {}", k.describe()));
+        return Err(format!("{path}: unknown top-level key {}", repr(k)));
     }
     let module_id = match data.get("module_id") {
         Some(Value::Str(s)) if !s.is_empty() => s.clone(),
+        Some(v) if v.is_truthy() => {
+            return Err(format!("{path}: module_id must be text, got {} (quote it)", repr(v)));
+        }
         _ => return Err(format!("{path}: missing module_id")),
     };
     let category = match data.get("category") {
         None => "DIAGNOSTICS".to_owned(),
         Some(Value::Str(s)) if CATEGORIES.contains(&s.as_str()) => s.clone(),
-        Some(v) => return Err(format!("{path}: unknown category {}", v.describe())),
+        Some(v) => return Err(format!("{path}: unknown category '{}'", str_of(v))),
     };
     let actions = match data.get("actions") {
         None => vec![],
@@ -321,12 +338,13 @@ pub fn load_all_modules(
             dupes.sort();
             dupes.dedup();
             if !dupes.is_empty() {
-                return Err(format!("duplicate action id(s) {dupes:?} within {shown}"));
+                return Err(format!("duplicate action id(s) {} within {shown}", repr_list(&dupes)));
             }
             let collisions: Vec<&str> =
                 module.actions.iter().filter(|a| seen_actions.contains_key(&a.id)).map(|a| a.id.as_str()).collect();
             if let Some(first) = collisions.first() {
-                return Err(format!("duplicate action id(s) {collisions:?} already used by {}", seen_actions[*first]));
+                let ids = repr_list(&collisions);
+                return Err(format!("duplicate action id(s) {ids} already used by {}", seen_actions[*first]));
             }
             Ok(module)
         });
@@ -338,7 +356,8 @@ pub fn load_all_modules(
                 seen_modules.insert(module.module_id.clone(), shown.clone());
                 modules.push(module);
             }
-            Err(e) => errors.push(if e.starts_with(&shown) { e } else { format!("{shown}: {e}") }),
+            // Python names the file twice when the module itself is wrong.
+            Err(e) => errors.push(format!("{shown}: {e}")),
         }
     }
     (modules, errors)

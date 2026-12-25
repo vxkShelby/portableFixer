@@ -378,6 +378,8 @@ fn run_case(case: &Value, modules: &[ModuleDef], cancel: &CancelHandle, on_call:
             }
         }),
         cancel: cancel.clone(),
+        take_snapshot: Box::new(|_| Value::Map(vec![])),
+        os: "Windows".into(),
     };
     let preset = Preset {
         name: "t".into(),
@@ -388,6 +390,7 @@ fn run_case(case: &Value, modules: &[ModuleDef], cancel: &CancelHandle, on_call:
             .collect(),
     };
     let app = dir.with_extension("app");
+    let settings = Settings::default();
     let options = Options {
         preset: &preset,
         modules,
@@ -397,6 +400,9 @@ fn run_case(case: &Value, modules: &[ModuleDef], cancel: &CancelHandle, on_call:
         language: text(case, "language"),
         live: flag(case, "live"),
         accept_risk: case.get("accept_risk").and_then(Value::as_str).and_then(RiskLevel::parse),
+        settings: &settings,
+        job_client: "",
+        storage_fallback: false,
     };
     let mut lines = Vec::new();
     let result = run_batch(&options, &deps, &mut |line| lines.push(mask(line, &dir)));
@@ -405,12 +411,17 @@ fn run_case(case: &Value, modules: &[ModuleDef], cancel: &CancelHandle, on_call:
     files(&dir, "", &mut found);
     found.sort();
     std::fs::remove_dir_all(&dir).unwrap();
+    // A page and a report.json of every batch that ran to its end.
+    let reports = found.iter().filter(|(name, _)| name.starts_with("/Reports/")).count();
+    let ended = result.findings.is_some();
+    assert_eq!((result.report.is_some(), reports), (ended, if ended { 2 } else { 0 }), "{lines:?}");
     let mut audit = Vec::new();
     found.retain(|(name, content)| {
         if name == "/Logs/R1.jsonl" {
             audit = content.lines().map(|line| AuditEntry::from_line(&mask(line, &dir)).unwrap()).collect();
         }
-        !name.starts_with("/Logs/")
+        // The report's own test is report_data_differential.rs.
+        !name.starts_with("/Logs/") && !name.starts_with("/Reports/")
     });
     let files = found.into_iter().map(|(name, content)| (name, mask(&content, &dir))).collect();
     Ran { result, lines, calls: calls.into_inner(), audit, files }
@@ -464,8 +475,7 @@ fn batches_take_the_same_steps() {
     let (mut same, mut refused) = (0, 0);
     for (n, case) in list(&oracle, "batches").iter().enumerate() {
         let ran = run_case(case, &modules, &CancelHandle::default(), &|_| {});
-        let lines: Vec<&String> =
-            ran.lines.iter().filter(|line| !line.starts_with("[PortableFix] No report: ")).collect();
+        let lines: Vec<&String> = ran.lines.iter().filter(|line| !line.starts_with("[PortableFix] Report: ")).collect();
         if flag(case, "rust_refuses") {
             // The disks' health or a pending restart is not known: Python goes on, Rust starts nothing.
             // A restart that Windows waits for keeps its own exit code.
@@ -543,7 +553,10 @@ fn nothing_real_runs_without_an_audit_log() {
             RunOutcome::default()
         }),
         cancel: CancelHandle::default(),
+        take_snapshot: Box::new(|_| Value::Map(vec![])),
+        os: "Windows".into(),
     };
+    let settings = Settings::default();
     let preset = Preset { name: "t".into(), action_ids: vec!["a".into()], items: vec![] };
     let mut options = Options {
         preset: &preset,
@@ -554,9 +567,12 @@ fn nothing_real_runs_without_an_audit_log() {
         language: "en",
         live: true,
         accept_risk: None,
+        settings: &settings,
+        job_client: "",
+        storage_fallback: false,
     };
     // The pre-flight entry cannot be written: the batch does not start.
-    let refused = BatchResult { exit_code: EXIT_ERROR, results: vec![], findings: None };
+    let refused = BatchResult { exit_code: EXIT_ERROR, results: vec![], findings: None, report: None };
     assert_eq!(run_batch(&options, &deps, &mut |_| {}), refused);
     assert_eq!(*runs.borrow(), 0);
     // A DRY-RUN changes nothing: it runs, and says that the log is missing.

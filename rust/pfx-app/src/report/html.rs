@@ -13,10 +13,12 @@ use crate::branding::decode_logo;
 use crate::handoff::{redact_report_data, LocalNames};
 use crate::preflight::translate;
 use crate::snapshot::{compare_snapshots, Row};
+use crate::state::{open_error, os_error};
 use pfx_core::audit::iso_utc;
 use pfx_core::pystr;
 use pfx_core::value::Value;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 const HEAD: &str = include_str!("../../resources/report_head.html");
 const CSS: &str = include_str!("../../resources/report.css");
@@ -1246,14 +1248,17 @@ fn page(data: &Value) -> String {
 
 /// `generate_report`: writes the technician's page and report.json, always
 /// whole, and returns their paths. With `redact` (this PC's names) the masked
-/// copy for the client is written beside them.
-pub fn generate_report(input: &ReportInput, redact: Option<&LocalNames>) -> std::io::Result<(PathBuf, PathBuf)> {
+/// copy for the client is written beside them. An error reads as in Python.
+pub fn generate_report(input: &ReportInput, redact: Option<&LocalNames>) -> io::Result<(PathBuf, PathBuf)> {
     let data = build_report_data(input)?;
     let reports_dir = input.base_dir.join("Reports");
-    std::fs::create_dir_all(&reports_dir)?;
+    std::fs::create_dir_all(&reports_dir).map_err(|e| io::Error::new(e.kind(), os_error(&e, &reports_dir)))?;
+    let write_file = |path: &Path, text: String| {
+        std::fs::write(path, text).map_err(|e| io::Error::new(e.kind(), open_error(&e, path)))
+    };
     let write = |(html, json): &(PathBuf, PathBuf), data: &Value| {
-        std::fs::write(html, text_file(page(data)))?;
-        std::fs::write(json, json_text(data))
+        write_file(html, text_file(page(data)))?;
+        write_file(json, json_text(data))
     };
     let paths = run_report_paths(&reports_dir, input.hostname, input.run_id);
     write(&paths, &data)?;
