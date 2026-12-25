@@ -23,6 +23,8 @@ name: Release build
 #               and attestations: write, nothing else). Runs no build code.
 #   publish   - downloads the assets and drafts the release (contents: write).
 #               Has no secret and runs nothing but gh and sha256sum.
+# Artifacts are downloaded by the id their upload step returned, never by name:
+# code running in any job of the run can replace an artifact under its name.
 on:
   workflow_dispatch:
     inputs:
@@ -43,6 +45,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 30
+    outputs:
+      engine-exe: ${{ steps.engine-exe.outputs.artifact-id }}
     permissions:
       contents: read
     steps:
@@ -71,6 +75,7 @@ jobs:
         run: .\scripts\build.ps1 -Tag $env:TAG -Phase engine
 
       - name: Hand over pfx.exe
+        id: engine-exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: engine-exe
@@ -83,6 +88,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 60
+    outputs:
+      app-exe: ${{ steps.app-exe.outputs.artifact-id }}
     permissions:
       # contents: write only so that "The tag is new" sees DRAFT releases
       # (the list hides them from a read-only token); nothing in this job
@@ -152,6 +159,7 @@ jobs:
         run: .\scripts\build.ps1 -Tag $env:TAG -Phase build
 
       - name: Hand over the exe
+        id: app-exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: app-exe
@@ -163,6 +171,9 @@ jobs:
     needs: [build, engine]
     runs-on: windows-2025
     timeout-minutes: 15
+    outputs:
+      signed-tree: ${{ steps.signed-tree.outputs.artifact-id }}
+      release-zip: ${{ steps.release-zip.outputs.artifact-id }}
     permissions:
       contents: read
     steps:
@@ -180,17 +191,18 @@ jobs:
       - name: Get the exe
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: app-exe
+          artifact-ids: ${{ needs.build.outputs.app-exe }}
           path: App
 
       - name: Get pfx.exe
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: engine-exe
+          artifact-ids: ${{ needs.engine.outputs.engine-exe }}
           path: ${{ runner.temp }}/engine
 
       # Only this one file, and over whatever the app artifact held under its
-      # name: neither build job can supply the other one's exe.
+      # name. With the downloads by id, neither build job can supply the other
+      # one's exe.
       - name: Take pfx.exe from the engine job alone
         shell: pwsh
         run: Copy-Item -LiteralPath "$env:RUNNER_TEMP\engine\pfx.exe" -Destination App\pfx.exe -Force -ErrorAction Stop
@@ -234,6 +246,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Hand over the signed tree
+        id: signed-tree
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: signed-tree
@@ -247,6 +260,7 @@ jobs:
       # Straight to the attest and publish jobs. The files share a directory,
       # so the artifact holds them under their bare names.
       - name: Keep the zip
+        id: release-zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-zip
@@ -260,6 +274,8 @@ jobs:
     needs: sign
     runs-on: windows-2025
     timeout-minutes: 30
+    outputs:
+      release-setup: ${{ steps.release-setup.outputs.artifact-id }}
     permissions:
       contents: read
     steps:
@@ -286,17 +302,17 @@ jobs:
       - name: Get the signed tree
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: signed-tree
+          artifact-ids: ${{ needs.sign.outputs.signed-tree }}
           path: .
 
       - name: Get the zip
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-zip
+          artifact-ids: ${{ needs.sign.outputs.release-zip }}
           path: Output
 
       - name: The tree matches the signed SHA256SUMS
-        run: python scripts/verify_release.py --tree .
+        run: python scripts/verify_release.py --tree . --signed
 
       - name: Verify the zip and build the installer (no key)
         shell: powershell
@@ -317,6 +333,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Keep the installer
+        id: release-setup
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-setup
@@ -327,7 +344,7 @@ jobs:
           retention-days: 7
 
   attest:
-    needs: installer
+    needs: [sign, installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -337,19 +354,19 @@ jobs:
       - name: Get the zip
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-zip
+          artifact-ids: ${{ needs.sign.outputs.release-zip }}
           path: Output
 
       - name: Get the installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-setup
+          artifact-ids: ${{ needs.installer.outputs.release-setup }}
           path: Output
 
       - name: Get the signed tree
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: signed-tree
+          artifact-ids: ${{ needs.sign.outputs.signed-tree }}
           path: tree
 
       # Signed provenance (Sigstore) of the two files people run and of the
@@ -365,7 +382,7 @@ jobs:
 
   publish:
     # A failed attestation stops the draft.
-    needs: [installer, attest]
+    needs: [sign, installer, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -374,13 +391,13 @@ jobs:
       - name: Get the zip
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-zip
+          artifact-ids: ${{ needs.sign.outputs.release-zip }}
           path: Output
 
       - name: Get the installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-setup
+          artifact-ids: ${{ needs.installer.outputs.release-setup }}
           path: Output
 
       - name: Draft the release
