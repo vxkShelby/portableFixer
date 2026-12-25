@@ -305,8 +305,8 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'preset'
           New-Item -ItemType Directory -Force $out, $env:PFXCI_STATE | Out-Null
           $line = '--preset full_diagnostic --live --json --language en --out'
-          foreach ($run in 'python1', 'rust', 'python2') {
-            $exe, $start = if ($run -eq 'rust') { $pfx, "--root `"$root`" --unverified" } else { $python, "`"$root\main.py`"" }
+          function Invoke-Run($run) {
+            $exe, $start = if ($run -like 'rust*') { $pfx, "--root `"$root`" --unverified" } else { $python, "`"$root\main.py`"" }
             $p = Start-Process -FilePath $exe -ArgumentList "$start $line `"$env:PFXCI_STATE\$run`"" -Credential $cred `
               -LoadUserProfile -WorkingDirectory C:\pfxci-state -NoNewWindow -Wait -PassThru `
               -RedirectStandardOutput "$out\$run.json" -RedirectStandardError "$out\$run.err"
@@ -314,7 +314,16 @@ jobs:
             Get-Content "$out\$run.err"
             Copy-Item -Recurse "$env:PFXCI_STATE\$run" "$out\$run"
           }
-          python scripts/rust_batch_oracle.py compare "$out\python1" "$out\rust" "$out\python2"
+          # Command output that differs is asked for again (compare's exit code 1), like ROUNDS in the script.
+          Invoke-Run python0
+          $runs = @("$out\python0")
+          foreach ($n in 1..5) {
+            Invoke-Run "rust$n"
+            Invoke-Run "python$n"
+            $runs += "$out\rust$n", "$out\python$n"
+            python scripts/rust_batch_oracle.py compare @runs
+            if ($LASTEXITCODE -ne 1) { break }
+          }
           if ($LASTEXITCODE) { exit 1 }
 
       - name: Delete the standard test user

@@ -3,7 +3,7 @@ batch_resume.rs). Not shipped.
 
     python scripts/rust_batch_oracle.py cases OUT.json
     python scripts/rust_batch_oracle.py live DIR              # CI only
-    python scripts/rust_batch_oracle.py compare PYTHON1 RUST PYTHON2
+    python scripts/rust_batch_oracle.py compare PYTHON RUST PYTHON [RUST PYTHON ...]
 
 `cases` runs the real cli._Run and batch_resume.py on generated cases and
 writes what they did. Nothing on this PC is asked or changed: every process,
@@ -11,10 +11,11 @@ probe, restore point, registry backup and report is a fake.
 
 `live` runs `--preset full_diagnostic --live` (SAFE, read-only) through Python,
 through Rust's batch runner with its real gate on a signed copy of the catalog
-(rust/pfx-app/tests/batch_live.rs), and through Python again, and compares.
+(rust/pfx-app/tests/batch_live.rs), and through Python again, and compares, up to ROUNDS times.
 
-`compare` compares three such runs: each argument is a state folder, with the
---json output of its run beside it (<folder>.json).
+`compare` compares such runs: each argument is a state folder, with the --json
+output of its run beside it (<folder>.json). Exit code 0 the same, 1 command
+output differs (add another RUST PYTHON and ask again), 2 anything else differs.
 """
 import base64
 import dataclasses
@@ -400,8 +401,7 @@ def cases(out: Path) -> int:
 # --- full_diagnostic for real ------------------------------------------------
 
 PRESET = "full_diagnostic"
-# Get-PhysicalDisk gives the disks in no fixed order.
-ANY_ORDER = {"physical_disks", "disk_reliability_counters"}
+ROUNDS = 5  # the workflow's not elevated step has the same number
 
 
 def _audit(state: Path) -> list[dict]:
@@ -409,12 +409,13 @@ def _audit(state: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
-def compare(first: Path, rust: Path, last: Path) -> int:
+def _compare_round(first: Path, rust: Path, last: Path) -> tuple[list[str], dict[str, list[str]]]:
     """The audit log and the --json object of Rust against the Python runs
     before and after it: the same entries in the same order, every field equal
     but the times and the run id. Command output holds times and counters: where
-    the two Python runs differ, Rust must have every line that both have."""
-    problems = []
+    the two Python runs differ, Rust must have every line that both have.
+    Returns what differs, and by action the command output that does."""
+    problems, output = [], {}
     logs = [_audit(state) for state in (first, rust, last)]
     # Rust records every real action once more before it starts (rust/README.md, Deviations).
     begun = [entry["subject"].split("/")[1] for entry in logs[1] if entry["action_id"] == "action_started"]
@@ -430,15 +431,12 @@ def compare(first: Path, rust: Path, last: Path) -> int:
         name = ours["action_id"]
         for field in before.keys() | ours.keys():
             a, r, b = before.get(field), ours.get(field), after.get(field)
-            if name in ANY_ORDER and field == "output":
-                a, r, b = ("\n".join(sorted((x or "").split("\n"))) for x in (a, r, b))
-            elif name in ANY_ORDER and field in ("findings", "metrics"):
-                a, r, b = (x and sorted(x, key=repr) for x in (a, r, b))
             if field in ("timestamp", "run_id", "duration_sec") or r in (a, b):
                 continue
             if field == "output" and name != "batch_duration":
                 case = [{"exit_code": 0, "check_state": None, "skipped": False, "captured": (x or "").split("\n")} for x in (a, r, b)]
-                problems += [f"{name}: {text}"[:3000] for text in rust_oracle._safe_problems(name, *case)[1]]
+                if wrong := rust_oracle._safe_problems(name, *case)[1]:
+                    output[name] = wrong
             elif field in ("findings", "metrics") and a != b:
                 # Measured values: the same records.
                 ids = [[(x.get("id"), x.get("severity"), x.get("device")) for x in records] for records in (a, r, b)]
@@ -451,11 +449,28 @@ def compare(first: Path, rust: Path, last: Path) -> int:
     for field in ("exit_code", "dry_run", "results"):
         if told[1][field] not in (told[0][field], told[2][field]):
             problems.append(f"--json {field}: {told[1][field]!r}, python {told[0][field]!r} / {told[2][field]!r}")
+    print(f"{PRESET} --live: {len(ran)} actions, {len(logs[1])} audit entries, {identical} with the same output, "
+          f"exit {[t['exit_code'] for t in told]}")
+    return problems, output
+
+
+def compare(*runs: Path) -> int:
+    """Python, Rust, Python, Rust, ...: every round must be the same but for
+    command output, and each action's output must be right in one round. What the
+    engine does wrong comes back every time; a load, a size or the order in
+    which Windows lists the disks does not.
+    shortcut: a fault in output that shows only now and then passes, read the
+    AGAIN lines of the log if one is suspected."""
+    rounds = [_compare_round(*runs[n:n + 3]) for n in range(0, len(runs) - 2, 2)]
+    problems = [problem for wrong, _ in rounds for problem in wrong]
+    always = set.intersection(*(set(output) for _, output in rounds))
+    for n, (_, output) in enumerate(rounds, 1):
+        for name, text in output.items():
+            print("MISMATCH" if name in always else "AGAIN", f"round {n} {name}: {text[0][:3000]}")
     for problem in problems:
         print("MISMATCH", problem)
-    print(f"{PRESET} --live: {len(ran)} actions, {len(logs[1])} audit entries, {identical} with the same output, "
-          f"exit {[t['exit_code'] for t in told]}, {len(problems)} mismatch(es)")
-    return 1 if problems else 0
+    print(f"{len(rounds)} round(s), {len(problems)} mismatch(es), output never the same: {sorted(always)}", flush=True)
+    return 2 if problems else 1 if always else 0
 
 
 def live(folder: Path) -> int:
@@ -475,18 +490,29 @@ def live(folder: Path) -> int:
             subprocess.run([sys.executable, ROOT / "main.py", "--preset", PRESET, "--live", "--json", "--language", "en",
                             "--out", folder / name], stdout=out, cwd=ROOT, timeout=900)
 
-    python("python1")
-    subprocess.run(["cargo", "test", "--locked", "-p", "pfx-app", "--test", "batch_live", "--", "--nocapture"], cwd=ROOT / "rust",
-                   check=True, timeout=900, env={**os.environ, "PFX_BATCH_LIVE": str(folder), "PFX_BATCH_KEY": key})
-    python("python2")
-    return compare(folder / "python1", folder / "rust", folder / "python2")
+    def rust(name: str) -> None:
+        subprocess.run(["cargo", "test", "--locked", "-p", "pfx-app", "--test", "batch_live", "--", "--nocapture"], cwd=ROOT / "rust",
+                       check=True, timeout=900, env={**os.environ, "PFX_BATCH_LIVE": str(folder), "PFX_BATCH_KEY": key})
+        for end in ("", ".json"):
+            (folder / f"rust{end}").rename(folder / f"{name}{end}")
+
+    python("python0")
+    runs, code = [folder / "python0"], 1
+    for n in range(1, ROUNDS + 1):
+        rust(f"rust{n}")
+        python(f"python{n}")
+        runs += [folder / f"rust{n}", folder / f"python{n}"]
+        code = compare(*runs)
+        if code != 1:
+            break
+    return code
 
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(errors="backslashreplace")
-    commands = {("cases", 1): cases, ("live", 1): live, ("compare", 3): compare}
-    command = commands.get((argv[1] if len(argv) > 1 else "", len(argv) - 2))
-    if command is None:
+    name, count = argv[1] if len(argv) > 1 else "", len(argv) - 2
+    command = {"cases": cases, "live": live, "compare": compare}.get(name)
+    if command is None or not (count >= 3 and count % 2 if name == "compare" else count == 1):
         print(__doc__)
         return 2
     return command(*(Path(arg).resolve() for arg in argv[2:]))

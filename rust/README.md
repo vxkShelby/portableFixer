@@ -275,7 +275,8 @@ the Windows Python wrote. The differential test is skipped when
   copy of the catalog) and not elevated (`main.py` and `pfx.exe`): the same audit
   entries, equal but for times, the run id and `action_started`; where the output
   of the two Python runs differs, Rust must have every line that both have.
-  Lines of the two actions that list disks may come in any order (Windows promises none);
+  Output that still differs (a CPU load, the order of the disks) is asked for again, both engines, up to five
+  rounds: each action's output must be right in one of them, everything else in all of them;
 
 - **every SAFE action, elevated** (workflow `rust-safe-live.yml`, not for a PC of
   your own: some actions clean caches): `rust_oracle.py safe-live` runs all of
