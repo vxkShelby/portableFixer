@@ -74,6 +74,57 @@ def test_no_action_defines_its_own_copy_of_a_shared_helper():
     assert copies == []
 
 
+def test_no_script_compiles_in_the_users_temp_folder():
+    # Add-Type compiles in %TEMP%, which the signed-in user can write even while
+    # the action runs elevated. Add-PfType compiles in an administrators-only folder.
+    compiles = re.compile(r"(?i)\bAdd-Type\s+[^\w\s]|\bcsc\.exe|CodeDom")
+    sources = {f"{a.id}.{field}": script for _, a, field, script in _scripts(MODULES)}
+    sources |= {p.name: p.read_text(encoding="utf-8") for p in (REPO_ROOT / "Modules").rglob("*.ps1")}
+    assert [name for name, text in sources.items() if compiles.search(text)] == []
+
+
+def test_add_pftype_compiles_in_an_administrators_only_folder_and_restores_temp(tmp_path):
+    powershell = shutil.which("powershell")
+    if not powershell:
+        pytest.skip("Windows PowerShell 5.1 (powershell.exe) not available")
+    # The stub stands in for the compiler and shows the folder it would write to.
+    script = (
+        "$admin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole('Administrators'); "
+        "$real = Get-Command Add-Type -CommandType Cmdlet; "
+        "function Add-Type([string]$TypeDefinition) { $script:seen = $env:TEMP; $f = $env:TEMP + '\\probe.txt'; [IO.File]::WriteAllText($f, 'x'); "
+        "$script:sddl = @($env:TEMP, $f | ForEach-Object { if ([IO.Directory]::Exists($_)) { $i = New-Object IO.DirectoryInfo $_ } else { $i = New-Object IO.FileInfo $_ }; "
+        "$i.GetAccessControl().GetSecurityDescriptorSddlForm('Owner, Access') }); "
+        "$script:same = $env:TMP -eq $env:TEMP; & $real -TypeDefinition $TypeDefinition -EA Stop }; "
+        + helpers_for("Add-PfType")
+        + "Add-PfType 'public static class PfProbe { public static int Two() { return 2; } }'; $two = [PfProbe]::Two(); "
+        "$failed = $false; try { Add-PfType 'not C#' } catch { $failed = $true }; "
+        "ConvertTo-Json @{ admin = $admin; seen = $seen; sddl = $sddl; same = $same; two = $two; failed = $failed; "
+        "tmp = $env:TMP; temp = $env:TEMP; left = [IO.Directory]::Exists($seen) }"
+    )
+    temp, tmp = tmp_path / "temp", tmp_path / "tmp"
+    temp.mkdir()
+    tmp.mkdir()
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        env=dict(os.environ, TEMP=str(temp), TMP=str(tmp)), capture_output=True, text=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    got = json.loads(result.stdout)
+    assert got["two"] == 2 and got["failed"]
+    assert (got["temp"], got["tmp"]) == (str(temp), str(tmp))
+    if not got["admin"]:
+        assert got["seen"] == str(temp)
+        return
+    assert got["same"] and not got["left"]
+    assert Path(got["seen"]).parent == Path(os.environ["SystemRoot"])
+    for sddl in got["sddl"]:
+        assert set(re.findall(r";([^;)]+)\)", sddl)) == {"SY", "BA", "OW"}, sddl
+        assert re.search(r"\(A;[^;]*;RC;;;OW\)", sddl), sddl
+    # The file's owner may be the user's own account: only the owner rights entry keeps it out.
+    assert got["sddl"][0].startswith("O:BA") and "D:P" in got["sddl"][0], got["sddl"][0]
+
+
 def test_every_shared_helper_is_used_by_at_least_two_actions():
     users = {name: set() for name in HELPERS}
     for _, a, _, script in _scripts(MODULES):

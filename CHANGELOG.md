@@ -13,6 +13,9 @@ this repository.
 - Security: running as administrator, PortableFix and undo.ps1 take the Program
   Files, ProgramData and system drive folders from Windows itself, not from
   environment variables, which a user can change without administrator rights.
+- Security: "Disable autologon" and "Trim unused process memory", run as
+  administrator, compile their helper code in a folder only administrators can
+  open, not in the signed-in user's temp folder, where that user could replace it.
 - The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
   app does not use it yet. It is checked like every other program file (signed
   `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
