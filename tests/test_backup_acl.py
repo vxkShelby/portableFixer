@@ -23,9 +23,8 @@ def _script(plan) -> str:
 
 def test_real_run_referencing_the_folder_gets_the_hardening_prelude_first():
     script = _script(build_execution_plan(IMPORT, dry_run=False))
-    assert script.startswith(HARDEN_PS)
-    assert script.endswith("[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + IMPORT)
-    assert script.count(HARDEN_PS) == 1
+    assert script == HARDEN_PS + IMPORT
+    assert script.startswith("[Console]::OutputEncoding=[Text.Encoding]::UTF8; ")
 
 
 def test_percent_form_and_case_are_recognised():
@@ -70,12 +69,13 @@ def test_prelude_text_is_stable():
 def test_undo_script_starts_with_the_hardening_step_when_it_imports_from_the_folder(tmp_path):
     path = undo.create_undo_script(tmp_path, "run1", steps=[IMPORT])
     text = path.read_text(encoding="utf-8-sig")
-    assert text.index(HARDEN_PS.rstrip()) < text.index(IMPORT)
+    assert HARDEN_PS.count("exit") == 1 and undo.SECURE_BACKUP_DIR_PS.endswith(undo.RESTORE_PATHS_PS + "exit 1 };")
+    assert text.index(undo.SECURE_BACKUP_DIR_PS) < text.index(IMPORT)
 
 
 def test_undo_script_without_folder_steps_is_unchanged(tmp_path):
     path = undo.create_undo_script(tmp_path, "run1", steps=["reg import 'C:/x.reg'"])
-    assert HARDEN_PS.rstrip() not in path.read_text(encoding="utf-8-sig")
+    assert undo.SECURE_BACKUP_DIR_PS not in path.read_text(encoding="utf-8-sig")
 
 
 def _powershell():

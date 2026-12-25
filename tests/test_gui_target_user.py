@@ -136,7 +136,9 @@ def test_action_gets_the_prelude_and_its_audit_entry_the_target(tmp_path, monkey
     window._dispatch_action(module, action)
 
     [plan] = plans
-    assert plan.argv[-1].startswith(f"$__pfUserHive = '{CLIENT_HIVE}'; $__pfUserSid = '{CLIENT}'; ")
+    assert plan.argv[-1].startswith(
+        f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; $__pfUserHive = '{CLIENT_HIVE}'; $__pfUserSid = '{CLIENT}'; "
+    )
     [entry] = [e for e in _entries(tmp_path) if e["action_id"] == "user_tweak"]
     assert entry["target_user"] == "PC\\klient"
     assert entry["target_user_sid"] == CLIENT

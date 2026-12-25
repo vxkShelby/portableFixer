@@ -307,7 +307,7 @@ mod windows {
 
     #[test]
     fn a_swapped_items_file_stops_the_command() {
-        let path = std::env::temp_dir().join(format!("pfx-items-{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("pfx-items-\u{17e}\u{161}-{}.txt", std::process::id()));
         let command = "Write-Output ('RAN ' + ($__pfItems -join '|'))";
         std::fs::write(&path, "a b\n{G}\n").unwrap();
         let out = run_items(command, &path);
@@ -315,10 +315,12 @@ mod windows {
         std::fs::write(&path, "a b\nother\n").unwrap();
         let swapped = run_items(command, &path);
         std::fs::remove_file(&path).unwrap();
+        // The refusal names the file, whatever letters the folder has.
+        let shown = path.display().to_string();
         for out in [swapped, run_items(command, &path)] {
             assert_eq!(out.exit_code, 1);
             assert!(
-                matches!(&out.captured_output[..], [line] if line.contains("the action was not run")),
+                matches!(&out.captured_output[..], [line] if line.contains("the action was not run") && line.contains(&*shown)),
                 "{:?}",
                 out.captured_output
             );

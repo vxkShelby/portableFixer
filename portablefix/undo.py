@@ -19,13 +19,20 @@ _MAX_SCRIPT_BYTES = 10 * 1024 * 1024
 # writable without administrator rights and this key is not; unlike the locked
 # %ProgramData%\PortableFix it can still be read without them.
 _HASH_KEY = r"SOFTWARE\PortableFix\UndoScripts"
-# The Windows folders only: PATH and the module path of the window an undo is
-# started from can name folders a standard user can write. No cmdlet in it, and
+# Programs from the Windows folders, modules also from Program Files, as for an
+# elevated action (paths.elevated_environment): PATH and the module path of the
+# window an undo is started from can name folders a standard user can write.
+# Program Files comes from HKLM, not from the environment. No cmdlet in it, and
 # none before it: finding one would already use the old module path.
 SAFE_PATHS_PS = (
-    "$__pfWin = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $__pfWin + '\\WindowsPowerShell\\v1.0\\Modules'; "
+    "$__pfWin = [Environment]::SystemDirectory; $env:PSModulePath = $PSHOME + '\\Modules;' + $__pfWin + '\\WindowsPowerShell\\v1.0\\Modules;' + "
+    "[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion', 'ProgramFilesDir', $__pfWin) + '\\WindowsPowerShell\\Modules'; "
     "$env:PATH = $__pfWin + ';' + [IO.Path]::GetDirectoryName($__pfWin) + ';' + $__pfWin + '\\Wbem;' + $__pfWin + '\\WindowsPowerShell\\v1.0'; "
 )
+# undo.ps1 may run in the user's own window, which keeps its environment after `exit`.
+SAVE_PATHS_PS = "$__pfOldPath = $env:PATH; $__pfOldModules = $env:PSModulePath; "
+RESTORE_PATHS_PS = "$env:PATH = $__pfOldPath; $env:PSModulePath = $__pfOldModules; "
+SECURE_BACKUP_DIR_PS = HARDEN_PS.rstrip().replace("exit 1", RESTORE_PATHS_PS + "exit 1")
 
 
 def _record_sha256(run_id: str, sha256: str) -> None:
@@ -216,22 +223,22 @@ def create_undo_script(
         ])
     if steps:
         lines.extend([
-            "# Programs and modules from the Windows folders only, also for the rest of this PowerShell window:",
-            SAFE_PATHS_PS.rstrip(),
+            "# Programs and modules from the Windows and Program Files folders only, until this script ends:",
+            SAVE_PATHS_PS + SAFE_PATHS_PS.rstrip(),
             "",
         ])
         if any(references_backup_dir(step) for step in steps):
             # The steps re-import backups from %ProgramData%\PortableFix as an
             # administrator: refuse to run (exit 1) unless that folder is
             # locked to SYSTEM/Administrators and free of planted files.
-            lines.extend(["# Secure the backup folder before importing from it:", HARDEN_PS.rstrip(), ""])
+            lines.extend(["# Secure the backup folder before importing from it:",  SECURE_BACKUP_DIR_PS, ""])
         lines.append("$__pfUndoFailed = 0")
         lines.extend(_step_lines(steps))
         lines.extend([
             "if ($__pfUndoFailed) { Write-Output ('Undo finished with ' + $__pfUndoFailed"
-            " + ' failure(s) - see the FAILED lines above.'); exit 1 }",
+            f" + ' failure(s) - see the FAILED lines above.'); {RESTORE_PATHS_PS}exit 1 }}",
             f"Write-Output 'Undo finished: all {len(steps)} step(s) ran without a failure.'",
-            "exit 0",
+            RESTORE_PATHS_PS + "exit 0",
         ])
     else:
         lines.append(_NO_STEPS_LINE)
