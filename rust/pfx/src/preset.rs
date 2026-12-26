@@ -28,6 +28,9 @@ pub fn run(query: &Query, app: App, json: bool) -> Result<Answer, String> {
     // Absolute before it reaches a script (review L5).
     let state_dir = std::path::absolute(&state_dir).map_err(|e| format!("--out: {e}"))?;
     let preset = load_preset(&query.preset, &settings)?;
+    if let Some(why) = crate::other_version(&query.root) {
+        return Err(format!("refused: {why}"));
+    }
     if let Some(why) = crate::exec_refusal(crate::is_elevated(), !query.unverified) {
         return Err(format!("refused: {why}"));
     }

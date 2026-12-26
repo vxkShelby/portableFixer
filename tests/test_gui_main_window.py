@@ -10019,43 +10019,30 @@ def _engine_jobs(monkeypatch):
     return jobs
 
 
-@pytest.mark.parametrize("restore_point, hives, told", [
-    ("made", "made", "done"),
-    ("made", "left_out", "declined_confirmed"),
-    ("made", "failed", "declined_confirmed"),
-    ("failed", "made", "declined_confirmed"),
-    ("failed", "failed", "declined_confirmed"),
+@pytest.mark.parametrize("point, hives", [
+    ("done", "done"), ("done", "declined"), ("done", "declined_confirmed"),
+    ("declined_confirmed", "done"), ("declined_confirmed", "declined"), ("declined_confirmed", "declined_confirmed"),
 ])
-def test_the_engine_is_told_what_was_confirmed_before_a_destructive_action(
-    qtbot, tmp_path, monkeypatch, restore_point, hives, told,
-):
+def test_the_engine_is_told_what_became_of_each_backup(qtbot, tmp_path, monkeypatch, point, hives):
     from portablefix import hive_backup, restore_point as restore_point_module
 
     window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_told")
     window.settings.rust_engine = True
     jobs = _engine_jobs(monkeypatch)
-    monkeypatch.setattr(restore_point_module, "create_restore_point", lambda d: (restore_point == "made", ""))
-    monkeypatch.setattr(hive_backup, "save_hives", _fake_save_hives([], success=hives == "made"))
+    monkeypatch.setattr(restore_point_module, "create_restore_point", lambda d: (point == "done", ""))
+    monkeypatch.setattr(hive_backup, "save_hives", _fake_save_hives([], success=hives == "done"))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
-    _answer_review_with_hive_backup(monkeypatch, hive=hives != "left_out")
-    _check(window, "wipe_thing", "tweak_one", "look_thing")
+    # "declined": offered on the review and left unticked. Only a failed backup is asked about, so only it is "confirmed".
+    _answer_review_with_hive_backup(monkeypatch, hive=hives != "declined")
+    _check(window, "wipe_thing", "look_thing")
 
     window.run_selected_actions()
     _wait_batch_idle(qtbot, window)
 
-    moderate = "done" if restore_point == "made" else "declined"
-    assert {j.action.id: (j.accept_risk, j.backup) for j in jobs} == {
-        "wipe_thing": ("DESTRUCTIVE", told), "tweak_one": ("MODERATE", moderate), "look_thing": ("", ""),
+    assert {j.action.id: (j.accept_risk, j.restore_point, j.hive_backup) for j in jobs} == {
+        "wipe_thing": ("DESTRUCTIVE", point, hives), "look_thing": ("", "", ""),
     }
     assert "the Python engine runs this action" in window.console.toPlainText()
-
-
-def test_a_backup_nobody_was_asked_about_is_not_called_confirmed(qtbot, tmp_path, monkeypatch):
-    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_unasked")
-    _, wipe = window._find_action("wipe_thing")
-    for states in ({"restore_point": "", "hives": ""}, {"restore_point": "done", "hives": ""}, {"restore_point": "", "hives": "confirmed"}):
-        window._backup_states = states
-        assert window._engine_backup(wipe) == "declined"  # which the engine refuses
 
 
 def test_the_engine_gets_no_restart_and_nothing_while_the_setting_is_off(qtbot, tmp_path, monkeypatch):

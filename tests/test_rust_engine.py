@@ -14,6 +14,7 @@ import pytest
 from portablefix import elevation, executor, rust_engine
 from portablefix.models import ActionDef, RiskLevel
 from portablefix.target_user import TargetUser
+from portablefix.version import APP_VERSION
 from signing_keys import sign_for_tests
 
 SID = "S-1-5-21-1-2-3-1001"
@@ -62,8 +63,8 @@ def engine(tmp_path, monkeypatch):
     rust_engine.stop()
 
 
-def sign(base: Path, listed: bytes = EXE, name: str = "App/pfx.exe") -> None:
-    line = f"{hashlib.sha256(listed).hexdigest()}  {name}\n".encode()
+def sign(base: Path, listed: bytes = EXE, name: str = "App/pfx.exe", version: str = APP_VERSION) -> None:
+    line = f"#portablefix-version:{version}\n{hashlib.sha256(listed).hexdigest()}  {name}\n".encode()
     (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(line))
 
 
@@ -73,13 +74,14 @@ def run(core) -> tuple[int, list[str]]:
 
 
 def test_a_run_goes_through_the_engine(engine):
-    core = engine(risk=RiskLevel.DESTRUCTIVE, item_ids=["i"], accept_risk="DESTRUCTIVE", backup="declined_confirmed")
+    core = engine(risk=RiskLevel.DESTRUCTIVE, item_ids=["i"], accept_risk="DESTRUCTIVE",
+                  restore_point="declined_confirmed", hive_backup="declined")
     assert run(core) == (0, ["[PortableFix] Rust engine, run engine-1", "50 %"])
     assert (core.captured_output, core.pfjson, core.check_state, core.recorded) == (["done"], [{"undo": {}}], "APPLIED", True)
     assert core.undo.steps == ["Write-Output undo"] and core.undo.verified
     assert engine.requests() == [{
         "type": "run", "seq": 1, "action": "ok", "items": ["i"], "language": "en", "accept_risk": "DESTRUCTIVE",
-        "backup": "declined_confirmed",
+        "restore_point": "declined_confirmed", "hive_backup": "declined",
     }]
     [args] = [json.loads(line) for line in (engine.state / "starts.txt").read_text().splitlines()]
     assert args == ["--root", str(engine.base), "--state-dir", str(engine.state), "--language", "en", "--user", SID,
@@ -117,7 +119,7 @@ def test_one_engine_until_the_user_or_the_settings_change(engine):
     assert not any(copy.parent.exists() for copy in engine.copies)
 
 
-@pytest.mark.parametrize("broken", ["missing", "changed", "unsigned", "not_listed", "blocked", "no_user"])
+@pytest.mark.parametrize("broken", ["missing", "changed", "unsigned", "older", "not_listed", "blocked", "no_user"])
 def test_python_takes_over_when_the_engine_cannot_be_used(engine, monkeypatch, broken):
     job = {}
     if broken == "missing":
@@ -126,7 +128,10 @@ def test_python_takes_over_when_the_engine_cannot_be_used(engine, monkeypatch, b
         (engine.base / "App" / "pfx.exe").write_bytes(EXE + b"!")
     elif broken == "unsigned":
         sums = engine.base / "Data" / "SHA256SUMS"
-        sums.write_bytes(sums.read_bytes().splitlines()[0] + b"\n")
+        sums.write_bytes(b"\n".join(sums.read_bytes().splitlines()[:2]) + b"\n")
+    elif broken == "older":
+        # Both files of an older release, with its good signature.
+        sign(engine.base, version="1.0.0")
     elif broken == "not_listed":
         sign(engine.base, name="App/PortableFix.exe")
     elif broken == "blocked":
@@ -143,7 +148,7 @@ def test_python_takes_over_when_the_engine_cannot_be_used(engine, monkeypatch, b
 
 
 @pytest.mark.parametrize("hello, said", [
-    ("exit", "An update is being installed"), ("text", "no valid greeting"),
+    ("crash", "cannot start"), ("text", "no valid greeting"),
     ('{"protocol": 2}', "no valid greeting"), ('{"version": "0.0.1"}', "no valid greeting"),
 ])
 def test_python_takes_over_after_a_bad_greeting_and_it_is_not_tried_again(engine, monkeypatch, hello, said):
@@ -152,6 +157,36 @@ def test_python_takes_over_after_a_bad_greeting_and_it_is_not_tried_again(engine
         code, lines = run(engine())
         assert said in lines[0] and lines[-1] == "python ran"
     assert engine.starts() == 1 and not engine.copies[0].parent.exists()
+
+
+def test_a_refusal_instead_of_a_greeting_is_final_but_asked_again(engine, monkeypatch):
+    monkeypatch.setenv("FAKE_PFX_HELLO", "exit")
+    core = engine()
+    code, [line] = run(core)
+    assert code == rust_engine.REFUSED_EXIT_CODE and "An update is being installed" in line
+    assert core.undo.steps == [] and not (engine.state / "requests.txt").exists()
+    monkeypatch.delenv("FAKE_PFX_HELLO")
+    assert run(engine())[0] == 0 and engine.starts() == 2
+
+
+def test_modules_the_engine_could_not_load_are_named_once(engine, monkeypatch):
+    monkeypatch.setenv("FAKE_PFX_HELLO", '{"errors": ["m05: changed"]}')
+    assert run(engine())[1][0] == "[PortableFix] Rust engine: m05: changed"
+    assert "m05" not in " ".join(run(engine())[1])
+
+
+def test_stop_waits_for_a_run_in_progress(engine):
+    core = engine("waits")
+    worker = threading.Thread(target=lambda: run(core), daemon=True)
+    worker.start()
+    until = time.monotonic() + 30
+    while "50 %" not in core.captured_output and time.monotonic() < until:
+        time.sleep(0.05)
+    assert rust_engine._current.busy
+    rust_engine.stop()
+    assert core._engine.process.poll() is not None
+    worker.join(30)
+    assert not worker.is_alive()
 
 
 def test_a_refusal_is_final(engine):

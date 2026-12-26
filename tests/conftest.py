@@ -17,6 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 from portablefix import disk_health, preflight, signing, undo
+from portablefix.version import APP_VERSION
 from signing_keys import TEST_PUBLIC_KEY, sign_for_tests
 
 try:
@@ -129,7 +130,7 @@ def _give_app_folder_an_engine(base_dir, exe: bytes) -> None:
     (base_dir / "Data").mkdir(exist_ok=True)
     if not (base_dir / "App" / "pfx.exe").exists():
         (base_dir / "App" / "pfx.exe").write_bytes(exe)
-    line = f"{hashlib.sha256(exe).hexdigest()}  App/pfx.exe\n"
+    line = f"#portablefix-version:{APP_VERSION}\n{hashlib.sha256(exe).hexdigest()}  App/pfx.exe\n"
     (base_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(line.encode()))
 
 

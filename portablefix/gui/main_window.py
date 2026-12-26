@@ -333,9 +333,10 @@ class MainWindow(
         # action; every folder made this session is named in undo.ps1.
         self._hive_backup_requested = False
         self._hive_backup_attempted = False
-        # What became of each in this batch: "", "done", or "confirmed" - not
-        # made, and the technician confirmed going on without it.
-        self._backup_states = {"restore_point": "", "hives": ""}
+        # What became of each in this batch, for pfx.exe: "declined" (not made),
+        # "done", or "declined_confirmed" - it failed, and the technician
+        # confirmed going on without it.
+        self._backup_states = {"restore_point": "declined", "hive_backup": "declined"}
         self._pending_hive_backup_runner: hive_backup.HiveBackupRunner | None = None
         # Disk health probes (G13) still running - a cancelled one is left to
         # finish on its own (PowerShell times out), and closeEvent waits for it.
@@ -1869,7 +1870,7 @@ class MainWindow(
         # Per batch, like the restore point: set only by this batch's review.
         self._hive_backup_requested = False
         self._hive_backup_attempted = False
-        self._backup_states = {"restore_point": "", "hives": ""}
+        self._backup_states = {"restore_point": "declined", "hive_backup": "declined"}
         if queue and (not self._batch_dry_run or resuming is not None):
             # A DRY-RUN changes nothing, so it gets neither the pre-flight
             # nor a confirmation - only a real batch is reviewed, once. A
@@ -2241,9 +2242,6 @@ class MainWindow(
             return None
         declined_ids = {item.action_id for item in decision.declined}
         self._hive_backup_requested = decision.hive_backup
-        if review.offers_hive_backup and not decision.hive_backup:
-            # Offered on the screen that was just confirmed, and left out.
-            self._backup_states["hives"] = "confirmed"
         # SAFE actions were reviewed too (with no text to quote).
         self._reviewed_warnings = {
             item.action_id: item.warning_text for item in review.items if item.action_id not in declined_ids
@@ -2491,7 +2489,7 @@ class MainWindow(
             self._skip_without_undo(module, action)
             return
         if success:
-            self._backup_states["hives"] = "done"
+            self._backup_states["hive_backup"] = "done"
         else:
             proceed = confirm_dialog.ask(
                 self, self._t("app_title"), self._t("hive_backup_failed_confirm"),
@@ -2513,7 +2511,7 @@ class MainWindow(
                 ]
                 self._run_next()
                 return
-            self._backup_states["hives"] = "confirmed"
+            self._backup_states["hive_backup"] = "declined_confirmed"
         self._dispatch_action(module, action)
 
     def _on_restore_point_checked(
@@ -2552,7 +2550,7 @@ class MainWindow(
                 self._skip_high_risk_actions_in_queue()
                 self._run_next()
                 return
-            self._backup_states["restore_point"] = "confirmed"
+            self._backup_states["restore_point"] = "declined_confirmed"
         self._proceed_to_action(module, action)
 
     def _log_restore_point_result(
@@ -2807,19 +2805,8 @@ class MainWindow(
             run_id=self.run_id, language=self.settings.language, target_user=self.target_user,
             allow_modified_modules=self.settings.allow_modified_modules, item_ids=item_ids,
             accept_risk=("DESTRUCTIVE" if action.risk == RiskLevel.DESTRUCTIVE else "MODERATE") if accepted else "",
-            backup=self._engine_backup(action) if accepted else "",
+            **(self._backup_states if accepted else {}),
         )
-
-    def _engine_backup(self, action: ActionDef) -> str:
-        """What the engine is told, and records, about the restore point and,
-        for DESTRUCTIVE, the registry backup before this action. It runs a
-        DESTRUCTIVE action without one of them only for "declined_confirmed":
-        the technician was told what is missing and confirmed going on."""
-        destructive = action.risk == RiskLevel.DESTRUCTIVE
-        states = [self._backup_states["restore_point"], *([self._backup_states["hives"]] if destructive else [])]
-        if all(state == "done" for state in states):
-            return "done"
-        return "declined_confirmed" if destructive and all(states) else "declined"
 
     def _on_preview_clicked(self, action_id: str) -> None:
         """One card's Preview (research-design-additions item 6): runs the
