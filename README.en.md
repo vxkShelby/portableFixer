@@ -66,7 +66,7 @@ PowerShell.
 
 ## Technician features
 
-- **Home mode** (⚙ > *Home mode (safe actions only)*): shows only SAFE
+- **Home mode** (⚙ Settings > *General* > *Home mode - safe actions only*): shows only SAFE
   actions, without the program uninstaller and the job forms. Turn it off
   to get the full technician view back.
 - **What is not working?** The box on the Dashboard: type what the client
@@ -189,10 +189,12 @@ PowerShell.
   diagnostics are still collected (the commands only read) and the
   console and README say so. `powercfg /energy` is left out on purpose -
   it takes a minute and adds little.
-- **Job details** (top-bar button, Ctrl+J): technician name (remembered),
-  client / job number and a note - shown in the report header.
-- **Redact for the client** (toggle in the Job details window, off by
-  default, remembered): the report (HTML and JSON) and the client
+- **Job window** (**Job…** in the top bar, Ctrl+J): the Job tab holds the
+  client / job number and a note - shown in the report header with the
+  technician name. The name (remembered) is set in ⚙ Settings > *Technician
+  and company*; the tab shows it with a *Change in Settings…* button.
+- **Redact for the client** (switch in ⚙ Settings > *Technician and
+  company*, off by default, remembered): the report (HTML and JSON) and the client
   package's text files (`report.html`, `report.json`, the `audit_log.jsonl`
   copy, README) replace user names in paths (`C:\Users\<user>\`) and
   this PC's profile names and the target user's account name (also
@@ -207,7 +209,7 @@ PowerShell.
   DHCPv6 DUID, passwords and tokens in command lines and URLs (`--password`,
   `/pass:`, `password=`, `?token=`, `sig=`, `Bearer …`, `http://user:pw@`), the
   machine part of account SIDs (also Entra `S-1-12-1-…`) and the local account names with markers
-  such as `<ip>` or `<serial>`. The computer name and the Job details
+  such as `<ip>` or `<serial>`. The computer name and the job details
   stay - note that a computer name like `JANKO-NTB` can itself identify
   the owner. Versions with a part above 255
   (`10.0.26100.1`) or with a label (`Version : 2.0.0.0`, a `DriverVersion`
@@ -226,7 +228,7 @@ PowerShell.
   so. It masks by the shape of a value and the English property name
   (`SerialNumber`, `SSID`) - not a guarantee: a value printed without
   such a label (e.g. in a table column) can remain.
-- **Intake / hand-over** (button in the Job details window, all
+- **Intake / hand-over** (two more tabs of the Job window, all
   optional): the Intake tab - reported problem, physical condition (text
   and checkboxes: scratches, cracked screen, missing keys, liquid damage),
   accessories received, data backup (requested by the client, or a
@@ -234,7 +236,7 @@ PowerShell.
   how the password was handled (not needed / given by the client /
   reset). There is no field for the password itself and it is never
   recorded. The Hand-over tab - Wi-Fi, sound, camera, keyboard, USB,
-  charging and display: Pass / Fail / N/A, who the PC was handed to and
+  charging, display, microphone and touchpad / mouse: Pass / Fail / N/A, who the PC was handed to and
   when. Each save with a change goes into the audit log as a `_system`
   event (`intake`, `outtake`); the report (HTML and JSON, in the report's
   language) shows the latest save in the "Intake" and "Hand-over"
@@ -242,18 +244,18 @@ PowerShell.
   a save with a change rewrites the run's report at once (and with it
   the handoff package); before the first batch, its end writes it.
   Redact for the client covers the form text too; the name the
-  PC was handed to stays, like the Job details.
+  PC was handed to stays, like the job details.
 - **Work time:** every batch logs how long it ran (`batch_duration`) and
   the report shows the total for the whole run (DRY-RUN batches repair
-  nothing, so they are left out). The Job details window
+  nothing, so they are left out). The Job tab
   also has an optional manual timer (Start / Stop); its start and stop go
   into the run's audit log, so it survives a restart of PortableFix
   within the same run. The report shows it next to the batch time (not
   added up - the timer usually runs through the batches too); a running
   timer counts up to the moment the report is written. A start or stop
   after the last batch rewrites the report.
-- **Report branding** (button in the Job details window, remembered, all
-  optional): company, company ID (IČO), contact and a logo in the report
+- **Report branding** (in ⚙ Settings > *Technician and company*,
+  remembered, all optional): company, company ID (IČO), contact and a logo in the report
   header. The logo (PNG or JPEG, at most 256 KB) is checked by the file's
   first bytes, not its extension, and copied into `Data/settings.json` as
   base64 - the report stays one self-contained HTML file. An invalid logo
@@ -262,8 +264,8 @@ PowerShell.
 - **Batch-finished notice:** when the window is in the background (e.g.
   during a long DISM/SFC run) the taskbar entry flashes and a system
   notification shows the OK/failed counts.
-- **Keyboard shortcuts:** F5 run, Ctrl+A select all, Ctrl+F search, Esc
-  clear search, Ctrl+S save preset, Ctrl+J job details, F6 / Shift+F6 next /
+- **Keyboard shortcuts:** F5 run, Ctrl+A select the actions on the page, Ctrl+F search, Esc
+  clear search, Ctrl+S save preset, Ctrl+J Job window, Ctrl+L switch language, F6 / Shift+F6 next /
   previous part of the window, Right arrow in an action row for its preview
   and details, F1 overview.
 - **Program uninstaller and winget updates:** these panels respect DRY-RUN

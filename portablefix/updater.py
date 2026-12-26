@@ -338,14 +338,16 @@ def recover_interrupted_swap(install_dir: Path) -> list[str]:
     return restored
 
 
-def finish_interrupted_swap(install_dir: Path) -> bool:
+def finish_interrupted_swap(install_dir: Path) -> bool | None:
     """A swap killed (power loss, logoff) after it renamed the new App into
     place but before it copied the package's Data files leaves the new exe
     next to the OLD signed manifest: every module blocked, and the stage - the
     only copy of the right files - about to be deleted by
     cleanup_update_leftovers, because its version is now the running one. When
     the stage's signed manifest names the exe that is running, the remaining
-    renames and the Data copies are finished here. True when they were. Before
+    renames and the Data copies are finished here. True when they were, False
+    when there is nothing to finish, None when it failed and a later start can
+    try again (a file locked by an antivirus). Before
     recover_interrupted_swap, which would put the old folders back."""
     stage_dir = Path(install_dir) / STAGE_DIR_NAME
     try:
@@ -372,8 +374,10 @@ def finish_interrupted_swap(install_dir: Path) -> bool:
         for name in DATA_ALLOWLIST:
             if (data / name).is_file():
                 shutil.copyfile(data / name, Path(install_dir) / "Data" / name)
-    except (OSError, UnicodeDecodeError):
+    except (FileNotFoundError, UnicodeDecodeError):
         return False
+    except OSError:
+        return None
     return True
 
 
@@ -475,7 +479,8 @@ def cleanup_update_leftovers(
         # The generated swap scripts of <= 1.11.x, never cleaned up by them.
         candidates += list(temp_dir.glob("portablefix_update_*.ps1"))
     stage_dir = Path(install_dir) / STAGE_DIR_NAME
-    if stage_dir.exists():
+    # finish_interrupted_swap still needs the stage of a swap that is not finished.
+    if stage_dir.exists() and not swap_in_progress(install_dir):
         version = _stage_version(stage_dir)
         if _age_sec(stage_dir, now) > _DAY_SEC or version is None or not is_newer(version, current_version):
             candidates.append(stage_dir)

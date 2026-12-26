@@ -247,6 +247,35 @@ def test_update_status_message_finishes_a_swap_killed_before_the_data_copies(tmp
     assert not updater.update_status_path(install_dir).exists()
 
 
+def test_a_failed_repair_of_an_interrupted_swap_is_retried_at_the_next_start(tmp_path, monkeypatch):
+    import main as main_module
+    from portablefix import i18n, updater
+    from test_updater import _swap_killed_after_the_renames
+
+    install_dir, staged = _swap_killed_after_the_renames(tmp_path)
+    (tmp_path / "TEMP").mkdir()
+
+    def start():
+        message = main_module._update_status_message(install_dir, "en")
+        updater.cleanup_update_leftovers(
+            install_dir, temp_dir=tmp_path / "TEMP", log_dir=tmp_path / "none", current_version=staged.version,
+        )
+        return message
+
+    def locked(*_args):
+        raise PermissionError("locked by an antivirus")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.shutil, "copyfile", locked)
+        assert start() == i18n.translate("update_status_interrupted", "en")
+    assert updater.swap_in_progress(install_dir) and staged.stage_root.is_dir()
+
+    new_sums = (staged.stage_root / "Data" / "SHA256SUMS").read_bytes()
+    assert start() is None
+    assert (install_dir / "Data" / "SHA256SUMS").read_bytes() == new_sums
+    assert not updater.update_status_path(install_dir).exists() and not staged.stage_dir.exists()
+
+
 def test_update_status_message_is_silent_after_a_clean_update(tmp_path):
     import main as main_module
     from portablefix import updater
