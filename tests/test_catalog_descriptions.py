@@ -71,3 +71,12 @@ def test_no_action_keys_off_known_localized_tool_output():
                 text = getattr(action, field) or ""
                 for pattern in forbidden:
                     assert pattern not in text, f"{module.module_id}/{action.id}.{field}: contains {pattern}"
+
+
+def test_no_catalog_command_uses_a_hash_class_that_fips_policy_blocks():
+    # SHA256.Create() gives SHA256Managed, which throws under the Windows FIPS policy.
+    import re
+
+    blocked = re.compile(r"(SHA\d+|MD5|HashAlgorithm)\]::Create|SHA\d+Managed", re.IGNORECASE)
+    files = MODULES_DIR.rglob("*.yaml")
+    assert [str(f) for f in files if blocked.search(f.read_text(encoding="utf-8"))] == []
