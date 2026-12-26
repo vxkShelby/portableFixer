@@ -24,6 +24,8 @@ this repository.
   stop the same way. An action that restarts Windows does not run when
   undo.ps1, the report or the audit log cannot be written. A message names
   what was skipped. A failed write no longer destroys the previous undo.ps1.
+- Program updates: when the check after an update run ended at once, Refresh and
+  the tabs could stay disabled. They now always come back.
 - Command line: `--preset` takes built-in and saved names first. Before, a file
   called for example `quick_clean` in the current folder replaced the built-in
   preset. A preset file must now end in `.json` or be given with a path

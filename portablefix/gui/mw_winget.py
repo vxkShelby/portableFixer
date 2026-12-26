@@ -327,7 +327,9 @@ class WingetPanelMixin:
             def done(handler):
                 def wrapped(result) -> None:
                     scan_state["busy"] = False
-                    if not _thread_running(self._winget_update_runner):
+                    # Not the update thread: it can outlive its last signal, and
+                    # a rescan that failed at once then left Refresh off for good.
+                    if not run_state["busy"]:
                         refresh_btn.setEnabled(True)
                         page.tabs.setEnabled(True)
                     handler(result)

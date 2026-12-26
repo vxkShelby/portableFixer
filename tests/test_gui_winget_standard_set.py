@@ -14,7 +14,7 @@ from portablefix.settings import Settings
 
 from test_gui_main_window import (
     _audit_entries, _make_base_dir, _panel_button, _panel_console_text, _panel_rows, _primary_button,
-    _stub_restore_point, _tool_page,
+    _stub_restore_point, _tool_page, _wait_winget_scan_shown,
 )
 
 _EXPORT = {
@@ -111,7 +111,7 @@ def test_standard_set_installs_the_ticked_apps_one_by_one_through_the_runner(qtb
     summary = window._t("winget_std_summary").format(ok=2, failed=0)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
     qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
-    qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
+    _wait_winget_scan_shown(qtbot, window, card)
     assert installed == ["Fake.Browser", "Fake.Zip"]
     assert "license terms" in shown[0] and "Fake.Browser (winget)" in shown[0] and "Fake.Corp" not in shown[0]
     entries = [e for e in _audit_entries(audit_log_path(tmp_path, "run_std_real")) if e["module_id"] == "_winget"]
