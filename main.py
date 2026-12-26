@@ -101,8 +101,10 @@ def _update_status_message(install_dir, language: str) -> str | None:
     MainWindow loads Modules/: a swap interrupted by a pulled USB stick is
     finished when the new exe is in place, otherwise it can have left
     Modules/ stranded as Modules.old."""
-    status = updater.consume_update_status(install_dir)
-    if status == updater.UPDATE_STATUS_IN_PROGRESS and updater.finish_interrupted_swap(install_dir):
+    finished = updater.swap_in_progress(install_dir) and updater.finish_interrupted_swap(install_dir)
+    # None: the repair failed. The status stays, so the next start tries again.
+    status = updater.UPDATE_STATUS_IN_PROGRESS if finished is None else updater.consume_update_status(install_dir)
+    if finished:
         return None
     restored = updater.recover_interrupted_swap(install_dir)
     key = updater.update_status_message_key(status, restored)

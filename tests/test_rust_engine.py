@@ -387,6 +387,10 @@ def test_a_silent_pfx_is_replaced_only_when_windows_could_not_load_it(forward, m
     monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code, ""))
     got, [line] = forward("--list-actions")
     assert (got, f"{code:#x}" in line) == (None if falls_back else cli.EXIT_ERROR, True)
+    # --json is silent until the end: a live run may have changed the PC already.
+    assert forward("--list-actions", "--json")[0] == (None if falls_back else cli.EXIT_ERROR)
+    got, [line] = forward("--preset", "quick_clean", "--live", "--json")
+    assert got == json.loads(line)["exit_code"] == cli.EXIT_ERROR
     # Something said, or an error: it ran.
     monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code or 1, "why"))
     assert forward("--list-actions")[0] == cli.EXIT_ERROR

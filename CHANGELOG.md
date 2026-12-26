@@ -8,6 +8,22 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+### Fixes
+
+- **An interrupted update is retried.** When the app could not finish an update
+  cut short by a power loss (for example because an antivirus held a file), it
+  threw away the new version's files and never tried again. It now keeps them
+  and tries again at the next start.
+- **A live command-line run with `--json` is never run twice.** When
+  `App\pfx.exe` ends with a code that looks as if Windows could not load it, such
+  a run now ends with exit code 1 instead of starting again in the Python engine.
+- **The build script runs under the Windows FIPS policy.** Its check of the
+  Inno Setup compiler used a hash class that the policy blocks.
+- **The README describes the current Job and Settings windows.** Technician name,
+  redaction and report branding are in Settings, not in the Job window.
+
 ## 1.26.0 - 2026-12-26
 
 ### Before you update

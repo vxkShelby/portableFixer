@@ -89,7 +89,8 @@ function Get-IsccFingerprint([string]$IsccPath) {
         ForEach-Object { "{0}  {1}" -f $_.FullName.Substring($dir.Length + 1).ToLowerInvariant(), (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash })
     [Array]::Sort($lines, [StringComparer]::Ordinal)
     $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
-    $sha = [Security.Cryptography.SHA256]::Create()
+    # Not SHA256.Create(): that class refuses to run under the Windows FIPS policy.
+    $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider
     try { return (-join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") })) } finally { $sha.Dispose() }
 }
 

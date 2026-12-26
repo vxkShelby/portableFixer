@@ -666,7 +666,9 @@ def forward(argv: list[str], before_start=lambda: None) -> int | None:
         if not as_json:
             say(f"[PortableFix] The Rust engine cannot be used ({exc}) - the Python engine does it.")
         return None
-    if code in rust_engine.NOT_LOADED and not said and not errors:
+    # A live --json run says nothing until its end: ended from outside with such a code, it may have changed the PC.
+    silent_live = as_json and "--live" in argv[1:]
+    if code in rust_engine.NOT_LOADED and not said and not errors and not silent_live:
         if not as_json:
             say(f"[PortableFix] pfx.exe does not start on this PC (exit {code:#x}) - the Python engine does it.")
         return None
