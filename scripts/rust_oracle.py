@@ -1036,7 +1036,7 @@ def _mask_report(value, key=""):
     if key in ("snapshot_before", "snapshot_after", "work_time"):
         return [sorted(value), value.get("checks")]
     if key in ("timestamp", "generated_at", "duration_sec"):
-        return "" if value else value
+        return value if value in (None, "") else ""  # 0.0 is a time too: a run of under 5 ms
     if isinstance(value, dict):
         return {k: _mask_report(v, k) for k, v in value.items()}
     return [_mask_report(v) for v in value] if isinstance(value, list) else value

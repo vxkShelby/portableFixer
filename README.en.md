@@ -928,7 +928,9 @@ App\PortableFix.exe --purge-client-data --older-than 30 --yes   # deletes
 ```
 
 `--pc <name>` limits it to one PC. Only direct children of the folders
-above are deleted, never anything through a junction or symlink. When the
+above are deleted, never anything through a junction or symlink. With
+administrator rights the SHA-256 of each deleted `undo.ps1` goes from the
+registry too. When the
 stick is not BitLocker-protected the app warns about it - anyone holding
 it can read the client data on it.
 
@@ -951,7 +953,10 @@ PortableFix/
 
 If the USB stick isn't writable, runtime folders move to
 `%LOCALAPPDATA%\PortableFix` (or, when that fails too, to
-`%TEMP%\PortableFix`); the app shows the folder at startup.
+`%TEMP%\PortableFix`); the app shows the folder at startup. Data that version
+1.25 or older left in `%TEMP%\PortableFix` is moved there once, or stays in
+use where it is when it cannot be moved. If `%TEMP%` is outside your user
+profile, other users may be able to write there: that data is left alone.
 
 ## Build
 

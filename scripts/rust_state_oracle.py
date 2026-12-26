@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import _winapi
 import winreg
 from datetime import datetime, timezone
 from pathlib import Path
@@ -125,6 +126,10 @@ def state_dir_cases(trees: Path) -> list[dict]:
         (trees / name).mkdir()
         (trees / name / "PortableFix").write_text("x", encoding="utf-8")
     (trees / "file").write_text("x", encoding="utf-8")
+    # The state of 1.25 and older; "taken": the new folder has its own; "linked": a junction among the four.
+    for name in ("old/PortableFix/Data", "old/PortableFix/Backups", "taken/PortableFix/Logs", "linked/PortableFix/Data"):
+        (trees / name).mkdir(parents=True)
+    _winapi.CreateJunction(str(trees / "old"), str(trees / "linked/PortableFix/Logs"))
 
     def at(name):
         return str(trees / name)
@@ -142,6 +147,13 @@ def state_dir_cases(trees: Path) -> list[dict]:
         (bad, {"TEMP": at("temp"), "TMPDIR": at("tmp")}),
         (bad, {"TEMP": at("missing"), "TMP": at("tmp")}),
         (bad, {"TEMP": at("file"), "TMP": at("temp/../tmp/")}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("old"), "USERPROFILE": str(trees)}),
+        (bad, {"LOCALAPPDATA": at("taken"), "TEMP": at("old"), "USERPROFILE": str(trees)}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("linked"), "USERPROFILE": str(trees)}),
+        # A temp folder outside the profile, also one only named like it, and no profile at all.
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("old"), "USERPROFILE": at("home")}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("old"), "USERPROFILE": at("ol")}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("old")}),
         (bad, {"USERPROFILE": at("home")}),
         (bad, {"TEMP": at("no_temp"), "USERPROFILE": at("home")}),
         (bad, {"TEMP": at("no_temp"), "HOMEDRIVE": home.drive, "HOMEPATH": str(home)[2:]}),
@@ -154,7 +166,9 @@ def state_dir_cases(trees: Path) -> list[dict]:
             try:
                 found, fallback = paths.resolve_writable_base_dir(Path(base))
                 result = {"dir": str(found), "fallback": fallback}
-                shutil.rmtree(found)  # Rust has to make it again.
+                result["entries"] = len(os.listdir(found))
+                if not result["entries"]:
+                    shutil.rmtree(found)  # Rust has to make it again.
             except RuntimeError as e:
                 result = {"error": str(e)}
         cases.append({"base": base, "env": env, **result})

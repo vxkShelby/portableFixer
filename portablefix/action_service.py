@@ -50,9 +50,15 @@ def temp_protection(action: ActionDef, app_dir: Path | None = None) -> tuple[Pat
     so the action must not run at all."""
     app_dir = app_dir or paths.get_base_dir()
     temp_protect = paths.compute_temp_protected_child(app_dir)
+    old_state = Path(paths._raw_temp_dir()) / "PortableFix"
+    refusal = "user_temp_blocked_app_is_temp_root"
+    if temp_protect is None and paths._has_state(old_state):
+        # Reports, backups and undo.ps1 of 1.25 and older (paths._with_old_state).
+        temp_protect = paths.compute_temp_protected_child(old_state)
+        refusal = "user_temp_blocked_old_state"
     windir_temp_protect = paths.compute_windir_temp_protected_child(app_dir)
     if action.id == USER_TEMP_ID and temp_protect is not None and temp_protect == paths.resolve_temp_root():
-        return None, "user_temp_blocked_app_is_temp_root"
+        return None, refusal
     if (
         action.id == SYSTEM_TEMP_ID
         and windir_temp_protect is not None

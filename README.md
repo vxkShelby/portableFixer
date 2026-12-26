@@ -908,7 +908,9 @@ App\PortableFix.exe --purge-client-data --older-than 30 --yes   # zmaže
 ```
 
 `--pc <názov>` obmedzí mazanie na jeden počítač. Mažú sa len priame
-položky uvedených priečinkov, nikdy nič cez junction alebo symlink. Ak
+položky uvedených priečinkov, nikdy nič cez junction alebo symlink.
+S právami správcu sa z registra zmaže aj SHA-256 každého zmazaného
+`undo.ps1`. Ak
 USB nie je chránené BitLockerom, appka na to pri mazaní upozorní -
 údaje klientov na ňom prečíta každý, kto ho má v rukách.
 
@@ -931,7 +933,10 @@ PortableFix/
 
 Ak USB nie je zapisovateľné, runtime priečinky sa presunú do
 `%LOCALAPPDATA%\PortableFix` (ak nejde ani ten, do `%TEMP%\PortableFix`);
-aplikácia pri štarte ukáže, kam.
+aplikácia pri štarte ukáže, kam. Údaje, ktoré verzia 1.25 a staršie nechali
+v `%TEMP%\PortableFix`, sa tam raz presunú; ak sa to nedá, používajú sa
+ďalej na pôvodnom mieste. Ak je `%TEMP%` mimo vášho profilu, môžu tam
+zapisovať aj iní používatelia: tieto údaje ostanú bez zmeny a nepoužijú sa.
 
 ## Build
 

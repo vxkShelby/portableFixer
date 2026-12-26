@@ -319,6 +319,7 @@ def _main_cli() -> int:
 
     _attach_parent_console()
     # Same crash.log as the window, for whatever escapes cli.run's own guard.
+    previous_hook = sys.excepthook
     install_excepthook(resolve_writable_base_dir(get_base_dir())[0])
     if "--visits" in sys.argv:
         # Only reads Reports/ and writes a CSV/HTML beside it: no reason to
@@ -331,6 +332,9 @@ def _main_cli() -> int:
     beside_a_window = cli.Deps(refusal="PortableFix is already running.", queries_allowed=True)
     if not _acquire_single_instance_lock():
         return cli.run(sys.argv, deps=beside_a_window)
+    # With the lock held an old state folder may be moved; crash.log goes with it.
+    sys.excepthook = previous_hook
+    install_excepthook(resolve_writable_base_dir(get_base_dir(), take_over=True)[0])
     # As the window does: a swap cut short can leave Modules\ as Modules.old.
     if not (updater.swap_in_progress(get_base_dir()) and updater.finish_interrupted_swap(get_base_dir())):
         updater.recover_interrupted_swap(get_base_dir())
@@ -393,7 +397,7 @@ def main() -> int:
         icon_path = app_icon_path(raw_base_dir)
         if icon_path.exists():
             app.setWindowIcon(QIcon(str(icon_path)))
-        base_dir, used_fallback = resolve_writable_base_dir(raw_base_dir)
+        base_dir, used_fallback = resolve_writable_base_dir(raw_base_dir, take_over=True)
         crash_log_dir = base_dir
         install_excepthook(base_dir)
         install_native_logging(base_dir)

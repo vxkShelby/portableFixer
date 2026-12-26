@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import undo
 from .history import CLIENT_SUFFIX
 from .paths import system_tool
 from .visits import _read_visit
@@ -271,6 +272,8 @@ def purge(artefacts: list[Artefact]) -> tuple[list[Path], list[tuple[Path, str]]
         try:
             _remove(artefact.path)
             deleted.append(artefact.path)
+            if artefact.root.name == "Backups" and _RUN_ID.fullmatch(artefact.path.name):
+                undo.forget_sha256(artefact.path.name)
         except OSError as exc:
             failed.append((artefact.path, str(exc)))
     for root in {a.root for a in artefacts if a.root.parent.name == STICK_REINSTALL_PREP}:

@@ -3,7 +3,7 @@ import os
 import pytest
 
 from portablefix.undo import (
-    _record_sha256, _recorded_sha256, create_undo_script, read_run_script, run_command, saved_steps_verified,
+    _record_sha256, _recorded_sha256, create_undo_script, forget_sha256, read_run_script, run_command, saved_steps_verified,
 )
 
 
@@ -399,6 +399,9 @@ def test_script_hashes_are_kept_in_the_registry(monkeypatch):
     try:
         _record_sha256("run_r", "ab" * 32)
         assert _recorded_sha256("run_r") == "ab" * 32 and _recorded_sha256("run_x") is None
+        forget_sha256("run_x")
+        forget_sha256("run_r")
+        assert _recorded_sha256("run_r") is None
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
 

@@ -355,7 +355,13 @@ pub fn purge(artefacts: &[Artefact]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
             _ => Err("not inside a PortableFix data folder, or changed since it was listed".into()),
         };
         match result {
-            Ok(()) => deleted.push(a.path.clone()),
+            Ok(()) => {
+                deleted.push(a.path.clone());
+                let name = name_of(&a.path);
+                if name_of(&a.root) == "Backups" && run_id(&name) == Some(name.as_str()) {
+                    pfx_core::undo::forget_sha256(&name);
+                }
+            }
             Err(why) => failed.push((a.path.clone(), why)),
         }
     }

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import subprocess
 import sys
@@ -160,7 +161,96 @@ def _is_usable_dir(directory: Path) -> bool:
         return False
 
 
-def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
+_STATE_NAMES = ("Data", "Logs", "Reports", "Backups")
+
+
+def _is_real_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink() and not path.is_junction()
+
+
+def _has_state(folder: Path) -> bool:
+    return any(os.path.lexists(folder / name) for name in _STATE_NAMES)
+
+
+def _with_old_state(new: Path, move: bool) -> Path:
+    """Where the state is once what 1.25 and older kept in %TEMP%\\PortableFix
+    is taken over: `new`, or the old folder when it cannot be moved. One rename,
+    so it is never half moved, and none to another volume. Mirrored, without the
+    move, by old_state_dir in rust/pfx-app/src/state.rs.
+
+    `move` only while holding the single-instance lock: another PortableFix, maybe
+    an elevated one, can be using the old folder in place. One that runs without
+    the lock (--visits) uses it in place too, and a move meanwhile can only make
+    it fail to read or write its files there.
+
+    An undo script verified before the move stays so: it is not edited, and the
+    path in its registry hive comment is then the old one."""
+    from .elevation import is_admin
+
+    try:
+        temp = Path(tempfile.gettempdir())
+        old = temp / "PortableFix"
+        # In a shared temp folder another user could have planted settings and undo scripts.
+        private = temp.resolve().is_relative_to(Path.home().resolve())
+        if old == new or not private or _has_state(new):
+            return new
+        found = [old / name for name in _STATE_NAMES if os.path.lexists(old / name)]
+        if not found or not all(map(_is_real_dir, [old, *found])):
+            return new
+    except (OSError, RuntimeError):  # RuntimeError: no home folder
+        return new
+    # Never moved as administrator: a user picks both folders (the environment,
+    # a junction), so could have a folder of their own put into Program Files.
+    # A folder name ps_str has to encode cannot be replaced in the undo steps.
+    plain = all(_undo_import(folder).startswith("reg import '") for folder in (old, new))
+    if move and plain and not is_admin() and _is_real_dir(new):
+        try:
+            new.rmdir()  # only an empty one goes
+            old.rename(new)
+        except OSError:
+            if _has_state(new):  # another start was faster
+                return new
+        else:
+            _repoint_undo_steps(old, new)
+            return new
+    return old if _is_usable_dir(old) else new
+
+
+def _undo_import(folder: Path) -> str:
+    """How an undo step of 1.25 begins that imports a deleted registry entry's
+    backup from below `folder`: the full path is in the step."""
+    from .ops import ps_str
+
+    return "reg import " + ps_str(f"{folder}\\")[:-1]
+
+
+def _repoint_undo_steps(old: Path, new: Path) -> None:
+    from .undo import _recorded_sha256
+
+    before, after = _undo_import(old), _undo_import(new)
+    # The second pair is the comment that names a registry hive backup.
+    script = [(before, after), (f"\n#   {old}\\", f"\n#   {new}\\")]
+    # A script with a recorded hash is left as it is, or it would no longer be
+    # verified. 1.25 recorded none, and later ones import from %ProgramData%.
+    files = [(path, script) for path in new.glob("Backups/*/undo.ps1")
+             if _is_real_dir(path.parent) and _recorded_sha256(path.parent.name) is None]
+    files.append((new / "Data" / "pending_batch.json", [tuple(json.dumps(s, ensure_ascii=False)[1:-1] for s in (before, after))]))
+    for path, pairs in files:
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            raw = b"" if path.is_symlink() else path.read_bytes()
+            changed = raw
+            for a, b in pairs:
+                changed = changed.replace(a.encode("utf-8"), b.encode("utf-8"))
+            if changed != raw:
+                tmp.write_bytes(changed)
+                os.replace(tmp, path)
+        except OSError:
+            pass  # that step then reports that it cannot find its backup, which is still there
+
+
+def resolve_writable_base_dir(base_dir: Path, take_over: bool = False) -> tuple[Path, bool]:
+    """take_over: move an old state folder here; only with the single-instance lock held."""
     probe = base_dir / ".write_test"
     try:
         base_dir.mkdir(parents=True, exist_ok=True)
@@ -174,7 +264,7 @@ def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
     candidates = _fallback_state_dirs()
     for fallback in candidates:
         if _is_usable_dir(fallback):
-            return fallback, True
+            return _with_old_state(fallback, take_over), True
     tried = ", ".join(str(c) for c in candidates) or "%LOCALAPPDATA%, %TEMP%"
     raise RuntimeError(
         f"Neither {base_dir} nor any fallback folder ({tried}) is writable. "

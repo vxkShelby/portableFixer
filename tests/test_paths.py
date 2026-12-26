@@ -629,3 +629,201 @@ def test_a_planted_tool_and_module_do_not_run_in_a_hardened_child(tmp_path):
 
     assert run(dirty) == "found 2"
     assert run({**dirty, **paths.elevated_environment()}) == "found 0"
+
+
+_real_with_old_state = paths._with_old_state  # conftest.py replaces it in every test
+
+
+@pytest.fixture
+def old_and_new(tmp_path, monkeypatch):
+    """What 1.25 left in %TEMP%\\PortableFix, and the empty new folder. The app's own is not writable."""
+    from portablefix import elevation
+
+    monkeypatch.setattr(paths, "_with_old_state", _real_with_old_state)
+    monkeypatch.setattr(elevation, "is_admin", lambda: False)  # CI runs elevated
+    # An apostrophe, as in a user called O'Neil: doubled in the undo steps.
+    monkeypatch.setattr(paths.tempfile, "gettempdir", lambda: str(tmp_path / "O'N" / "Temp"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "O'N"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "O'N")
+    (tmp_path / "file").write_text("x")
+    old, new = tmp_path / "O'N" / "Temp" / "PortableFix", tmp_path / "O'N" / "PortableFix"
+    for name in ("Data/settings.json", "Reports/r.html", "Backups/run1/undo.ps1"):
+        (old / name).parent.mkdir(parents=True, exist_ok=True)
+        (old / name).write_text(name)
+
+    def resolve():
+        folder, fallback = resolve_writable_base_dir(tmp_path / "file" / "app", take_over=True)
+        assert fallback
+        return folder
+
+    return old, new, resolve
+
+
+def _files(folder):
+    return {p.relative_to(folder).as_posix(): p.read_text() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_the_state_of_1_25_is_moved_once(old_and_new):
+    old, new, resolve = old_and_new
+    before = _files(old)
+    assert resolve() == new and _files(new) == before and not old.exists()
+    (old / "Data").mkdir(parents=True)
+    (old / "Data" / "settings.json").write_text("later")
+    assert resolve() == new and _files(new) == before and _files(old) == {"Data/settings.json": "later"}
+
+
+def test_moved_undo_steps_find_their_registry_backup(old_and_new):
+    import json
+
+    from portablefix import undo
+    from portablefix.ops import ps_str
+
+    old, new, resolve = old_and_new
+
+    def step(root):
+        return "reg import " + ps_str(str(root / "Backups" / "run1" / "uninstall_x.reg"))
+
+    (old / "Backups" / "run1" / "undo.ps1").write_text("\ufeff" + step(old), encoding="utf-8")
+    hives = "\n#   {}\\Backups\\run1\\hives-1  (SOFTWARE.hiv, SYSTEM.hiv)\n"
+    (old / "Backups" / "run2").mkdir()
+    (old / "Backups" / "run2" / "undo.ps1").write_text(hives.format(old), encoding="utf-8")
+    (old / "Backups" / "run3").mkdir()
+    (old / "Backups" / "run3" / "undo.ps1").write_text(hives.format(old), encoding="utf-8")
+    undo._record_sha256("run3", "ab" * 32)  # verified: must stay byte for byte
+    (old / "Data" / "pending_batch.json").write_text(json.dumps({"undo_steps": [step(old)]}), encoding="utf-8")
+    assert resolve() == new
+    assert (new / "Backups" / "run1" / "undo.ps1").read_text(encoding="utf-8") == "\ufeff" + step(new)
+    assert (new / "Backups" / "run2" / "undo.ps1").read_text(encoding="utf-8") == hives.format(new)
+    assert (new / "Backups" / "run3" / "undo.ps1").read_text(encoding="utf-8") == hives.format(old)
+    assert json.loads((new / "Data" / "pending_batch.json").read_text(encoding="utf-8")) == {"undo_steps": [step(new)]}
+
+
+@pytest.mark.parametrize("why", ["administrator", "file in the new folder", "file held open", "quote in the name"])
+def test_an_old_state_that_cannot_be_moved_stays_in_use(old_and_new, monkeypatch, why):
+    from portablefix import elevation, ops
+
+    old, new, resolve = old_and_new
+    before = _files(old)
+    new.mkdir()
+    held = None
+    if why == "administrator":
+        monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    elif why == "file in the new folder":
+        (new / "other.txt").write_text("x")
+    elif why == "file held open":
+        if os.name != "nt":
+            pytest.skip("Windows file locking")
+        held = open(old / "Data" / "settings.json")
+    else:
+        monkeypatch.setattr(ops, "_PS_QUOTE_LIKE", ops._PS_QUOTE_LIKE + "N")
+    try:
+        assert resolve() == old
+    finally:
+        if held:
+            held.close()
+    assert _files(old) == before
+
+
+@pytest.mark.parametrize("linked", ["folder", "Logs", "new"])
+def test_the_old_state_is_never_taken_through_a_link(old_and_new, tmp_path, linked):
+    if os.name != "nt":
+        pytest.skip("junctions")
+    old, new, resolve = old_and_new
+    outside = tmp_path / "outside"
+    (outside / "Data").mkdir(parents=True)
+    if linked == "folder":
+        old.rename(tmp_path / "away")
+    link = {"folder": old, "Logs": old / "Logs", "new": new}[linked]
+    if linked == "new":
+        (outside / "Data").rmdir()
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+    assert resolve() == (old if linked == "new" else new)
+    assert link.is_junction() and outside.is_dir()
+
+
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("home", ["other", "O'N/Tem", None])
+def test_a_state_in_a_temp_folder_outside_the_profile_is_not_used(old_and_new, monkeypatch, tmp_path, home, admin):
+    # Shared by every user (C:\\Temp, the Windows Temp): anyone could have planted it.
+    from portablefix import elevation
+
+    old, new, resolve = old_and_new
+    before = _files(old)
+    monkeypatch.setattr(elevation, "is_admin", lambda: admin)
+
+    def get_home():
+        if home is None:
+            raise RuntimeError("Could not determine home directory.")
+        return tmp_path / home
+
+    monkeypatch.setattr(Path, "home", get_home)
+    assert resolve() == new and _files(new) == {} and _files(old) == before
+
+
+def test_a_temp_folder_that_leads_out_of_the_profile_is_not_private(old_and_new, monkeypatch, tmp_path):
+    if os.name != "nt":
+        pytest.skip("junctions")
+    old, new, resolve = old_and_new
+    old.parent.rename(tmp_path / "shared")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(old.parent), str(tmp_path / "shared")], check=True,
+                   capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert resolve() == new and _files(new) == {}
+
+
+def test_the_temp_cleanup_spares_an_old_state_still_in_temp(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from portablefix import action_service
+
+    temp = Path(os.path.realpath(tmp_path)) / "Temp"
+    temp.mkdir()
+    monkeypatch.setenv("TEMP", str(temp))
+    action = SimpleNamespace(id="user_temp")
+    assert action_service.temp_protection(action, tmp_path / "app") == (None, None)
+    (temp / "PortableFix" / "Backups").mkdir(parents=True)
+    assert action_service.temp_protection(action, tmp_path / "app") == (temp / "PortableFix", None)
+
+
+def test_without_the_lock_the_old_state_is_used_where_it_is(old_and_new, tmp_path):
+    old, new, _ = old_and_new
+    before = _files(old)
+    assert resolve_writable_base_dir(tmp_path / "file" / "app") == (old, True)
+    assert _files(old) == before
+
+
+@pytest.mark.parametrize("arg, locked, moved", [("--visits", True, False), ("--list-actions", False, False), ("--list-actions", True, True)])
+def test_the_command_line_moves_the_old_state_only_with_the_lock(old_and_new, monkeypatch, tmp_path, arg, locked, moved):
+    import main
+    from portablefix import cli
+
+    old, new, _ = old_and_new
+    monkeypatch.setattr(sys, "argv", ["PortableFix.exe", arg])
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(main, "get_base_dir", lambda: tmp_path / "file" / "app")
+    monkeypatch.setattr(main, "_attach_parent_console", lambda: None)
+    monkeypatch.setattr(main.update_swap, "update_mutex_present", lambda: False)
+    monkeypatch.setattr(main, "_acquire_single_instance_lock", lambda: locked)
+    monkeypatch.setattr(main, "_single_instance_handle", 1)
+    monkeypatch.setattr(main.updater, "recover_interrupted_swap", lambda folder: [])
+    monkeypatch.setattr(cli, "forward", lambda argv, before_start=None: None)
+    monkeypatch.setattr(cli, "run", lambda argv, deps=None: 0)
+    assert main._main_cli() == 0
+    assert (new / "Data").is_dir() == moved and old.exists() != moved
+
+
+def test_a_redirected_temp_cleanup_names_the_old_state(tmp_path, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("junctions")
+    from types import SimpleNamespace
+
+    from portablefix import action_service
+
+    (tmp_path / "real" / "PortableFix" / "Backups").mkdir(parents=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(tmp_path / "Temp"), str(tmp_path / "real")], check=True,
+                   capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    monkeypatch.setenv("TEMP", str(tmp_path / "Temp"))
+    action = SimpleNamespace(id="user_temp")
+    assert action_service.temp_protection(action, tmp_path / "app") == (None, "user_temp_blocked_old_state")
+    app = tmp_path / "real" / "Stick"
+    assert action_service.temp_protection(action, app) == (None, "user_temp_blocked_app_is_temp_root")
