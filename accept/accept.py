@@ -37,6 +37,7 @@ REPO = Path(__file__).resolve().parent.parent
 HOSTILE = "Jano’s PF [2024] ľščť"
 VERSION = "1.26.0"
 RESULTS = []
+NOT_TESTED = object()
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 
@@ -45,11 +46,11 @@ def log(*args):
 
 
 def check(name, ok, detail=""):
-    """ok: True, False, or None = not tested."""
-    state = "not tested" if ok is None else "passed" if ok else "FAILED"
+    """ok: NOT_TESTED, or a truth value; None is a failure (a window that never came)."""
+    state = "not tested" if ok is NOT_TESTED else "passed" if ok else "FAILED"
     RESULTS.append({"name": name, "state": state, "detail": str(detail)[:1500]})
     log(f"[{state}] {name}", "" if ok else str(detail)[:6000])
-    return bool(ok)
+    return ok is not NOT_TESTED and bool(ok)
 
 
 # --- processes -------------------------------------------------------------
@@ -192,8 +193,19 @@ def windows(root):
     return found
 
 
+def answers(hwnd):
+    """Its thread handles messages: UI Automation is not let into a window still being built."""
+    try:
+        win32gui.SendMessageTimeout(hwnd, win32con.WM_NULL, 0, 0, win32con.SMTO_ABORTIFHUNG, 3000)
+        return True
+    except win32gui.error:
+        return False
+
+
 def controls(hwnd):
     """[(type, name, wrapper)] of a window; [] when it went away meanwhile."""
+    if not answers(hwnd):
+        return []
     try:
         return [(c.element_info.control_type, c.element_info.name or "", c)
                 for c in Desktop(backend="uia").window(handle=hwnd).descendants()]
@@ -216,7 +228,9 @@ def shot(name):
 
 
 def texts(hwnd):
-    return [win32gui.GetWindowText(hwnd)] + [n for _, n, _ in controls(hwnd) if n]
+    """[] for a window without any control yet: not a dialog somebody could read."""
+    names = [n for _, n, _ in controls(hwnd) if n]
+    return [win32gui.GetWindowText(hwnd)] + names if names else []
 
 
 def is_main(hwnd):
@@ -233,7 +247,7 @@ def wait_main(root, seconds=120):
     while time.time() < end:
         found = windows(root)
         if [h for h in found if not is_main(h)]:
-            time.sleep(1.5)  # a window that is just being built or closed is no dialog
+            time.sleep(3)  # a window that is just being built or closed is no dialog
             found = [h for h in windows(root) if h in found]
         dialogs = [h for h in found if not is_main(h)]
         for h in dialogs:
@@ -252,6 +266,9 @@ def wait_main(root, seconds=120):
             if not [h for h in windows(root) if not is_main(h)]:
                 return main[0], said
         time.sleep(0.5)
+    shot(f"no_window_{time.strftime('%H%M%S')}")
+    log("NO MAIN WINDOW, processes:", app_pids(root))
+    evidence("")
     return None, said
 
 
@@ -362,7 +379,7 @@ def begin_update(root, lua):
     said, end = [], time.time() + 240
     while time.time() < end:
         first = [h for h in windows(root) if not is_main(h)]
-        time.sleep(1.5)  # not into a window that is still being built
+        time.sleep(3)  # not into a window that is still being built
         for h in [h for h in windows(root) if h in first and not is_main(h)]:
             text = texts(h)
             if not text or text in said:
@@ -623,7 +640,7 @@ def engine(tag):
         check("Rust engine: MODERATE preset with a real restore point", code == 0 and now != was, text)
         ps("& '" + str(next(iter(sorted((root / 'Backups').glob('*/undo.ps1'))))).replace("'", "''").replace("’", "’’") + "'")
     else:
-        check("MODERATE action with a real System Restore point", None, "Windows Server has no System Restore")
+        check("MODERATE action with a real System Restore point", NOT_TESTED, "Windows Server has no System Restore")
         check("Rust engine: without a restore point an unattended MODERATE batch changes nothing and says why",
               now == was and code != 0 and "creation failed" in text, f"{code} {was} {now} {text}")
 
@@ -707,7 +724,7 @@ def defender(tag):
     control = scan(eicar)
     threats = ps("Get-MpThreatDetection | ForEach-Object { $_.Resources }")[1]
     works = control[0] == 2 or "pfa\\control" in threats
-    check("Defender works on this runner (control file found)", True if works else None, f"{control} {threats} {status}")
+    check("Defender works on this runner (control file found)", True if works else NOT_TESTED, f"{control} {threats} {status}")
     root = unpack(ZIP_NEW, WORK / "av")
     copy = WORK / "av" / "files"
     copy.mkdir()
@@ -716,7 +733,7 @@ def defender(tag):
     for name, path in (("ZIP", copy / "PortableFix-Portable.zip"), ("Setup", copy / "PortableFix-Setup.exe"), ("unpacked folder", root),
                        ("App\\pfx.exe", root / "App/pfx.exe"), ("App\\PortableFix.exe", root / "App/PortableFix.exe")):
         code, text = scan(path)
-        check(f"Defender scan of the {name}", (code == 0 and "no threats" in text) if works else None, f"{code} {text}")
+        check(f"Defender scan of the {name}", (code == 0 and "no threats" in text) if works else NOT_TESTED, f"{code} {text}")
     realtime = "RealTimeProtectionEnabled     : True" in status or re.search(r"RealTimeProtectionEnabled\s*: True", status)
     settings(root)
     code, text = run([root / "App/PortableFix.exe", "--preset", "Moja sada ’1", "--live"], cwd=str(root))
@@ -727,7 +744,7 @@ def defender(tag):
     found = ps("Get-MpThreatDetection | ForEach-Object { $_.Resources }; Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 60 | Where-Object Id -in 1116,1117,1121,1006 | Format-List TimeCreated,Message")[1]
     log(found)
     ours = [l for l in found.splitlines() if re.search(r"pfa\\av|PortableFix|pfx", l, re.I)]
-    check("Defender real-time protection lets the app and pfx.exe from Windows\\Temp run", (with_pfx and main and not said and not ours) if realtime else None,
+    check("Defender real-time protection lets the app and pfx.exe from Windows\\Temp run", (with_pfx and main and not said and not ours) if realtime else NOT_TESTED,
           f"realtime {bool(realtime)}, {code} {text[-600:]} {said} {ours}")
 
 
@@ -815,7 +832,7 @@ def interrupted(tag):
             status = (root / "Data/update_status.txt").read_text() if (root / "Data/update_status.txt").exists() else None
             log("killed", swaps, "left:", state, status)
             if not swaps or not (root / when).exists() or status is None or "in_progress" not in status:
-                check(f"{tag}: caught in the middle", None, f"{swaps} {state} {status}")
+                check(f"{tag}: caught in the middle", NOT_TESTED, f"{swaps} {state} {status}")
                 return
             time.sleep(2)
             start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{root / "PortableFix.cmd"}""', lua=lua, cwd=r"C:\Windows")
@@ -1224,7 +1241,7 @@ def gui(tag):
         screen = (ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1))
         log("scale: windows", done, "system dpi", dpi, "window dpi", win_dpi, r, screen)
         check(f"window at 125 % ({'Windows display scale' if win_dpi == 120 else 'emulated by QT_SCALE_FACTOR' if env else 'NOT scaled'}): starts, pages open",
-              (main and not said and all(opened)) if win_dpi == 120 or env else None, f"{done} {win_dpi} {said} {opened}")
+              (main and not said and all(opened)) if win_dpi == 120 or env else NOT_TESTED, f"{done} {win_dpi} {said} {opened}")
         close(root)
     attempt("window at 125 %", scaled)
 
