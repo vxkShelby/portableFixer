@@ -4662,6 +4662,13 @@ def _winget_window(qtbot, tmp_path, monkeypatch, run_id, dry_run, package, is_ad
     return window, card, package_row()
 
 
+def _wait_winget_scan_shown(qtbot, window, card):
+    """Refresh is off from a scan's start until its result is in the list. The
+    scan's thread is over earlier, with the result still queued: a Refresh
+    click then does nothing, and rows read then are about to be rebuilt."""
+    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
+
+
 def _fake_outdated_package():
     from portablefix import winget_updates
 
@@ -4790,18 +4797,15 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
     qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
     summary = window._t("winget_update_summary").format(ok=1, failed=1)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
-    qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
-    # The launcher's installed version is "Unknown": winget lists it again,
-    # but it was just installed, so the row stays hidden.
-    qtbot.waitUntil(
-        lambda: len(rows()) == 1 and all(cb.text().endswith(window._t("winget_row_failed")) for cb in rows().values()), timeout=10000,
-    )
+    _wait_winget_scan_shown(qtbot, window, card)
 
     assert attempted == ["Fake.Editor", "Fake.Launcher"]
     console_text = _panel_console_text(card)
     assert window._t("winget_fail_not_applicable") in console_text and "0x8A15002B" in console_text
     assert window._t("winget_unknown_hidden").format(count=1) in console_text
     assert window.settings.winget_updated_unknown == {"Fake.Launcher": "2.0"}
+    # The launcher's installed version is "Unknown": winget lists it again,
+    # but it was just installed, so the row stays hidden.
     after = rows()
     assert list(after) == ["Fake.Editor"]
     assert after["Fake.Editor"].text().endswith(window._t("winget_row_failed"))
@@ -4811,11 +4815,8 @@ def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot
         b for b in card.findChildren(QPushButton) if b.text() == window._t("winget_manual_update_button")
     ]) == 1, timeout=10000)
     # Nothing is checked after the rescan, so Update is off - but selecting re-arms it.
-    # Waited for: the scan thread can be over while its result is still
-    # queued for the window, and until then Refresh stays off.
-    qtbot.waitUntil(_panel_button(card, window._t("winget_refresh_button")).isEnabled, timeout=10000)
     assert not update_btn.isEnabled()
-    rows()["Fake.Editor"].setChecked(True)  # fetched again: the queued rescan result rebuilds the rows
+    after["Fake.Editor"].setChecked(True)
     assert update_btn.isEnabled()
     codes = {e["action_id"]: e["exit_code"] for e in _audit_entries(audit_log_path(tmp_path, "run_winget_mixed"))
              if e["module_id"] == "_winget"}
@@ -4827,7 +4828,6 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
     # version and offered the same update again on every scan.
 
     from portablefix import winget_updates
-    from portablefix.gui.main_window import _thread_running
     from portablefix.settings import load_settings
 
     _stub_restore_point(monkeypatch)
@@ -4845,15 +4845,15 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
     _primary_button(card).click()
     summary = window._t("winget_update_summary").format(ok=1, failed=0)
     qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
-    qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
-    qtbot.waitUntil(lambda: not rows(), timeout=10000)
+    _wait_winget_scan_shown(qtbot, window, card)
+    assert not rows()
     assert window._t("winget_unknown_hidden").format(count=1) in _panel_console_text(card)
     assert load_settings(tmp_path).winget_updated_unknown == {"Fake.Launcher": "2.0"}
     assert window.settings.winget_ignored_ids == []
 
     # A refresh that offers the same version keeps it hidden; a newer one shows it.
     _panel_button(card, window._t("winget_refresh_button")).click()
-    qtbot.waitUntil(lambda: not _thread_running(window._winget_scan_runner), timeout=10000)
+    _wait_winget_scan_shown(qtbot, window, card)
     assert not rows()
     newer = winget_updates.OutdatedPackage(
         name="Fake Launcher", id="Fake.Launcher", installed_version="Unknown", available_version="3.0", source="winget",
@@ -4862,6 +4862,39 @@ def test_winget_unknown_version_package_stays_hidden_until_a_newer_version_is_of
     _panel_button(card, window._t("winget_refresh_button")).click()
     qtbot.waitUntil(lambda: bool(rows()), timeout=10000)
     assert "3.0" in rows()[0].text()
+
+
+def test_winget_refresh_comes_back_when_the_rescan_ends_before_the_update_thread(qtbot, tmp_path, monkeypatch):
+    # The update thread is still winding down when the rescan's result arrives:
+    # Refresh and the tabs then stayed off.
+    import threading
+
+    from portablefix import winget_updates
+    from portablefix.gui.main_window import _thread_running
+
+    _stub_restore_point(monkeypatch)
+    release = threading.Event()
+
+    class _SlowToEnd(winget_updates.WingetUpdateRunner):
+        def run(self):
+            super().run()
+            release.wait(30)
+
+    monkeypatch.setattr(winget_updates, "WingetUpdateRunner", _SlowToEnd)
+    monkeypatch.setattr(winget_updates, "update_package", lambda p, *a, **k: (True, "Successfully installed", 0))
+    window, card, row = _winget_window(qtbot, tmp_path, monkeypatch, "run_winget_slow_end", False, _fake_outdated_package())
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    row.setChecked(True)
+    try:
+        _primary_button(card).click()
+        summary = window._t("winget_update_summary").format(ok=1, failed=0)
+        qtbot.waitUntil(lambda: summary in _panel_console_text(card), timeout=10000)
+        _wait_winget_scan_shown(qtbot, window, card)
+        assert _tool_page(card).tabs.isEnabled()
+        assert _thread_running(window._winget_update_runner)
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: not _thread_running(window._winget_update_runner), timeout=10000)
 
 
 def test_winget_failed_unknown_version_package_is_not_hidden(qtbot, tmp_path, monkeypatch):
