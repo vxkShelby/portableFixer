@@ -8,6 +8,16 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+### Fixes
+
+- **A screen reader no longer crashes the app at start.** When Narrator or
+  another program read the window while it was opening, the app could close by
+  itself. The cause was its own crash log: it listed what every thread was doing
+  for an error that Windows raises and handles by itself.
+  `Logs\native_crash.log` now lists only the thread that failed.
+
 ## 1.26.0 - 2026-12-26
 
 ### Before you update
