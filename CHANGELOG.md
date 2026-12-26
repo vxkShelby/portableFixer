@@ -12,6 +12,22 @@ this repository.
 
 ### Fixes
 
+- **Undo no longer uses a backup of an earlier visit.** When an action found
+  nothing to change, undo could still act on values saved weeks before: turn
+  System Protection off and delete its restore points, switch a Windows feature
+  back, or import old Chrome, Edge or Windows Update policies. A backup now counts
+  for 12 hours, as in the security actions. Old policy exports stay on the disk.
+- **Undo of "Enable firewall on all profiles" works.** It always failed before.
+- **Undo of the debloat policies restores the previous value** (telemetry,
+  widgets, Copilot, Recall, activity history, location, Spotlight, tailored
+  experiences, feedback, the app reinstall block). It used to delete the value,
+  also one an administrator had set before.
+- **"Disable autologon" is marked as irreversible.** It deletes the stored
+  password, which PortableFix saves nowhere. It now needs its own confirmation
+  and "Select all" skips it.
+- **A batch that is not continued after a restart keeps its undo steps.** A batch
+  started later in the same window overwrote `undo.ps1` without them.
+- **`--purge-client-data --pc ""` is refused.** The empty name meant every PC.
 - **A screen reader no longer crashes the app at start.** When Narrator or
   another program read the window while it was opening, the app could close by
   itself. The cause was its own crash log: it listed what every thread was doing

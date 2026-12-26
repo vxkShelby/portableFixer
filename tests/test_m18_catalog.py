@@ -1187,6 +1187,21 @@ def test_system_protection_already_on_keeps_the_size_and_undo_leaves_it_on(tmp_p
     assert undone.returncode == 0 and calls == []
 
 
+@pytest.mark.parametrize("age_hours, disabled", [(1, ["disable C:\\"]), (13, [])])
+def test_system_protection_rerun_keeps_only_this_visits_backup(tmp_path, age_hours, disabled):
+    # A backup of an earlier visit ("it was off") must not let the undo of a
+    # run that changed nothing turn protection off and delete the restore points.
+    action = _m18_action("system_protection_enable")
+    _sp_run(tmp_path, action.command, {})
+    backup = tmp_path / "PD" / "PortableFix" / "system_protection_enable_backup.json"
+    stamp = backup.stat().st_mtime - age_hours * 3600
+    os.utime(backup, (stamp, stamp))
+    result, _ = _sp_run(tmp_path, action.command, {SR_KEY: {"RPSessionInterval": 1}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    undone, calls = _sp_run(tmp_path, action.undo_command, {SR_KEY: {"RPSessionInterval": 1}})
+    assert undone.returncode == 0 and calls == disabled, undone.stdout + undone.stderr
+
+
 def test_system_protection_refuses_when_a_policy_turns_it_off(tmp_path):
     result, calls = _sp_run(tmp_path, _m18_action("system_protection_enable").command, {SR_POLICY: {"DisableSR": 1}})
     assert result.returncode == 1 and "REFUSED" in result.stdout and calls == []

@@ -204,7 +204,7 @@ def find_artefacts(state_dir: Path, stick_root: Path | None = None, *, older_tha
     if older_than_days is not None:
         cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=older_than_days)
         found = [a for a in found if a.when < cutoff]
-    if pc:
+    if pc is not None:
         found = [a for a in found if a.hostname.casefold() == pc.strip().casefold()]
     if found:
         found += _mtime_artefacts(state_dir / "Reports", _VISITS)
