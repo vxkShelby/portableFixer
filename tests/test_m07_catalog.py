@@ -214,7 +214,7 @@ def _run_signed_view(tmp, registry, tasks, signatures, shortcuts, get_item_prope
         "if ($s[0] -eq 'THROW') { throw [System.UnauthorizedAccessException]::new('Prístup bol odmietnutý.') }; "
         "[pscustomobject]@{ Status = $s[0]; SignerCertificate = $(if ($s[1]) { [pscustomobject]@{ Subject = $s[1]; Issuer = $s[2] } }); IsOSBinary = $s[3] } }",
         "function New-Object { [CmdletBinding()] param([Parameter(Position = 0)][string] $TypeName, [string] $ComObject) "
-        "if ($TypeName -eq 'Security.Cryptography.SHA256CryptoServiceProvider') { return Microsoft.PowerShell.Utility\\New-Object $TypeName }; "
+        "if ($TypeName -eq 'Security.Cryptography.SHA256CryptoServiceProvider') { return $pfWarmSha }; "
         "if ($ComObject -ne 'WScript.Shell') { exit 98 }; $o = [pscustomobject]@{}; "
         "Add-Member -InputObject $o -MemberType ScriptMethod -Name CreateShortcut -Value { param($p) "
         "$l = $FakeLnk[$p]; [pscustomobject]@{ TargetPath = $(if ($l) { $l[0] } else { '' }); Arguments = $(if ($l) { $l[1] } else { '' }) } }; $o }",
@@ -232,11 +232,12 @@ def _run_signed_view(tmp, registry, tasks, signatures, shortcuts, get_item_prope
     # Windows PowerShell 5.1 (.NET Framework) cannot load an assembly once
     # SystemRoot points elsewhere ("The given assembly name or codebase ...
     # mscorlib.dll was invalid"). What the command loads lazily - the
-    # error-message resources, the autoloaded modules, the hashing classes -
+    # error-message resources, the autoloaded modules, the hash provider DLL
+    # (a new instance would look for it again, so the New-Object stub returns this one) -
     # is loaded before the redirect.
     warm_up = [
         "Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management, Microsoft.PowerShell.Security",
-        "$null = New-Object Security.Cryptography.SHA256CryptoServiceProvider",
+        "$global:pfWarmSha = New-Object Security.Cryptography.SHA256CryptoServiceProvider",
         "try { throw [System.UnauthorizedAccessException]::new('x') } catch { $null = $_ | Out-String; $null = $_.Exception.GetType().Name }",
         "try { Get-Item -LiteralPath (Join-Path $PSHOME 'pf-missing') -EA Stop } catch { $null = $_ | Out-String }",
         "try { throw 'x' } catch { $null = $_ | Out-String }",
