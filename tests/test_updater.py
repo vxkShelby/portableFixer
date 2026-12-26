@@ -673,10 +673,11 @@ def _swap_killed_after_the_renames(tmp_path):
     return install_dir, staged
 
 
-def test_finish_interrupted_swap_installs_the_data_files_the_dead_swap_did_not(tmp_path):
+def test_finish_interrupted_swap_installs_the_data_files_the_dead_swap_did_not(tmp_path, monkeypatch):
     from portablefix.integrity import blocked_module_dirs
 
     install_dir, staged = _swap_killed_after_the_renames(tmp_path)
+    monkeypatch.setattr(signing, "APP_VERSION", staged.version)  # the new exe is what runs now
     assert blocked_module_dirs(install_dir) == {"*"}  # the old manifest next to the new files
 
     assert updater_module.finish_interrupted_swap(install_dir) is True
