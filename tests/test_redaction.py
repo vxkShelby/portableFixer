@@ -322,11 +322,11 @@ def test_pathological_inputs_stay_fast():
     assert time.monotonic() - started < 20
 
 
-def test_job_tooltip_says_undo_ps1_commands_are_not_redacted():
+def test_job_tooltip_says_the_undo_ps1_copy_is_for_reading_only():
     from portablefix.i18n import translate
 
-    assert "príkazy ostanú presné" in translate("job_redact_tooltip", "sk")
-    assert "its commands stay exact" in translate("job_redact_tooltip", "en")
+    assert "undo.ps1 v balíku je len na čítanie" in translate("job_redact_tooltip", "sk")
+    assert "copy of undo.ps1 is for reading only" in translate("job_redact_tooltip", "en")
 
 
 def test_account_names_takes_the_account_part_of_domain_names():
@@ -594,6 +594,9 @@ def test_redact_data_masks_the_reinstall_secrets_inside_action_output():
     (r"\\192.168.1.20\scans", rf"\\{IP}\scans"),
     # Entra ID SIDs: no RID to keep.
     ("SID : S-1-12-1-1234567890-1234567890-1234567890-1234567890", f"SID : S-1-12-1-{SID}"),
+    (r"HKU\S-1-12-1-11-22-33-44_Classes", rf"HKU\S-1-12-1-{SID}_Classes"),
+    (r"cd 'C:\Users\O''Brien'", rf"cd 'C:\Users\{USER}'"),
+    (r"'C:\Users\Public' 'a\b'", r"'C:\Users\Public' 'a\b'"),
     # DOMAIN\user as a labelled value, AzureAD\Name anywhere.
     (r"Owner : CONTOSO\jnovak", rf"Owner : CONTOSO\{USER}"),
     (r'"UserName": "CONTOSO\\jnovak"', rf'"UserName": "CONTOSO\\{USER}"'),

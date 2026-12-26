@@ -108,6 +108,7 @@ _TEXTS = [
     "User SID S-1-5-21-1234567890-987654321-55555-1001 here",
     r"HKU\S-1-5-21-1234567890-987654321-55555\Software S-1-5-18 and S-1-5-32-544 S-1-12-1",
     "SID : S-1-12-1-1234567890-1234567890-1234567890-1234567890",
+    r"HKU\S-1-12-1-11-22-33-44_Classes 'C:\Users\Public' 'a\b'",
     # BitLocker.
     "BitLocker protects C: - have the recovery key at hand. Recovery key ID: "
     "{1A2B3C4D-0000-1111-2222-333344445555}, 9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff\n"

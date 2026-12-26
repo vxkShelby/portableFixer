@@ -19,13 +19,13 @@ and that it contains personal data, which is why it is opt-in.
 With "Redact for the client" on (research G20), the files PortableFix
 itself wrote - the report and the audit log copy - go into the zip with
 personal data masked (see redaction.py) and the README says so. The
-originals on the stick are never touched. In undo.ps1 only comments and
-messages are masked: masking a path in a command
-would make it restore the wrong thing, and the Windows reports under
-diagnostics/ are not PortableFix's text to rewrite (binary .nfo/.evtx, raw
-console code page), so the README says both plainly.
+originals on the stick are never touched. The copy of undo.ps1 is masked in
+its commands too, so it is for reading only and refuses to run. The Windows
+reports under diagnostics/ are not PortableFix's text to rewrite (binary
+.nfo/.evtx, raw console code page), so the README says both plainly.
 """
 
+import base64
 import codecs
 import json
 import os
@@ -140,9 +140,9 @@ V súboroch report.html, report.json, audit_log.jsonl a v logoch skenerov sú me
 v cestách, IP a MAC adresy, sériové čísla, časti licenčných kľúčov a názvy
 Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>, názov
 počítača značkou <pc>. Údaje, ktoré technik zadal (technik, klient,
-poznámka), zostali. V undo.ps1 sú názov počítača a mená skryté
-v komentároch a hláseniach; príkazy sú nezmenené, aby vrátil zmeny presne,
-preto v nich môže zostať cesta s menom používateľa alebo SID účtu.
+poznámka), zostali. V undo.ps1 sú rovnaké údaje a SID účtov skryté aj
+v príkazoch, preto je táto kópia len na čítanie a nespustí sa. Postup
+vyššie platí pre pôvodný undo.ps1, ktorý má technik.
 Vstavané reporty Windows v priečinku diagnostics/ (ak je pribalený)
 redigované nie sú.
 
@@ -150,12 +150,22 @@ In report.html, report.json, audit_log.jsonl and the scanner logs, user names in
 and MAC addresses, serial numbers, product-key fragments and Wi-Fi network
 names are replaced by markers such as <user>, <ip> or <serial>, and the
 computer name by <pc>. What the technician entered (technician, client,
-note) stays. In undo.ps1 the computer name and user names are masked in
-comments and messages; its commands are unchanged so that it reverts
-exactly, so a path with a user name or an account SID can remain in them.
+note) stays. In undo.ps1 the same data and account SIDs are masked in the
+commands too, so this copy is for reading only and does not run. The steps
+above are for the original undo.ps1, which the technician has.
 Windows' built-in reports in the diagnostics/ folder (if included) are not
 redacted.
 """
+
+# The first line of a masked undo.ps1.
+UNDO_COPY_STOP = (
+    "throw 'This copy is for reading only: names and account SIDs in it are masked. "
+    "The technician has the original undo.ps1.'"
+)
+# How ops.ps_str writes a text with a typographic quote (O’Brien).
+_PS_BASE64 = re.compile(
+    r"\(\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]*)'\)\)\)"
+)
 
 # Added when a scanner log or undo.ps1 could not be read as text, and so not masked.
 LEFT_OUT_README_NOTE = """\
@@ -759,28 +769,22 @@ def _decode_undo_script(data: bytes) -> str | None:
 
 
 def _redacted_undo_script(text: str, keep: list[str], mask: list[str], hosts: list[str]) -> str:
-    """undo.ps1 with names masked only where nothing is restored from: its
-    header, the comment a step starts with, and the user named in the "Skipped
-    the HKCU values" message (ops.undo_script). Any other "#" line may be part
-    of a value. The rest stays byte for byte."""
-    out = []
-    header, previous = True, ""
-    for line in text.split("\n"):
-        code = line.strip("\ufeff\r")
-        comment = code.startswith("#")
-        header = header and (comment or not code)
-        if comment and (header or previous == "& { try {"):
-            # The name on the computer line can be too short for redact_text ("PC").
-            masked = (f"# computer: {redaction.PC}" if code.startswith("# computer: ")
-                      else redaction.redact_text(code, keep, mask, hosts))
-            line = line.replace(code, masked, 1)
-        else:
-            # shortcut: a user name with a typographic quote is base64 here (ps_str) and stays.
-            line = re.sub(r"(Skipped the HKCU values of ).*?( \(S-1-)", rf"\1{redaction.USER}\2", line, count=1)
-            line = re.sub(r"(Run undo\.ps1 as ).*?(\.' \})", rf"\1{redaction.USER}\2", line, count=1)
-        previous = code
-        out.append(line)
-    return "\n".join(out)
+    """undo.ps1 masked like the other files, commands too. It then starts with
+    a stop: run, it could write a masked path back into the registry."""
+    def readable(match: re.Match) -> str:
+        try:
+            value = base64.b64decode(match.group(1), validate=True).decode("utf-8")
+        except ValueError:
+            return match.group(0)
+        return "'" + value.replace("'", "''") + "'"
+
+    text = _PS_BASE64.sub(readable, text.removeprefix("\ufeff"))
+    # Names redact_text cannot know: a computer name too short for it ("PC")
+    # and the account in the "Skipped the HKCU values" message (ops.undo_script).
+    text = re.sub(r"(?m)^(# computer: )[^\r\n]*", rf"\1{redaction.PC}", text)
+    text = re.sub(r"(Skipped the HKCU values of ).*?( \(S-1-)", rf"\1{redaction.USER}\2", text)
+    text = re.sub(r"(Run undo\.ps1 as ).*?(\.' \})", rf"\1{redaction.USER}\2", text)
+    return f"\ufeff{UNDO_COPY_STOP}\r\n" + redaction.redact_text(text, keep, mask, hosts)
 
 
 def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str, run_id: str,
@@ -842,7 +846,7 @@ def build_handoff_zip(
     is started at all.
 
     redact masks personal data in the package's copies of the report, the
-    audit log and undo.ps1's comments (research G20); the files on disk stay as they are.
+    audit log and undo.ps1 (research G20); the files on disk stay as they are.
     """
     sources = package_sources(state_dir, hostname, run_id)
     if not sources:

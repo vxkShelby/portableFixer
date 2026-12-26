@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from portablefix import handoff, redaction, report  # noqa: E402
+from portablefix.ops import ps_str  # noqa: E402
 
 rng = random.Random(1)
 FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
@@ -110,6 +111,8 @@ def made_up_state(state: Path) -> None:
             "# undo step 1 of 1\r\n& { try {\r\n# a: restores (C:\\Users\\Jan Novak\\a.json)\r\n"
             f"Write-Output 'Skipped the HKCU values of {HOST}\\eva (S-1-5-21-1-2-3-4): x. Run undo.ps1 as {HOST}\\eva.' }}\r\n"
             f"# C:\\Users\\jnovak in a value\r\n{body}"
+            f"$a = {ps_str('C:' + chr(92) + 'Users' + chr(92) + 'O\u2019Brien' + chr(92) + 'x')}, 'HKU\\S-1-5-21-1-2-3-1001_Classes'\r\n"
+            "$b = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('/w=='))), 'C:\\Users\\J\u00e1n Kov\u00e1\u010d\\y'\r\n"
         )
         data = ("\ufeff" + rng.choice([body, full, full.replace("\r\n", "\n")])).encode()
         write(backups / "undo.ps1", rng.choice([data, data, data, data + b"\xe1", full.encode("utf-16")]))
