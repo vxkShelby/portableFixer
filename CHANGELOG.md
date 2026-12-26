@@ -8,10 +8,34 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
-## Unreleased
+## 1.26.1 - 2026-12-26
 
 ### Fixes
 
+- **Backups to the stick work again.** With the Rust engine, "Back up user data to
+  another drive", the Wi-Fi and Windows key exports, and the list, check and
+  restore of such backups took C: for the drive PortableFix runs from. They
+  refused or found no backup.
+- **Undo no longer uses a backup of an earlier visit.** When an action found
+  nothing to change, undo could still act on values saved weeks before: turn
+  System Protection off and delete its restore points, switch a Windows feature
+  back, or import old Chrome, Edge or Windows Update policies. A backup now counts
+  for 12 hours, as in the security actions. Old policy exports stay on the disk.
+- **Undo of "Enable firewall on all profiles" works.** It always failed before.
+- **Undo of the debloat policies restores the previous value** (telemetry,
+  widgets, Copilot, Recall, activity history, location, Spotlight, tailored
+  experiences, feedback, the app reinstall block). It used to delete the value,
+  also one an administrator had set before.
+- **"Disable autologon" is marked as irreversible.** It deletes the stored
+  password, which PortableFix saves nowhere. It now needs its own confirmation
+  and "Select all" skips it.
+- **A batch that is not continued after a restart keeps its undo steps.** A batch
+  started later in the same window overwrote `undo.ps1` without them.
+- **`--purge-client-data --pc ""` is refused.** The empty name meant every PC.
+- **A redacted client package no longer names the PC's users in `undo.ps1`.**
+  Account SIDs and user names are now masked in its commands too. That copy is
+  for reading only and does not run; undo with the original on the stick, which
+  is not changed.
 - **A screen reader no longer crashes the app at start.** When Narrator or
   another program read the window while it was opening, the app could close by
   itself. The cause was its own crash log: it listed what every thread was doing
@@ -157,10 +181,9 @@ this repository.
 - **A live command-line run with `--json` is never run twice.** When
   `App\pfx.exe` ends with a code that looks as if Windows could not load it, such
   a run now ends with exit code 1 instead of starting again in the Python engine.
-- **A redacted client package no longer names the PC or its users in `undo.ps1`.**
-  The computer name, user names and account SIDs are masked in the copy, also in
-  its commands. That copy is for reading only and does not run; undo with the
-  original on the stick, which is not changed.
+- **A redacted client package no longer names the PC in `undo.ps1`.** The computer
+  name and user names are masked in the copy's comments and messages. Its commands
+  stay exact, so a path with a user name can remain in them.
 - **The build script runs under the Windows FIPS policy.** Its check of the
   Inno Setup compiler used a hash class that the policy blocks.
 - **The README describes the current Job and Settings windows.** Technician name,
