@@ -51,9 +51,7 @@ class ConsoleMixin:
         self._refresh_module_groups()
         self._refresh_nav_counts()
         self._refresh_page_header()
-        for control in (
-            self.global_select_none_button, self.save_preset_button, self.save_preset_action, self.show_selected_action,
-        ):
+        for control in (self.global_select_none_button, self.save_preset_button, self.save_preset_action):
             control.setEnabled(bool(selected))
         if selected and self._run_done_text:
             # W5: the last batch's line stays until the selection changes.

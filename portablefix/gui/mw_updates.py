@@ -19,19 +19,30 @@ class UpdatesMixin:
 
     Methods moved verbatim out of MainWindow, which inherits them."""
 
+    def _say_update_check(self, text: str, timeout_ms: int = 8000) -> None:
+        """What a click on "Check now" gets: the status bar, and the Settings
+        dialog while it is open in front of it."""
+        from .main_window import _announce_to_screen_reader  # it imports this module
+
+        self.statusBar().showMessage(text, timeout_ms)
+        dialog = getattr(self, "_settings_dialog", None)
+        if dialog is not None:
+            dialog.show_update_answer(text)
+        _announce_to_screen_reader(dialog or self, text)
+
     def _start_update_check(self, manual: bool = False) -> None:
         if not getattr(sys, "frozen", False):
             # From source there is no release to compare against - say so
             # on an explicit click instead of silently doing nothing.
             if manual:
-                self.statusBar().showMessage(self._t("update_check_dev_build"), 8000)
+                self._say_update_check(self._t("update_check_dev_build"))
             return
         # Whatever starts a check now (a click, leaving quiet mode) covers
         # the one skipped at start.
         self._startup_update_check_skipped = False
         if manual:
             self._manual_update_check = True
-            self.statusBar().showMessage(self._t("update_check_running"), 8000)
+            self._say_update_check(self._t("update_check_running"))
         # A click while the start-up check is still out just waits for its
         # answer (now reported, since the flag is set) instead of asking twice.
         if _thread_running(self._update_check_runner):
@@ -48,14 +59,15 @@ class UpdatesMixin:
         # Only an explicit click answers "nothing new": the automatic check
         # at start has always stayed silent.
         if info is None and manual:
-            self.statusBar().showMessage(self._t("update_check_none"), 8000)
+            self._say_update_check(self._t("update_check_none"))
         # A check that did not work is not "nothing new": an explicit click
         # gets its own message with the releases page to look at by hand.
         if isinstance(info, updater.UpdateCheckFailed):
             if manual:
-                self.statusBar().showMessage(
-                    self._t("update_check_failed").format(url=updater.RELEASES_PAGE_URL), 15000)
+                self._say_update_check(self._t("update_check_failed").format(url=updater.RELEASES_PAGE_URL), 15000)
             return
+        if info is not None and manual:
+            self._say_update_check(self._t("shell_update_line").format(version=info.version))
         # A local update started with the developer switch may already be
         # running when the release check comes back.
         if info is None or self._update_in_progress:

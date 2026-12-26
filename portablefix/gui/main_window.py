@@ -615,7 +615,7 @@ class MainWindow(
             self.statusBar().showMessage(text, 8000)
             _announce_to_screen_reader(self, text)
             return
-        self._apply_selection(self._shown_ids(self._page_action_ids()), "all")
+        self._select_shown("all")
 
     def _on_run_shortcut(self) -> None:
         # run_button.setEnabled(False) during a batch stops a stray mouse
@@ -930,8 +930,9 @@ class MainWindow(
             heading = self._category_headings.get(other)
             if heading is not None:
                 heading.setVisible(on_all)
-        # The live panel belongs to its own page, not to a list of results.
-        self._winget_panel.setHidden(on_all or filtering)
+        # The live panel belongs to its own page, not to a list of results; a
+        # risk filter there narrows the catalog's rows, not the panel.
+        self._winget_panel.setHidden(on_all)
         self._page_shown_count = len(matched)
         self._refresh_module_groups()
         self._refresh_page_header()
@@ -942,6 +943,7 @@ class MainWindow(
                 self._t("shell_search_none").format(query=query) if query else self._t("shell_sel_none"))
             self.search_clear_button.setVisible(bool(needle))
             self.risk_clear_button.setVisible(bool(risk))
+            self.show_all_button.setVisible(selected_only)
         self._search_empty_label.setHidden(not empty)
         self._search_empty_box.setHidden(not empty)
 
@@ -983,7 +985,8 @@ class MainWindow(
         if any(self._action_checkboxes[aid].isChecked() for aid in group.action_ids):
             self._apply_selection(group.action_ids, "none")
         else:
-            self._apply_selection(self._shown_ids(group.action_ids), "all")
+            # The header names the group and its count, so this works folded too.
+            self._apply_selection([aid for aid in group.action_ids if not self._action_rows[aid].isHidden()], "all")
 
     def _refresh_module_groups(self) -> None:
         # A search or risk filter opens every group with a hit; the folded
@@ -1005,9 +1008,19 @@ class MainWindow(
             group.select_button.setEnabled(bool(selected) or group.selectable)
 
     def _shown_ids(self, action_ids: list[str]) -> list[str]:
-        """Without the rows the page, a search or a filter hides: "Select
-        all" must not tick an action the technician cannot see."""
-        return [aid for aid in action_ids if not self._action_rows[aid].isHidden()]
+        """Without the rows the page, a search, a filter or a folded group
+        hides: "Select all" must not tick an action the technician cannot see."""
+        folded = {aid for group in self._module_groups.values() if group.body.isHidden() for aid in group.action_ids}
+        return [aid for aid in action_ids if aid not in folded and not self._action_rows[aid].isHidden()]
+
+    def _select_shown(self, mode: str) -> None:
+        shown = self._shown_ids(self._page_action_ids())
+        if shown:
+            self._apply_selection(shown, mode)
+            return
+        text = self._t("shell_select_none_shown")
+        self.statusBar().showMessage(text, 8000)
+        _announce_to_screen_reader(self, text)
 
     def _reveal_actions(self, action_ids: list[str]) -> None:
         """Opens the page of the first category holding one of the actions,
@@ -2075,7 +2088,7 @@ class MainWindow(
             {
                 "select_all": self._t("items_select_all"), "select_none": self._t("items_select_none"),
                 "ok": self._t("dialog_ok"), "cancel": self._t("dialog_cancel"),
-            }, parent=self,
+            }, language=self.settings.language, parent=self,
         )
         try:
             return dialog.ask()
@@ -2200,6 +2213,7 @@ class MainWindow(
             hive_backup_bytes=hive_backup.estimate_bytes() if any(a.risk == RiskLevel.DESTRUCTIVE for _, a in items) else None,
             notes=self._restart_notes(queue, resuming) + self._items_notes(queue),
             estimate_seconds=sum(self._load_eta_history().get(aid, 0.0) for aid in queue),
+            info=(self._target_user_sentence()[1],) if self.target_user.differs else (),
         )
         if not review.needs_confirmation:
             return queue

@@ -192,7 +192,6 @@ class SysinfoMixin:
             self._quiet_status_label.setObjectName("selectionScope")
             self.statusBar().addPermanentWidget(self._quiet_status_label)
         self._quiet_status_label.setText(self._t("quiet_mode_status_on" if quiet else "quiet_mode_status_off"))
-        # Its own text: the panel tooltip points at "the buttons below".
         self._quiet_status_label.setToolTip(self._t("quiet_mode_status_tooltip"))
 
     def _on_quiet_mode_toggled(self, checked: bool) -> None:

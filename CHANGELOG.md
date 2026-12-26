@@ -35,6 +35,22 @@ this repository.
   saved as UTF-16. A scanner log that is not readable text is left out, and the
   package's README names it. Such a package is no longer refused when an
   unfinished audit line holds an emoji.
+- "Select all shown" and Ctrl+A tick only the actions you can see: not those in
+  a folded group. When nothing is shown, a message says so.
+- The review before a live run names the user whose profile the settings go to,
+  when that is not the account PortableFix runs as.
+- Switching between "Preview only" and "Apply changes" renames the uninstall and
+  program update buttons at once.
+- Client package: `.zip` is added to a typed name, and an existing file is
+  replaced only after a question.
+- Settings: "Check now" answers in the dialog, "Show the files" opens the list of
+  changed files, and during a run the language and view say what they wait for.
+- "Show selected only" can be left when nothing is ticked any more.
+- Program updates: a risk filter no longer hides the list, and "Refresh" stays on
+  the "Standard set" and "Ignored" tabs.
+- Picking the items of an action is in the app's language, not always in Slovak.
+- Saving the job (Ctrl+J) after a switch to the Home view no longer ends in an
+  internal error.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can

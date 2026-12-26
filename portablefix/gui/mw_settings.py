@@ -27,6 +27,7 @@ from ..settings import (
 )
 from ..version import APP_VERSION
 from .mw_common import CUSTOM_PRESET_PREFIX, VISIBLE_CUSTOM_PRESETS, _thread_running
+from .tool_page import ToolPage
 
 
 class SettingsMixin:
@@ -50,7 +51,7 @@ class SettingsMixin:
         """The dialog shows and reports; the handlers that held the gear
         menu's entries still do the work (and still refuse what they refused)."""
         version = getattr(self, "_update_version", "")
-        busy = self._batch_active or self._language_toggle_busy()
+        busy = "shell_run_blocked" if self._batch_active else "language_busy" if self._language_toggle_busy() else ""
         values = {
             "language": self.settings.language, "theme": self.settings.theme, "home_mode": self.settings.home_mode,
             "technician_name": self.settings.technician_name,
@@ -63,7 +64,7 @@ class SettingsMixin:
             "version": APP_VERSION,
             "update_status": self._t("shell_update_line").format(version=version) if version else "",
             "data_dir": str(self.state_dir), "integrity_mismatches": self.integrity_mismatches,
-            "busy_reason": self._t("language_busy") if busy else "",
+            "busy_reason": self._t(busy) if busy else "",
         }
 
         def leaving(handler):
@@ -82,7 +83,7 @@ class SettingsMixin:
             "show_integrity": lambda: confirm_dialog.NoticeDialog(
                 self._t("settings_show_files"),
                 self._t("settings_integrity_notice").format(count=len(self.integrity_mismatches or [])),
-                language=self.settings.language, output=[str(name) for name in self.integrity_mismatches or []],
+                language=self.settings.language, output="\n".join(self.integrity_mismatches or []),
                 warning=True, parent=self._settings_dialog,
             ).open(),
         }
@@ -93,6 +94,8 @@ class SettingsMixin:
         dialog.changed.connect(self._on_setting_changed)
         dialog.show_section(section)
         self._settings_dialog = dialog
+        # Deleted on close, while an update check may still answer after that.
+        dialog.finished.connect(lambda _code: setattr(self, "_settings_dialog", None))
         dialog.open()
 
     def _on_setting_changed(self, key: str, value) -> None:
@@ -511,6 +514,9 @@ class SettingsMixin:
         self.settings.dry_run = checked
         self._sync_mode_switch()
         self._apply_run_button_dry_run_tint()
+        # The uninstall and update buttons name the mode too, on the page in view as well.
+        for page in self.findChildren(ToolPage):
+            page.checked_changed.emit()
 
     def _sync_mode_switch(self) -> None:
         dry_run = bool(self.settings.dry_run)

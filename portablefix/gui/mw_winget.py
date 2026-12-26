@@ -805,7 +805,11 @@ class WingetPanelMixin:
 
         def refresh_clicked() -> None:
             page.set_result("")
-            start_scan()
+            # What the shown tab lists; a scan would switch to the updates.
+            if page.tabs.currentIndex() == updates_tab:
+                start_scan()
+            else:
+                on_tab_changed(page.tabs.currentIndex())
 
         page.tabs.currentChanged.connect(on_tab_changed)
         page.checked_changed.connect(update_button_state)
