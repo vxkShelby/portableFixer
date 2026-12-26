@@ -59,18 +59,16 @@ def test_build_execution_plan_with_temp_protect_prepends_escaped_variable_assign
     assert plan.display_command == "Write-Output 'hi'"
 
 
-def test_action_runner_dry_run_emits_without_subprocess(qtbot):
-    plan = build_execution_plan("Write-Output 'hi'", dry_run=True)
-    runner = ActionRunner(plan)
+def test_action_runner_dry_run_emits_without_subprocess(qtbot, action_runner):
+    runner = action_runner("Write-Output 'hi'", dry_run=True)
     with qtbot.waitSignal(runner.finished_with_code, timeout=2000) as blocker:
         runner.start()
     assert blocker.args == [0]
     assert runner.captured_output == ["[DRY-RUN] Write-Output 'hi'"]
 
 
-def test_action_runner_real_run_executes_powershell(qtbot):
-    plan = build_execution_plan("Write-Output 'hello-from-test'", dry_run=False)
-    runner = ActionRunner(plan)
+def test_action_runner_real_run_executes_powershell(qtbot, action_runner):
+    runner = action_runner("Write-Output 'hello-from-test'")
     with qtbot.waitSignal(runner.finished_with_code, timeout=10000) as blocker:
         runner.start()
     assert blocker.args == [0]
@@ -195,16 +193,29 @@ def test_action_runner_keeps_real_line_when_crlf_splits_across_chunks(qtbot):
     assert runner.captured_output == ["Progress: 50%", "Done"]
 
 
-def test_action_runner_cancel_kills_process_and_reports_cancelled_code(qtbot):
-    plan = build_execution_plan("Start-Sleep -Seconds 30", dry_run=False)
-    runner = ActionRunner(plan)
-    results = []
+def test_action_runner_cancel_kills_process_and_reports_cancelled_code(qtbot, action_runner):
+    runner = action_runner("Write-Output 'going'; Start-Sleep -Seconds 30; Write-Output 'done'")
+    results, lines = [], []
     runner.finished_with_code.connect(results.append)
+    runner.output_line.connect(lines.append)
     runner.start()
-    qtbot.waitUntil(lambda: runner._process is not None, timeout=5000)
+    qtbot.waitUntil(lambda: "going" in lines, timeout=15000)
     runner.cancel()
     qtbot.waitUntil(lambda: len(results) == 1, timeout=10000)
     assert results[0] == ActionRunner.CANCELLED_EXIT_CODE
+    assert "done" not in lines
+
+
+def test_action_runner_ends_a_silent_and_an_endless_command_at_its_own_limits(qtbot, action_runner, monkeypatch):
+    monkeypatch.setattr(executor_module, "WATCHDOG_POLL_SEC", 0.1)
+    for command, limits in (
+        ("Start-Sleep -Seconds 60", {"inactivity_timeout_sec": 1}),
+        ("while ($true) { Write-Output 'tick'; Start-Sleep -Milliseconds 100 }", {"hard_cap_sec": 3}),
+    ):
+        runner = action_runner(command, **limits)
+        with qtbot.waitSignal(runner.finished_with_code, timeout=20000) as blocker:
+            runner.start()
+        assert blocker.args == [ActionRunner.TIMEOUT_EXIT_CODE]
 
 
 def test_action_runner_reports_sentinel_code_when_powershell_not_found(qtbot):

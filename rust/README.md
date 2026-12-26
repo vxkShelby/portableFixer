@@ -3,8 +3,9 @@
 The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
 `research/fable-2026-12/RUST_REWRITE_PROPOSAL.md` section 4, row 3). `release.yml` builds `pfx.exe` with
-`cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3); the
-Python app does not start it yet.
+`cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3). The
+window runs its actions through it when `"rust_engine": true` is in
+`Data/settings.json` (P2.2, off by default; see "The window as the parent").
 
 Phase 1 is pure: it loads and checks the catalog, verifies the signed
 manifest, and builds the exact PowerShell a run would start.
@@ -204,11 +205,11 @@ file is missing (exit -4).
 ## pfx engine
 
 One long-lived child that runs actions for the program that started it (plan
-P2.1; the window will use it from P2.2 on). Requests are JSON lines on its
+P2.1; the window uses it, P2.2). Requests are JSON lines on its
 standard input, replies are JSON lines on its standard output. There is no
 pipe name and no pairing: only the parent holds the two ends. The message
 shapes are those of section 5 of the broker document, without `catalog`,
-`undo`, `bye` and the consent window, and with `accept_risk` and `backup`.
+`undo`, `bye` and the consent window, and with `accept_risk`, `restore_point` and `hive_backup`.
 
 **Start.** `--root`, `--state-dir`, `--language` (default `en`) and `--user` mean what they
 mean for `pfx run` and hold for every request. The catalog is loaded and
@@ -230,7 +231,7 @@ A caller that knows another `protocol` must not go on.
 | `check` | `action` | the action's state check |
 | `items` | `action` | the action's item listing |
 | `preview` | `action`, `items`? | `pfx run`: the DRY-RUN |
-| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `backup`? (`done`, `declined`) | `pfx run --apply` |
+| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `restore_point`?, `hive_backup`? (each `done`, `declined`, `declined_confirmed`) | `pfx run --apply` |
 | `cancel` | `run_id` | ends the run in progress: the whole process tree, then the cleanup command; a second one ends the cleanup too |
 
 Each has a `seq`, a whole number higher than in every accepted request before.
@@ -279,14 +280,18 @@ another engine without asking.
 `run_one`, `exec::run`): only a verified catalog, and never `--unverified`
 elevated or in a release build; the %TEMP% protection; items only while they
 are still listed; `action_started` on record before anything changes; the audit
-entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `backup` must say
-what became of the restore point (for DESTRUCTIVE also of the registry backup):
-`done`, or `declined` when a person chose to go on without it. DESTRUCTIVE
-runs only with `done`, which is stricter than the 1.x window: a parent must not
-send such a refusal on to another engine. Both are written into `action_started`. An action that restarts Windows is refused, whatever was accepted.
+entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `restore_point`
+must say what became of the restore point; for DESTRUCTIVE `hive_backup` must say
+the same of the registry backup. `done`; `declined`: not made; `declined_confirmed`:
+not made, and a technician who was told so confirmed going on without it. A parent sends
+that last value only after exactly that confirmation, never as a default.
+DESTRUCTIVE is refused with a `restore_point` that is `declined`. The registry
+backup is an offer the technician may leave out, so its value is only recorded.
+A parent never sends a refusal on to another engine. The three are written into
+`action_started`. A signed manifest of another version than pfx's own counts as none, at every read (`integrity::installed_body`). An action that restarts Windows is refused, whatever was accepted.
 
 **What stays with the parent**, as `pfx run` does not do it either: asking the technician
-(`accept_risk` and `backup` are the answers, the engine cannot check them),
+(`accept_risk`, `restore_point` and `hive_backup` are the answers, the engine cannot check them),
 the pre-flight checks, the restore point and the registry backup before a
 change, the order of a batch, masking what it shows for a client
 (`--redact` is refused, because `output` is the full record).
@@ -298,7 +303,7 @@ parent that keeps one record for a whole session adds the result to it:
 `undo_steps` holds the text for its undo.ps1. Whatever collects the files of a
 run (the hand-over package: scanner logs) must look under the engine's run ids too.
 
-**For the parent (P2.2):**
+**For a parent:**
 
 - Pass `--user` and `--profile` (and `--admin-protection`) of the user the window
   found, so that both work on the same profile. They, the settings and the
@@ -310,7 +315,52 @@ run (the hand-over package: scanner logs) must look under the engine's run ids t
   tree ends with it.
 - Before an update or "Restart as administrator": close the engine's stdin and
   wait until the process has ended. It holds the window's mutex, and
-  `App\pfx.exe` cannot be replaced while it runs.
+  the pfx.exe it runs from cannot be replaced.
+
+### The window as the parent
+
+`portablefix/rust_engine.py`, chosen by `rust_engine` in `Data/settings.json`
+(no switch in the window). It covers what `executor.ActionRunner` runs: the
+actions of a batch, DRY-RUN too, and a card's Preview. The state chips, the
+item list and the restore point stay in Python.
+
+- **Which pfx.exe.** It runs with the window's rights. `App\pfx.exe` is read once
+  and hashed against the signed `Data/SHA256SUMS` of the running version (an older
+  signed release put on the stick does not count); a copy of those same bytes is
+  started from a new folder: below Windows' own Temp folder when elevated, and
+  only when the folder's ACL lets nobody but administrators write. So neither the
+  file nor anything beside it (a DLL, `pfx.exe.manifest`) can be swapped between the
+  check and the start.
+- **When Python runs the action instead**: pfx.exe is missing, not covered by a
+  signed manifest of this version, changed, blocked or gives no valid `hello` of this version
+  within 60 s, or the signed-in user is unknown. The console says why. Nothing
+  was asked of the engine then. An engine that starts and says `refused:` instead of
+  `hello` (an update is being installed, a window with other rights) has refused the
+  action; the next action asks again. From the first byte of a request on there is no way
+  back: a refusal is the result (exit code -5, nothing changed), and an engine that
+  dies or is killed at its deadline is a failed run that may have changed
+  something, listed as such for undo.ps1.
+- **Never sent**: a real run of an action that restarts Windows. The window prepares
+  for the restart and has always run it itself; the engine has no way to do it.
+- **`restore_point` and `hive_backup`** are `done` when made in this batch.
+  `declined_confirmed` comes only from the two dialogs that say one failed, after the
+  technician's yes to "continue without it". Anything else is `declined`, also a
+  registry backup left unticked on the review screen.
+- **Records.** The window writes its own audit entry and undo.ps1 as before, with the
+  engine's `undo_steps`. The entry names the engine's run id (`engine_run`); by it
+  the hand-over package, in both programs, finds the logs of a scanner. Nothing is
+  copied between the two runs. `recorded` false stops further changes.
+- `UserModules/` and an edited catalog run only where pfx itself trusts them (its
+  gates, above); elsewhere the action is refused, not run in Python.
+
+What a security review must look at: `verified_copy` (read once, the elevated
+folder and its ACL check before the file is written), that `EngineUnavailable` is
+raised nowhere after `send`, and the places in `main_window.py` that set
+`_backup_states`.
+
+`verified_copy` refuses, and Python runs the actions, when the process creates files its
+user owns instead of Administrators: an owner can change the ACL. That is so when
+PortableFix is started from an elevated Git Bash.
 
 ## Build and test
 
@@ -378,6 +428,9 @@ the Windows Python wrote. The differential test is skipped when
   starts it from `App\` without `--root`: every action of the made-up catalog as
   `preview` and as `run`, with the lines, records, exit code, state and undo steps
   of Python's executor, then the refusals and the parent going away in mid-run;
+- the window's side of it: `tests/test_rust_engine.py` (a stand-in for pfx.exe that
+  dies, lies, refuses, hangs), and the job `gui-engine` of `tests.yml`, which runs the
+  GUI and executor tests a second time through the real one;
 - `query.rs` reads 6,000 random command lines (`rust_oracle.py cli-args`) as
   argparse does: same values or the same refusal;
 - phase 2b: `update_differential.rs` (`rust_update_oracle.py` runs the real
@@ -862,13 +915,12 @@ Phase 1, hand-over package (`handoff.rs`):
   items, target user, temp protection, ops state, variables, helpers.
 - DRY-RUN without a preview builds no argv at all.
 
-- **Rollback (replay)**: nothing compares `#portablefix-version:` with a
-  minimum, as in Python's integrity check. Someone who can write the stick
-  can put back an older, genuinely signed release (modules, Vendor and the
-  manifest together) and it verifies. The updater refuses a downgrade
-  (`update.rs`); the runtime check does not. A compiled-in minimum would
-  need bumping at every release; deferred to the broker, which will hold
-  the last version it saw.
+- **Rollback (replay)**: pfx takes only the manifest of its own version
+  (`integrity::installed_body`, at every read), so an older, genuinely signed
+  release's modules, Vendor and manifest put on the stick count as unsigned.
+  Python starts only the pfx.exe of its own version (`verified_copy`). What stays:
+  Python's own module check does not compare the version, and someone who can write the stick can put back a
+  whole older release, PortableFix.exe included; the broker, which will hold the last version it saw, is for that.
 - **One key, no domain separation**: the release key signs both
   `Data/SHA256SUMS` and the zip's `.sha256`. Tested: a signed `.sha256`
   used as SHA256SUMS fails closed (every real file is "not in the manifest",

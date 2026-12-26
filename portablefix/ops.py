@@ -690,12 +690,16 @@ def check_script(op_list) -> str:
 _SAFE_FILE_CHARS = re.compile(r"[^A-Za-z0-9_.\-]")
 
 
+def state_file_stem(action_id: str) -> str:
+    return _SAFE_FILE_CHARS.sub("_", action_id) or "action"
+
+
 def state_file_path(base_dir: Path, run_id: str, action_id: str) -> Path:
     """Backups/<run_id>/state/<action_id>.json - a fresh name per run of the
     action, so running it twice keeps both captures (undo.ps1 replays them
     newest first, back to the very first state)."""
     folder = Path(base_dir) / "Backups" / run_id / "state"
-    stem = _SAFE_FILE_CHARS.sub("_", action_id) or "action"
+    stem = state_file_stem(action_id)
     candidate = folder / f"{stem}.json"
     counter = 2
     while candidate.exists():

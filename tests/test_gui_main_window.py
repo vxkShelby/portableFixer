@@ -8059,6 +8059,9 @@ def _ops_window(qtbot, tmp_path, monkeypatch, run_id, state: str | None, exit_co
     window = _review_window(qtbot, tmp_path, monkeypatch, run_id, yaml=OPS_YAML)
     monkeypatch.setattr(window, "_show_batch_summary", lambda path: None)
     _, action = window._find_action("ops_tweak")
+    # pfx.exe reads the action from its file and would not see the stand-in
+    # (ops in Rust: the differential tests of pfx-core).
+    monkeypatch.setattr(window, "_engine_job", lambda *args, **kwargs: None)
     save = ""
     if state is not None:
         source = tmp_path / "prepared_state.json"
@@ -10030,3 +10033,102 @@ def test_program_updates_stop_once_undo_cannot_be_written(qtbot, tmp_path, monke
     left = {first.id, second.id} - set(ran)
     assert len(notices) == 1 and all(f"_winget/{pid}" in event["output"] for pid in left)
     assert not any(f"_winget/{pid}" in event["output"] for pid in ran)
+
+
+# --- the Rust engine (settings.rust_engine, portablefix/rust_engine.py) ------
+
+
+def _engine_jobs(monkeypatch):
+    """What the window asks of pfx.exe; Python then runs it, as when pfx.exe is missing."""
+    from portablefix import rust_engine
+
+    jobs = []
+
+    def unavailable(job):
+        jobs.append(job)
+        raise rust_engine.EngineUnavailable("test")
+
+    monkeypatch.setattr(rust_engine, "_engine_for", unavailable)
+    return jobs
+
+
+@pytest.mark.parametrize("point, hives", [
+    ("done", "done"), ("done", "declined"), ("done", "declined_confirmed"),
+    ("declined_confirmed", "done"), ("declined_confirmed", "declined"), ("declined_confirmed", "declined_confirmed"),
+])
+def test_the_engine_is_told_what_became_of_each_backup(qtbot, tmp_path, monkeypatch, point, hives):
+    from portablefix import hive_backup, restore_point as restore_point_module
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_told")
+    window.settings.rust_engine = True
+    jobs = _engine_jobs(monkeypatch)
+    monkeypatch.setattr(restore_point_module, "create_restore_point", lambda d: (point == "done", ""))
+    monkeypatch.setattr(hive_backup, "save_hives", _fake_save_hives([], success=hives == "done"))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Yes)
+    # "declined": offered on the review and left unticked. Only a failed backup is asked about, so only it is "confirmed".
+    _answer_review_with_hive_backup(monkeypatch, hive=hives != "declined")
+    _check(window, "wipe_thing", "look_thing")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    assert {j.action.id: (j.accept_risk, j.restore_point, j.hive_backup) for j in jobs} == {
+        "wipe_thing": ("DESTRUCTIVE", point, hives), "look_thing": ("", "", ""),
+    }
+    assert "the Python engine runs this action" in window.console.toPlainText()
+
+
+def test_the_engine_gets_no_restart_and_nothing_while_the_setting_is_off(qtbot, tmp_path, monkeypatch):
+    import dataclasses
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_off")
+    _, look = window._find_action("look_thing")
+    restarts = dataclasses.replace(look, restarts_pc=True)
+    window.settings.rust_engine = False
+    assert window._engine_job(look, dry_run=True) is None
+    window.settings.rust_engine = True
+    assert window._engine_job(look, dry_run=True).dry_run
+    assert window._engine_job(restarts, dry_run=False) is None
+    assert window._engine_job(restarts, dry_run=True) is not None
+
+
+def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from portablefix import action_service, rust_engine
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_record")
+    window.settings.rust_engine = True
+
+    def run(self, emit):
+        self.captured_output, self.engine_run_id = ["from the engine"], "engine-1"
+        self._engine = SimpleNamespace(send=lambda *args, **fields: None)
+        self.undo = action_service.UndoOutcome(steps=["Write-Output 'engine-undo'"])
+        self.recorded = self._job.action.id != "tweak_one"
+        return 0
+
+    monkeypatch.setattr(rust_engine.EngineRun, "run", run)
+    failures = []
+    monkeypatch.setattr(window, "_report_write_failure", lambda: failures.append(1))
+    monkeypatch.setattr(window, "_report_skipped_without_undo", lambda *a: None)
+    _answer_review(monkeypatch)
+    _check(window, "tweak_one", "tweak_two")
+
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    # tweak_one was not recorded by the engine: nothing more is changed after it.
+    assert _executed_action_ids(audit_log_path(tmp_path, "run_engine_record")) == ["tweak_one"]
+    assert failures
+    assert '"engine_run": "engine-1"' in audit_log_path(tmp_path, "run_engine_record").read_text(encoding="utf-8")
+    assert "engine-undo" in (tmp_path / "Backups" / "run_engine_record" / "undo.ps1").read_text(encoding="utf-8-sig")
+
+
+def test_closing_the_window_ends_the_engine(qtbot, tmp_path, monkeypatch):
+    from portablefix import rust_engine
+
+    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_close")
+    stopped = []
+    monkeypatch.setattr(rust_engine, "stop", lambda: stopped.append(1))
+    window.close()
+    assert stopped

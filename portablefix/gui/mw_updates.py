@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from . import confirm_dialog
-from .. import elevation, paths, update_swap, updater
+from .. import elevation, paths, rust_engine, update_swap, updater
 from ..integrity import IntegrityCheckRunner, format_mismatches
 from ..version import APP_VERSION
 from .mw_common import _UPDATE_PHASE_KEYS, _thread_running, set_plain_tooltip
@@ -305,6 +305,7 @@ class UpdatesMixin:
         # timers (the winget auto-check) running.
         if refused_busy():
             return
+        rust_engine.stop()  # it holds the window's mutex until it ends
         self._begin_update_step("launch")
         runner = updater.UpdateLaunchRunner(staged, paths.get_base_dir(), parent=self)
         self._update_launch_runner = runner
@@ -383,6 +384,7 @@ class UpdatesMixin:
         parent_pid = update_swap.onefile_parent_pid()
         if parent_pid:
             wait_pids.append(parent_pid)
+        rust_engine.stop()
         result = elevation.relaunch_as_admin(sys.executable, args, wait_pids=wait_pids)
         if result <= 32:
             confirm_dialog.notify(

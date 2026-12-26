@@ -67,6 +67,7 @@ from portablefix.i18n import _STRINGS  # noqa: E402
 from portablefix.module_engine import load_all_modules, load_catalog  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
+from portablefix.version import APP_VERSION  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_redaction_oracle  # noqa: E402
@@ -385,9 +386,10 @@ def _audit_lines() -> list:
     ]
     entries[0].duration_sec = round(12.3456, 2)
     entries[1].duration_sec = 0.0001
-    lines = [json.dumps(dataclasses.asdict(e)) for e in entries]
+    entries.append(dataclasses.replace(entries[0], engine_run="20260924T100001-ffff1111"))
+    lines = [audit_log.entry_line(e) for e in entries]
     # An older line without the later fields: read with the defaults.
-    lines.append(json.dumps({k: v for k, v in dataclasses.asdict(entries[0]).items()
+    lines.append(json.dumps({k: v for k, v in json.loads(lines[0]).items()
                              if k not in ("metrics", "duration_sec", "items")}))
     return lines
 
@@ -407,7 +409,7 @@ def phase2(tmp: Path, modules) -> dict:
         "undo_script": _undo_script_cases(tmp),
         "hostname": socket.gethostname(),
         # [line, what Python writes back after reading it]
-        "audit_lines": [[line, json.dumps(dataclasses.asdict(audit_log.AuditEntry(**json.loads(line))))]
+        "audit_lines": [[line, audit_log.entry_line(audit_log.AuditEntry(**json.loads(line)))]
                         for line in _audit_lines()],
         "item_lines": ITEM_LINES,
         "item_ids_parsed": [i.id for i in items_mod.parse_items(ITEM_LINES)],
@@ -518,7 +520,7 @@ def elevated_catalog(tmp: Path) -> dict:
 
     def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
         lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
-        return {"Data/SHA256SUMS": signing.sign(lines.encode(), seed).decode()}
+        return {"Data/SHA256SUMS": signing.sign(f"#portablefix-version:{APP_VERSION}\n{lines}".encode(), seed).decode()}
 
     signed = shipped | manifest(shipped)
     trees = {
@@ -858,7 +860,7 @@ def check_audit(path: Path) -> int:
     lines = path.read_text(encoding="utf-8").splitlines()
     for line in lines:
         entry = audit_log.AuditEntry(**json.loads(line))
-        again = json.dumps(dataclasses.asdict(entry))
+        again = audit_log.entry_line(entry)
         if again != line:
             print(f"audit line differs after a Python round trip:\n  rust:   {line}\n  python: {again}")
             return 1
@@ -1199,7 +1201,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
     assert not errors and engine.hello["errors"] == [], (errors, engine.hello)
     assert engine.hello["type"] == "hello" and engine.hello["protocol"] == 1, engine.hello
     failed, runs = 0, 0
-    for action_id in [*_ALL[:-1], "t_problem"]:
+    for action_id in [*_ALL, "t_problem"]:
         action = actions[action_id]
         item_ids = ["b2", "a1"] if action.items_command else None
         for kind in ("preview", "run"):
@@ -1217,8 +1219,11 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 "recorded": True, "lines": lines, "findings": pfjson.findings(run.pfjson),
             }
             fields = {"items": item_ids} if item_ids else {}
+            accepted = {
+                "SAFE": {}, "DESTRUCTIVE": {"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"},
+            }.get(action.risk.value, {"accept_risk": "MODERATE", "restore_point": "declined", "hive_backup": "declined"})
             if not dry_run:
-                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE", "backup": "declined"})
+                fields |= {"language": "sk"} | accepted
             started, *told, result = engine.ask(kind, action=action_id, **fields)
             rust = {k: v for k, v in result.items() if k not in ("type", "seq", "run_id")}
             rust["lines"] = [r["text"] for r in told if r["type"] == "line"]
@@ -1230,7 +1235,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 continue
             log = engine.log(result["run_id"])
             assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
-            assert dry_run or log[0]["warning_text"] == ("" if action.risk.value == "SAFE" else "accept_risk MODERATE, backup declined"), log
+            assert dry_run or log[0]["warning_text"] == ", ".join(" ".join(field) for field in accepted.items()), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
     checked = engine.ask("check", action="t_change")[-1]
@@ -1242,12 +1247,15 @@ def compare_engine(pfx: Path, app: Path) -> int:
     before = sorted(engine.state.rglob("*"))
     for code, kind, fields in [
         ("refused", "run", {"action": "t_change"}), ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done"}), ("refused", "check", {"action": "t_read"}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done", "items": ["gone"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done"}), ("refused", "check", {"action": "t_read"}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done", "items": ["gone"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "restore_point": "done"}),
         ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "restore_point": "declined", "hive_backup": "done"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
         ("unknown_action", "run", {"action": "no_such"}),
     ]:
         reply = engine.ask(kind, **fields)[-1]

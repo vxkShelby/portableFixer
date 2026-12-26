@@ -38,6 +38,8 @@ pub struct AuditEntry {
     pub findings: Vec<Value>,
     pub metrics: Vec<Value>,
     pub duration_sec: Option<f64>,
+    /// The run id `pfx engine` used for an action of the window; no key when "".
+    pub engine_run: String,
 }
 
 /// `datetime.now(timezone.utc).isoformat()`: microseconds left out when 0.
@@ -95,10 +97,10 @@ impl AuditEntry {
         }
     }
 
-    /// `dataclasses.asdict(entry)`, field order kept.
+    /// What `audit_log.entry_line` writes, field order kept.
     pub fn to_value(&self) -> Value {
         let opt_int = |v: Option<i64>| v.map_or(Value::Null, |i| Value::Int(i.into()));
-        let fields = vec![
+        let mut fields = vec![
             ("timestamp", s(&self.timestamp)),
             ("module_id", s(&self.module_id)),
             ("action_id", s(&self.action_id)),
@@ -125,10 +127,13 @@ impl AuditEntry {
             ("metrics", Value::Seq(self.metrics.clone())),
             ("duration_sec", self.duration_sec.map_or(Value::Null, Value::Float)),
         ];
+        if !self.engine_run.is_empty() {
+            fields.push(("engine_run", s(&self.engine_run)));
+        }
         Value::Map(fields.into_iter().map(|(k, v)| (s(k), v)).collect())
     }
 
-    /// The log line, without its newline: `json.dumps(asdict(entry))`.
+    /// `audit_log.entry_line`: the log line, without its newline.
     pub fn to_line(&self) -> String {
         pyjson::dumps(&self.to_value(), true)
     }
@@ -177,6 +182,7 @@ impl AuditEntry {
                 Some(Value::Int(i)) => Some(*i as f64),
                 _ => None,
             },
+            engine_run: text("engine_run"),
         })
     }
 }

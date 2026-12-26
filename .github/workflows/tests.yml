@@ -363,6 +363,84 @@ jobs:
         shell: bash
         run: echo "::warning title=Python 3.14 tests failed::${{ matrix.part }} is red on Python 3.14 (not blocking yet) - see this job's log"
 
+  # P2.2: the GUI/executor loop once more with settings.rust_engine on, through a
+  # real pfx.exe. A test whose action then runs in Python fails (tests/conftest.py,
+  # PFX_TEST_ENGINE). pfx takes the tests' unsigned catalogs only as 1.x does:
+  # elevated, from under Program Files, so that is where --basetemp puts them.
+  engine-exe:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build pfx.exe
+        shell: pwsh
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p pfx
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: engine-exe
+          path: rust/target/release/pfx.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  gui-engine:
+    name: gui-engine (${{ matrix.part }})
+    needs: engine-exe
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["gui-1of2", "gui-2of2"]
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install dependencies
+        run: pip install --require-hashes -r requirements-dev.lock
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: engine-exe
+          path: engine
+
+      - name: Send the tests' actions through pfx.exe
+        shell: pwsh
+        run: |
+          $tests = Join-Path $env:ProgramFiles "PortableFix-tests"
+          New-Item -ItemType Directory -Path $tests | Out-Null
+          "PFX_TEST_ENGINE=$PWD\engine\pfx.exe" >> $env:GITHUB_ENV
+          "PFX_TEST_ENGINE_LOG=$env:RUNNER_TEMP\engine-runs.txt" >> $env:GITHUB_ENV
+          # pytest splits it like a shell: quoted, forward slashes.
+          "PYTEST_ADDOPTS=`"--basetemp=$($tests.Replace('\', '/'))/t`"" >> $env:GITHUB_ENV
+
+      - *gui-tests
+
+      - name: The other GUI test files that run actions
+        if: matrix.part == 'gui-1of2'
+        run: python -m pytest tests/test_gui_dashboard_entry.py tests/test_gui_polish_leftovers.py -q --timeout=300
+
+      # Without this a fixture that no longer reaches the engine would stay green.
+      - name: Count the actions that ran in pfx.exe
+        shell: pwsh
+        run: |
+          $runs = @(Get-Content -LiteralPath "$env:RUNNER_TEMP\engine-runs.txt")
+          Write-Host "$($runs.Count) actions of $(@($runs -replace ': [^:]+$' | Sort-Object -Unique).Count) tests ran in pfx.exe"
+          if ($runs.Count -lt 40) { Write-Host "::error::too few"; exit 1 }
+
   # Also from the last release before App\pfx.exe existed: the same probe over
   # that tag's own portablefix\ code, which is what updates a client's stick.
   # A PyInstaller-built probe (tests/frozen/probe_app.py) updates itself from
