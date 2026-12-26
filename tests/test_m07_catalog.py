@@ -235,7 +235,7 @@ def _run_signed_view(tmp, registry, tasks, signatures, shortcuts, get_item_prope
     # is loaded before the redirect.
     warm_up = [
         "Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management, Microsoft.PowerShell.Security",
-        "$null = [Security.Cryptography.SHA256]::Create()",
+        "$null = New-Object Security.Cryptography.SHA256CryptoServiceProvider",
         "try { throw [System.UnauthorizedAccessException]::new('x') } catch { $null = $_ | Out-String; $null = $_.Exception.GetType().Name }",
         "try { Get-Item -LiteralPath (Join-Path $PSHOME 'pf-missing') -EA Stop } catch { $null = $_ | Out-String }",
         "try { throw 'x' } catch { $null = $_ | Out-String }",

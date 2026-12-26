@@ -218,6 +218,8 @@ this repository.
 - A report of a visit without actions prints its technical record too.
 - The descriptions of "Remove offline/ghost printers" and "Reset entire print
   system" say that undo also re-adds printers removed in earlier visits.
+- Autorun, disk health, battery, hosts file and device wake actions also work on
+  a PC with the Windows FIPS policy, which blocked the way they computed a hash.
 
 ## 1.25.0 - 2026-12-23
 
