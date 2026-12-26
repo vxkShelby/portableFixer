@@ -1,17 +1,17 @@
 name: Acceptance of the draft release
 # Branch test/accept-1.26.0 only, never merged. Tests the draft's own files.
+# A green run means nothing (no failure mails): the verdict is in the out-* artifacts' results.json,
+# and a missing one is "not tested".
 on:
   push:
     branches: [test/accept-1.26.0]
 permissions:
   contents: read
-concurrency:
-  group: accept
-  cancel-in-progress: true
 jobs:
   fetch:
     # Only a token that may write can read a draft. This job downloads, and nothing else.
     runs-on: ubuntu-24.04
+    continue-on-error: true
     timeout-minutes: 5
     permissions:
       contents: write
@@ -45,6 +45,7 @@ jobs:
         os: [windows-2022, windows-2025]
         scenario: [portable-ntfs, portable-fat32, portable-exfat, setup, engine, defender, interrupted, drives, fips, gui]
     runs-on: ${{ matrix.os }}
+    continue-on-error: true
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
