@@ -938,6 +938,50 @@ def fips(tag):
     attempt("FIPS on", undo)
 
 
+def probe(tag):
+    """Did 1.25.0 lose its window by itself, or because the harness looked into one still being built?
+    The same starts with and without UI Automation; only Win32 calls watch the second kind."""
+    dumps = OUT / "dumps"
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\PortableFix.exe") as k:
+        winreg.SetValueEx(k, "DumpFolder", 0, winreg.REG_EXPAND_SZ, str(dumps))
+        winreg.SetValueEx(k, "DumpType", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(k, "DumpCount", 0, winreg.REG_DWORD, 20)
+    roots = {"1.25.0": unpack(ZIP_OLD, WORK / "probe-old"), VERSION: unpack(ZIP_NEW, WORK / "probe-new")}
+    lost = {}
+    for n in range(20):
+        for version, root in roots.items():
+            for looked in (False, True):
+                settings(root, dry_run=True)
+                p, begun, shown = start([root / "App/PortableFix.exe"], cwd=str(root)), time.time(), None
+                while time.time() - begun < 60 and p.poll() is None:
+                    for h in windows(root):
+                        if looked:
+                            try:
+                                Desktop(backend="uia").window(handle=h).descendants()
+                            except Exception:
+                                pass
+                        if is_main(h):
+                            shown = shown or time.time()
+                    if shown and time.time() - shown > 5:
+                        break
+                    time.sleep(0.02)
+                code = p.poll()
+                if code is not None or not shown:
+                    lost.setdefault((version, looked), []).append((n, code, bool(shown), round(time.time() - begun, 1)))
+                    log("LOST", version, "probed" if looked else "left alone", code, bool(shown))
+                close(root, 40)
+    for version in roots:
+        for looked in (False, True):
+            bad = lost.get((version, looked), [])
+            check(f"20 starts of {version}, {'probed while the window is built' if looked else 'left alone'}: the window stays", not bad, bad)
+    cdb = Path(os.environ["ProgramFiles(x86)"]) / r"Windows Kits\10\Debuggers\x64\cdb.exe"
+    for dump in sorted(dumps.glob("*.dmp"))[:4]:
+        if cdb.exists():
+            r = subprocess.run([str(cdb), "-z", str(dump), "-c", ".ecxr; kn 40; q"], capture_output=True, text=True, errors="replace", timeout=300)
+            log(dump.name, r.stdout[-5000:])
+    evidence(tag)
+
+
 # --- the window ------------------------------------------------------------
 
 def dump(hwnd, name):
@@ -1272,7 +1316,7 @@ def main():
         attempt("Setup 1.26.0 per user", new_setup, False)
         attempt("Setup 1.26.0 in Program Files", new_setup, True)
     else:
-        attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui}[SCENARIO])
+        attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui, "probe": probe}[SCENARIO])
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=1, ensure_ascii=False), encoding="utf-8")
     with open(os.environ.get("GITHUB_STEP_SUMMARY", OUT / "summary.md"), "a", encoding="utf-8") as f:
         f.write(f"### {SCENARIO}\n\n| check | result |\n|---|---|\n")

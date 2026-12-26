@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: [portable-ntfs, portable-fat32, portable-exfat, setup, engine, defender, interrupted, drives, fips, gui]
+        scenario: [portable-ntfs, portable-fat32, portable-exfat, setup, engine, defender, interrupted, drives, fips, gui, probe]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60
