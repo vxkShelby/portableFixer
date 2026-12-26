@@ -975,6 +975,7 @@ actions:
   - {id: t_read, label_sk: "\u010c\u00edtaj", label_en: Read, risk: SAFE, command: "Write-Output 'read ok'; Write-Output ('caf' + [char]0xE9)"}
   - {id: t_preview, label_sk: N\u00e1h\u013ead, label_en: Preview, risk: SAFE, command: "Write-Output 'done'", preview_command: "Write-Output ('would do it as ' + $env:USERNAME)"}
   - {id: t_fail, label_sk: Zlyh\u00e1, label_en: Fails, risk: SAFE, command: "Write-Output 'nope'; exit 7"}
+  - {id: t_root, label_sk: Kore\u0148, label_en: Root, risk: SAFE, command: "Write-Output $env:PORTABLEFIX_ROOT"}
   - {id: t_problem, label_sk: Probl\u00e9m, label_en: Problem, risk: SAFE, command: "Write-Output 'PFJSON:{\\"findings\\": [{\\"id\\": \\"disk.health\\", \\"severity\\": \\"attention\\", \\"area\\": \\"disk\\", \\"msg_sk\\": \\"Disk\\", \\"msg_en\\": \\"Disk warning\\", \\"fix\\": [\\"t_change\\"]}]}'"}
 """,
     "m91_change": """module_id: m91_change
@@ -1008,7 +1009,7 @@ RUN_SETTINGS = {"language": "en", "allow_modified_modules": True, "custom_preset
 _ALL = ["t_read", "t_preview", "t_fail", "t_change", "t_applied", "t_final", "t_pick", "t_restart", "t_wipe"]
 RUN_PRESETS = {
     "all": {"name": "V\u0161etko", "actions": _ALL, "items": {"t_pick": ["a1"]}}, "safe": {"actions": ["t_read", "t_preview", "t_read"]},
-    "fail": {"name": "f", "actions": ["t_fail", "t_read"]}, "nopick": {"actions": ["t_read", "t_pick"]},
+    "root": {"actions": ["t_root"]}, "fail": {"name": "f", "actions": ["t_fail", "t_read"]}, "nopick": {"actions": ["t_read", "t_pick"]},
     "change": {"name": "c", "actions": ["t_change", "t_applied", "t_final", "t_pick"], "items": {"t_pick": ["b2", "gone", "a1"]}},
     "restart": {"actions": ["t_restart", "t_read", "t_change"]}, "offline": {"actions": ["t_read", "t_offline"]}, "empty": {"actions": []},
     "wipe": {"actions": ["t_read", "t_wipe"]}, "list": [1], "noactions": {"name": "x"}, "badids": {"actions": ["t_read", 1]},
@@ -1018,7 +1019,7 @@ RUN_CASES = [
     ["--preset", "{p}/all.json", "--json"], ["--preset", "{p}/all.json", "--language", "sk", "--job-client", "Nov\u00e1k & syn, " + "x" * 130],
     ["--preset", "shop"], ["--preset=shop", "--live", "--json"], ["--preset", "old", "--json"], ["--preset", "{p}/empty.json", "--json"],
     ["--preset", "{p}/safe.json", "--live", "--json"], ["--preset", "{p}/fail.json", "--live"], ["--preset", "{p}/nopick.json", "--live", "--accept-risk", "MODERATE", "--json"],
-    ["--preset", "{p}/nopick.json", "--json"],
+    ["--preset", "{p}/nopick.json", "--json"], ["--preset", "{p}/root.json", "--live", "--json"],
     ["--preset", "{p}/change.json", "--live", "--json"], ["--preset", "{p}/change.json", "--live", "--accept-risk", "MODERATE"],
     ["--preset", "{p}/change.json", "--live", "--accept-risk=DESTRUCTIVE", "--json", "--language", "sk"],
     ["--preset", "{p}/restart.json", "--live", "--accept-risk", "MODERATE", "--json"], ["--preset", "{p}/restart.json", "--live"],
@@ -1203,14 +1204,15 @@ actions:
 
 
 class Engine:
-    """`pfx engine` started from App\\, as the app starts it: no --root."""
+    """`pfx engine` from App\\ without --root; its working folder is System32, as the app starts it."""
 
     def __init__(self, folder: Path, pfx: Path):
         (folder / "App").mkdir(exist_ok=True)
         exe = folder / "App" / "pfx.exe"
         shutil.copy(pfx, exe)
         self.state, self.seq = folder / "engine-state", 0
-        self.process = subprocess.Popen([str(exe), "engine", "--state-dir", str(self.state)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.process = subprocess.Popen([str(exe), "engine", "--state-dir", str(self.state)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        cwd=Path(os.environ["SystemRoot"]) / "System32")
         # A reply that never comes must not hang the job.
         self.guard = threading.Timer(300, self.process.kill)
         self.guard.start()
@@ -1302,6 +1304,10 @@ def compare_engine(pfx: Path, app: Path) -> int:
             assert dry_run or log[0]["warning_text"] == ", ".join(" ".join(field) for field in accepted.items()), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
+    # The m18 backup actions find the stick by this, whatever the working folder is.
+    assert "PORTABLEFIX_ROOT" not in os.environ, "pfx would only inherit it"
+    root = engine.ask("run", action="t_root", language="en")[-1]
+    assert [os.path.normcase(line) for line in root["output"]] == [os.path.normcase(app)], (root, app)
     checked = engine.ask("check", action="t_change")[-1]
     assert (checked["check_state"], checked["output"]) == ("NOT_APPLIED", ["NOT_APPLIED"]), checked
     listed = engine.ask("items", action="t_pick")[-1]

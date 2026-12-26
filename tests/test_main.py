@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -924,5 +925,8 @@ def test_main_hardens_the_environment_before_anything_starts_a_process(tmp_path,
     events = []
     main_module = _fake_main_env(monkeypatch, tmp_path, events)
     monkeypatch.setattr(main_module, "harden_environment", lambda: events.append("hardened"))
+    monkeypatch.setenv("PORTABLEFIX_ROOT", "planted")
     main_module.main()
     assert events[0] == "hardened"
+    # Where the catalog's scripts find the drive PortableFix runs from.
+    assert os.environ["PORTABLEFIX_ROOT"] == str(main_module.get_base_dir())

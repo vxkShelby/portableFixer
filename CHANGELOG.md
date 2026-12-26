@@ -17,6 +17,10 @@ this repository.
   itself. The cause was its own crash log: it listed what every thread was doing
   for an error that Windows raises and handles by itself.
   `Logs\native_crash.log` now lists only the thread that failed.
+- **Backups to the stick work again.** With the Rust engine, "Back up user data to
+  another drive", the Wi-Fi and Windows key exports, and the list, check and
+  restore of such backups took C: for the drive PortableFix runs from. They
+  refused or found no backup.
 
 ## 1.26.0 - 2026-12-26
 

@@ -707,9 +707,10 @@ tests do not exercise at these sizes or inputs):
   and the Program Files variables, from HKLM (`exec::machine_folders`);
   `TEMP` and `TMP` stay the user's. Elevated this is what `elevation.harden_environment`
   gives Python's children (compared by `tests/differential.rs`); not
-  elevated Python passes its environment unchanged. The working
-  folder is still inherited: `user_restore_from_other_pc` reads the drive
-  PortableFix runs from with `Get-Location`.
+  elevated Python passes its environment unchanged. Both programs set
+  `PORTABLEFIX_ROOT`, the install root: the m18 backup actions read the drive
+  PortableFix runs from there, never from the working folder (System32 for
+  `pfx engine`).
 - **Inherited handles**: the child gets NUL as its stdin and a copy of its output
   pipe and nothing else (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Python passes
   its own stdin on; that of `pfx engine` holds the requests, which a command
@@ -1004,8 +1005,8 @@ Phase 1, hand-over package (`handoff.rs`):
     App Installer package under Program Files after an ACL check. Not elevated,
     the inherited PATH still follows the System folders (the winget alias).
   - **L1** (fixed): a variable whose name is not ASCII is dropped.
-  - **L2** (stays): the child inherits the working folder;
-    `user_restore_from_other_pc` reads the drive PortableFix runs from.
+  - **L2** (stays): the child inherits the working folder: System32
+    under the window's `pfx engine`, the caller's on the command line.
     PowerShell never starts a bare name from the working folder; `cmd.exe` does.
   - **L3** (fixed): `provenance`, `args` and `cleanup_args` of a plan are
     `pub(crate)`; other crates read them through `args()` / `cleanup_args()`.
