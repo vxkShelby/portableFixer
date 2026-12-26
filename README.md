@@ -217,11 +217,10 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   `Reports\<počítač>_<beh>.html/.json` ostáva úplný a bez redakcie (číta ho
   história) a nikdy sa nedostane do balíka ani do exportu diagnostiky.
   Redaguje sa až pri zápise kópie pre klienta a pri ukladaní balíka - auditný log
-  ani `undo.ps1` na USB sa nikdy nemenia. V kópii `undo.ps1` v balíku sa názov
-  počítača a mená používateľov skryjú len v komentároch a hláseniach: príkazy
-  musia vrátiť presné cesty, preto v nich môže zostať cesta s menom používateľa
-  alebo SID účtu. Vstavané reporty Windows v `diagnostics/` sa
-  neredigujú a `diagnostics/README.txt` to povie. Je to maskovanie podľa
+  ani `undo.ps1` na USB sa nikdy nemenia. V kópii `undo.ps1` v balíku sa
+  rovnaké údaje skryjú aj v príkazoch, preto je len na čítanie a po spustení
+  hneď skončí; zmeny vracajte pôvodným skriptom na USB. Vstavané
+  reporty Windows v `diagnostics/` sa neredigujú a `diagnostics/README.txt` to povie. Je to maskovanie podľa
   tvaru hodnoty a anglického názvu vlastnosti (`SerialNumber`, `SSID`),
   nie záruka: hodnota bez takého označenia (napr. v stĺpci tabuľky) môže
   ostať.

@@ -147,9 +147,10 @@ this repository.
 - **A live command-line run with `--json` is never run twice.** When
   `App\pfx.exe` ends with a code that looks as if Windows could not load it, such
   a run now ends with exit code 1 instead of starting again in the Python engine.
-- **A redacted client package no longer names the PC in `undo.ps1`.** The computer
-  name and user names are masked in the copy's comments and messages. Its commands
-  stay exact, so a path with a user name can remain in them.
+- **A redacted client package no longer names the PC or its users in `undo.ps1`.**
+  The computer name, user names and account SIDs are masked in the copy, also in
+  its commands. That copy is for reading only and does not run; undo with the
+  original on the stick, which is not changed.
 - **The build script runs under the Windows FIPS policy.** Its check of the
   Inno Setup compiler used a hash class that the policy blocks.
 - **The README describes the current Job and Settings windows.** Technician name,

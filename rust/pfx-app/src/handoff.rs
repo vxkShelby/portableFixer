@@ -4,12 +4,13 @@
 //!
 //! Only files of that run go in: never the settings, another run's logs, or
 //! anything that resolves outside the state folder. With [`Options::redact`]
-//! PortableFix's own files are masked for the client; the commands of undo.ps1
-//! (it must revert exactly) and the Windows reports are not, and the README says so.
+//! PortableFix's own files are masked for the client (undo.ps1 is then for
+//! reading only); the Windows reports are not, and the README says so.
 
 use crate::json;
 use crate::preflight::built_in_argv;
 use crate::report::html::render_report_html;
+use base64::engine::{general_purpose::STANDARD, Engine};
 use pfx_core::exec::{run_bounded, CancelHandle, RunError, MAX_CAPTURED_BYTES};
 use pfx_core::integrity::sha256_hex;
 use pfx_core::ops::ps_str;
@@ -115,9 +116,9 @@ V súboroch report.html, report.json, audit_log.jsonl a v logoch skenerov sú me
 v cestách, IP a MAC adresy, sériové čísla, časti licenčných kľúčov a názvy
 Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>, názov
 počítača značkou <pc>. Údaje, ktoré technik zadal (technik, klient,
-poznámka), zostali. V undo.ps1 sú názov počítača a mená skryté
-v komentároch a hláseniach; príkazy sú nezmenené, aby vrátil zmeny presne,
-preto v nich môže zostať cesta s menom používateľa alebo SID účtu.
+poznámka), zostali. V undo.ps1 sú rovnaké údaje a SID účtov skryté aj
+v príkazoch, preto je táto kópia len na čítanie a nespustí sa. Postup
+vyššie platí pre pôvodný undo.ps1, ktorý má technik.
 Vstavané reporty Windows v priečinku diagnostics/ (ak je pribalený)
 redigované nie sú.
 
@@ -125,12 +126,15 @@ In report.html, report.json, audit_log.jsonl and the scanner logs, user names in
 and MAC addresses, serial numbers, product-key fragments and Wi-Fi network
 names are replaced by markers such as <user>, <ip> or <serial>, and the
 computer name by <pc>. What the technician entered (technician, client,
-note) stays. In undo.ps1 the computer name and user names are masked in
-comments and messages; its commands are unchanged so that it reverts
-exactly, so a path with a user name or an account SID can remain in them.
+note) stays. In undo.ps1 the same data and account SIDs are masked in the
+commands too, so this copy is for reading only and does not run. The steps
+above are for the original undo.ps1, which the technician has.
 Windows' built-in reports in the diagnostics/ folder (if included) are not
 redacted.
 "#;
+
+/// The first line of a masked undo.ps1.
+const UNDO_COPY_STOP: &str = "throw 'This copy is for reading only: names and account SIDs in it are masked. The technician has the original undo.ps1.'";
 
 /// Added when a scanner log or undo.ps1 could not be read as text, and so not masked.
 const LEFT_OUT_README_NOTE: &str = r#"
@@ -618,30 +622,33 @@ fn mask_user(line: &str, before: &str, after: &str) -> String {
     masked.unwrap_or_else(|| line.to_owned())
 }
 
-/// `_redacted_undo_script`: names masked only in the header, the comment a step
-/// starts with and the "Skipped the HKCU values" message (`ops.undo_script`).
-/// Any other "#" line may be part of a value. The rest stays byte for byte.
+/// `_redacted_undo_script`: masked like the other files, commands too. It then
+/// starts with a stop: run, it could write a masked path back into the registry.
 fn redacted_undo_script(text: &str, keep: &[&str], people: &[&str], hosts: &[&str]) -> String {
-    let (mut header, mut previous) = (true, "");
-    let mut out = Vec::new();
-    for line in text.split('\n') {
-        let code = line.trim_matches(['\u{feff}', '\r']);
-        let comment = code.starts_with('#');
-        header = header && (comment || code.is_empty());
-        out.push(if comment && (header || previous == "& { try {") {
-            // The name on the computer line can be too short for redact_text ("PC").
-            let masked = if code.starts_with("# computer: ") {
-                format!("# computer: {}", redaction::PC)
-            } else {
-                redact_text(code, keep, people, hosts)
-            };
-            line.replacen(code, &masked, 1)
-        } else {
-            mask_user(&mask_user(line, "Skipped the HKCU values of ", " (S-1-"), "Run undo.ps1 as ", ".' }")
-        });
-        previous = code;
+    // How `ps_str` writes a text with a typographic quote (O’Brien).
+    const BEFORE: &str = "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('";
+    const AFTER: &str = "')))";
+    let mut parts = text.strip_prefix('\u{feff}').unwrap_or(text).split(BEFORE);
+    let mut plain = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        let decoded = part
+            .split_once(AFTER)
+            .and_then(|(encoded, rest)| Some((String::from_utf8(STANDARD.decode(encoded).ok()?).ok()?, rest)));
+        match decoded {
+            Some((value, rest)) => plain += &format!("'{}'{rest}", value.replace('\'', "''")),
+            None => plain.extend([BEFORE, part]),
+        }
     }
-    out.join("\n")
+    // Names redact_text cannot know: a computer name too short for it ("PC")
+    // and the account in the "Skipped the HKCU values" message (`ops.undo_script`).
+    let line = |line: &str| {
+        if line.starts_with("# computer: ") {
+            return format!("# computer: {}{}", redaction::PC, if line.ends_with('\r') { "\r" } else { "" });
+        }
+        mask_user(&mask_user(line, "Skipped the HKCU values of ", " (S-1-"), "Run undo.ps1 as ", ".' }")
+    };
+    let text = plain.split('\n').map(line).collect::<Vec<_>>().join("\n");
+    format!("\u{feff}{UNDO_COPY_STOP}\r\n{}", redact_text(&text, keep, people, hosts))
 }
 
 fn write_redacted_sources(
@@ -1137,6 +1144,20 @@ mod tests {
         assert!(matches!(build(&folder, RUN, &Options::default(), &cancel), Err(HandoffError::Io(_))));
         assert_eq!(files_in(&folder), ["out.zip", "state"]);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_masked_undo_script_names_nobody_and_does_not_run() {
+        let quoted = ps_str("C:\\Users\\O\u{2019}Brien\\x");
+        let script = format!(
+            "\u{feff}# computer: PC\r\nCopy-Item {quoted} 'C:\\Users\\Ján Kováč\\x'\r\n\
+             'HKU\\S-1-5-21-1-2-3-1001_Classes' 'C:\\Users\\Public\\x'\r\n"
+        );
+        let expected = format!(
+            "\u{feff}{UNDO_COPY_STOP}\r\n# computer: <pc>\r\nCopy-Item 'C:\\Users\\<user>\\x' 'C:\\Users\\<user>\\x'\r\n\
+             'HKU\\S-1-5-21-<sid>-1001_Classes' 'C:\\Users\\Public\\x'\r\n"
+        );
+        assert_eq!(redacted_undo_script(&script, &[], &[], &[]), expected);
     }
 
     #[cfg(windows)]
