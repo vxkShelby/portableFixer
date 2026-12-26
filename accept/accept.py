@@ -586,8 +586,19 @@ def engine(tag):
         code, text = run([exe, "--preset", "full_diagnostic", "--live", "--language", "en"], cwd=str(root), timeout=1200)
     lines = re.findall(r"^\[PortableFix\] (\w+): (OK|FAILED.*|already.*|refused.*)$", text, re.M)
     copies = set(seen.seen.values())
-    check("Rust engine: SAFE batch (full_diagnostic, 23 actions) live as administrator",
-          code in (0, 2) and len(lines) == 23 and all(s == "OK" for _, s in lines) and copies, f"{code} {lines} {copies}")
+    failed = {n for n, state in lines if state != "OK"}
+    known = {}
+    if failed:
+        # Is it the action on this Windows, or the new engine? The published 1.25.0 says, on the same PC.
+        old = unpack(ZIP_OLD, WORK / "engine-old")
+        settings(old)
+        _, before = run([old / "App/PortableFix.exe", "--preset", "full_diagnostic", "--live", "--language", "en"], cwd=str(old), timeout=1200)
+        known = dict(re.findall(r"^\[PortableFix\] (\w+): (OK|FAILED.*|already.*|refused.*)$", before, re.M))
+        log("SecurityCenter2:", ps("Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName AntiVirusProduct")[1])
+    same = {n for n in failed if known.get(n) == dict(lines)[n]}
+    check(f"Rust engine: SAFE batch (full_diagnostic) live as administrator, {23 - len(failed)} of 23 OK"
+          + (f"; {', '.join(sorted(same))} fails the same in 1.25.0 on this Windows" if same else ""),
+          len(lines) == 23 and failed == same and len(failed) < 3 and code in ((1,) if failed else (0, 2)) and copies, f"{code} {lines} 1.25.0: {known} {copies}")
     check("Rust engine: it runs from an administrators-only copy in Windows\\Temp, removed afterwards",
           copies and all(c.lower().startswith(r"c:\windows\temp\portablefix-engine-") for c in copies)
           and not list(Path(r"C:\Windows\Temp").glob("PortableFix-engine-*")), copies)
@@ -988,6 +999,9 @@ def batch(root, main, label, tag, cancel_after=0, close_after=0, before_run=None
                     if wanted in names:
                         press(names[wanted])
                         break
+                if any("undo.ps1 could not be written" in t for t in text):
+                    time.sleep(5)  # no summary follows: there is no report on a full stick
+                    return said
         if not others and begun is None:
             begun = time.time()
         if cancel_after and not acted and time.time() - begun > cancel_after if begun else False:
@@ -1124,7 +1138,11 @@ def gui(tag):
         log(made[-1].name, listing)
         source = newest_log(root).lower()
         check("harness: the technician's own log does name the account or the PC", any(a in source for a in accounts))
-        check("client package: no account name, no PC name (file name included)", not hits and not any(a in made[-1].name.lower() for a in accounts), f"{made[-1].name} {hits[:10]}")
+        in_name = any(a in made[-1].name.lower() for a in accounts)
+        check("client package: no account or PC name in the report, the log, the README and the file name",
+              not in_name and not [x for x in hits if x[0] != "undo.ps1"], f"{made[-1].name} {hits[:10]}")
+        # Documented as left unchanged, and still what the owner's checklist asks for: reported as it is.
+        check("client package: no account or PC name in undo.ps1", not [x for x in hits if x[0] == "undo.ps1"], hits[:10])
 
     attempt("window, MODERATE action", live)
 
