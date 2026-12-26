@@ -1,5 +1,6 @@
-"""python accept/verdict.py <run id>: every check of a run, from its result files, not from its colour."""
+"""python accept/verdict.py <run id>...: every check, a later run replacing the same job of an earlier one, from its result files, not from its colour."""
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,12 @@ SCENARIOS = """portable-ntfs@1.25.0 portable-ntfs@1.26.0 portable-fat32@1.25.0 p
 defender@1.26.0 interrupted@1.26.0 drives@1.26.0 fips@1.26.0 gui@1.26.0 probe@1.26.0 signatures@1.26.0 user_backup@1.26.0 changes@1.26.0""".split()
 sys.stdout.reconfigure(encoding="utf-8")
 folder = Path(tempfile.mkdtemp())
-subprocess.run(["gh", "run", "download", sys.argv[1], "-R", "vxkShelby/portableFixer", "-p", "out-*", "-D", str(folder)], check=False)
+for run in sys.argv[1:]:
+    part = folder / run
+    subprocess.run(["gh", "run", "download", run, "-R", "vxkShelby/portableFixer", "-p", "out-*", "-D", str(part)], check=False)
+    for job in part.glob("out-*"):
+        shutil.rmtree(folder / job.name, ignore_errors=True)
+        job.rename(folder / job.name)
 rows, bad = {}, 0
 for system in ("windows-2022", "windows-2025"):
     for scenario in SCENARIOS:

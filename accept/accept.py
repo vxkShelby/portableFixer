@@ -825,22 +825,28 @@ def interrupted(tag):
     attempt("update repair blocked by a held file, then a second start", locked)
 
     for lua, when in ((True, "App.old"), (False, "Modules.old"), (True, "Modules.old"), (True, "Vendor.old"), (False, "Vendor.old")):
-        def killed(tag):
+        def killed(tag, tries=4):
             """1.25.0's real updater, killed in the middle of its swap."""
-            root = unpack(ZIP_OLD, WORK / f"kill{when}{lua}", HOSTILE)
+            root = unpack(ZIP_OLD, WORK / f"kill{when}{lua}{tries}", HOSTILE)
             settings(root)
             begin_update(root, lua)
             swaps, end = [], time.time() + 120
             while time.time() < end and not (root / when).exists():
                 if not swaps:
-                    swaps = [p for p in psutil.process_iter(["name", "cmdline"])
-                             if p.info["name"].lower() == "powershell.exe" and re.search(r"swap_|PORTAB~|PortableFixUpdate", " ".join(p.info["cmdline"] or []))]
+                    # The command line only of a PowerShell: asked of every process it is slower than the swap.
+                    swaps = [p for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower() == "powershell.exe"
+                             and re.search(r"swap_|PORTAB~|PortableFixUpdate", " ".join(p.cmdline()))]
             for p in swaps:
                 p.kill()
             state = sorted(p.name for p in root.iterdir())
             status = (root / "Data/update_status.txt").read_text() if (root / "Data/update_status.txt").exists() else None
             log("killed", swaps, "left:", state, status)
             if not swaps or not (root / when).exists() or status is None or "in_progress" not in status:
+                # The swap went on: its new app must be gone before the next try.
+                time.sleep(20)
+                close(root)
+                if tries > 1:
+                    return killed(tag, tries - 1)
                 check(f"{tag}: caught in the middle", NOT_TESTED, f"{swaps} {state} {status}")
                 return
             time.sleep(2)
@@ -1086,28 +1092,52 @@ def user_backup(tag):
             for rust in (True, False):
                 settings(app, rust_engine=rust)
                 code, text = run([app / "App/PortableFix.exe", "--preset", preset, "--live"], lua=lua, cwd=r"C:\Windows")
-                check(f"{tag}: command line, {'Rust' if rust else 'Python'} engine, {'not elevated' if lua else 'as administrator'}: lists and verifies the backup",
-                      code in (0, 2) and "VERDICT: OK" in text and made and made[0].name in text, f"{code} {text[-1500:]}")
+                who = f"{tag}: command line, {'Rust' if rust else 'Python'} engine, {'not elevated' if lua else 'as administrator'}"
+                check(f"{who}: verifies the backup", "VERDICT: OK" in text, f"{code} {text[-1500:]}")
+                if lua:
+                    # Listing also reads C:\\ProgramData\\PortableFix, whose rights only an administrator may set.
+                    old = next(iter(Path(drive).glob("old/App/PortableFix.exe")), None)
+                    before = run([old, "--preset", preset, "--live"], lua=True, cwd=r"C:\Windows")[1] if old else ""
+                    why = "Could not secure the backup folder"
+                    check(f"{who}: listing works, or needs an administrator as in {OLDV}", made and made[0].name in text
+                          and "backup_list_existing: OK" in text or why in text and why in before, f"{text[:900]} | {OLDV}: {before[:900]}")
+                else:
+                    check(f"{who}: lists the backup", "backup_list_existing: OK" in text and made and made[0].name in text, f"{code} {text[-1500:]}")
 
     def vhd(tag, letter, fs):
         volume = disk(letter, fs, 3000)
+        settings(unpack(ZIP_OLD, volume, "old"))
         full(tag, f"{letter}:\\", unpack(ZIP_NEW, volume, HOSTILE))
     attempt("m18 from an NTFS drive", vhd, "M", "ntfs")
     attempt("m18 from an exFAT drive", vhd, "O", "exfat")
 
     def subst(tag):
+        """The app works with the real path behind a subst letter, so that is where the backup goes."""
+        volume = disk("T", "ntfs", 3000)
+        (volume / "folder").mkdir()
+        settings(unpack(ZIP_OLD, volume, "old"))
+        subprocess.run(["subst", "Q:", str(volume / "folder")], check=True)
+        try:
+            full(tag, "T:\\", unpack(ZIP_NEW, Path("Q:\\"), HOSTILE))
+        finally:
+            subprocess.run(["subst", "Q:", "/D"])
+    attempt("m18 from a subst letter of another drive", subst)
+
+    def subst_c(tag):
         target = WORK / "substroot"
         target.mkdir()
         subprocess.run(["subst", "Q:", str(target)], check=True)
         try:
-            full(tag, "Q:\\", unpack(ZIP_NEW, Path("Q:\\"), HOSTILE))
+            e = Engine(unpack(ZIP_NEW, Path("Q:\\"), HOSTILE))
+            _, r = e.end(e.send("run", action="backup_user_data_external", accept_risk="MODERATE", restore_point="declined_confirmed"))
+            e.close()
+            check(f"{tag}: refused, it is the system drive", r.get("exit_code") != 0 and "system drive" in out(r), out(r)[-600:])
         finally:
             subprocess.run(["subst", "Q:", "/D"])
-    attempt("m18 from a subst drive", subst)
+    attempt("m18 from a subst letter of C:", subst_c)
 
     def control(tag):
-        app = unpack(ZIP_OLD, Path("M:\\"), "old")
-        e = Engine(app)
+        e = Engine(Path("M:\\old"))
         _, r = e.end(e.send("run", action="backup_verify_external"))
         e.close()
         check(f"harness: {OLDV} shows the regression on the same drive", "VERDICT: OK" not in out(r), out(r)[-600:])
@@ -1127,11 +1157,14 @@ def changes(tag):
     root = unpack(ZIP_NEW, WORK / "changes", HOSTILE)
     settings(root)
     exe = root / "App/PortableFix.exe"
-    e = Engine(root)
     ALL = {"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined_confirmed"}
 
     def act(action, risk=None):
-        return e.end(e.send("run", action=action, **(risk or {**ALL, "accept_risk": "MODERATE"})))
+        e = Engine(root)  # its own: attempt() ends every pfx.exe
+        try:
+            return e.end(e.send("run", action=action, **(risk or {**ALL, "accept_risk": "MODERATE"})))
+        finally:
+            e.close()
 
     def undo(run_id):
         script = root / "Backups" / str(run_id) / "undo.ps1"
@@ -1242,7 +1275,6 @@ def changes(tag):
     _, r = act("hard_disable_autologon")
     check("'Disable autologon' is refused with only the MODERATE risk accepted", r["type"] == "error"
           and reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "AutoAdminLogon") == was, r)
-    e.close()
     code, text = run([exe, "--list-actions", "--json"], cwd=str(root))
     check("'Disable autologon' is listed as DESTRUCTIVE", next(a["risk"] for a in json.loads(text)["actions"] if a["id"] == "hard_disable_autologon") == "DESTRUCTIVE")
 

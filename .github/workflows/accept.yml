@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: ["portable-ntfs@1.25.0", "portable-ntfs@1.26.0", "portable-fat32@1.25.0", "portable-fat32@1.26.0", "portable-exfat@1.25.0", "portable-exfat@1.26.0", "setup@1.25.0", "setup@1.26.0", "engine@1.26.0", "defender@1.26.0", "interrupted@1.26.0", "drives@1.26.0", "fips@1.26.0", "gui@1.26.0", "probe@1.26.0", "signatures@1.26.0", "user_backup@1.26.0", "changes@1.26.0"]
+        scenario: ["interrupted@1.26.0", "user_backup@1.26.0", "changes@1.26.0"]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60
