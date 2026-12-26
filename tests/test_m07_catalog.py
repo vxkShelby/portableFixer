@@ -213,7 +213,8 @@ def _run_signed_view(tmp, registry, tasks, signatures, shortcuts, get_item_prope
         "if (-not $s) { return [pscustomobject]@{ Status = 'NotSigned'; SignerCertificate = $null; IsOSBinary = $false } }; "
         "if ($s[0] -eq 'THROW') { throw [System.UnauthorizedAccessException]::new('Prístup bol odmietnutý.') }; "
         "[pscustomobject]@{ Status = $s[0]; SignerCertificate = $(if ($s[1]) { [pscustomobject]@{ Subject = $s[1]; Issuer = $s[2] } }); IsOSBinary = $s[3] } }",
-        "function New-Object { [CmdletBinding()] param([string] $ComObject) "
+        "function New-Object { [CmdletBinding()] param([Parameter(Position = 0)][string] $TypeName, [string] $ComObject) "
+        "if ($TypeName -eq 'Security.Cryptography.SHA256CryptoServiceProvider') { return Microsoft.PowerShell.Utility\\New-Object $TypeName }; "
         "if ($ComObject -ne 'WScript.Shell') { exit 98 }; $o = [pscustomobject]@{}; "
         "Add-Member -InputObject $o -MemberType ScriptMethod -Name CreateShortcut -Value { param($p) "
         "$l = $FakeLnk[$p]; [pscustomobject]@{ TargetPath = $(if ($l) { $l[0] } else { '' }); Arguments = $(if ($l) { $l[1] } else { '' }) } }; $o }",
