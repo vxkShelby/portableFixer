@@ -231,22 +231,6 @@ fn catalog(args: &Args) -> ExitCode {
     }
 }
 
-/// Why a catalog of another release is refused: its signature is good, but it
-/// could be an older one, put on the stick for what it still allowed. (Its
-/// files are read after this: the parent and the app folder's ACL guard that.)
-fn other_version(root: &Path) -> Option<String> {
-    let raw = std::fs::read(root.join(MANIFEST)).ok()?;
-    let keys = release_keys();
-    let body = String::from_utf8_lossy(verified_body(&raw, &keys)?).into_owned();
-    version_refusal(parse_manifest_version(&body).as_deref())
-}
-
-fn version_refusal(signed: Option<&str>) -> Option<String> {
-    let ours = pfx_app::app_version();
-    let same = signed.is_some_and(|v| update::parse_version(v).is_ok_and(|v| Ok(v) == update::parse_version(ours)));
-    (!same).then(|| format!("the signed manifest is of version {}, this is pfx {ours}", signed.unwrap_or("(none)")))
-}
-
 /// [`load_modules`] for a command that starts PowerShell.
 fn runnable_catalog(args: &Args) -> Result<Catalog, String> {
     match exec_refusal(is_elevated(), args.verified) {
@@ -964,14 +948,6 @@ mod tests {
         assert!(Path::new(args.state_dir.as_deref().unwrap()).is_absolute());
         // A release build starts nothing from an unverified catalog; a debug (development) build may.
         assert_eq!(exec_refusal(false, false).is_some(), !cfg!(debug_assertions));
-    }
-
-    #[test]
-    fn a_manifest_of_another_version_is_refused() {
-        assert_eq!(version_refusal(Some(pfx_app::app_version())), None);
-        for other in [Some("1.0.0"), Some("999.0"), Some("x"), None] {
-            assert!(version_refusal(other).unwrap().contains("the signed manifest is of version"));
-        }
     }
 
     #[test]

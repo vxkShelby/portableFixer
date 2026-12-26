@@ -3,12 +3,7 @@
 //! and processes start only through `pfx_core::exec`.
 #![forbid(unsafe_code)]
 
-/// `version.APP_VERSION`, read from the Python source: a release raises it in one place.
-pub fn app_version() -> &'static str {
-    let source = include_str!("../../../portablefix/version.py");
-    let quoted = source.split_once("APP_VERSION = \"").and_then(|(_, rest)| rest.split_once('"'));
-    quoted.expect("version.py names the version").0
-}
+pub use pfx_core::app_version;
 
 pub mod batch;
 pub mod batch_resume;

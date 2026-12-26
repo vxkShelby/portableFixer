@@ -305,9 +305,6 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
     if let Some(why) = crate::query::engine_refusal() {
         return Err(format!("refused: {why}"));
     }
-    if let Some(why) = crate::other_version(&args.root) {
-        return Err(format!("refused: {why}"));
-    }
     let catalog = crate::runnable_catalog(args)?;
     crate::note_state_dir(args.state_dir.as_ref().map_or(&args.root, |dir| Path::new(dir)));
     let current = Current::default();

@@ -67,6 +67,7 @@ from portablefix.i18n import _STRINGS  # noqa: E402
 from portablefix.module_engine import load_all_modules, load_catalog  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
+from portablefix.version import APP_VERSION  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_redaction_oracle  # noqa: E402
@@ -519,7 +520,7 @@ def elevated_catalog(tmp: Path) -> dict:
 
     def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
         lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
-        return {"Data/SHA256SUMS": signing.sign(lines.encode(), seed).decode()}
+        return {"Data/SHA256SUMS": signing.sign(f"#portablefix-version:{APP_VERSION}\n{lines}".encode(), seed).decode()}
 
     signed = shipped | manifest(shipped)
     trees = {

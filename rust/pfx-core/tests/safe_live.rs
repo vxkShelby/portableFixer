@@ -41,7 +41,7 @@ fn signed_tree(name: &str) -> (PathBuf, [u8; 32]) {
     // as C:\Users in disk_space_by_folder_report, and only while Rust runs.
     let base = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
     let root = base.join(format!("pfx-{name}-{}", std::process::id()));
-    let mut manifest = String::new();
+    let mut manifest = format!("#portablefix-version:{}\n", pfx_core::app_version());
     let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Modules");
     copy(&modules, &root.join("Modules"), "Modules", &mut manifest);
     let key = SigningKey::from_bytes(&[7; 32]);
