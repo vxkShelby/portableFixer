@@ -52,12 +52,14 @@ _GENERIC_ACCOUNTS = _SHARED_PROFILES | {
 # : C:\Users\Jan Novak", a Format-Table row) may be a full name of up to three
 # words when the value ends there - at the line end, a quote or a column gap
 # of two spaces; otherwise it ends at whitespace, because the rest of the
-# line may be ordinary text.
+# line may be ordinary text. 'C:\Users\Public' in quotes is a shared folder even
+# with a "\" later on the line. '' is a quote inside a PowerShell literal (O''Brien).
 _USER_PATH = re.compile(
     r"(?P<prefix>(?<![A-Za-z])(?:[A-Za-z]:|\\{2,4}[^\\/\s]+\\{1,2}[A-Za-z]\$)(?P<sep>\\\\|\\|/)Users(?P=sep))"
+    r"(?!(?:public|default|default user|all users|defaultapppool)')"
     r"(?:(?P<name>[^\\/:*?\"<>|\r\n\t]+?)(?=(?P=sep))"
-    r"|(?P<full>[^\\/:*?\"<>|\s'&;,)\]]+(?: [^\\/:*?\"<>|\s'&;,)\]]+){1,2})(?=[ \t]*(?:[\r\n\"']|$)|[ \t]{2})"
-    r"|(?P<tail>[^\\/:*?\"<>|\s'&;,)\]]+))",
+    r"|(?P<full>(?:[^\\/:*?\"<>|\s'&;,)\]]|'')+(?: (?:[^\\/:*?\"<>|\s'&;,)\]]|'')+){1,2})(?=[ \t]*(?:[\r\n\"']|$)|[ \t]{2})"
+    r"|(?P<tail>(?:[^\\/:*?\"<>|\s'&;,)\]]|'')+))",
     re.IGNORECASE,
 )
 
@@ -164,8 +166,9 @@ _WORKGROUP = "workgroup"
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # The machine-unique part of an account SID (target_user.sid, HKU paths).
 # The RID stays - it tells accounts apart. An Entra ID (AzureAD) account's
-# S-1-12-1-... is all derived from its object ID: no RID to keep.
-_SID = re.compile(r"\bS-1-(?P<auth>5-21|12-1)(?:-\d+){3}(?P<rid>-\d+)?\b")
+# S-1-12-1-... is all derived from its object ID: no RID to keep. "_" is an
+# edge: HKU\<sid>_Classes.
+_SID = re.compile(r"(?<![^\W_])S-1-(?P<auth>5-21|12-1)(?:-\d+){3}(?P<rid>-\d+)?(?![^\W_])")
 
 # The server of a UNC path (\\FILESRV01\share, a JSON-escaped \\\\FILESRV01\\),
 # where a path value starts - not \\?\ or \\.\ device paths, and not the

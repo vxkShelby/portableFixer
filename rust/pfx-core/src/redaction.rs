@@ -211,9 +211,10 @@ pattern!(
     true,
     concat!(
         r#"(?P<prefix>(?<![A-Za-z])(?:[A-Za-z]:|\\{2,4}[^\\/\s]+\\{1,2}[A-Za-z]\$)(?P<sep>\\\\|\\|/)Users(?P=sep))"#,
+        r#"(?!(?:public|default|default user|all users|defaultapppool)')"#,
         r#"(?:(?P<name>[^\\/:*?"<>|\r\n\t]+?)(?=(?P=sep))"#,
-        r#"|(?P<full>[^\\/:*?"<>|\s'&;,)\]]+(?: [^\\/:*?"<>|\s'&;,)\]]+){1,2})(?=[ \t]*(?:[\r\n"']|$)|[ \t]{2})"#,
-        r#"|(?P<tail>[^\\/:*?"<>|\s'&;,)\]]+))"#,
+        r#"|(?P<full>(?:[^\\/:*?"<>|\s'&;,)\]]|'')+(?: (?:[^\\/:*?"<>|\s'&;,)\]]|'')+){1,2})(?=[ \t]*(?:[\r\n"']|$)|[ \t]{2})"#,
+        r#"|(?P<tail>(?:[^\\/:*?"<>|\s'&;,)\]]|'')+))"#,
     )
 );
 const IPV4_SRC: &str = r"(?<![^\W_])(?<!\.)(?:\d{1,3}\.){3}\d{1,3}(?![^\W_]|\.\d)";
@@ -283,7 +284,7 @@ pattern!(
         + VALUE
 );
 pattern!(EMAIL_RE, false, r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+");
-pattern!(SID_RE, false, r"\bS-1-(?P<auth>5-21|12-1)(?:-\d+){3}(?P<rid>-\d+)?\b");
+pattern!(SID_RE, false, r"(?<![^\W_])S-1-(?P<auth>5-21|12-1)(?:-\d+){3}(?P<rid>-\d+)?(?![^\W_])");
 pattern!(UNC_HOST, false, r#"(?<![^\s"'=(,\[])(?P<lead>\\{2}|\\{4})(?P<host>[A-Za-z0-9][\w.-]*)(?=\\|[\s"',;)\]]|$)"#);
 pattern!(AZUREAD_USER, true, r"(?<![\w\\])(?P<domain>AzureAD)(?P<sep>\\{1,2})(?P<user>[\w.@-]+)");
 pattern!(
@@ -1667,6 +1668,8 @@ mod tests {
             ("call jan+pc@firma-x.co.uk today", "call <email> today"),
             ("User SID S-1-5-21-1234567890-987654321-55555-1001 here", "User SID S-1-5-21-<sid>-1001 here"),
             (r"HKU\S-1-5-21-1234567890-987654321-55555\Software", r"HKU\S-1-5-21-<sid>\Software"),
+            (r"HKU\S-1-12-1-11-22-33-44_Classes", r"HKU\S-1-12-1-<sid>_Classes"),
+            (r"'C:\Users\Public' 'a\b' 'C:\Users\Ján Kováč\x'", r"'C:\Users\Public' 'a\b' 'C:\Users\<user>\x'"),
             ("S-1-5-18 and S-1-5-32-544", "S-1-5-18 and S-1-5-32-544"),
             (r"\\PC01\c$\Users\jano\Desktop", r"\\<pc>\c$\Users\<user>\Desktop"),
             (r#"{"p": "\\\\PC01\\c$\\Users\\jano\\x"}"#, r#"{"p": "\\\\<pc>\\c$\\Users\\<user>\\x"}"#),
