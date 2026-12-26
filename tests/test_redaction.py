@@ -322,11 +322,11 @@ def test_pathological_inputs_stay_fast():
     assert time.monotonic() - started < 20
 
 
-def test_job_tooltip_says_undo_ps1_is_not_redacted():
+def test_job_tooltip_says_undo_ps1_commands_are_not_redacted():
     from portablefix.i18n import translate
 
-    assert "undo.ps1 sa kopíruje bez zmeny" in translate("job_redact_tooltip", "sk")
-    assert "undo.ps1 is copied unchanged" in translate("job_redact_tooltip", "en")
+    assert "príkazy ostanú presné" in translate("job_redact_tooltip", "sk")
+    assert "its commands stay exact" in translate("job_redact_tooltip", "en")
 
 
 def test_account_names_takes_the_account_part_of_domain_names():

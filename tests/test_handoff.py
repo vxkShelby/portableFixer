@@ -649,13 +649,47 @@ def test_redacted_package_masks_report_and_audit_log_but_not_the_originals(tmp_p
         "Joined <ssid>",
     ]
     assert entries[0]["run_id"] == RUN and entries[0]["hostname"] == "<pc>"
-    # undo.ps1 must keep working: it is copied as it is.
+    # undo.ps1 must keep working: its commands are copied as they are.
     assert files["undo.ps1"] == undo
     readme = files["README.txt"].decode("utf-8-sig")
     assert "REDIGOVANÉ PRE KLIENTA" in readme and "REDACTED FOR THE CLIENT" in readme
-    assert "undo.ps1 je nezmenený" in readme and "undo.ps1 is unchanged" in readme
+    assert "príkazy sú nezmenené" in readme and "its commands are unchanged" in readme
     # The files on the stick are exactly as they were.
     assert {p: p.read_bytes() for p in originals} == originals
+
+
+def test_redacted_package_masks_names_in_undo_comments_but_not_in_commands(tmp_path):
+    script = (
+        "\ufeff# PortableFix undo script\r\n# run_id: {run}\r\n# computer: {pc}\r\n"
+        "# full report: C:\\Users\\{user}\\PF\\Reports\\{report}.html\r\n\r\n"
+        "$__pfUndoFailed = 0\r\n# undo step 1 of 2\r\n& {{ try {{\r\n"
+        "# a: restores the state (C:\\Users\\{user}\\PF\\a.json)\r\n& {{\r\n"
+        "Write-Output ('Skipped the HKCU values of {account} (S-1-5-21-1-2-3-1001): x. Run undo.ps1 as an administrator.') }}\r\n"
+        "Write-Output 'Skipped the HKCU values of {account} (S-1-5-21-1-2-3-1001): y. Run undo.ps1 as {account}.' }}\r\n"
+        "$v = 'C:\\Users\\jnovak\\x\r\n# C:\\Users\\jnovak\\y'\r\n"
+    )
+    for host in ("DIELNA-PC01", "PC"):
+        state = tmp_path / host
+        _write_run(state, host=host)
+        path = state / "Backups" / RUN / "undo.ps1"
+        original = script.format(run=RUN, pc=host, user="jnovak", report=f"{host}_{RUN}", account=f"{host}\\jnovak").encode()
+        path.write_bytes(original)
+
+        redacted = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "r.zip", redact=True))
+        full = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "f.zip"))
+
+        assert redacted["undo.ps1"].decode() == script.format(
+            run=RUN, pc="<pc>", user="<user>", report="<pc>", account="<user>")
+        assert full["undo.ps1"] == path.read_bytes() == original
+
+
+def test_redacted_package_leaves_out_an_undo_script_that_is_not_utf8(tmp_path):
+    state = tmp_path / "state"
+    _write_run(state)
+    (state / "Backups" / RUN / "undo.ps1").write_bytes("# computer: X".encode("utf-16"))
+    files = _zip_texts(handoff.build_handoff_zip(state, HOST, RUN, tmp_path / "out.zip", redact=True))
+    assert "undo.ps1" not in files
+    assert "\r\n  undo.ps1\r\nTieto" in files["README.txt"].decode("utf-8-sig")
 
 
 def test_redacted_package_masks_this_pcs_profile_names_everywhere(tmp_path, monkeypatch):
