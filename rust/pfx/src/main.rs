@@ -182,17 +182,19 @@ fn default_root(exe: &Path) -> Option<PathBuf> {
 /// resolved, as in Python), never from the current folder, and every path is
 /// absolute before it reaches a script. It only says where the catalog is
 /// looked for; [`load_modules`] decides whether that one is trusted.
+/// PowerShell gets it as PORTABLEFIX_ROOT, since its working folder may be System32.
 fn absolute_root(mut root: PathBuf) -> Result<PathBuf, String> {
     if root.as_os_str().is_empty() {
         let exe = std::env::current_exe().map_err(|e| format!("the folder of pfx.exe: {e}"))?;
         root = pfx_core::temp::resolve(&exe).and_then(|exe| default_root(&exe)).ok_or("the folder of pfx.exe")?;
     }
-    let root = std::path::absolute(&root).map_err(|e| format!("--root: {e}"))?;
-    if !is_elevated() {
-        return Ok(root);
+    let mut root = std::path::absolute(&root).map_err(|e| format!("--root: {e}"))?;
+    if is_elevated() {
+        // One folder for the whole run: a link in the path cannot be turned elsewhere after the check.
+        root = pfx_core::temp::resolve(&root).ok_or(format!("--root: {}", root.display()))?;
     }
-    // One folder for the whole run: a link in the path cannot be turned elsewhere after the check.
-    pfx_core::temp::resolve(&root).ok_or(format!("--root: {}", root.display()))
+    std::env::set_var("PORTABLEFIX_ROOT", &root);
+    Ok(root)
 }
 
 /// The modules, and why others did not load.

@@ -285,7 +285,7 @@ pub fn find_artefacts(
         let cutoff = now.saturating_sub(days.saturating_mul(86_400 * SECOND));
         found.retain(|a| a.when < cutoff);
     }
-    if let Some(pc) = pc.filter(|pc| !pc.is_empty()) {
+    if let Some(pc) = pc {
         let pc = casefold(pystr::strip(pc));
         found.retain(|a| casefold(&a.hostname) == pc);
     }

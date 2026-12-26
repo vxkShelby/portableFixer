@@ -3,6 +3,7 @@
 use crate::query::{Answer, App, Query, EXIT_ERROR, EXIT_OK};
 use pfx_app::state::{open_error, python_file};
 use pfx_app::{retention, visits};
+use pfx_core::pystr;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -33,6 +34,10 @@ pub fn purge(query: &Query, state_dir: &Path) -> Result<Answer, String> {
     if query.older_than.is_some_and(|days| days < 0) {
         return Err("--older-than: DAYS must be 0 or more".into());
     }
+    if query.pc.as_deref().is_some_and(|pc| pystr::strip(pc).is_empty()) {
+        // An empty variable in a script, not "every PC".
+        return Err("--pc: NAME must not be empty".into());
+    }
     let mut lines = Vec::new();
     if retention::bitlocker_unprotected(state_dir) == Some(true) {
         lines.push(
@@ -44,7 +49,7 @@ pub fn purge(query: &Query, state_dir: &Path) -> Result<Answer, String> {
     // The m18 actions write to the root of the drive the app runs from.
     let stick_root = query.root.ancestors().last();
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_micros() as i64;
-    let found = retention::find_artefacts(state_dir, stick_root, query.older_than, Some(&query.pc), now);
+    let found = retention::find_artefacts(state_dir, stick_root, query.older_than, query.pc.as_deref(), now);
     lines.extend(found.iter().map(|a| format!("[PortableFix]   {}", retention::describe(a))));
     let total = retention::format_size(found.iter().map(|a| a.size).sum());
     if !query.yes {

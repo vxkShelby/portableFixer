@@ -1948,23 +1948,11 @@ class MainWindow(
         """Continues a batch saved before a restart (research G03). main.py
         asked the technician first; this selects what was left and opens the
         review screen - the batch starts only when it is confirmed there."""
-        if self._batch_start_blocked():
-            return
-        known = [aid for aid in pending.action_ids if aid in self._action_checkboxes]
-        missing = [aid for aid in pending.action_ids if aid not in self._action_checkboxes]
-        if missing:
-            # An update between the halves dropped or renamed an action.
-            self._log_system_event(
-                "resume_skipped", None,
-                f"Not in this version's catalog, not continued: {', '.join(missing)}.",
-            )
-        if not known:
-            batch_resume.discard_pending(self.state_dir)
-            return
         job = pending.job
         self._set_job(job.get("technician") or self.settings.technician_name, job.get("client", ""), job.get("note", ""))
         # Same run_id: undo.ps1 is rewritten for it, so it must keep the
-        # first half's steps (and the hive backups it points to).
+        # first half's steps (and the hive backups it points to) - also when
+        # nothing is continued below and another batch runs in this window.
         if not undo.saved_steps_verified(self.state_dir, self.run_id, list(reversed(pending.undo_steps))):
             self._undo_steps_verified = False
         self._undo_steps = list(pending.undo_steps) + self._undo_steps
@@ -1981,6 +1969,19 @@ class MainWindow(
             )
             self._append_console(self._t("resume_hive_backup_missing").format(paths=", ".join(missing_hives)))
         self._hive_backups = hive_backups + self._hive_backups
+        if self._batch_start_blocked():
+            return
+        known = [aid for aid in pending.action_ids if aid in self._action_checkboxes]
+        missing = [aid for aid in pending.action_ids if aid not in self._action_checkboxes]
+        if missing:
+            # An update between the halves dropped or renamed an action.
+            self._log_system_event(
+                "resume_skipped", None,
+                f"Not in this version's catalog, not continued: {', '.join(missing)}.",
+            )
+        if not known:
+            batch_resume.discard_pending(self.state_dir)
+            return
         self._resume_mode_note = ""
         if self.settings.dry_run != pending.dry_run:
             # The continued batch runs in the mode of its first half - but

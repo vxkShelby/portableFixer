@@ -15,12 +15,12 @@ from portablefix.module_engine import load_module
 from report_rig import ps_quote, registry_stub, run_ps
 
 MODULES = Path(__file__).resolve().parent.parent / "Modules"
-# These compare the current state instead of the backup's age: a backup of any
-# age is kept while the PC still is as the action left it.
-STATE_MODULES = {"m13_debloat", "m14_printing", "m18_user_backup", "m19_win_features"}
+# Printers this action removed in an earlier visit and that are still missing
+# stay in the backup on purpose (the descriptions say so), whatever its age.
+STATE_MODULES = {"m14_printing"}
 # `$bk = "...\\name.json"`, with or without the user's SID in the name; a name
 # built from a timestamp is a new file on every run and does not match.
-FIXED_NAME = re.compile(r"\$(\w+) = [^;]*?['\"\\](\w+?)(?:_\$sid|_\$\(\$wu\.Sid\))?\.(?:json|csv|txt)['\"]")
+FIXED_NAME = re.compile(r"\$(\w+) = [^;]*?['\"\\](\w+?)(?:_\$sid|_\$\(\$wu\.Sid\)|_' \+ \$sid \+ ')?\.(?:json|csv|txt)['\"]")
 PER_USER = {"sec_restore_taskmgr_regedit", "storage_sense_enable", "office_com_addin_disable_all_thirdparty"}
 
 
@@ -43,7 +43,7 @@ def _action(module, action_id):
 
 
 def test_the_catalog_scan_finds_the_fixed_name_backups():
-    assert len(ACTIONS) >= 35
+    assert len(ACTIONS) >= 40
     assert PER_USER | {"hard_defender_clear_exclusions", "boot_winre_enable"} <= {a for _, a, _ in ACTIONS}
 
 

@@ -185,7 +185,7 @@ def tree_files(top):
 
 
 def purge_cases(tree):
-    options = [{"days": days, "pc": pc} for days in (None, 0, 14, 60, 400) for pc in (None, "dielna-pc01", " log-pc ", "A_B", "stss", " ", "nobody")]
+    options = [{"days": days, "pc": pc} for days in (None, 0, 14, 60, 400) for pc in (None, "dielna-pc01", " log-pc ", "A_B", "stss", " ", "", "nobody")]
     # A data folder that is itself a junction; no stick; a file another program holds open.
     options += [{"junction": name} for name in retention.STATE_FOLDERS] + [{"no_stick": True}]
     options += [{"held": "state/Logs/20260101T100000-0000000a.jsonl"}, {"held": "state/Backups/20261207T090001-00000002/undo.ps1"}]

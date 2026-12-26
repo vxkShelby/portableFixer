@@ -169,6 +169,9 @@ jobs:
 
   sign:
     needs: [build, engine]
+    # Waits for the owner's approval; the environment is limited to main. The
+    # key belongs to this environment, not to the repository's secrets.
+    environment: release
     runs-on: windows-2025
     timeout-minutes: 15
     outputs:
