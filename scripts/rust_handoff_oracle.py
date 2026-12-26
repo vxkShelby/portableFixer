@@ -104,7 +104,15 @@ def made_up_state(state: Path) -> None:
     write(state / "Logs" / f"{RUN}.jsonl", b"".join(audit_line() for _ in range(rng.randrange(6))))
     backups = state / "Backups" / RUN
     if rng.random() < 0.5:
-        write(backups / "undo.ps1", "\ufeffCopy-Item 'C:\\Users\\jnovak\\x'\r\n".encode())
+        body = "Copy-Item 'C:\\Users\\jnovak\\x'\r\n"
+        full = (
+            f"# PortableFix undo script\r\n# computer: {HOST}\r\n# full report: C:\\Users\\jnovak\\Reports\\{HOST}_{RUN}.html\r\n\r\n"
+            "# undo step 1 of 1\r\n& { try {\r\n# a: restores (C:\\Users\\Jan Novak\\a.json)\r\n"
+            f"Write-Output 'Skipped the HKCU values of {HOST}\\eva (S-1-5-21-1-2-3-4): x. Run undo.ps1 as {HOST}\\eva.' }}\r\n"
+            f"# C:\\Users\\jnovak in a value\r\n{body}"
+        )
+        data = ("\ufeff" + rng.choice([body, full, full.replace("\r\n", "\n")])).encode()
+        write(backups / "undo.ps1", rng.choice([data, data, data, data + b"\xe1", full.encode("utf-16")]))
     if rng.random() < 0.5:
         logs = backups / "scanners" / rng.choice(["msert_scan", "KVRT"]) / "logs"
         found = "Threat in C:\\Users\\jnovak\\a.exe\r\nUser: Jan Novak \u0159" + rng.choice(["", "\u2026 \u2022\u2122\u2500", "\U0001f601", "\U0001f600"])

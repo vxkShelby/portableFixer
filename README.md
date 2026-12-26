@@ -206,9 +206,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   WORKGROUP ostáva), e-mailové adresy, DHCPv6 DUID, heslá a tokeny
   v príkazových riadkoch a URL (`--password`, `/pass:`, `password=`,
   `?token=`, `sig=`, `Bearer …`, `http://user:heslo@`), strojovú časť SID účtov (aj Entra `S-1-12-1-…`) a mená
-  lokálnych účtov značkami ako `<ip>` či `<serial>`. Názov počítača a
-  údaje zo Zákazky zostanú - pozor, názov počítača ako `JANKO-NTB` môže
-  sám prezradiť majiteľa. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením
+  lokálnych účtov značkami ako `<ip>` či `<serial>` a názov počítača
+  značkou `<pc>`. Údaje zo Zákazky zostanú. Verzie s číslom nad 255 (`10.0.26100.1`) alebo s označením
   (`Version : 2.0.0.0`, stĺpec `DriverVersion` v tabuľke), hashe a GUID
   sa nemenia; loopback, masky a verejné DNS (8.8.8.8, 1.1.1.1) tiež nie.
   Redigovanie je len najlepšou snahou: riadi sa označeniami a tvarom
@@ -218,8 +217,10 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   `Reports\<počítač>_<beh>.html/.json` ostáva úplný a bez redakcie (číta ho
   história) a nikdy sa nedostane do balíka ani do exportu diagnostiky.
   Redaguje sa až pri zápise kópie pre klienta a pri ukladaní balíka - auditný log
-  na USB sa nikdy nemení a v balíku ostáva `undo.ps1` bez zmeny (musí
-  vrátiť presné cesty). Vstavané reporty Windows v `diagnostics/` sa
+  ani `undo.ps1` na USB sa nikdy nemenia. V kópii `undo.ps1` v balíku sa názov
+  počítača a mená používateľov skryjú len v komentároch a hláseniach: príkazy
+  musia vrátiť presné cesty, preto v nich môže zostať cesta s menom používateľa
+  alebo SID účtu. Vstavané reporty Windows v `diagnostics/` sa
   neredigujú a `diagnostics/README.txt` to povie. Je to maskovanie podľa
   tvaru hodnoty a anglického názvu vlastnosti (`SerialNumber`, `SSID`),
   nie záruka: hodnota bez takého označenia (napr. v stĺpci tabuľky) môže

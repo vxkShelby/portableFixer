@@ -209,9 +209,8 @@ PowerShell.
   DHCPv6 DUID, passwords and tokens in command lines and URLs (`--password`,
   `/pass:`, `password=`, `?token=`, `sig=`, `Bearer …`, `http://user:pw@`), the
   machine part of account SIDs (also Entra `S-1-12-1-…`) and the local account names with markers
-  such as `<ip>` or `<serial>`. The computer name and the job details
-  stay - note that a computer name like `JANKO-NTB` can itself identify
-  the owner. Versions with a part above 255
+  such as `<ip>` or `<serial>`, and the computer name with `<pc>`. The job
+  details stay. Versions with a part above 255
   (`10.0.26100.1`) or with a label (`Version : 2.0.0.0`, a `DriverVersion`
   table column), hashes and GUIDs are left alone, and so are loopback,
   masks and public DNS (8.8.8.8, 1.1.1.1). Redaction is best effort: it goes
@@ -222,8 +221,10 @@ PowerShell.
   `Reports\<computer>_<run>.html/.json` stays full and unredacted (history
   reads it) and is never put into a package or diagnostics export. Masking
   happens only when the client copy and the package are written - the audit
-  log on the stick is never changed, and `undo.ps1` goes into the package
-  unchanged (it must restore the exact paths). Windows' built-in reports
+  log and `undo.ps1` on the stick are never changed. In the package's copy of
+  `undo.ps1` the computer name and user names are masked in comments and
+  messages only: its commands must restore the exact paths, so a path with a
+  user name or an account SID can remain in them. Windows' built-in reports
   in `diagnostics/` are not redacted, and `diagnostics/README.txt` says
   so. It masks by the shape of a value and the English property name
   (`SerialNumber`, `SSID`) - not a guarantee: a value printed without

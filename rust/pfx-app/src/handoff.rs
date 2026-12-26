@@ -4,8 +4,8 @@
 //!
 //! Only files of that run go in: never the settings, another run's logs, or
 //! anything that resolves outside the state folder. With [`Options::redact`]
-//! PortableFix's own files are masked for the client; undo.ps1 (it must revert
-//! exactly) and the Windows reports are not, and the README says so.
+//! PortableFix's own files are masked for the client; the commands of undo.ps1
+//! (it must revert exactly) and the Windows reports are not, and the README says so.
 
 use crate::json;
 use crate::preflight::built_in_argv;
@@ -113,26 +113,32 @@ REDIGOVANÉ PRE KLIENTA / REDACTED FOR THE CLIENT
 ------------------------------------------------
 V súboroch report.html, report.json, audit_log.jsonl a v logoch skenerov sú mená používateľov
 v cestách, IP a MAC adresy, sériové čísla, časti licenčných kľúčov a názvy
-Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>. Názov
-počítača a údaje, ktoré technik zadal (technik, klient, poznámka), zostali.
-undo.ps1 je nezmenený, aby vrátil zmeny presne. Vstavané reporty Windows
-v priečinku diagnostics/ (ak je pribalený) redigované nie sú.
+Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>, názov
+počítača značkou <pc>. Údaje, ktoré technik zadal (technik, klient,
+poznámka), zostali. V undo.ps1 sú názov počítača a mená skryté
+v komentároch a hláseniach; príkazy sú nezmenené, aby vrátil zmeny presne,
+preto v nich môže zostať cesta s menom používateľa alebo SID účtu.
+Vstavané reporty Windows v priečinku diagnostics/ (ak je pribalený)
+redigované nie sú.
 
 In report.html, report.json, audit_log.jsonl and the scanner logs, user names in paths, IP
 and MAC addresses, serial numbers, product-key fragments and Wi-Fi network
-names are replaced by markers such as <user>, <ip> or <serial>. The
-computer name and what the technician entered (technician, client, note)
-stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
-reports in the diagnostics/ folder (if included) are not redacted.
+names are replaced by markers such as <user>, <ip> or <serial>, and the
+computer name by <pc>. What the technician entered (technician, client,
+note) stays. In undo.ps1 the computer name and user names are masked in
+comments and messages; its commands are unchanged so that it reverts
+exactly, so a path with a user name or an account SID can remain in them.
+Windows' built-in reports in the diagnostics/ folder (if included) are not
+redacted.
 "#;
 
-/// Added when a scanner log could not be read as text, and so not masked.
+/// Added when a scanner log or undo.ps1 could not be read as text, and so not masked.
 const LEFT_OUT_README_NOTE: &str = r#"
 Vynechané súbory / Files left out:
 {files}
-Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+Tieto súbory nie sú čitateľný text, preto v nich nebolo možné skryť
 mená. Pôvodné súbory má technik.
-These scanner logs are not readable text, so names in them could not be
+These files are not readable text, so names in them could not be
 masked. The technician has the originals.
 "#;
 
@@ -598,10 +604,51 @@ fn escape_placeholders(mut html: String) -> String {
     html
 }
 
+/// `_decode_undo_script`: None unless it is UTF-8, as the app writes it.
+fn decode_undo_script(data: Vec<u8>) -> Option<String> {
+    String::from_utf8(data).ok().filter(|text| !text.contains('\0'))
+}
+
+/// The user's name between two fixed parts of a message, on one line.
+fn mask_user(line: &str, before: &str, after: &str) -> String {
+    let masked = line.split_once(before).and_then(|(head, rest)| {
+        let (_, tail) = rest.split_once(after)?;
+        Some(format!("{head}{before}{}{after}{tail}", redaction::USER))
+    });
+    masked.unwrap_or_else(|| line.to_owned())
+}
+
+/// `_redacted_undo_script`: names masked only in the header, the comment a step
+/// starts with and the "Skipped the HKCU values" message (`ops.undo_script`).
+/// Any other "#" line may be part of a value. The rest stays byte for byte.
+fn redacted_undo_script(text: &str, keep: &[&str], people: &[&str], hosts: &[&str]) -> String {
+    let (mut header, mut previous) = (true, "");
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let code = line.trim_matches(['\u{feff}', '\r']);
+        let comment = code.starts_with('#');
+        header = header && (comment || code.is_empty());
+        out.push(if comment && (header || previous == "& { try {") {
+            // The name on the computer line can be too short for redact_text ("PC").
+            let masked = if code.starts_with("# computer: ") {
+                format!("# computer: {}", redaction::PC)
+            } else {
+                redact_text(code, keep, people, hosts)
+            };
+            line.replacen(code, &masked, 1)
+        } else {
+            mask_user(&mask_user(line, "Skipped the HKCU values of ", " (S-1-"), "Run undo.ps1 as ", ".' }")
+        });
+        previous = code;
+    }
+    out.join("\n")
+}
+
 fn write_redacted_sources(
     package: &mut Package,
     sources: &[(String, PathBuf)],
     hostname: &str,
+    run_id: &str,
     names: &LocalNames,
     logs: &ScannerLogs,
 ) -> io::Result<()> {
@@ -637,12 +684,13 @@ fn write_redacted_sources(
                 None => escape_placeholders(masked(&read()?)),
             },
             (AUDIT_LOG, _) => redacted_audit_log(log.take().unwrap_or_default(), &keep, &people, &hosts),
-            (UNDO, _) => {
-                package.file(name, path)?;
-                continue;
-            }
-            // Scanner logs; one that is no text is named in README.txt.
+            // Scanner logs and undo.ps1; one that is no text is named in README.txt.
             _ => match logs.iter().find(|(log, _)| log == name) {
+                Some((_, Some(text))) if name == UNDO => {
+                    // Its report path names the PC in front of "_", where a whole word does not end.
+                    let report = format!("{hostname}_{run_id}");
+                    redacted_undo_script(text, &keep, &people, &[&hosts[..], &[report.as_str()]].concat())
+                }
                 Some((_, Some(text))) => masked(text),
                 _ => continue,
             },
@@ -856,7 +904,7 @@ struct Package {
     options: SimpleFileOptions,
 }
 
-/// The scanner logs of a redacted package by name, as [`decode_scanner_log`] reads them.
+/// The scanner logs and undo.ps1 of a redacted package by name; None: not readable as text.
 type ScannerLogs = Vec<(String, Option<String>)>;
 
 impl Package {
@@ -978,6 +1026,9 @@ fn write_package(
         for (name, path) in sources.iter().filter(|(name, _)| name.starts_with("scanners/")) {
             logs.push((name.clone(), decode_scanner_log(&fs::read(path)?)));
         }
+        if let Some((name, path)) = sources.iter().find(|(name, _)| name == UNDO) {
+            logs.push((name.clone(), decode_undo_script(fs::read(path)?)));
+        }
         let left_out: Vec<_> = logs.iter().filter(|(_, text)| text.is_none()).map(|(n, _)| format!("  {n}")).collect();
         if !left_out.is_empty() {
             readme += &LEFT_OUT_README_NOTE.replace("{files}", &left_out.join("\n"));
@@ -985,7 +1036,7 @@ fn write_package(
     }
     package.text(README, &readme)?;
     match &options.redact {
-        Some(redact) => write_redacted_sources(&mut package, sources, hostname, redact, &logs)?,
+        Some(redact) => write_redacted_sources(&mut package, sources, hostname, run_id, redact, &logs)?,
         None => sources.iter().try_for_each(|(name, path)| package.file(name, path))?,
     }
     if let Some((dir, results)) = diagnostics {
