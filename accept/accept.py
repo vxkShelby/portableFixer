@@ -361,9 +361,9 @@ def begin_update(root, lua):
           lua=lua, env={"PORTABLEFIX_DEV_UPDATE": "1"}, cwd=r"C:\Windows")
     said, end = [], time.time() + 240
     while time.time() < end:
-        for h in windows(root):
-            if is_main(h):
-                continue
+        first = [h for h in windows(root) if not is_main(h)]
+        time.sleep(1.5)  # not into a window that is still being built
+        for h in [h for h in windows(root) if h in first and not is_main(h)]:
             text = texts(h)
             if not text or text in said:
                 continue
@@ -457,6 +457,15 @@ def eject(letter):
     subprocess.run(["diskpart", "/s", str(script)], capture_output=True)
 
 
+def evidence(tag):
+    """Why a program ended by itself: Windows' own error events and the app's crash.log files."""
+    print(ps("Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001,1026} -MaxEvents 5 -EA SilentlyContinue | Format-List TimeCreated,Message")[1])
+    for base in (WORK, Path(os.environ["LOCALAPPDATA"]) / "Programs/PortableFix", Path(os.environ["ProgramFiles"]) / "PortableFix",
+                 *(Path(f"{d}:/") for d in "NRS" if os.path.exists(f"{d}:/"))):
+        for path in base.rglob("*crash*.log"):
+            print("---", path, path.read_text(encoding="utf-8", errors="replace")[-3000:])
+
+
 def attempt(tag, func, *args):
     try:
         return func(tag, *args)
@@ -464,6 +473,7 @@ def attempt(tag, func, *args):
         shot(f"error_{re.sub(r'[^A-Za-z0-9]+', '_', tag)}")
         update_logs("error_" + re.sub(r"[^A-Za-z0-9]+", "_", tag))
         traceback.print_exc()
+        evidence(tag)
         check(f"{tag}: ran to its end", False, repr(exc))
     finally:
         for p in psutil.process_iter(["name", "pid"]):
