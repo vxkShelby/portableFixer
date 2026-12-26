@@ -8,6 +8,25 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+- **Undo no longer uses a backup of an earlier visit.** When an action found
+  nothing to change, undo could still act on values saved weeks before: turn
+  System Protection off and delete its restore points, switch a Windows feature
+  back, or import old Chrome, Edge or Windows Update policies. A backup now counts
+  for 12 hours, as in the security actions. Old policy exports stay on the disk.
+- **Undo of "Enable firewall on all profiles" works.** It always failed before.
+- **Undo of the debloat policies restores the previous value** (telemetry,
+  widgets, Copilot, Recall, activity history, location, Spotlight, tailored
+  experiences, feedback, the app reinstall block). It used to delete the value,
+  also one an administrator had set before.
+- **"Disable autologon" is marked as irreversible.** It deletes the stored
+  password, which PortableFix saves nowhere. It now needs its own confirmation
+  and "Select all" skips it.
+- **A batch that is not continued after a restart keeps its undo steps.** A batch
+  started later in the same window overwrote `undo.ps1` without them.
+- **`--purge-client-data --pc ""` is refused.** The empty name meant every PC.
+
 ## 1.26.0 - 2026-12-26
 
 ### Before you update

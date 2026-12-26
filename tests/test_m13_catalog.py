@@ -11,6 +11,7 @@ from portablefix import target_user
 from portablefix.executor import build_execution_plan
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m13_debloat" / "actions.yaml"
 
@@ -69,7 +70,11 @@ def test_m13_registry_tweaks_have_undo_commands_removals_do_not():
         "debloat_disable_explorer_ads",
         "debloat_block_app_reinstall",
         "debloat_disable_recall_clicktodo",
-        *HKLM_POLICY_ACTIONS,
+        "debloat_disable_activity_history",
+        "debloat_disable_location",
+        "debloat_disable_lockscreen_spotlight",
+        "debloat_disable_tailored_experiences",
+        "debloat_disable_feedback",
     ):
         # has_undo: an ops action (debloat_disable_fast_startup) generates
         # its undo from the captured state instead of an undo_command.
@@ -108,53 +113,6 @@ def test_m13_removal_actions_share_the_same_package_list():
     )
 
 
-def test_m13_hklm_policy_writes_verify_they_actually_worked():
-    # Set-ItemProperty on an HKLM policy key throws a non-terminating
-    # SecurityException without administrator - the command must use
-    # -EA Stop + try/catch so it can't claim success on a silent no-op.
-    module = load_module(CATALOG_PATH)
-    by_id = {a.id: a for a in module.actions}
-    for action_id in ("debloat_disable_telemetry", "debloat_disable_widgets", *HKLM_POLICY_ACTIONS):
-        command = by_id[action_id].command
-        assert "-EA Stop" in command, action_id
-        assert "exit 1" in command, action_id
-
-
-# The research-debloat-additions.md gaps: one HKLM policy key each.
-HKLM_POLICY_ACTIONS = {
-    "debloat_disable_activity_history": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
-    "debloat_disable_location": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors",
-    "debloat_disable_lockscreen_spotlight": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
-    "debloat_disable_tailored_experiences": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
-    "debloat_disable_feedback": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
-}
-
-
-def test_m13_hklm_policy_actions_never_recreate_a_shared_key():
-    # New-Item -Force on an existing registry key wipes all its values: these
-    # keys hold other policies (CloudContent is shared by two of them).
-    for action_id in HKLM_POLICY_ACTIONS:
-        action = _m13_action(action_id)
-        assert "if (-not (Test-Path -Path $k)) { New-Item" in action.command, action_id
-        # The loader refuses a check_command on a SAFE action.
-        assert bool(action.check_command) == (action.risk != RiskLevel.SAFE), action_id
-        assert "exit" not in action.undo_command, action_id
-
-
-@pytest.mark.parametrize("action_id", HKLM_POLICY_ACTIONS)
-@pytest.mark.parametrize("field", ["command", "undo_command"])
-def test_m13_hklm_policy_actions_touch_only_their_policy_key(action_id, field):
-    result, registry = _run_user_hive_command(getattr(_m13_action(action_id), field), "HKCU:")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert registry, result.stdout
-    expected = {HKLM_POLICY_ACTIONS[action_id]}
-    if action_id in USER_HIVE_ACTIONS:
-        # The CloudContent values are user policies: the same key in the
-        # user's hive, the HKLM copy kept as belt and braces.
-        expected.add(HKLM_POLICY_ACTIONS[action_id].replace("HKLM:\\SOFTWARE", "HKCU:\\Software"))
-    assert set(registry) == expected, registry
-
-
 # --- research G25: per-user settings go to the signed-in user's hive --------
 
 CLIENT_SID = "S-1-5-21-1111-2222-3333-1002"
@@ -168,9 +126,6 @@ USER_HIVE_ACTIONS = (
     "debloat_disable_advertising_id",
     "debloat_disable_explorer_ads",
     "debloat_block_app_reinstall",
-    "debloat_disable_recall_clicktodo",
-    "debloat_disable_lockscreen_spotlight",
-    "debloat_disable_tailored_experiences",
 )
 REGISTRY_STUBS = ("New-Item", "Set-ItemProperty", "New-ItemProperty", "Remove-ItemProperty", "Get-ItemProperty")
 STUB_GUARD_EXIT = 97
@@ -223,8 +178,10 @@ def _run_user_hive_command(command: str, hive: str, hive_loaded: bool = True, ta
     # real one. The stubs answer "not installed".
     stubs.append("function Get-AppxPackage { [CmdletBinding()] param($Name, $User) }")
     stubs.append("function Remove-AppxPackage { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)] $Package, $User) process { } }")
+    # The undo commands consume their backup.
+    stubs.append("function Remove-Item { [CmdletBinding()] param($LiteralPath, [switch] $Force) }")
     stubs.extend(extra_stubs)  # a later definition of the same function wins
-    stubbed = ("Test-Path", "Get-Content", "Set-Content", "Get-AppxPackage", "Remove-AppxPackage") + REGISTRY_STUBS
+    stubbed = ("Test-Path", "Get-Content", "Set-Content", "Get-AppxPackage", "Remove-AppxPackage", "Remove-Item") + REGISTRY_STUBS
     guard = (
         "foreach ($n in " + ", ".join(f"'{n}'" for n in stubbed) + ") { "
         "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
@@ -254,13 +211,9 @@ KEY_CREATING_ACTIONS = tuple(
 
 def test_m13_key_creating_actions_are_the_known_ones():
     assert set(KEY_CREATING_ACTIONS) == {
-        "debloat_disable_telemetry",
         "debloat_disable_web_search",
         "debloat_disable_copilot",
-        "debloat_disable_widgets",
         "debloat_disable_advertising_id",
-        "debloat_disable_recall_clicktodo",
-        *HKLM_POLICY_ACTIONS,
     }
 
 
@@ -290,7 +243,7 @@ def test_m13_no_literal_hkcu_path_is_left():
 
 
 def test_m13_user_hive_actions_are_exactly_the_former_hkcu_ones():
-    using = {a.id for a in load_module(CATALOG_PATH).actions if "$__pfUserHive" in a.command}
+    using = {a.id for a in load_module(CATALOG_PATH).actions if "$__pfUserHive" in a.command and not a.ops}
     assert using == set(USER_HIVE_ACTIONS)
     for action_id in USER_HIVE_ACTIONS:
         action = _m13_action(action_id)
@@ -342,34 +295,14 @@ def test_m13_undo_for_signed_out_user_skips_without_ending_undo_script(action_id
     assert registry == []
 
 
-def _written_values(stdout: str) -> dict:
-    values = {}
-    for line in stdout.splitlines():
-        if line.startswith("VAL "):
-            name, value = line[4:].split("=", 1)
-            values.setdefault(name, set()).add(value)
-    return values
-
-
 def test_m13_recall_policy_forbids_recall_instead_of_allowing_it():
-    # AllowRecallEnablement is an allow-policy: writing 1 (as every other
-    # value in the loop gets) explicitly ALLOWS Recall. It must be 0; the
-    # three disable-policies 1. The HKLM write must fail loudly like the
-    # sibling policy actions, not print success after a silent no-op.
-    action = _m13_action("debloat_disable_recall_clicktodo")
-    for text in (action.command, action.check_command, action.undo_command):
-        assert "AllowRecallEnablement = 0" in text
-        assert "AllowRecallEnablement = 1" not in text
-    assert "-EA Stop" in action.command and "exit 1" in action.command
-    result, registry = _run_user_hive_command(action.command, CLIENT_HIVE, target=_client())
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _written_values(result.stdout) == {
-        "AllowRecallEnablement": {"0"},
-        "DisableAIDataAnalysis": {"1"},
-        "TurnOffSavingSnapshots": {"1"},
-        "DisableClickToDo": {"1"},
-    }
-    assert any(p.startswith("HKLM:\\") for p in registry) and any(p.startswith(CLIENT_HIVE + "\\") for p in registry)
+    # AllowRecallEnablement is an allow-policy: 1 explicitly ALLOWS Recall. It
+    # must be 0, the three disable-policies 1 - in HKLM and in the user hive.
+    written = {}
+    for op in _m13_action("debloat_disable_recall_clicktodo").ops:
+        written.setdefault(op.path.split("\\")[0], {})[op.name] = op.value
+    policy = {"DisableAIDataAnalysis": 1, "AllowRecallEnablement": 0, "TurnOffSavingSnapshots": 1, "DisableClickToDo": 1}
+    assert written == {"HKLM": policy, "HKCU": policy}
 
 
 # --- per-user backups are keyed by the target user's SID -------------------
@@ -379,6 +312,8 @@ BACKED_UP_USER_ACTIONS = (
     "debloat_disable_web_search",
     "debloat_disable_advertising_id",
     "debloat_disable_explorer_ads",
+    "debloat_disable_copilot",
+    "debloat_block_app_reinstall",
 )
 
 
@@ -429,7 +364,7 @@ def _run_with_stubs(tmp_path, command: str, stubs: list[str], stubbed: tuple):
         "if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') "
         f"{{ exit {STUB_GUARD_EXIT} }} }}"
     )
-    script = "; ".join([f"$env:ProgramData = '{program_data}'", *stubs, guard, command])
+    script = "; ".join([helpers_for(command) + f"$env:ProgramData = '{program_data}'", *stubs, guard, command])
     result = subprocess.run(
         [_pwsh_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -507,6 +442,102 @@ def test_m13_fast_startup_undo_restores_the_real_prior_value(tmp_path):
     result = machine.run(ops.undo_step(action.id, action.ops, state_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert machine.values(power) == {"HiberbootEnabled": ("DWord", 0)}
+
+
+# --- policy actions: undo gives back the prior value, not "no policy" --------
+
+POLICY_OPS_ACTIONS = (
+    "debloat_disable_telemetry",
+    "debloat_disable_widgets",
+    "debloat_disable_recall_clicktodo",
+    "debloat_disable_activity_history",
+    "debloat_disable_location",
+    "debloat_disable_lockscreen_spotlight",
+    "debloat_disable_tailored_experiences",
+    "debloat_disable_feedback",
+)
+
+
+@pytest.mark.parametrize("action_id", POLICY_OPS_ACTIONS)
+def test_m13_policy_undo_restores_the_value_an_administrator_had_set(tmp_path, action_id):
+    # The old undo deleted the value - also one that was there before the run.
+    action = _m13_action(action_id)
+    assert action.ops and action.undo_command is None
+    registry = {}
+    for op in action.ops:  # the opposite value was set, next to another policy of the same key
+        registry.setdefault(op.path, {"Other": ("String", "kept")})[op.name] = ("DWord", 1 - op.value)
+    machine = Machine(tmp_path, registry=registry)
+    state_path = ops.state_file_path(tmp_path, "run1", action.id)
+    result = machine.run(command_with_state(action.command, state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    for op in action.ops:
+        assert machine.values(op.path)[op.name] == ("DWord", op.value)
+        assert machine.values(op.path)["Other"] == ("String", "kept")
+    result = machine.run(ops.undo_step(action.id, action.ops, state_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {path: machine.values(path) for path in registry} == registry
+
+
+@pytest.mark.parametrize("action_id, value, prior", [
+    ("debloat_disable_copilot", "TurnOffWindowsCopilot", 0), ("debloat_disable_copilot", "TurnOffWindowsCopilot", 1),
+    ("debloat_disable_copilot", "TurnOffWindowsCopilot", None),
+    ("debloat_block_app_reinstall", "workCompleted", 1), ("debloat_block_app_reinstall", "workCompleted", None),
+    ("debloat_disable_advertising_id", "Enabled", 1), ("debloat_disable_advertising_id", "Enabled", None),
+])
+@pytest.mark.parametrize("age_hours", [None, 1, 13])
+def test_m13_user_value_undo_restores_what_this_visit_found(tmp_path, action_id, value, prior, age_hours):
+    # age_hours: a backup already there, made that long ago, with another value (5).
+    action = _m13_action(action_id)
+    stubs = [
+        f"$global:v = {'$null' if prior is None else prior}",
+        "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) "
+        "if ($Path -like 'HKCU:*') { return $true }; Microsoft.PowerShell.Management\\Test-Path -LiteralPath $Path }",
+        "function Get-ItemProperty { [CmdletBinding()] param($Path, $Name) if ($null -ne $global:v) { [pscustomobject]@{ $Name = $global:v } } }",
+        "function Set-ItemProperty { [CmdletBinding()] param($Path, $Name, $Value, $Type) [Console]::Out.WriteLine('SET ' + $Name + '=' + $Value) }",
+        "function New-ItemProperty { [CmdletBinding()] param($Path, $Name, $Value, $PropertyType, [switch] $Force) }",
+        "function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name) [Console]::Out.WriteLine('REMOVE ' + $Name) }",
+        "function Get-AppxPackage { [CmdletBinding()] param($Name, $User) }",
+        "function Remove-AppxPackage { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)] $Package, $User) process { } }",
+    ]
+    stubbed = ("Test-Path", "Get-ItemProperty", "Set-ItemProperty", "New-ItemProperty", "Remove-ItemProperty",
+               "Get-AppxPackage", "Remove-AppxPackage")
+    folder = tmp_path / "ProgramData" / "PortableFix"
+    if age_hours is not None:
+        _run_with_stubs(tmp_path, action.command, [*stubs, "$global:v = 5"], stubbed)
+        [backup] = folder.iterdir()
+        stamp = backup.stat().st_mtime - age_hours * 3600
+        os.utime(backup, (stamp, stamp))
+    result, _ = _run_with_stubs(tmp_path, action.command, stubs, stubbed)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = 5 if age_hours == 1 else prior
+    result, _ = _run_with_stubs(tmp_path, action.undo_command, stubs, stubbed)
+    assert result.returncode == 0, result.stdout + result.stderr
+    changed = {line for line in result.stdout.splitlines() if line.startswith(("SET ", "REMOVE "))}
+    assert changed == {f"REMOVE {value}" if expected is None else f"SET {value}={expected}"}, result.stdout
+    assert list(folder.iterdir()) == []
+
+
+def test_m13_diagtrack_backup_of_an_earlier_visit_is_not_undone(tmp_path):
+    action = _m13_action("debloat_disable_diagtrack")
+
+    def stubs(start_type):
+        return [
+            f"function Get-Service {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Name = $Name; StartType = '{start_type}' }} }}",
+            "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) }",
+            "function Stop-Service { [CmdletBinding()] param($Name, [switch] $Force) }",
+            "function Start-Service { [CmdletBinding()] param($Name) [Console]::Out.WriteLine('START ' + $Name) }",
+            "function Set-Service { [CmdletBinding()] param($Name, $StartupType) [Console]::Out.WriteLine('SET ' + $StartupType) }",
+        ]
+
+    stubbed = ("Get-Service", "Get-ItemProperty", "Stop-Service", "Start-Service", "Set-Service")
+    _, folder = _run_with_stubs(tmp_path, action.command, stubs("Automatic"), stubbed)
+    backup = folder / "diagtrack_backup.json"
+    stamp = backup.stat().st_mtime - 13 * 3600
+    os.utime(backup, (stamp, stamp))
+    _run_with_stubs(tmp_path, action.command, stubs("Disabled"), stubbed)
+    result, _ = _run_with_stubs(tmp_path, action.undo_command, stubs("Disabled"), stubbed)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "START" not in result.stdout and "SET Automatic" not in result.stdout
 
 
 # --- debloat_remove_onedrive: refuses over-the-shoulder, checks the exit code -

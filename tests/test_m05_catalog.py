@@ -1149,6 +1149,21 @@ def test_policy_clear_without_a_policy_key_changes_nothing(tmp_path):
     assert result.returncode == 0 and "nothing to remove" in result.stdout and calls == []
 
 
+@pytest.mark.parametrize("age_hours, imported", [(1, True), (13, False)])
+def test_policy_undo_never_imports_the_backup_of_an_earlier_visit(tmp_path, age_hours, imported):
+    _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
+    folder = tmp_path / "pd" / "PortableFix" / "wu_policy_backup"
+    record = folder / "last_backup.json"
+    stamp = record.stat().st_mtime - age_hours * 3600
+    os.utime(record, (stamp, stamp))
+    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {})  # no key: exit 0, so undo is recorded
+    assert result.returncode == 0 and "nothing to remove" in result.stdout, result.stdout + result.stderr
+    result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(c.startswith("reg import") for c in calls) == imported
+    assert len(list(folder.glob("WindowsUpdate_*.reg"))) == 1  # the export itself is kept
+
+
 def test_policy_clear_is_out_of_select_all():
     assert _wp1_action("wu_policy_leftovers_clear").exclude_from_select_all
 
@@ -1179,10 +1194,5 @@ def test_policy_clear_run_again_keeps_the_first_backup_for_undo(tmp_path):
     (folder / "last_backup.json").write_text(json.dumps({"Backup": renamed.name}), encoding="utf-8")
     result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, LEFTOVERS)
     assert result.returncode == 0 and "kept for undo" in result.stdout, result.stdout + result.stderr
-    # nothing left to remove: the record stays, also on a later day (it was deleted then)
-    record = folder / "last_backup.json"
-    stamp = record.stat().st_mtime - 13 * 3600
-    os.utime(record, (stamp, stamp))
-    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {})
     result, calls = _run_policy("undo_command", "wu_policy_leftovers_clear", tmp_path, {})
     assert calls[-1] == f"reg import {renamed}", result.stdout + result.stderr

@@ -958,6 +958,7 @@ STATE_CASES = [
     (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--yes", "--older-than", "99999"], None),
     (["--purge-client-data", "--older-than", "-1"], None), (["--purge-client-data", "--older-than", "x", "--json"], None),
     (["--purge-client-data", "--older-than", "1.5"], None), (["--purge-client-data", "--pc"], None),
+    (["--purge-client-data", "--out", "{state}", "--pc", ""], None), (["--purge-client-data", "--out", "{state}", "--pc= ", "--json"], None),
     (["--purge-client-data", "--out", "{state}", "--pc", "{pc}", "--y"], None),
     (["--export-preset", "quick_clean", "{state}/quick.json"], None), (["--export-preset", "full_diagnostic", "{state}/./full.json", "--json"], None),
     (["--export-preset", "quick_clean", "{state}/no/dir/x.json"], None), (["--export-preset", "quick_clean", "{state}/Reports", "--json"], None),

@@ -233,6 +233,17 @@ def test_cli_switch_and_bad_days(tmp_path, monkeypatch):
     assert "DRY-RUN: 0 item(s)" in lines[-1]
 
 
+@pytest.mark.parametrize("pc", ["", "  "])
+def test_cli_an_empty_pc_name_is_refused_not_every_pc(stick, monkeypatch, pc):
+    root, state = stick
+    monkeypatch.setattr(retention, "bitlocker_unprotected", lambda path: None)
+    everything = _names(retention.find_artefacts(state, root))
+    with pytest.raises(cli.CliError, match="--pc"):
+        cli.purge_client_data(_args(pc=pc, yes=True), state, root, lambda line: None)
+    assert _names(retention.find_artefacts(state, root)) == everything
+    assert not [a for a in retention.find_artefacts(state, root, pc=pc) if a.hostname]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="read-only folder attribute is Windows-only")
 def test_purge_removes_read_only_folders(tmp_path):
     # K1: robocopy keeps the read-only attribute of Documents, Desktop, ...

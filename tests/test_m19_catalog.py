@@ -8,6 +8,7 @@ import pytest
 
 from portablefix.models import ModuleCategory, RiskLevel
 from portablefix.module_engine import load_module
+from portablefix.ps_helpers import helpers_for
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "Modules" / "m19_win_features" / "actions.yaml"
 
@@ -137,7 +138,7 @@ def test_m13_enable_feature_undo_follows_the_saved_prior_state(tmp_path, aid, fe
     )
     for script in (action.command, action.undo_command):
         result = subprocess.run(
-            [exe, "-NoProfile", "-NonInteractive", "-Command", prelude + script],
+            [exe, "-NoProfile", "-NonInteractive", "-Command", helpers_for(script) + prelude + script],
             capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -241,7 +242,7 @@ def test_m19_catalog_powershell_v2_lookup_errors_run(tmp_path, lookup_error, exp
         "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
     )
     result = subprocess.run(
-        [exe, "-NoProfile", "-NonInteractive", "-Command", prelude + command],
+        [exe, "-NoProfile", "-NonInteractive", "-Command", helpers_for(command) + prelude + command],
         capture_output=True, text=True, timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -277,7 +278,7 @@ def test_m6_feature_rerun_keeps_the_visits_backup_and_undo_consumes_it(tmp_path,
             "if ((Get-Command $n).CommandType -ne 'Function') { exit 97 } }; "
         )
         result = subprocess.run(
-            [exe, "-NoProfile", "-NonInteractive", "-Command", prelude + script],
+            [exe, "-NoProfile", "-NonInteractive", "-Command", helpers_for(script) + prelude + script],
             capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -290,9 +291,13 @@ def test_m6_feature_rerun_keeps_the_visits_backup_and_undo_consumes_it(tmp_path,
     run(action.undo_command, after)
     assert log.read_text(encoding="utf-8-sig").splitlines() == [undo_call]
     assert not bk.exists()
-    # its age does not matter: the feature still is as the action left it
+    # A backup of an earlier visit is replaced: undoing a run that changed
+    # nothing leaves the feature as that run found it.
     run(action.command, before)
     stamp = bk.stat().st_mtime - 13 * 3600
     os.utime(bk, (stamp, stamp))
-    assert "kept for undo" in run(action.command, after).stdout
-    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == before
+    assert "kept for undo" not in run(action.command, after).stdout
+    assert json.loads(bk.read_text(encoding="utf-8-sig"))["State"] == after
+    log.unlink()
+    run(action.undo_command, after)
+    assert not log.exists()

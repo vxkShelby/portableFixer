@@ -7905,6 +7905,33 @@ def test_resumed_batch_is_reviewed_again_and_keeps_run_id_and_undo(qtbot, tmp_pa
     assert window._job_client == "Novák" and window._snapshot_before == {"marker": 1}
 
 
+@pytest.mark.parametrize("why", ["blocked", "unknown_actions"])
+def test_a_resume_that_stops_early_keeps_the_first_halfs_undo_steps(qtbot, tmp_path, monkeypatch, why):
+    # The window already has the run_id of the first half: a batch started
+    # later rewrites that undo.ps1.
+    from portablefix import batch_resume
+
+    ids = ["gone_thing"] if why == "unknown_actions" else ["look_thing"]
+    batch_resume.save_pending(tmp_path, batch_resume.PendingBatch(
+        run_id="run_resume_early", action_ids=ids, undo_steps=["Write-Output 'undo-first-half'"],
+        irreversible=["first-half irreversible"],
+    ))
+    window = _restart_window(qtbot, tmp_path, monkeypatch, "run_resume_early")
+    _answer_review(monkeypatch)
+    with monkeypatch.context() as m:
+        if why == "blocked":
+            m.setattr(window, "_batch_start_blocked", lambda: True)
+        window.resume_batch(batch_resume.load_pending(tmp_path))
+    assert not window._batch_active
+
+    _check(window, "tweak_thing")
+    window.run_selected_actions()
+    _wait_batch_idle(qtbot, window)
+
+    text = window._undo_script_path.read_text(encoding="utf-8")
+    assert "undo-first-half" in text and "undo-tweak" in text and "first-half irreversible" in text
+
+
 def test_resumed_safe_only_batch_still_shows_the_review(qtbot, tmp_path, monkeypatch):
     # A SAFE-only batch normally starts without a review screen - after a
     # restart it never starts unasked.
