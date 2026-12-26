@@ -211,8 +211,8 @@ this repository.
   program such as an antivirus reads that file at the same moment.
 - Undo of "Turn wake timers off" and "Turn USB selective suspend off" no longer
   switches the active power plan and skips plans that were deleted since; before,
-  a deleted plan made it fail every time. Values of other plans saved in an
-  earlier visit are no longer restored.
+  a deleted plan made it fail every time. The descriptions say that undo also
+  restores other plans changed in earlier visits.
 - A client package with "Redact for the client" keeps UTF-16 scanner logs that
   contain characters such as …, • or ™. They were left out as not readable.
 - A report of a visit without actions prints its technical record too.

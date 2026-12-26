@@ -499,12 +499,18 @@ def test_power_setting_undo_keeps_the_backup_when_the_plans_cannot_be_read(tmp_p
 
 @pytest.mark.parametrize("action_id", POWER_IDS)
 @pytest.mark.parametrize("now", [1, 0])
-def test_power_setting_fix_drops_other_plans_saved_in_an_earlier_visit(tmp_path, action_id, now):
+def test_power_setting_fix_keeps_other_plans_saved_in_an_earlier_visit(tmp_path, action_id, now):
+    # The backup is the only copy of the client's values for the other plan.
     setting = "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"
-    bk = _saved(tmp_path, action_id, [{"Plan": OTHER, "AC": 2, "DC": 1}, {"Plan": PLAN, "AC": 2, "DC": 2}], hours_old=13)
-    before = bk.stat().st_mtime
+    other = {"Plan": OTHER, "AC": 2, "DC": 1}
+    bk = _saved(tmp_path, action_id, [other, {"Plan": PLAN, "AC": 2, "DC": 2}], hours_old=13)
     run, _, _ = _run_fix(tmp_path, _action(action_id).command, setting=setting, ac=now, dc=now)
     assert run.returncode == 0, run.stdout + run.stderr
     prior = 1 if now else 2  # already off: the values saved earlier stay the ones to go back to
-    assert json.loads(bk.read_text(encoding="utf-8-sig")) == {"Plan": PLAN, "AC": prior, "DC": prior}
-    assert now or abs(bk.stat().st_mtime - before) < 1  # and do not become this visit's
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == [other, {"Plan": PLAN, "AC": prior, "DC": prior}]
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+def test_power_setting_description_says_undo_also_restores_earlier_visits(action_id):
+    action = _action(action_id)
+    assert "pri skorších návštevách" in action.description_sk and "in earlier visits" in action.description_en
