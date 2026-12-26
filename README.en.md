@@ -1042,7 +1042,9 @@ In this order - each step assumes the previous one passed:
    `gh workflow run release.yml -f tag=v<version>`). On a clean Windows
    runner it runs `.\scripts\build.ps1 -Tag v<version>` with the
    `PORTABLEFIX_RELEASE_SIGNING_KEY` secret (and installs Inno Setup) and
-   creates a **draft** release with the four assets. If any step fails,
+   creates a **draft** release with the four assets. The signing job runs in
+   the `release` environment and waits until the owner approves it (the run's
+   page > Review deployments). If any step fails,
    publish nothing. A local `build.ps1 -Tag` without the key in the
    environment refuses to start - no client would install an unsigned
    release. The workflow does no Authenticode signing (`-SignCommand`) until

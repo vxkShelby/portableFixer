@@ -1029,7 +1029,9 @@ V tomto poradí - každý krok predpokladá, že predchádzajúci prešiel:
    alebo `gh workflow run release.yml -f tag=v<verzia>`). Ten na čistom
    Windows runneri spustí `.\scripts\build.ps1 -Tag v<verzia>` s kľúčom
    `PORTABLEFIX_RELEASE_SIGNING_KEY` zo secrets (Inno Setup si doinštaluje)
-   a vytvorí **draft** release so štyrmi assetmi. Ak ktorýkoľvek krok zlyhá,
+   a vytvorí **draft** release so štyrmi assetmi. Podpisový job beží v
+   prostredí `release` a čaká, kým ho vlastník schváli (stránka behu >
+   Review deployments). Ak ktorýkoľvek krok zlyhá,
    nič nezverejňuj. Lokálny `build.ps1 -Tag` bez kľúča v premennej
    prostredia odmietne začať - nepodpísaný release by žiadny klient
    nenainštaloval. Authenticode (`-SignCommand`) workflow nerobí, kým
