@@ -673,10 +673,11 @@ def _swap_killed_after_the_renames(tmp_path):
     return install_dir, staged
 
 
-def test_finish_interrupted_swap_installs_the_data_files_the_dead_swap_did_not(tmp_path):
+def test_finish_interrupted_swap_installs_the_data_files_the_dead_swap_did_not(tmp_path, monkeypatch):
     from portablefix.integrity import blocked_module_dirs
 
     install_dir, staged = _swap_killed_after_the_renames(tmp_path)
+    monkeypatch.setattr(signing, "APP_VERSION", staged.version)  # the new exe is what runs now
     assert blocked_module_dirs(install_dir) == {"*"}  # the old manifest next to the new files
 
     assert updater_module.finish_interrupted_swap(install_dir) is True
@@ -687,14 +688,36 @@ def test_finish_interrupted_swap_installs_the_data_files_the_dead_swap_did_not(t
     assert blocked_module_dirs(install_dir) == set()
 
 
-@pytest.mark.parametrize("damage", ["exe_differs", "modules_not_renamed", "unsigned_manifest", "no_stage"])
+@pytest.mark.parametrize("left", [("Vendor",), ("Modules", "Vendor")])
+@pytest.mark.parametrize("old", ["stranded", "put back", "both"])
+def test_finish_interrupted_swap_renames_what_is_still_staged(tmp_path, monkeypatch, left, old):
+    from portablefix.integrity import check_integrity
+
+    install_dir, staged = _swap_killed_after_the_renames(tmp_path)
+    monkeypatch.setattr(signing, "APP_VERSION", staged.version)
+    for name in left:
+        (install_dir / name).rename(staged.stage_root / name)
+        for folder in {"stranded": [f"{name}.old"], "put back": [name], "both": [name, f"{name}.old"]}[old]:
+            (install_dir / folder).mkdir()
+            (install_dir / folder / "old.txt").write_text("old")
+    assert updater_module.swap_in_progress(install_dir)
+
+    assert updater_module.finish_interrupted_swap(install_dir) is True
+
+    assert check_integrity(install_dir, required=True) == []
+    assert updater_module.finish_interrupted_swap(install_dir) is True  # the window, after the command line did it
+
+
+@pytest.mark.parametrize("damage", ["exe_differs", "app_not_renamed", "modules_gone", "unsigned_manifest", "no_stage"])
 def test_finish_interrupted_swap_leaves_an_install_it_cannot_vouch_for_alone(tmp_path, damage):
     install_dir, staged = _swap_killed_after_the_renames(tmp_path)
     sums = staged.stage_root / "Data" / "SHA256SUMS"
     if damage == "exe_differs":
         (install_dir / "App" / "PortableFix.exe").write_bytes(b"old-exe")
-    elif damage == "modules_not_renamed":
-        (install_dir / "Modules").rename(staged.stage_root / "Modules")
+    elif damage == "app_not_renamed":
+        shutil.copytree(install_dir / "App", staged.stage_root / "App")
+    elif damage == "modules_gone":
+        shutil.rmtree(install_dir / "Modules")
     elif damage == "unsigned_manifest":
         sums.write_bytes(sums.read_bytes().split(b"ed25519:")[0])
     else:

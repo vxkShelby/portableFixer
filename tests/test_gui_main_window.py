@@ -10038,6 +10038,13 @@ def test_program_updates_stop_once_undo_cannot_be_written(qtbot, tmp_path, monke
 # --- the Rust engine (settings.rust_engine, portablefix/rust_engine.py) ------
 
 
+def _engine_window(qtbot, tmp_path, monkeypatch, run_id):
+    window = _review_window(qtbot, tmp_path, monkeypatch, run_id)
+    (tmp_path / "App").mkdir()
+    (tmp_path / "App" / "pfx.exe").write_bytes(b"pfx")
+    return window
+
+
 def _engine_jobs(monkeypatch):
     """What the window asks of pfx.exe; Python then runs it, as when pfx.exe is missing."""
     from portablefix import rust_engine
@@ -10059,8 +10066,7 @@ def _engine_jobs(monkeypatch):
 def test_the_engine_is_told_what_became_of_each_backup(qtbot, tmp_path, monkeypatch, point, hives):
     from portablefix import hive_backup, restore_point as restore_point_module
 
-    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_told")
-    window.settings.rust_engine = True
+    window = _engine_window(qtbot, tmp_path, monkeypatch, "run_engine_told")
     jobs = _engine_jobs(monkeypatch)
     monkeypatch.setattr(restore_point_module, "create_restore_point", lambda d: (point == "done", ""))
     monkeypatch.setattr(hive_backup, "save_hives", _fake_save_hives([], success=hives == "done"))
@@ -10081,7 +10087,7 @@ def test_the_engine_is_told_what_became_of_each_backup(qtbot, tmp_path, monkeypa
 def test_the_engine_gets_no_restart_and_nothing_while_the_setting_is_off(qtbot, tmp_path, monkeypatch):
     import dataclasses
 
-    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_off")
+    window = _engine_window(qtbot, tmp_path, monkeypatch, "run_engine_off")
     _, look = window._find_action("look_thing")
     restarts = dataclasses.replace(look, restarts_pc=True)
     window.settings.rust_engine = False
@@ -10097,8 +10103,7 @@ def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_pat
 
     from portablefix import action_service, rust_engine
 
-    window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_record")
-    window.settings.rust_engine = True
+    window = _engine_window(qtbot, tmp_path, monkeypatch, "run_engine_record")
 
     def run(self, emit):
         self.captured_output, self.engine_run_id = ["from the engine"], "engine-1"

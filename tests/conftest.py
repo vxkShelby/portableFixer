@@ -180,6 +180,8 @@ def _through_the_rust_engine(request, monkeypatch, _trust_the_test_signing_key):
         self.settings.rust_engine = True
 
     monkeypatch.setattr(rust_engine, "_engine_for", engine_for)
+    # App\pfx.exe is put there only when it is about to start.
+    monkeypatch.setattr(rust_engine, "chosen", lambda settings, base_dir: settings.rust_engine)
     monkeypatch.setattr(MainWindow, "__init__", init)
     yield
     rust_engine.stop()

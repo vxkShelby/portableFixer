@@ -1,5 +1,5 @@
 """Runs an action of the window through App\\pfx.exe instead of executor.PlanRun
-(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md), and the
+(setting `rust_engine`, on by default; the protocol: "pfx engine" in rust/README.md), and the
 command line of cli.py (run_command_line).
 
 pfx.exe runs with this process's rights, often as an administrator, from a
@@ -21,6 +21,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -38,6 +39,8 @@ from .executor import (
     PlanRun,
 )
 from .models import ActionDef
+from .module_engine import USER_MODULES_DIR
+from .settings import Settings
 from .target_user import TargetUser, is_valid_sid
 from .update_swap import installed_app_files
 from .version import APP_VERSION
@@ -50,6 +53,10 @@ START_TIMEOUT_SEC = 60
 STOP_TIMEOUT_SEC = 10
 # What pfx itself uses for a run its gate refused (pfx-core/src/exec.rs).
 REFUSED_EXIT_CODE = -5
+# Exit codes with which Windows ends a program it could not load: access denied, not
+# a valid image, a missing DLL, ordinal or entry point, a DLL that failed to start,
+# a file the code integrity policy refuses. Not one instruction of main ran.
+NOT_LOADED = {0xC0000022, 0xC000007B, 0xC0000135, 0xC0000138, 0xC0000139, 0xC0000142, 0xC0000428}
 
 
 class EngineUnavailable(Exception):
@@ -92,6 +99,18 @@ class EngineJob:
             "--user", user.target_sid, *(("--profile", user.profile) if user.profile else ()),
             *(("--admin-protection",) if user.admin_protection else ()),
         ), self.allow_modified_modules)
+
+
+def chosen(settings: Settings, base_dir: Path) -> bool:
+    """Whether pfx.exe is asked at all. Not from a checkout, which has none. And
+    not where it would refuse what this program runs: without administrator
+    rights pfx loads signed files only, no UserModules/ and no edited catalog."""
+    base = Path(base_dir)
+    if not settings.rust_engine or not (getattr(sys, "frozen", False) or (base / ENGINE_EXE).is_file()):
+        return False
+    return elevation.is_admin() or not (
+        settings.allow_modified_modules or any((base / USER_MODULES_DIR).glob("*/actions.yaml"))
+    )
 
 
 def verified_copy(base_dir: Path) -> Path:
@@ -390,6 +409,10 @@ class EngineRun(PlanRun):
                 self.captured_output.append(reply["text"])
                 emit(reply["text"])
             elif kind == "error" and reply["code"] != "internal_error":
+                if reply["code"] == "unknown_action":
+                    # The window has it: this engine read another catalog. The next action starts a new one.
+                    self._engine.busy = False
+                    self._engine.stop()
                 return self._refused(reply["text"], emit)
             elif kind == "error":
                 self._lost(f"The Rust engine failed ({reply['text']})")

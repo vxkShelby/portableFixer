@@ -82,7 +82,7 @@ def test_elevated_on_a_stick_runs_a_verified_copy_of_the_lib(tmp_path, monkeypat
     # in the (admin-only) Windows Temp folder - never re-read from the stick.
     import hashlib
 
-    from signing_keys import sign_for_tests
+    from signing_keys import VERSION_LINE, sign_for_tests
 
     from portablefix import elevation
 
@@ -93,7 +93,8 @@ def test_elevated_on_a_stick_runs_a_verified_copy_of_the_lib(tmp_path, monkeypat
     lib = app_dir / action_service.SCANNERS_LIB_REL
     lib.write_bytes(LIB_PATH.read_bytes())
     digest = hashlib.sha256(lib.read_bytes()).hexdigest()
-    (app_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(f"{digest}  {action_service.SCANNERS_LIB_REL}\n".encode()))
+    line = f"{digest}  {action_service.SCANNERS_LIB_REL}\n".encode()
+    (app_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(VERSION_LINE + line))
     monkeypatch.setattr(elevation, "must_verify_elevated", lambda d: True)
     monkeypatch.setattr(action_service.paths, "resolve_windir_temp_root", lambda: win_temp)
     monkeypatch.setattr(action_service, "_verified_scanners_lib", {})
@@ -108,6 +109,10 @@ def test_elevated_on_a_stick_runs_a_verified_copy_of_the_lib(tmp_path, monkeypat
 
     monkeypatch.setattr(action_service, "_verified_scanners_lib", {})
     with pytest.raises(OSError):
+        action_service.scanner_variables(_action("msert_scan"), tmp_path, "run-1", app_dir=app_dir)
+    lib.write_bytes(LIB_PATH.read_bytes())
+    (app_dir / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(b"#portablefix-version:1.0.0\n" + line))
+    with pytest.raises(OSError):  # an older release's list
         action_service.scanner_variables(_action("msert_scan"), tmp_path, "run-1", app_dir=app_dir)
 
 

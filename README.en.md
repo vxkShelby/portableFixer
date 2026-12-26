@@ -148,7 +148,7 @@ PowerShell.
   key is built into `portablefix/signing.py`). At startup the packaged app
   checks the signature and the hashes and does **not load** a built-in
   module whose files do not match (with a missing or unsigned
-  `SHA256SUMS`, or a change in `Vendor/` or `Modules/symptoms.yaml`, no
+  `SHA256SUMS`, one of another version, or a change in `Vendor/` or `Modules/symptoms.yaml`, no
   built-in module at all; the `Vendor/` DLLs and fonts are then not loaded
   either; a symlink/junction there or a file that cannot be read counts as
   a change). `UserModules/` is not blocked by this check. Whoever edits the
@@ -157,6 +157,8 @@ PowerShell.
   administrator from a USB stick or a per-user install the setting is
   ignored). Run from source
   (`python main.py`) nothing is blocked.
+- **Engine:** actions run through `App\pfx.exe` (Rust). To use the previous
+  Python engine, put `"rust_engine": false` into `Data/settings.json` by hand.
 - **HTML report:** in the app's language, with a failed-actions summary
   (links straight to the details), a per-module/category overview, filters
   (all / failed only / changes only) and search. **Print / save as PDF**

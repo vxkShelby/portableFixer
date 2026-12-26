@@ -59,8 +59,8 @@ class AuditEntry:
     # after make_entry like `command`. None = not timed (_system events,
     # logs written before the field existed).
     duration_sec: float | None = None
-    # The run id pfx.exe used for this action (portablefix/rust_engine.py):
-    # its own log and Backups folder. Left out of the line when Python ran it.
+    # Which engine: the run id pfx.exe used for this action, in its own log the
+    # id of that very run. Left out of the line when Python ran it.
     engine_run: str = ""
 
 

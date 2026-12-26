@@ -92,7 +92,7 @@ def settings_files():
 
 
 def settings_cases(base: Path) -> list[dict]:
-    """What Python saves after loading each file: every field is in it."""
+    """What Python saves after loading each file: every field is in it (no rust_engine: on)."""
     path = settings.settings_path(base)
     path.parent.mkdir(parents=True)
     cases = []

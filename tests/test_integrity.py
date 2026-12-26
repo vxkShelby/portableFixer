@@ -4,7 +4,17 @@ import subprocess
 
 import pytest
 
-from portablefix.integrity import IntegrityCheckRunner, check_integrity, compute_sha256, parse_sha256sums
+from portablefix.integrity import (
+    ALL_MODULES,
+    IntegrityCheckRunner,
+    blocked_module_dirs,
+    check_integrity,
+    compute_sha256,
+    parse_sha256sums,
+    signed_hashes,
+)
+from portablefix.sha256sums import manifest_version_line
+from portablefix.version import APP_VERSION
 
 
 def test_compute_sha256_matches_hashlib(tmp_path):
@@ -266,10 +276,10 @@ def test_closing_the_app_during_the_integrity_check_does_not_abort_the_process(t
 # --- Research G32: the shipped app trusts only a signed manifest -----------
 
 
-def _signed_tree(tmp_path, files: dict[str, bytes], *, sign=True):
+def _signed_tree(tmp_path, files: dict[str, bytes], *, sign=True, version=APP_VERSION):
     from signing_keys import sign_for_tests
 
-    lines = []
+    lines = [manifest_version_line(version)] if version else []
     for rel, data in sorted(files.items()):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,9 +304,10 @@ def test_required_signed_manifest_that_matches_is_clean(tmp_path):
     assert check_integrity(_signed_tree(tmp_path, _TREE), required=True) == []
 
 
-@pytest.mark.parametrize("setup", ["missing", "unsigned", "tampered-manifest"])
+@pytest.mark.parametrize("setup", ["missing", "unsigned", "tampered-manifest", "older release", "no version", "not a version"])
 def test_required_manifest_that_cannot_be_trusted_fails_closed(tmp_path, setup):
-    base = _signed_tree(tmp_path, _TREE, sign=setup != "unsigned")
+    version = {"older release": "1.0.0", "no version": None, "not a version": "\u0661.0.0"}.get(setup, APP_VERSION)
+    base = _signed_tree(tmp_path, _TREE, sign=setup != "unsigned", version=version)
     sums = base / "Data" / "SHA256SUMS"
     if setup == "missing":
         sums.unlink()
@@ -304,6 +315,7 @@ def test_required_manifest_that_cannot_be_trusted_fails_closed(tmp_path, setup):
         # Someone who edited a module and "fixed" its line in the manifest.
         sums.write_bytes(sums.read_bytes().replace(hashlib.sha256(b"m01").hexdigest().encode(), b"0" * 64))
     assert check_integrity(base, required=True) == ["Data/SHA256SUMS"]
+    assert signed_hashes(base) == {} and blocked_module_dirs(base) == {ALL_MODULES}
 
 
 def test_from_source_an_unsigned_manifest_is_still_the_old_best_effort_check(tmp_path):
@@ -320,8 +332,6 @@ def test_dirs_limits_the_check_and_its_missing_entries(tmp_path):
 
 
 def test_blocked_module_dirs_names_only_the_changed_module(tmp_path):
-    from portablefix.integrity import blocked_module_dirs
-
     base = _signed_tree(tmp_path, _TREE)
     (base / "Modules" / "m02" / "actions.yaml").write_bytes(b"edited")
     (base / "Modules" / "planted" / "actions.yaml").parent.mkdir()
@@ -334,8 +344,6 @@ def test_blocked_module_dirs_names_only_the_changed_module(tmp_path):
 
 @pytest.mark.parametrize("change", ["Vendor/lib.dll", "Modules/symptoms.yaml", "unsigned"])
 def test_blocked_module_dirs_blocks_everything_when_shared_files_or_the_manifest_are_off(tmp_path, change):
-    from portablefix.integrity import ALL_MODULES, blocked_module_dirs
-
     base = _signed_tree(tmp_path, _TREE, sign=change != "unsigned")
     if change != "unsigned":
         (base / change).write_bytes(b"edited")
@@ -345,8 +353,6 @@ def test_blocked_module_dirs_blocks_everything_when_shared_files_or_the_manifest
 def test_required_check_reports_a_planted_junction_the_module_loader_would_follow(tmp_path):
     # The walk never descends into a link, but load_all_modules' glob does:
     # a junction Modules/m99 -> an attacker's folder must not be invisible.
-    from portablefix.integrity import ALL_MODULES, blocked_module_dirs
-
     base = _signed_tree(tmp_path, _TREE)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

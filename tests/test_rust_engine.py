@@ -278,6 +278,13 @@ def test_elevated_the_copy_goes_to_an_administrators_folder_or_nowhere(engine, t
         rust_engine.verified_copy(engine.base)
 
 
+def test_an_engine_that_does_not_know_the_action_is_replaced(engine):
+    lines = []
+    assert engine("unknown").run(lines.append) == rust_engine.REFUSED_EXIT_CODE
+    assert "python ran" not in lines
+    assert engine("ok").run() == 0 and engine.starts() == 2
+
+
 # --- cli.forward: PortableFix.exe's own command line ------------------------
 
 FAKE_COMMAND = """import json, sys
@@ -330,10 +337,31 @@ def test_a_command_line_goes_to_pfx_as_it_is(forward):
     assert order == [0]  # the mutex is let go before pfx wants it
 
 
+def test_pfx_is_the_default_where_it_runs_what_python_runs(forward, monkeypatch):
+    settings = forward.base / "Data" / "settings.json"
+    settings.unlink()
+    assert forward("--list-actions")[0] == 2
+    settings.write_text('{"allow_modified_modules": true}', encoding="utf-8")
+    assert forward("--list-actions") == (None, [])
+    settings.unlink()
+    own = forward.base / "UserModules" / "shop" / "actions.yaml"
+    own.parent.mkdir(parents=True)
+    own.write_text("module_id: shop\nactions: []\n", encoding="utf-8")
+    assert forward("--list-actions") == (None, [])
+    # As administrator both take the same catalogs.
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    assert rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+    # A checkout has no pfx.exe and says nothing; the shipped app says why Python runs it.
+    (forward.base / "App" / "pfx.exe").unlink()
+    assert not rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+
+
 def test_python_does_it_when_pfx_cannot_be_used(forward):
     released = []
     settings = forward.base / "Data" / "settings.json"
-    settings.write_text("{}", encoding="utf-8")
+    settings.write_text('{"rust_engine": false}', encoding="utf-8")
     assert forward("--list-actions") == (None, [])
     settings.write_text('{"rust_engine": true}', encoding="utf-8")
     # pfx's own options are refused by Python, never a way to another catalog.
@@ -352,6 +380,16 @@ def test_python_does_it_when_pfx_cannot_be_used(forward):
     forward.shim.Popen = blocked
     code, [line] = forward("--list-actions")
     assert code is None and "blocked by policy" in line
+
+
+@pytest.mark.parametrize("code, falls_back", [(0xC0000135, True), (0xC0000142, True), (0xC0000022, True), (0xC0000005, False), (0, False), (1, False)])
+def test_a_silent_pfx_is_replaced_only_when_windows_could_not_load_it(forward, monkeypatch, code, falls_back):
+    monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code, ""))
+    got, [line] = forward("--list-actions")
+    assert (got, f"{code:#x}" in line) == (None if falls_back else cli.EXIT_ERROR, True)
+    # Something said, or an error: it ran.
+    monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code or 1, "why"))
+    assert forward("--list-actions")[0] == cli.EXIT_ERROR
 
 
 def test_a_pfx_that_dies_is_an_error_and_is_not_run_again(forward):

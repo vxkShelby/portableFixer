@@ -20,6 +20,9 @@ import binascii
 from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey, VerifyKey
 
+from .sha256sums import parse_manifest_version
+from .version import APP_VERSION, parse_version
+
 # The public halves of the release keys; a signature by any one of them is
 # accepted. The first is the current key, whose private half exists only as
 # the GitHub Actions secret PORTABLEFIX_RELEASE_SIGNING_KEY
@@ -69,6 +72,21 @@ def verified_body(data: bytes) -> bytes | None:
             continue
         return body
     return None
+
+
+def installed_body(data: bytes) -> bytes | None:
+    """verified_body of the Data/SHA256SUMS of the app folder this program runs
+    from: only one of this very version. An older release is signed too, and
+    with its files put on the stick its old actions and DLLs would be used."""
+    body = verified_body(data)
+    if body is None:
+        return None
+    version = parse_manifest_version(body.decode("utf-8", "replace"))
+    try:
+        ours = version is not None and parse_version(version) == parse_version(APP_VERSION)
+    except ValueError:
+        return None
+    return body if ours else None
 
 
 def sign(data: bytes, seed: bytes) -> bytes:

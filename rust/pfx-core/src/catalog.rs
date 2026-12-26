@@ -305,8 +305,8 @@ pub fn load_all_modules(
     }
     if policy.blocked.contains(ALL_MODULES) {
         errors.push(format!(
-            "{}: no built-in module loaded - Data/SHA256SUMS is missing or not signed by the release key, or a \
-             shared file (Vendor/, Modules/symptoms.yaml) changed",
+            "{}: no built-in module loaded - Data/SHA256SUMS is missing, not signed by the release key \
+             or of another version, or a shared file (Vendor/, Modules/symptoms.yaml) changed",
             modules_dir.display()
         ));
         paths.retain(|(_, custom)| *custom);

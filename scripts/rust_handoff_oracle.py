@@ -77,7 +77,7 @@ def audit_line():
     entry = {"run_id": RUN, "hostname": HOST, "output": text(), "metrics": metrics(),
              "target_user": rng.choice(["AzureAD\\JanNovak", "PC-KLIENT\\eva", "", None])}
     if rng.random() < 0.5:
-        entry["engine_run"] = rng.choice([ENGINE_RUN, ENGINE_RUN, "", None, "../x", f"../Backups/{ENGINE_RUN}"])
+        entry["engine_run"] = rng.choice([ENGINE_RUN, ENGINE_RUN, RUN, "", None, "../x", f"../Backups/{ENGINE_RUN}"])
     line = json.dumps(entry)
     roll = rng.random()
     if roll < 0.2:

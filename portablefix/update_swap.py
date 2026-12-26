@@ -774,13 +774,10 @@ def installed_app_files(install_dir: Path) -> dict[str, str]:
     without one. Another version's manifest does not count: it could be an
     older signed release put there to have that one started elevated."""
     try:
-        body = signing.verified_body((install_dir / "Data" / "SHA256SUMS").read_bytes())
-        text = body.decode("utf-8") if body else ""
-        if parse_version(parse_manifest_version(text) or "") != parse_version(APP_VERSION):
-            return {}
+        body = signing.installed_body((install_dir / "Data" / "SHA256SUMS").read_bytes())
+        return _app_files(parse_sha256sums_text(body.decode("utf-8"))) if body else {}
     except (OSError, ValueError):
         return {}
-    return _app_files(parse_sha256sums_text(text))
 
 
 def _verify_manifest(root: Path, should_stop, current_version: str | None) -> tuple[str | None, dict[str, str]]:

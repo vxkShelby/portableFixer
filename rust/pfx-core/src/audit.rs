@@ -38,7 +38,8 @@ pub struct AuditEntry {
     pub findings: Vec<Value>,
     pub metrics: Vec<Value>,
     pub duration_sec: Option<f64>,
-    /// The run id `pfx engine` used for an action of the window; no key when "".
+    /// Which engine: pfx's run id for the action, in its own log that of the run itself;
+    /// no key when "", the line of a Python run.
     pub engine_run: String,
 }
 

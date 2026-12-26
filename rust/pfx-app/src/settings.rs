@@ -145,15 +145,15 @@ impl Settings {
             home_mode: is_true("home_mode"),
             theme: one_of("theme", &SUPPORTED_THEMES, DEFAULT_THEME),
             last_host: data.get("last_host").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            rust_engine: is_true("rust_engine"),
+            rust_engine: data.get("rust_engine").is_none() || is_true("rust_engine"),
         }
     }
 
-    /// `dataclasses.asdict`, in the order Python writes the keys.
+    /// `dataclasses.asdict`, in the order Python writes the keys; `rust_engine` only when it is off.
     fn to_value(&self) -> Value {
         let text = |s: &String| Value::Str(s.clone());
         let list = |items: &[String]| Value::Seq(items.iter().map(text).collect());
-        let fields = [
+        let mut fields = vec![
             ("language", text(&self.language)),
             ("dry_run", Value::Bool(self.dry_run)),
             ("winget_ignored_ids", list(&self.winget_ignored_ids)),
@@ -179,8 +179,10 @@ impl Settings {
             ("home_mode", Value::Bool(self.home_mode)),
             ("theme", text(&self.theme)),
             ("last_host", text(&self.last_host)),
-            ("rust_engine", Value::Bool(self.rust_engine)),
         ];
+        if !self.rust_engine {
+            fields.push(("rust_engine", Value::Bool(false)));
+        }
         Value::Map(fields.into_iter().map(|(key, value)| (Value::Str(key.into()), value)).collect())
     }
 

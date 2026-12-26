@@ -131,7 +131,7 @@ def _verified_scanners_copy(app_dir: Path) -> str:
     cached = _verified_scanners_lib.get(str(app_dir))
     if cached:
         return cached
-    body = signing.verified_body((app_dir / "Data" / "SHA256SUMS").read_bytes())
+    body = signing.installed_body((app_dir / "Data" / "SHA256SUMS").read_bytes())
     expected = parse_sha256sums_text(body.decode("utf-8", "replace")).get(SCANNERS_LIB_REL) if body else None
     data = (app_dir / SCANNERS_LIB_REL).read_bytes()
     if expected is None or hashlib.sha256(data).hexdigest() != expected:

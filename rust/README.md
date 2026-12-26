@@ -4,8 +4,8 @@ The Python app stays the product and the source of truth. This workspace
 grows beside it until it can replace the Python engine (strangler route,
 `research/fable-2026-12/RUST_REWRITE_PROPOSAL.md` section 4, row 3). `release.yml` builds `pfx.exe` with
 `cargo auditable` and ships it as `App\pfx.exe` (rewrite plan P2.3). The
-window runs its actions through it when `"rust_engine": true` is in
-`Data/settings.json` (P2.2, off by default; see "The window as the parent").
+window runs its actions through it unless `"rust_engine": false` is in
+`Data/settings.json` (P2.2, on by default since P2.5; see "The window as the parent").
 
 Phase 1 is pure: it loads and checks the catalog, verifies the signed
 manifest, and builds the exact PowerShell a run would start.
@@ -320,7 +320,7 @@ run (the hand-over package: scanner logs) must look under the engine's run ids t
 ### The window as the parent
 
 `portablefix/rust_engine.py`, chosen by `rust_engine` in `Data/settings.json`
-(no switch in the window). It covers what `executor.ActionRunner` runs: the
+(on by default, `false` is the Python engine; no switch in the window). It covers what `executor.ActionRunner` runs: the
 actions of a batch, DRY-RUN too, and a card's Preview. The state chips, the
 item list and the restore point stay in Python.
 
@@ -347,18 +347,23 @@ item list and the restore point stay in Python.
   technician's yes to "continue without it". Anything else is `declined`, also a
   registry backup left unticked on the review screen.
 - **Records.** The window writes its own audit entry and undo.ps1 as before, with the
-  engine's `undo_steps`. The entry names the engine's run id (`engine_run`); by it
+  engine's `undo_steps`. The entry names the engine's run id (`engine_run`: that of the run
+  itself in every line pfx writes to its own log, no such key when Python did it); by it
   the hand-over package, in both programs, finds the logs of a scanner. Nothing is
   copied between the two runs. `recorded` false stops further changes.
-- `UserModules/` and an edited catalog run only where pfx itself trusts them (its
-  gates, above); elsewhere the action is refused, not run in Python.
+- **Not chosen at all** (`rust_engine.chosen`, asked before anything starts, so it is no
+  way around a refusal): run from a checkout without `App\pfx.exe`; and, without
+  administrator rights, when `UserModules/` holds a catalog or
+  `allow_modified_modules` is on. pfx loads signed files only there, Python has
+  always run these, and no rights are at stake. As administrator both programs load
+  the same catalogs.
 
 **The command line** (P2.4). With the setting on, `cli.forward` hands PortableFix's
 own switches to the same kind of private copy, as they were typed, after Python's
 checks (an update or an open window is still answered by Python, and an interrupted
 update repaired). The window's mutex is let go just before the start, because pfx
-takes it itself. Python does the work only when no process was started; a pfx.exe
-that dies, or prints nothing but an error, is exit code 1 with that error. `--root` and `--unverified` are never handed on: this
+takes it itself. Python does the work only when no process was started or Windows could not load it
+(`rust_engine.NOT_LOADED`); a pfx.exe that dies, or prints nothing but an error, is exit code 1 with that error. `--root` and `--unverified` are never handed on: this
 program refuses them. Killing PortableFix.exe ends pfx.exe too (Job Object).
 
 What a security review must look at: `verified_copy` (read once, the elevated
@@ -927,8 +932,8 @@ Phase 1, hand-over package (`handoff.rs`):
 - **Rollback (replay)**: pfx takes only the manifest of its own version
   (`integrity::installed_body`, at every read), so an older, genuinely signed
   release's modules, Vendor and manifest put on the stick count as unsigned.
-  Python starts only the pfx.exe of its own version (`verified_copy`). What stays:
-  Python's own module check does not compare the version, and someone who can write the stick can put back a
+  Python does the same (`signing.installed_body`: its module, Vendor and scanners
+  checks and `verified_copy`). What stays: someone who can write the stick can put back a
   whole older release, PortableFix.exe included; the broker, which will hold the last version it saw, is for that.
 - **One key, no domain separation**: the release key signs both
   `Data/SHA256SUMS` and the zip's `.sha256`. Tested: a signed `.sha256`

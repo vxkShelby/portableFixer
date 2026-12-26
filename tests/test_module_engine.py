@@ -476,14 +476,14 @@ def _sign_modules(base):
     """A Data/SHA256SUMS over Modules/ as a release build signs it."""
     import hashlib
 
-    from signing_keys import sign_for_tests
+    from signing_keys import VERSION_LINE, sign_for_tests
 
     lines = "".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(base).as_posix()}\n"
         for p in sorted((base / "Modules").rglob("*")) if p.is_file()
     )
     (base / "Data").mkdir(exist_ok=True)
-    (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+    (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(VERSION_LINE + lines.encode()))
 
 
 def test_frozen_app_does_not_load_a_changed_built_in_module(tmp_path, monkeypatch):
@@ -587,14 +587,14 @@ def test_elevated_loads_a_user_module_the_signed_manifest_covers(tmp_path, monke
     _write_catalog(tmp_path / "UserModules", "shop_tools", "shop_action")
     import hashlib
 
-    from signing_keys import sign_for_tests
+    from signing_keys import VERSION_LINE, sign_for_tests
 
     lines = "".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(tmp_path).as_posix()}\n"
         for p in sorted(tmp_path.rglob("*")) if p.is_file()
     )
     (tmp_path / "Data").mkdir()
-    (tmp_path / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+    (tmp_path / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(VERSION_LINE + lines.encode()))
     _elevated_on_a_stick(monkeypatch)
 
     modules, errors = load_catalog(tmp_path)

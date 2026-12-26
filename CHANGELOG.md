@@ -16,11 +16,20 @@ this repository.
 - Security: "Disable autologon" and "Trim unused process memory", run as
   administrator, compile their helper code in a folder only administrators can
   open, not in the signed-in user's temp folder, where that user could replace it.
-- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. It is
-  off: only with `"rust_engine": true` in `Data\settings.json` does the window run
-  its actions, and the command line (`--preset`, `--visits`, ...) its work,
-  through it, and the present engine takes over when it cannot
-  start. It is checked like every other program file (signed
+- Security: the packaged app accepts only the signed `Data\SHA256SUMS` of its own
+  version. Before, the modules and file list of an older release copied over a
+  newer app still loaded. Now no built-in module loads then: always copy a
+  release whole (`App`, `Modules`, `Vendor` and `Data\SHA256SUMS`).
+- An update cut off while its new folders were being put in place (stick pulled,
+  power lost) is finished at the next start when the new program is already there.
+- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
+  window runs its actions, and the command line (`--preset`, `--visits`, ...) its
+  work, through it. The present engine takes over when it cannot start, and runs
+  everything with `"rust_engine": false` in `Data\settings.json`; also, without
+  administrator rights, when you have your own `UserModules` or
+  `"allow_modified_modules": true`. The audit log names the engine's run in
+  `engine_run`; a line without it was done by the present engine.
+  `App\pfx.exe` is checked like every other program file (signed
   `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
 - Window: when undo.ps1 cannot be written, the remaining actions that change
   the system are skipped. Uninstalling, leftover cleanup and program updates

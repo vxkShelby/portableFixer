@@ -301,7 +301,7 @@ def test_frozen_app_does_not_probe_with_a_tampered_m03(tmp_path, monkeypatch):
     import hashlib
     import sys
 
-    from signing_keys import sign_for_tests
+    from signing_keys import VERSION_LINE, sign_for_tests
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     target = tmp_path / "Modules" / "m03_disk" / "actions.yaml"
@@ -309,7 +309,8 @@ def test_frozen_app_does_not_probe_with_a_tampered_m03(tmp_path, monkeypatch):
     shutil.copyfile(CATALOG_PATH, target)
     (tmp_path / "Data").mkdir()
     sums = tmp_path / "Data" / "SHA256SUMS"
-    sums.write_bytes(sign_for_tests(f"{hashlib.sha256(target.read_bytes()).hexdigest()}  Modules/m03_disk/actions.yaml\n".encode()))
+    sums.write_bytes(sign_for_tests(
+        VERSION_LINE + f"{hashlib.sha256(target.read_bytes()).hexdigest()}  Modules/m03_disk/actions.yaml\n".encode()))
     assert disk_health.catalog_command(tmp_path / "Modules") == _command()
 
     target.write_bytes(target.read_bytes() + b"\n# planted\n")

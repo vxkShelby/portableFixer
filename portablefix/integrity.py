@@ -73,15 +73,15 @@ def check_integrity(
 ) -> list[str]:
     """Files under dirs that differ from Data/SHA256SUMS, are not in it, or
     are listed but gone. When required (default: the frozen app), a missing,
-    unreadable or unsigned manifest is reported as MANIFEST itself - fail
-    closed, research G32 - instead of skipping the check."""
+    unreadable or unsigned manifest, or one of another version, is reported as
+    MANIFEST itself - fail closed, research G32 - instead of skipping the check."""
     if required is None:
         required = _manifest_required()
     sums_path = base_dir / "Data" / "SHA256SUMS"
     try:
         raw = sums_path.read_bytes()
         # Only the signed part: nothing after the signature line counts.
-        body = signing.verified_body(raw) if required else raw
+        body = signing.installed_body(raw) if required else raw
         if body is None:
             return [MANIFEST]
         expected = parse_sha256sums_text(body.decode("utf-8"))
@@ -134,9 +134,9 @@ def check_integrity(
 
 def signed_hashes(base_dir: Path) -> dict[str, str]:
     """rel path -> sha256 from the signed part of Data/SHA256SUMS; {} when it
-    is missing or not signed by a release key."""
+    is missing, not signed by a release key or of another version."""
     try:
-        body = signing.verified_body((Path(base_dir) / MANIFEST).read_bytes())
+        body = signing.installed_body((Path(base_dir) / MANIFEST).read_bytes())
     except OSError:
         return {}
     return parse_sha256sums_text(body.decode("utf-8", "replace")) if body else {}

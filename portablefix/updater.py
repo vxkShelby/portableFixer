@@ -339,18 +339,18 @@ def recover_interrupted_swap(install_dir: Path) -> list[str]:
 
 
 def finish_interrupted_swap(install_dir: Path) -> bool:
-    """A swap killed (power loss, logoff) after it renamed the new App,
-    Modules and Vendor into place but before it copied the package's Data
-    files leaves the new exe next to the OLD signed manifest: every module
-    blocked, and the stage - the only copy of the right manifest - about to
-    be deleted by cleanup_update_leftovers, because its version is now the
-    running one. When the stage has nothing left to rename and its signed
-    manifest names the exe that is running, the Data copies are finished
-    here. True when they were."""
+    """A swap killed (power loss, logoff) after it renamed the new App into
+    place but before it copied the package's Data files leaves the new exe
+    next to the OLD signed manifest: every module blocked, and the stage - the
+    only copy of the right files - about to be deleted by
+    cleanup_update_leftovers, because its version is now the running one. When
+    the stage's signed manifest names the exe that is running, the remaining
+    renames and the Data copies are finished here. True when they were. Before
+    recover_interrupted_swap, which would put the old folders back."""
     stage_dir = Path(install_dir) / STAGE_DIR_NAME
     try:
         roots = [p for p in stage_dir.iterdir() if p.is_dir()]
-        if len(roots) != 1 or any((roots[0] / name).exists() for name in SWAP_FOLDERS):
+        if len(roots) != 1 or (roots[0] / "App").exists():
             return False
         data = roots[0] / "Data"
         signed = signing.verified_body((data / "SHA256SUMS").read_bytes())
@@ -359,12 +359,32 @@ def finish_interrupted_swap(install_dir: Path) -> bool:
         manifest = parse_sha256sums_text(signed.decode("utf-8"))
         if compute_sha256(Path(install_dir) / "App" / "PortableFix.exe") != manifest.get(MANIFEST_EXE):
             return False
+        for name in SWAP_FOLDERS[1:]:
+            staged, live, backup = roots[0] / name, Path(install_dir) / name, Path(install_dir) / f"{name}.old"
+            if staged.exists():
+                if live.exists():  # put back by an earlier start
+                    if backup.exists():
+                        _remove_tree(backup)
+                    live.rename(backup)
+                staged.rename(live)
+            elif not live.exists():
+                return False
         for name in DATA_ALLOWLIST:
             if (data / name).is_file():
                 shutil.copyfile(data / name, Path(install_dir) / "Data" / name)
     except (OSError, UnicodeDecodeError):
         return False
     return True
+
+
+def swap_in_progress(install_dir: Path) -> bool:
+    """The last swap script never got to its outcome. Leaves the status for
+    consume_update_status, the window's."""
+    try:
+        text = update_status_path(install_dir).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return False
+    return text.strip() == UPDATE_STATUS_IN_PROGRESS
 
 
 def consume_update_status(install_dir: Path) -> str | None:

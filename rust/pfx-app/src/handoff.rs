@@ -383,9 +383,9 @@ pub fn package_sources(state_dir: &Path, hostname: &str, run_id: &str) -> Result
     let log = inside(&audit::audit_log_path(&root, run_id), &root).and_then(|path| fs::read(path).ok());
     let mut seen = Vec::new();
     for entry in audit_entries(&log.unwrap_or_default()).iter().flatten() {
-        // The log lies on the stick: only a plain folder name.
+        // The log lies on the stick: only a plain folder name. A run of pfx itself names its own id.
         let Some(run) = entry.get("engine_run").and_then(Value::as_str) else { continue };
-        if check_name(run, "run_id").is_err() || seen.iter().any(|s| s == run) {
+        if run == run_id || check_name(run, "run_id").is_err() || seen.iter().any(|s| s == run) {
             continue;
         }
         seen.push(run.to_owned());
@@ -1042,7 +1042,8 @@ mod tests {
             fs::write(logs.join("scan.log"), run).unwrap();
         }
         let line = |run: &str| format!("{{\"engine_run\": \"{run}\"}}\n");
-        let log = [line("engine-1"), line("../Backups/other"), "torn\n".to_owned(), line("engine-1")].concat();
+        let log =
+            [line("engine-1"), line(RUN), line("../Backups/other"), "torn\n".to_owned(), line("engine-1")].concat();
         fs::write(state.join(format!("Logs/{RUN}.jsonl")), log).unwrap();
         let names: Vec<_> = package_sources(&state, "PC-1", RUN).unwrap().into_iter().map(|(name, _)| name).collect();
         assert_eq!(names[2..], ["scanners/kvrt_scan/scan.log", "scanners/engine-1/kvrt_scan/scan.log"]);

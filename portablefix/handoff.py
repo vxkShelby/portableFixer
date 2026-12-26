@@ -571,7 +571,9 @@ def package_sources(state_dir: Path, hostname: str, run_id: str) -> list[tuple[s
     # parsed from them - only the logs\ copies, never the tools' data folders
     # (KVRT's holds its databases and quarantine).
     # pfx.exe keeps those of an action it ran under a run id of its own.
-    for run in dict.fromkeys(["", *_engine_runs(_inside(audit_log_path(root, run_id), root))]):
+    engine_runs = _engine_runs(_inside(audit_log_path(root, run_id), root))
+    # Its own id is in the log of a run that was pfx.exe's from the start.
+    for run in dict.fromkeys(["", *(run for run in engine_runs if run != run_id)]):
         scanners = root / "Backups" / (run or run_id) / "scanners"
         if scanners.is_dir() and not scanners.is_symlink():
             for path in sorted(scanners.glob("*/logs/*")):

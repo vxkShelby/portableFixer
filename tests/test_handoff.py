@@ -797,7 +797,7 @@ def test_scanner_logs_of_the_engines_runs_are_found_by_the_audit_log(tmp_path):
         logs.mkdir(parents=True)
         (logs / "scan.log").write_text(run, encoding="utf-8")
     # The log lies on the stick: a name that leaves Backups\\<run> is ignored.
-    for run in ("engine-1", "", "../Backups/other", "engine-1"):
+    for run in ("engine-1", "", "../Backups/other", "engine-1", RUN):
         entry = make_entry("m24", "kvrt_scan", "", 0, "", False, RUN)
         entry.engine_run = run
         append_entry(state, RUN, entry)
@@ -805,7 +805,7 @@ def test_scanner_logs_of_the_engines_runs_are_found_by_the_audit_log(tmp_path):
     names = [name for name, _ in handoff.package_sources(state, HOST, RUN) if name.startswith("scanners/")]
     assert names == ["scanners/kvrt_scan/scan.log", "scanners/engine-1/kvrt_scan/scan.log"]
     lines = (state / "Logs" / f"{RUN}.jsonl").read_text(encoding="utf-8").splitlines()
-    assert ['"engine_run"' in line for line in lines] == [False, True, False, True, True]
+    assert ['"engine_run"' in line for line in lines] == [False, True, False, True, True, True]
 
 
 def test_json_escaped_names_in_the_text_fallbacks_are_masked_whole(tmp_path):

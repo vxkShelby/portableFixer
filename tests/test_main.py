@@ -742,7 +742,7 @@ def test_frozen_app_loads_the_bundled_fonts_only_while_vendor_matches_the_signed
     import hashlib
 
     import main as main_module
-    from signing_keys import sign_for_tests
+    from signing_keys import VERSION_LINE, sign_for_tests
 
     fonts = tmp_path / "Vendor" / "Fonts"
     fonts.mkdir(parents=True)
@@ -755,7 +755,7 @@ def test_frozen_app_loads_the_bundled_fonts_only_while_vendor_matches_the_signed
     assert main_module._trusted_font_paths(tmp_path) == []  # no signed manifest
     (tmp_path / "Data").mkdir()
     lines = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  Vendor/Fonts/{p.name}\n" for p in expected)
-    (tmp_path / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+    (tmp_path / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(VERSION_LINE + lines.encode()))
     assert main_module._trusted_font_paths(tmp_path) == expected
 
     expected[0].write_bytes(b"planted")

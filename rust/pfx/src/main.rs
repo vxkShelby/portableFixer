@@ -639,6 +639,7 @@ fn run_action(
         );
         begun.dry_run = false;
         begun.run_id = run_id.to_owned();
+        begun.engine_run = run_id.to_owned();
         begun.subject = format!("{}/{}", module.module_id, action.id);
         begun.risk = action.risk.as_str().into();
         begun.elevated = elevated;
@@ -667,6 +668,7 @@ fn run_action(
     );
     entry.dry_run = dry_run;
     entry.run_id = run_id.to_owned();
+    entry.engine_run = run_id.to_owned();
     entry.risk = action.risk.as_str().into();
     entry.elevated = elevated;
     entry.decision = if result.skipped_applied { "already_applied".into() } else { String::new() };

@@ -147,7 +147,7 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   `Vendor/`) nesie ed25519 podpis release kľúča (verejný kľúč je zabudovaný
   v `portablefix/signing.py`). Zbalená appka pri štarte overí podpis aj
   hashe a vstavaný modul, ktorého súbory nesedia, **nenačíta** (pri chýbajúcom
-  alebo nepodpísanom `SHA256SUMS`, alebo zmene vo `Vendor/` či
+  alebo nepodpísanom `SHA256SUMS`, pri `SHA256SUMS` inej verzie, alebo zmene vo `Vendor/` či
   `Modules/symptoms.yaml` žiadny vstavaný modul a ani DLL a fonty z
   `Vendor/`; symlink/junction v týchto priečinkoch alebo súbor, ktorý sa
   nedá prečítať, sa počíta ako zmena). `UserModules/` táto
@@ -156,6 +156,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   integrite sa zobrazí aj tak; ako správca z USB kľúča alebo z inštalácie
   pre jedného používateľa sa toto nastavenie ignoruje). Spustené zo zdrojákov (`python main.py`) sa
   nič neblokuje.
+- **Engine:** akcie bežia cez `App\pfx.exe` (Rust). Ak chcete doterajší
+  engine v Pythone, dajte do `Data/settings.json` ručne `"rust_engine": false`.
 - **HTML report:** v jazyku aplikácie, so súhrnom zlyhaných akcií (odkazy
   priamo na detail), prehľadom podľa modulov/kategórií, filtrom
   (všetky / len zlyhané / len zmeny) a vyhľadávaním. Tlačidlo **Tlačiť /
