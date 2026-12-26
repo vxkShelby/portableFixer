@@ -4,6 +4,7 @@
 //! The environment is passed in (`&|name| std::env::var_os(name)` in the
 //! app), so a test never changes the process's own.
 
+use pfx_core::temp::{resolve, STATE_NAMES};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -61,6 +62,24 @@ fn fallback_state_dirs(env: Env) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `_with_old_state`: %TEMP%\PortableFix, where 1.25 and older kept the state,
+/// when it has some and `new` has none. shortcut: used in place, only Python
+/// moves it (the window does at its next start); move it here once pfx runs without Python.
+fn old_state_dir(new: &Path, env: Env) -> Option<PathBuf> {
+    let temp = temp_dir(env)?;
+    let old = temp.components().collect::<PathBuf>().join("PortableFix");
+    let state = |dir: &Path| STATE_NAMES.iter().filter_map(|n| dir.join(n).symlink_metadata().ok()).collect::<Vec<_>>();
+    // In a shared temp folder another user could have planted settings and undo scripts.
+    let private = resolve(&temp)?.starts_with(resolve(&home_dir(env)?)?);
+    let found = state(&old);
+    if old == new || !private || !state(new).is_empty() || found.is_empty() {
+        return None;
+    }
+    // Neither a link nor a junction: `is_dir` is false for both.
+    let real = old.symlink_metadata().is_ok_and(|m| m.is_dir()) && found.iter().all(|m| m.is_dir());
+    (real && write_probe(&old).is_ok()).then_some(old)
+}
+
 /// `resolve_writable_base_dir`: `base_dir` itself, or (true) the first
 /// writable fallback folder. Err: the text of Python's RuntimeError.
 pub fn resolve_writable_base_dir(base_dir: &Path, env: Env) -> Result<(PathBuf, bool), String> {
@@ -69,7 +88,7 @@ pub fn resolve_writable_base_dir(base_dir: &Path, env: Env) -> Result<(PathBuf, 
     }
     let candidates = fallback_state_dirs(env);
     if let Some(dir) = candidates.iter().find(|d| std::fs::create_dir_all(d).and_then(|()| write_probe(d)).is_ok()) {
-        return Ok((dir.clone(), true));
+        return Ok((old_state_dir(dir, env).unwrap_or_else(|| dir.clone()), true));
     }
     let tried = candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
     Err(format!(

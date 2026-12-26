@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub const USER_TEMP_ID: &str = "user_temp";
 pub const SYSTEM_TEMP_ID: &str = "system_temp";
+/// `paths._STATE_NAMES`: any of these makes a folder one that holds PortableFix's state.
+pub const STATE_NAMES: [&str; 4] = ["Data", "Logs", "Reports", "Backups"];
 
 /// `Path.resolve()` (non-strict): links and 8.3 names resolved by the OS,
 /// without the `\\?\` prefix Rust's `canonicalize` adds. A path that does
@@ -95,12 +97,25 @@ pub fn windows_temp_root() -> Option<PathBuf> {
 pub fn temp_protection(action_id: &str, app_dir: &Path) -> Result<Option<PathBuf>, String> {
     let raw = raw_temp_dir();
     let temp_root = resolve(&raw);
-    let temp_protect = compute_protected_child(app_dir, &raw, temp_root.as_deref());
+    let old_state = raw.join("PortableFix");
+    let app_protect = compute_protected_child(app_dir, &raw, temp_root.as_deref());
+    let app_in_temp = app_protect.is_some();
+    let temp_protect = app_protect.or_else(|| {
+        // Reports, backups and undo.ps1 of 1.25 and older (paths._with_old_state).
+        let has_state = STATE_NAMES.iter().any(|name| old_state.join(name).symlink_metadata().is_ok());
+        has_state.then(|| compute_protected_child(&old_state, &raw, temp_root.as_deref()))?
+    });
     let windir_raw = windows_dir().map(|w| w.join("Temp"));
     let windir_root = windir_raw.as_deref().and_then(resolve);
     let windir_protect =
         windir_raw.as_deref().and_then(|raw| compute_protected_child(app_dir, raw, windir_root.as_deref()));
     if action_id == USER_TEMP_ID && temp_protect.is_some() && temp_protect == temp_root {
+        if !app_in_temp {
+            return Err(
+                r"%TEMP%\PortableFix holds PortableFix data, and the temp folder is redirected through a junction"
+                    .into(),
+            );
+        }
         return Err("the app's own folder is the temp folder (or it is redirected through a junction)".into());
     }
     if action_id == SYSTEM_TEMP_ID && windir_protect.is_some() && windir_protect == windir_root {

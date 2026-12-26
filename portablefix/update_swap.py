@@ -73,6 +73,7 @@ SWAP_FOLDERS = ("App", "Modules", "Vendor")
 DATA_ALLOWLIST = ("SHA256SUMS", "PortableFix-SelfSigned.cer", ".gitkeep")
 ROOT_ALLOWLIST = ("PortableFix.cmd", "portablefix.ico")
 MANIFEST_EXE = "App/PortableFix.exe"
+_ENGINE_EXE = "App/pfx.exe"
 # Not "PortableFixUpdate_": the startup cleanup deletes such download folders
 # from %TEMP%, which is the Windows Temp folder for some accounts.
 ELEVATED_LOG_PREFIX = "PortableFixUpdateLog-"
@@ -757,6 +758,13 @@ def _verify_layout(root: Path) -> None:
         raise UpdateStageError("the update package has no PortableFix.cmd")
 
 
+def engine_is_gone(root: Path, rel_path: str) -> bool:
+    """True for App/pfx.exe, and only it, when nothing at all is at that path.
+    The app works without it, and an antivirus may remove the unsigned file. A
+    changed one is a mismatch like any other."""
+    return rel_path == _ENGINE_EXE and not os.path.lexists(root / _ENGINE_EXE)
+
+
 def _app_files(manifest: dict[str, str]) -> dict[str, str]:
     return {rel: digest for rel, digest in manifest.items() if rel.startswith("App/")}
 
@@ -809,6 +817,8 @@ def _verify_manifest(root: Path, should_stop, current_version: str | None) -> tu
         raise UpdateStageError("the update's SHA256SUMS does not cover App/PortableFix.exe")
     for rel_path, expected in manifest.items():
         path = root.joinpath(*_safe_parts(rel_path))
+        if engine_is_gone(root, rel_path):
+            continue  # removed since it was unpacked: the zip's own hash was checked with it
         if not path.is_file():
             raise UpdateStageError(f"{rel_path} is listed in SHA256SUMS but missing from the package")
         actual = _sha256_unless_stopped(path, should_stop)
@@ -878,7 +888,10 @@ def write_swap_job(
         ]
 
     def app_files(files: dict[str, str]) -> list[dict]:
-        return [{"Path": str(install_dir.joinpath(*_safe_parts(rel))), "Sha256": digest} for rel, digest in files.items()]
+        return [
+            {"Path": str(install_dir.joinpath(*_safe_parts(rel))), "Sha256": digest, "MayBeGone": rel == _ENGINE_EXE}
+            for rel, digest in files.items()
+        ]
 
     job = {
         "Schema": 1,

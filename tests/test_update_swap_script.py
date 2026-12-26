@@ -901,3 +901,52 @@ def test_the_relaunch_fixture_exe_really_starts_and_exits_0(tmp_path):
         exe.write_bytes(noop_gui_exe(variant))
         assert subprocess.run([str(exe)], timeout=30).returncode == 0
     assert exes[0].read_bytes() != exes[1].read_bytes()
+
+
+@pytest.mark.parametrize("engine", ["gone", "changed", "back"])
+def test_verified_swap_goes_on_without_pfx_exe_but_not_with_a_changed_one(tmp_path, engine):
+    files = {**release_files(exe=_relaunch_probe()), "App/pfx.exe": b"engine"}
+    install_dir, staged, job = _prepare(tmp_path, files=files, pids=[4242])
+    log_dir = job.log_file.parent
+    job = write_swap_job(staged, install_dir, [_stand_in_app(log_dir)], log_dir, verify_app=True, **_FAST_JOB)
+    path = staged.stage_root / "App" / "pfx.exe"
+    path.unlink()
+    if engine == "changed":
+        path.write_bytes(b"evil")
+    elif engine == "back":  # after the check, before the start
+        point = "try {\n    if (-not $relaunch)"
+        assert SWAP_SCRIPT.count(point) == 1
+        job.script_path.write_text(
+            SWAP_SCRIPT.replace(point, "[IO.File]::WriteAllText($Cfg.AppDir + '/pfx.exe', 'evil')\n" + point), encoding="utf-8-sig")
+
+    _run(job, tmp_path)
+
+    log = _log(job)
+    assert _status(install_dir, job) == (
+        update_swap.UPDATE_STATUS_ROLLED_BACK if engine == "changed" else update_swap.UPDATE_STATUS_OK)
+    assert ("relaunched " in log) == (engine == "gone"), log
+    assert ("is not in the signed file list" in log) == (engine == "back"), log
+
+
+def test_the_ready_marker_rename_is_retried(tmp_path):
+    install_dir, _, job = _prepare(tmp_path)
+    # A function goes before the cmdlet of the same name: the first two renames fail.
+    busy = (
+        "$script:tries = 0\nfunction Move-Item { [CmdletBinding()] param($LiteralPath, $Destination)\n"
+        "  $script:tries++; if ($script:tries -le 2) { throw 'in use' }\n"
+        "  Microsoft.PowerShell.Management\\Move-Item -LiteralPath $LiteralPath -Destination $Destination }\n"
+    )
+
+    _run(job, tmp_path, prepend=busy)
+
+    assert _marker(job).startswith("ready ")
+    assert _log(job).count("could not rename the marker") == 2
+    assert _status(install_dir, job) == update_swap.UPDATE_STATUS_OK
+
+
+def test_no_script_uses_the_sha256_class_the_fips_policy_forbids(tmp_path):
+    from portablefix import ops, undo
+
+    texts = [SWAP_SCRIPT, undo.run_command(tmp_path / "undo.ps1", "0" * 64), Path(ops.__file__).read_text(encoding="utf-8")]
+    for text in texts:
+        assert "SHA256]::Create" not in text and "SHA256CryptoServiceProvider" in text

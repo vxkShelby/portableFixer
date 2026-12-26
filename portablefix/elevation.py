@@ -29,12 +29,15 @@ def elevation_blockers(base_dir: Path, should_stop: Callable[[], bool] | None = 
     """S6: what keeps "Restart as administrator" from elevating - every file
     under App/, Modules/, Vendor/ that does not match the signed
     Data/SHA256SUMS (or the manifest itself). Re-hashed now: the start-up
-    check is stale by the time UAC is asked. From source: [] (no manifest)."""
+    check is stale by the time UAC is asked. A missing App/pfx.exe is no blocker
+    (update_swap.engine_is_gone). From source: [] (no manifest)."""
     if not getattr(sys, "frozen", False):
         return []
     from .integrity import check_integrity
+    from .update_swap import engine_is_gone
 
-    return check_integrity(Path(base_dir), should_stop, required=True)
+    found = check_integrity(Path(base_dir), should_stop, required=True)
+    return [rel for rel in found if not engine_is_gone(Path(base_dir), rel)]
 
 
 def must_verify_elevated(base_dir: Path) -> bool:

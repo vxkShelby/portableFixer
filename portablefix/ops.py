@@ -610,9 +610,10 @@ def apply_script(action_id: str, op_list, message: str = "") -> str:
     # The state folder may be writable without administrator rights: the
     # hash goes to the app through the output, so a file changed before it
     # is read back is noticed. Printed before any value read from the PC.
+    # Not SHA256.Create(): that class refuses to run under the Windows FIPS policy.
     body.append(
         f"Write-Output ('PFJSON:' + (ConvertTo-Json -Compress -InputObject @{{ {STATE_HASH_KEY} = "
-        "([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash("
+        "([BitConverter]::ToString((New-Object Security.Cryptography.SHA256CryptoServiceProvider).ComputeHash("
         "(New-Object Text.UTF8Encoding($false)).GetBytes($pfJson))) -replace '-') }))"
     )
     # The saved capture stays the pre-run state undo restores, but whether

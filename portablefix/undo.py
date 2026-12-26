@@ -59,6 +59,20 @@ def _record_sha256(run_id: str, sha256: str) -> None:
         pass
 
 
+def forget_sha256(run_id: str) -> None:
+    """For a run whose Backups folder was deleted. Without administrator rights
+    the value stays: a hash, which no script matches any more."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, _HASH_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            winreg.DeleteValue(key, run_id)
+    except (ImportError, OSError):
+        pass
+
+
 def _recorded_sha256(run_id: str) -> str | None:
     try:
         import winreg
@@ -156,7 +170,7 @@ def run_command(path: Path, sha256: str) -> str:
         f"{powershell_executable()} -NoProfile -ExecutionPolicy Bypass -Command {{ "
         f"{SAFE_PATHS_PS}"
         f"$b = [IO.File]::ReadAllBytes({ps_str(str(path))}); "
-        "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; "
+        "$h = [BitConverter]::ToString((New-Object Security.Cryptography.SHA256CryptoServiceProvider).ComputeHash($b)) -replace '-'; "
         f"if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; "
         ". ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))) }"
     )
