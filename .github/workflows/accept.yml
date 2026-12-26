@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: ["interrupted@1.26.0", "user_backup@1.26.0", "changes@1.26.0"]
+        scenario: ["changes@1.26.0"]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60

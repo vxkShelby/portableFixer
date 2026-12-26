@@ -1246,6 +1246,11 @@ def changes(tag):
 
     chrome = (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Google\Chrome", "HomepageLocation")
     windows_update = (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "PfaMark")
+    # Who does "Clear Windows Update policy leftovers" think manages this runner? Shown, then cleared, so its undo can be tested.
+    enrolled = r"Get-ChildItem HKLM:\SOFTWARE\Microsoft\Enrollments -EA SilentlyContinue | Where-Object { [string](Get-ItemProperty -LiteralPath $_.PSPath -EA SilentlyContinue).ProviderID }"
+    log("managed?", ps(enrolled + " | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Format-List PSChildName, ProviderID, EnrollmentType, EnrollmentState, UPN; "
+                   "(Get-CimInstance Win32_ComputerSystem).PartOfDomain; dsregcmd /status | Select-String Joined"))
+    ps(enrolled + " | Remove-ItemProperty -Name ProviderID")
     for label, action, place, saved, risk in (("Chrome/Edge policy keys", "browser_clear_policy_keys", chrome, "browser_policy", ALL),
                                               ("Windows Update policy", "wu_policy_leftovers_clear", windows_update, "wu_policy_backup", None)):
         def twice(tag):
