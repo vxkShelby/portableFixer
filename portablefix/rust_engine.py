@@ -9,14 +9,9 @@ started from a new folder that only administrators (not elevated: this user)
 can write. A manifest of another version does not count: with an older signed
 release's files on the stick, that release's pfx.exe would be started. Nothing beside App\\pfx.exe - a DLL, a manifest - is there.
 
-<<<<<<< HEAD
 The Python engine takes over only while no request was sent, or no command
-line started (EngineUnavailable). A refusal is final, and so is a run that got lost: it may
-=======
-The Python engine takes over only while no request was sent
-(EngineUnavailable). A refusal is final, also one instead of a greeting, and so is a run that got lost: it may
->>>>>>> rust/p22-python-runs-engine
-have changed something.
+line started (EngineUnavailable). A refusal is final, also one instead of a
+greeting, and so is a run that got lost: it may have changed something.
 """
 
 import ctypes
