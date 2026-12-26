@@ -20,6 +20,8 @@ this repository.
   version. Before, the modules and file list of an older release copied over a
   newer app still loaded. Now no built-in module loads then: always copy a
   release whole (`App`, `Modules`, `Vendor` and `Data\SHA256SUMS`).
+- An update cut off while its new folders were being put in place (stick pulled,
+  power lost) is finished at the next start when the new program is already there.
 - The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
   window runs its actions, and the command line (`--preset`, `--visits`, ...) its
   work, through it. The present engine takes over when it cannot start, and runs

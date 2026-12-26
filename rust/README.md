@@ -362,8 +362,8 @@ item list and the restore point stay in Python.
 own switches to the same kind of private copy, as they were typed, after Python's
 checks (an update or an open window is still answered by Python, and an interrupted
 update repaired). The window's mutex is let go just before the start, because pfx
-takes it itself. Python does the work only when no process was started; a pfx.exe
-that dies, or prints nothing but an error, is exit code 1 with that error. `--root` and `--unverified` are never handed on: this
+takes it itself. Python does the work only when no process was started or Windows could not load it
+(`rust_engine.NOT_LOADED`); a pfx.exe that dies, or prints nothing but an error, is exit code 1 with that error. `--root` and `--unverified` are never handed on: this
 program refuses them. Killing PortableFix.exe ends pfx.exe too (Job Object).
 
 What a security review must look at: `verified_copy` (read once, the elevated
