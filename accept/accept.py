@@ -1,0 +1,1225 @@
+"""Acceptance of a release's real files on a throwaway runner. Branch test/accept-1.26.0 only.
+
+    python accept/accept.py <scenario> <new assets dir> <old assets dir> <out dir>
+"""
+import ctypes
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import winreg
+import zipfile
+from pathlib import Path
+
+import psutil
+import win32con
+import win32gui
+import win32process
+import win32security
+import yaml
+from PIL import ImageGrab
+from pywinauto import Desktop
+
+SCENARIO, NEW, OLD, OUT = sys.argv[1], *(Path(p).resolve() for p in sys.argv[2:5])
+OUT.mkdir(parents=True, exist_ok=True)
+WORK = Path(r"C:\pfa")
+WORK.mkdir(exist_ok=True)
+ZIP_NEW, ZIP_OLD = NEW / "PortableFix-Portable.zip", OLD / "PortableFix-Portable.zip"
+REPO = Path(__file__).resolve().parent.parent
+HOSTILE = "Jano’s PF [2024] ľščť"
+VERSION = "1.26.0"
+RESULTS = []
+PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def log(*args):
+    print(time.strftime("%H:%M:%S"), *args, flush=True)
+
+
+def check(name, ok, detail=""):
+    """ok: True, False, or None = not tested."""
+    state = "not tested" if ok is None else "passed" if ok else "FAILED"
+    RESULTS.append({"name": name, "state": state, "detail": str(detail)[:1500]})
+    log(f"[{state}] {name}", "" if ok else str(detail)[:6000])
+    return bool(ok)
+
+
+# --- processes -------------------------------------------------------------
+
+def lua_token():
+    """This user without administrator rights: what UAC gives a program that was
+    not started as administrator (admin groups deny-only, medium integrity)."""
+    me = win32security.OpenProcessToken(win32process.GetCurrentProcess(), win32con.MAXIMUM_ALLOWED)
+    token = win32security.CreateRestrictedToken(me, 4, None, None, None)  # LUA_TOKEN
+    user = win32security.GetTokenInformation(me, win32security.TokenUser)[0]
+    medium = win32security.ConvertStringSidToSid("S-1-16-8192")
+    win32security.SetTokenInformation(token, win32security.TokenIntegrityLevel, (medium, 0x20))
+    win32security.SetTokenInformation(token, win32security.TokenOwner, user)
+    acl = win32security.ACL()
+    for sid in (user, win32security.ConvertStringSidToSid("S-1-5-18")):
+        acl.AddAccessAllowedAce(win32security.ACL_REVISION, 0x10000000, sid)
+    win32security.SetTokenInformation(token, win32security.TokenDefaultDacl, acl)
+    return token
+
+
+def start(argv, lua=False, env=None, cwd=None, output=None):
+    """Starts argv and returns its psutil.Process."""
+    full = {k: v for k, v in os.environ.items() if k.upper() not in ("PSMODULEANALYSISCACHEPATH", "PSMODULEPATH")}
+    full.update(env or {})
+    line = argv if isinstance(argv, str) else subprocess.list2cmdline([str(a) for a in argv])
+    handle = open(output, "wb") if output else subprocess.DEVNULL
+    if not lua:
+        p = subprocess.Popen(line, env=full, cwd=cwd, stdin=subprocess.DEVNULL, stdout=handle, stderr=handle)
+        return p
+    import msvcrt
+    import win32api
+    info = win32process.STARTUPINFO()
+    inherit = False
+    if output:
+        h = msvcrt.get_osfhandle(handle.fileno())
+        win32api.SetHandleInformation(h, 1, 1)
+        info.dwFlags |= win32con.STARTF_USESTDHANDLES
+        info.hStdOutput = info.hStdError = h
+        inherit = True
+    hp, ht, pid, _ = win32process.CreateProcessAsUser(
+        lua_token(), None, line, None, None, inherit, win32con.CREATE_UNICODE_ENVIRONMENT, full, cwd, info)
+
+    class P:
+        def __init__(self):
+            self.pid, self.returncode = pid, None
+
+        def wait(self, timeout=None):
+            import win32event
+            if win32event.WaitForSingleObject(hp, int((timeout or 1e6) * 1000)):
+                raise subprocess.TimeoutExpired(line, timeout)
+            self.returncode = win32process.GetExitCodeProcess(hp)
+            return self.returncode
+
+        def kill(self):
+            win32process.TerminateProcess(hp, 1)
+    return P()
+
+
+_n = 0
+
+
+def run(argv, lua=False, env=None, cwd=None, timeout=300):
+    """(exit code, output). A windowed exe writes to a redirected stdout."""
+    global _n
+    _n += 1
+    path = OUT / f"cmd{_n:03}.txt"
+    log("run" + (" (not elevated)" if lua else ""), argv if isinstance(argv, str) else [str(a) for a in argv])
+    p = start(argv, lua, env, cwd, path)
+    try:
+        code = p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        code = "timeout"
+    text = path.read_bytes().decode("utf-8", "replace")
+    log("  exit", code, "|", text[-300:].replace("\n", " / "))
+    return code, text
+
+
+def ps(script, timeout=600):
+    r = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                       capture_output=True, text=True, timeout=timeout, errors="replace", stdin=subprocess.DEVNULL,
+                       env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"})
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+class Watch:
+    """The command lines of processes named `name` seen while it is open."""
+
+    def __init__(self, name):
+        self.name, self.seen, self._stop = name, {}, False
+
+    def __enter__(self):
+        def loop():
+            while not self._stop:
+                for p in psutil.process_iter(["name", "pid"]):
+                    if (p.info["name"] or "").lower() == self.name and p.info["pid"] not in self.seen:
+                        try:
+                            self.seen[p.info["pid"]] = p.exe()
+                        except psutil.Error:
+                            pass
+                time.sleep(0.1)
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop = True
+        self._thread.join()
+
+
+def app_pids(root):
+    root = os.path.normcase(str(root))
+    found = []
+    for p in psutil.process_iter(["pid", "name"]):
+        if (p.info["name"] or "").lower() == "portablefix.exe":
+            try:
+                if os.path.normcase(p.exe()).startswith(root):
+                    found.append(p.info["pid"])
+            except psutil.Error:
+                pass
+    return found
+
+
+# --- windows ---------------------------------------------------------------
+
+def windows(root):
+    pids, found = set(app_pids(root)), []
+
+    def each(hwnd, _):
+        if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in pids:
+            rect = win32gui.GetWindowRect(hwnd)
+            if rect[2] - rect[0] > 60 and rect[3] - rect[1] > 60:
+                found.append(hwnd)
+        return True
+    win32gui.EnumWindows(each, None)
+    return found
+
+
+def controls(hwnd):
+    """[(type, name, wrapper)] of a window; [] when it went away meanwhile."""
+    try:
+        return [(c.element_info.control_type, c.element_info.name or "", c)
+                for c in Desktop(backend="uia").window(handle=hwnd).descendants()]
+    except Exception:
+        return []
+
+
+def press(control):
+    try:
+        control.invoke()
+    except Exception:
+        control.click_input()
+
+
+def shot(name):
+    try:
+        ImageGrab.grab(all_screens=True).save(OUT / f"{name}.png")
+    except Exception as exc:
+        log("no screenshot:", exc)
+
+
+def texts(hwnd):
+    return [win32gui.GetWindowText(hwnd)] + [n for _, n, _ in controls(hwnd) if n]
+
+
+def is_main(hwnd):
+    r = win32gui.GetWindowRect(hwnd)
+    return win32gui.GetWindow(hwnd, win32con.GW_OWNER) == 0 and r[2] - r[0] > 700 and r[3] - r[1] > 450
+
+
+def wait_main(root, seconds=120):
+    """(main window, [texts of dialogs that opened and were closed])."""
+    said, end = [], time.time() + seconds
+    while time.time() < end:
+        found = windows(root)
+        dialogs = [h for h in found if not is_main(h)]
+        for h in dialogs:
+            text = texts(h)
+            if text and text not in said:
+                said.append(text)
+                shot(f"dialog_{time.strftime('%H%M%S')}")
+                log("dialog:", text)
+            for kind, name, c in controls(h):
+                if kind == "Button" and name.replace("&", "") in ("OK", "Close"):
+                    press(c)
+                    break
+        main = [h for h in found if is_main(h)]
+        if main and not dialogs:
+            time.sleep(4)  # the integrity check answers after the window is there
+            if not [h for h in windows(root) if not is_main(h)]:
+                return main[0], said
+        time.sleep(0.5)
+    return None, said
+
+
+def close(root, seconds=120):
+    end = time.time() + seconds
+    while app_pids(root) and time.time() < end:
+        for h in windows(root):
+            if is_main(h):
+                win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+        time.sleep(1)
+    left = app_pids(root)
+    for pid in left:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+    return not left
+
+
+# --- installs --------------------------------------------------------------
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def tree(root, tops):
+    root, found = Path(root), {}
+    for top in tops:
+        for p in ([root / top] if (root / top).is_file() else sorted((root / top).rglob("*"))):
+            if p.is_file():
+                found[p.relative_to(root).as_posix()] = sha(p)
+    return found
+
+
+def zip_tree(path):
+    with zipfile.ZipFile(path) as z:
+        return {n.replace("\\", "/").split("/", 1)[1]: hashlib.sha256(z.read(n)).hexdigest()
+                for n in z.namelist() if not n.endswith(("/", "\\"))}
+
+
+FILES = {ZIP_NEW: zip_tree(ZIP_NEW), ZIP_OLD: zip_tree(ZIP_OLD)}
+BODY = ("App/", "Modules/", "Vendor/")
+
+
+def is_release(root, zip_path):
+    """[] when App, Modules, Vendor and the shipped single files are that release's, byte for byte."""
+    want = FILES[zip_path]
+    have = tree(root, ["App", "Modules", "Vendor"])
+    body = {k: v for k, v in want.items() if k.startswith(BODY)}
+    diff = [k for k in body.keys() | have.keys() if body.get(k) != have.get(k)]
+    for k, v in want.items():
+        if not k.startswith(BODY) and k in ("Data/SHA256SUMS", "PortableFix.cmd", "portablefix.ico"):
+            if not (Path(root) / k).is_file() or sha(Path(root) / k) != v:
+                diff.append(k)
+    return sorted(diff)
+
+
+def unpack(zip_path, parent, name="PortableFix"):
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = parent / "_x"
+    with zipfile.ZipFile(zip_path) as z:
+        for i in z.infolist():
+            i.filename = i.filename.replace("\\", "/")
+            z.extract(i, tmp)
+    root = parent / name
+    (tmp / "PortableFix").rename(root)
+    tmp.rmdir()
+    return root
+
+
+SETTINGS = {
+    "language": "en", "dry_run": False, "winget_ignored_ids": ["Acme.Editor"],
+    "winget_updated_unknown": {"Acme.Player": "2.0"}, "winget_auto_check_minutes": 0,
+    "custom_presets": {"Moja sada ’1": ["os_info", "volumes", "sec_uac_status"]}, "technician_name": "Ján Vzorový",
+    "quiet_mode": True, "redact_for_client": True, "branding_company": "Vzorový servis s.r.o.",
+    "branding_company_id": "IČO 00000000", "branding_contact": "servis@example.com", "sysinfo_collapsed": False,
+    "first_run_seen": True, "home_mode": False, "theme": "dark",
+}
+
+
+def settings(root, **more):
+    path = Path(root) / "Data" / "settings.json"
+    path.write_text(json.dumps({**SETTINGS, **more}), encoding="utf-8")
+
+
+def fill_state(root, lua):
+    """Settings, a preset, reports and undo as somebody who used 1.25.0 has them: a real live run
+    of 1.25.0, and a visit with undo.ps1 made by v1.23.0's code (tests/fixtures/state_1x)."""
+    settings(root)
+    for name in ("Backups", "Logs", "Reports"):
+        shutil.copytree(REPO / "tests/fixtures/state_1x/v1.23.0" / name, Path(root) / name, dirs_exist_ok=True)
+    code, text = run([Path(root) / "App/PortableFix.exe", "--preset", "Moja sada ’1", "--live"], lua=lua, cwd=str(root))
+    if code not in (0, 2):
+        raise RuntimeError(f"1.25.0 could not make its own state: {code} {text}")
+    return {k: v for k, v in tree(root, ["Backups", "Logs", "Reports"]).items() if not k.endswith(".gitkeep")}
+
+
+def update_logs(tag):
+    for src in [Path(os.environ["TEMP"]) / "PortableFixUpdate", *Path(r"C:\Windows\Temp").glob("PortableFixUpdateLog-*")]:
+        if src.exists():
+            shutil.copytree(src, OUT / "updatelogs" / tag / src.name, dirs_exist_ok=True)
+
+
+def begin_update(root, lua):
+    """1.25.0 installs the draft's zip by its own developer switch; answers its question."""
+    package = WORK / "package.zip"
+    shutil.copyfile(ZIP_NEW, package)
+    launcher = Path(root) / "PortableFix.cmd"
+    start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{launcher}" --update-from-zip "{package}" --sha256 {sha(package)}"',
+          lua=lua, env={"PORTABLEFIX_DEV_UPDATE": "1"}, cwd=r"C:\Windows")
+    said, end = [], time.time() + 240
+    while time.time() < end:
+        for h in windows(root):
+            if is_main(h):
+                continue
+            text = texts(h)
+            if not text or text in said:
+                continue
+            said.append(text)
+            log("1.25.0 asks:", text)
+            for kind, name, c in controls(h):
+                if kind == "Button" and name.replace("&", "") in ("Yes", "Áno"):
+                    press(c)
+                    return said
+        time.sleep(0.5)
+    shot("no_question")
+    main = [t for h in windows(root) for t in texts(h) if "pdate" in t]
+    raise RuntimeError(f"1.25.0 never asked to restart. Dialogs: {said}; window: {main[:20]}")
+
+
+def use(tag, root, lua):
+    """The app at root as a user has it: every module loads, pfx.exe works."""
+    exe, pfx = Path(root) / "App/PortableFix.exe", Path(root) / "App/pfx.exe"
+    code, text = run([exe, "--list-actions", "--json", "--language", "en"], lua=lua, cwd=str(root))
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = {}
+    loaded = {a["module"] for a in data.get("actions", [])}
+    want = set()
+    for path in (Path(root) / "Modules").glob("*/actions.yaml"):
+        want.add(yaml.safe_load(path.read_text(encoding="utf-8")).get("module_id", path.parent.name))
+    check(f"{tag}: every built-in module loads", code == 0 and loaded == want and want and not data.get("messages") or
+          (code == 0 and loaded == want and bool(want) and not [m for m in data["messages"] if "not loaded" in m]),
+          f"exit {code}, missing {want - loaded}, extra {loaded - want}, {data.get('messages', text)[:3]}")
+    code, text = run([pfx, "verify"], lua=lua, cwd=str(root))
+    code2, text2 = run([pfx, "check", "tune_foreground_priority"], lua=lua, cwd=str(root))
+    check(f"{tag}: App\\pfx.exe works", code == 0 and re.search(r"APPLIED|UNKNOWN", text2), f"{code} {text[-500:]} / {code2} {text2[-500:]}")
+    with Watch("pfx.exe") as seen:
+        code, text = run([exe, "--preset", "Moja sada ’1", "--live"], lua=lua, cwd=str(root))
+    check(f"{tag}: a SAFE batch runs through a copy of pfx.exe", code in (0, 2) and seen.seen and "cannot be used" not in text
+          and text.count(": OK") == 3, f"{code} {seen.seen} {text[-1500:]}")
+    return data
+
+
+def update(tag, root, lua, before=None):
+    root = Path(root)
+    state = before or fill_state(root, lua)
+    begin_update(root, lua)
+    end = time.time() + 240
+    while time.time() < end and not ((root / "App/PortableFix.exe").is_file() and (root / "App/pfx.exe").is_file()):
+        time.sleep(1)
+    main, said = wait_main(root, 180)
+    shot(f"updated_{re.sub(r'[^A-Za-z0-9]+', '_', tag)}")
+    check(f"{tag}: the updated app starts again by itself, no warning", main and not said, f"window {main}, dialogs {said}")
+    shut = close(root)
+    time.sleep(3)
+    end = time.time() + 60
+    while time.time() < end and any((root / n).exists() for n in ("_update_stage", "App.old", "Modules.old", "Vendor.old")):
+        time.sleep(1)
+    left = [p.name for p in root.iterdir() if p.name == "_update_stage" or p.name.endswith((".old", ".failed"))]
+    diff = is_release(root, ZIP_NEW)
+    check(f"{tag}: the files are the draft's, nothing left over", not diff and not left and shut, f"different {diff[:10]}, left {left}, closed {shut}")
+    now = {k: v for k, v in tree(root, ["Backups", "Logs", "Reports"]).items()}
+    lost = [k for k, v in state.items() if now.get(k) != v]
+    check(f"{tag}: reports, logs and undo survive", not lost and any("undo.ps1" in k for k in state), f"changed or gone: {lost}")
+    have = json.loads((root / "Data/settings.json").read_text(encoding="utf-8"))
+    changed = {k: have.get(k) for k, v in SETTINGS.items() if k != "dry_run" and have.get(k) != v}
+    check(f"{tag}: settings and presets survive, first start in preview", not changed and have.get("dry_run") is True,
+          f"changed {changed}, dry_run {have.get('dry_run')}")
+    update_logs(re.sub(r"[^A-Za-z0-9]+", "_", tag))
+    use(tag, root, lua)
+
+
+def disk(letter, fs, mb=900):
+    vhd = WORK / f"{letter}.vhd"
+    script = WORK / "dp.txt"
+    script.write_text(f"create vdisk file={vhd} maximum={mb} type=expandable\nselect vdisk file={vhd}\nattach vdisk\n"
+                      f"create partition primary\nformat fs={fs} quick label=PFTEST\nassign letter={letter}\n")
+    r = subprocess.run(["diskpart", "/s", str(script)], capture_output=True, text=True)
+    for _ in range(30):
+        if os.path.exists(f"{letter}:\\"):
+            break
+        time.sleep(1)
+    got = ps(f"(Get-Volume -DriveLetter {letter}).FileSystem")[1]
+    if got.upper() != fs.upper():
+        raise RuntimeError(f"no {fs} disk: {got} {r.stdout}")
+    if fs == "ntfs":
+        subprocess.run(["icacls", f"{letter}:\\", "/grant", "*S-1-5-32-545:(OI)(CI)M"], capture_output=True)
+    return Path(f"{letter}:\\")
+
+
+def eject(letter):
+    script = WORK / "dp.txt"
+    script.write_text(f"select vdisk file={WORK / (letter + '.vhd')}\ndetach vdisk\n")
+    subprocess.run(["diskpart", "/s", str(script)], capture_output=True)
+
+
+def attempt(tag, func, *args):
+    try:
+        return func(tag, *args)
+    except Exception as exc:
+        shot(f"error_{re.sub(r'[^A-Za-z0-9]+', '_', tag)}")
+        update_logs("error_" + re.sub(r"[^A-Za-z0-9]+", "_", tag))
+        traceback.print_exc()
+        check(f"{tag}: ran to its end", False, repr(exc))
+    finally:
+        for p in psutil.process_iter(["name", "pid"]):
+            if (p.info["name"] or "").lower() in ("portablefix.exe", "pfx.exe"):
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.info["pid"])], capture_output=True)
+
+
+# --- scenarios -------------------------------------------------------------
+
+def token_facts():
+    probe = "import ctypes,os;print(ctypes.windll.shell32.IsUserAnAdmin());" \
+            "\ntry:\n open(r'C:\\Windows\\pfa_probe.txt','w');print('can write')\nexcept OSError: print('denied')"
+    path = WORK / "probe.py"
+    path.write_text(probe)
+    _, elevated = run([sys.executable, path])
+    _, limited = run([sys.executable, path], lua=True)
+    ok = elevated.split()[:1] == ["1"] and limited.split() == ["0", "denied"]
+    check("harness: 'not elevated' has no administrator rights", ok, f"{elevated} / {limited}")
+
+
+def portable(fs):
+    letter = {"ntfs": "N", "fat32": "R", "exfat": "S"}[fs]
+    volume = disk(letter, fs)
+    for lua in (True, False):
+        def one(tag):
+            root = unpack(ZIP_OLD, volume / ("u" if lua else "a"), HOSTILE)
+            update(tag, root, lua)
+        attempt(f"1.25.0 portable on {fs.upper()}, {'not elevated' if lua else 'as administrator'}", one)
+
+
+def setup_install(tag, all_users, lua_setup, lua_update):
+    target = Path(os.environ["ProgramFiles"] if all_users else os.path.join(os.environ["LOCALAPPDATA"], "Programs")) / "PortableFix"
+    code, _ = run([OLD / "PortableFix-Setup.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                   "/ALLUSERS" if all_users else "/CURRENTUSER", f"/LOG={OUT / 'setup-old.log'}"], lua=lua_setup)
+    if code != 0 or is_release(target, ZIP_OLD):
+        raise RuntimeError(f"Setup 1.25.0: {code} {is_release(target, ZIP_OLD)[:5]}")
+    update(tag, target, lua_update)
+    hive = winreg.HKEY_LOCAL_MACHINE if all_users else winreg.HKEY_CURRENT_USER
+    key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B4E6C6A0-3F5D-4B7C-9E1A-2C8D6F0A1B3E}_is1"
+    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+        shown = winreg.QueryValueEx(k, "DisplayVersion")[0]
+    check(f"{tag}: Apps & Features shows {VERSION}", shown == VERSION, shown)
+    uninstall(tag, target, lua_setup)
+
+
+def uninstall(tag, target, lua):
+    run([next(target.glob("unins*.exe")), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], lua=lua)
+    end = time.time() + 90
+    while time.time() < end and any((target / n).exists() for n in ("App", "Modules", "Vendor")):
+        time.sleep(1)
+    left = [n for n in ("App", "Modules", "Vendor") if (target / n).exists()]
+    check(f"{tag}: uninstall removes the program", not left, left)
+    shutil.rmtree(target, ignore_errors=True)
+
+
+def new_setup(tag, all_users):
+    lua = not all_users
+    target = Path(os.environ["ProgramFiles"] if all_users else os.path.join(os.environ["LOCALAPPDATA"], "Programs")) / "PortableFix"
+    code, _ = run([NEW / "PortableFix-Setup.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                   "/ALLUSERS" if all_users else "/CURRENTUSER", f"/LOG={OUT / 'setup-new.log'}"], lua=lua)
+    diff = is_release(target, ZIP_NEW)
+    check(f"{tag}: Setup installs the same files as the ZIP", code == 0 and not diff, f"{code} {diff[:10]}")
+    settings(target)
+    use(tag, target, lua)
+    uninstall(tag, target, lua)
+
+
+def reg_value(hive, key, name):
+    try:
+        with winreg.OpenKey(hive, key) as k:
+            return winreg.QueryValueEx(k, name)
+    except OSError:
+        return None
+
+
+MODERATE = {
+    "tune_foreground_priority": [(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\PriorityControl", "Win32PrioritySeparation")],
+    "tune_disable_game_dvr": [(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled"),
+                              (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled")],
+}
+
+
+class Engine:
+    """App\\pfx.exe engine, spoken to as the window does."""
+
+    def __init__(self, root, state=None):
+        self.p = subprocess.Popen([str(Path(root) / "App/pfx.exe"), "engine", "--root", str(root), "--state-dir", str(state or root)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.seq = 0
+        self.hello = json.loads(self.p.stdout.readline() or b"{}")
+
+    def send(self, kind, **fields):
+        self.seq += 1
+        self.p.stdin.write(json.dumps({"type": kind, "seq": self.seq, **fields}).encode() + b"\n")
+        self.p.stdin.flush()
+        return self.seq
+
+    def end(self, seq, on_started=None):
+        run_id = None
+        for line in self.p.stdout:
+            reply = json.loads(line)
+            if reply["type"] == "started" and reply["seq"] == seq:
+                run_id = reply["run_id"]
+                if on_started:
+                    threading.Thread(target=on_started, args=(run_id,), daemon=True).start()
+            if reply["type"] in ("result", "error") and reply["seq"] == seq:
+                return run_id, reply
+        return run_id, {"type": "died", "text": self.p.stderr.read().decode("utf-8", "replace")}
+
+    def close(self):
+        self.p.stdin.close()
+        return self.p.wait(120)
+
+
+def engine(tag):
+    root = unpack(ZIP_NEW, WORK / "engine", HOSTILE)
+    settings(root)
+    exe = root / "App/PortableFix.exe"
+    with Watch("pfx.exe") as seen:
+        code, text = run([exe, "--preset", "full_diagnostic", "--live", "--language", "en"], cwd=str(root), timeout=1200)
+    lines = re.findall(r"^\[PortableFix\] (\w+): (OK|FAILED.*|already.*|refused.*)$", text, re.M)
+    copies = set(seen.seen.values())
+    check("Rust engine: SAFE batch (full_diagnostic, 23 actions) live as administrator",
+          code in (0, 2) and len(lines) == 23 and all(s == "OK" for _, s in lines) and copies, f"{code} {lines} {copies}")
+    check("Rust engine: it runs from an administrators-only copy in Windows\\Temp, removed afterwards",
+          copies and all(c.lower().startswith(r"c:\windows\temp\portablefix-engine-") for c in copies)
+          and not list(Path(r"C:\Windows\Temp").glob("PortableFix-engine-*")), copies)
+
+    # The restore point does not exist on Windows Server: say what the CLI does with a MODERATE action there.
+    preset = WORK / "moderate.json"
+    preset.write_text(json.dumps({"name": "m", "actions": list(MODERATE)}))
+    was = {n: [reg_value(*v) for v in vs] for n, vs in MODERATE.items()}
+    code, text = run([exe, "--preset", preset, "--live", "--accept-risk", "MODERATE"], cwd=str(root))
+    now = {n: [reg_value(*v) for v in vs] for n, vs in MODERATE.items()}
+    if "System Restore Point created" in text:
+        check("Rust engine: MODERATE preset with a real restore point", code == 0 and now != was, text)
+        ps("& '" + str(next(iter(sorted((root / 'Backups').glob('*/undo.ps1'))))).replace("'", "''").replace("’", "’’") + "'")
+    else:
+        check("MODERATE action with a real System Restore point", None, "Windows Server has no System Restore")
+        check("Rust engine: without a restore point an unattended MODERATE batch changes nothing and says why",
+              now == was and code != 0 and "creation failed" in text, f"{code} {was} {now} {text}")
+
+    e = Engine(root)
+    check("Rust engine: greeting", (e.hello.get("type"), e.hello.get("version"), e.hello.get("errors")) == ("hello", VERSION, []), e.hello)
+    for name, values in MODERATE.items():
+        was = [reg_value(*v) for v in values]
+        _, refused = e.end(e.send("run", action=name))
+        check(f"Rust engine: {name} is refused without the accepted risk", refused["type"] == "error" and [reg_value(*v) for v in values] == was, refused)
+        run_id, reply = e.end(e.send("run", action=name, accept_risk="MODERATE", restore_point="declined_confirmed"))
+        changed = [reg_value(*v) for v in values]
+        script = root / "Backups" / str(run_id) / "undo.ps1"
+        ok = reply.get("exit_code") == 0 and reply.get("recorded") is True and changed != was and script.is_file()
+        check(f"Rust engine: MODERATE {name} changes the PC", ok, f"{was} -> {changed} {str(reply)[:1500]}")
+        code, text = run([root / "App/pfx.exe", "undo", str(run_id)], cwd=str(root))
+        log(text[-1500:])
+        code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
+        after = [reg_value(*v) for v in values]
+        check(f"Rust engine: undo.ps1 of {name} puts every value back", code == 0 and after == was and "FAILED" not in text, f"{code} {was} -> {changed} -> {after} {text}")
+
+    def cancel(run_id):
+        time.sleep(15)
+        cancel.running = [p.pid for p in psutil.process_iter(["name"]) if p.info["name"].lower() == "sfc.exe"]
+        cancel.at = time.time()
+        e.send("cancel", run_id=run_id)
+    run_id, reply = e.end(e.send("run", action="sfc_verifyonly"), cancel)
+    took = time.time() - cancel.at
+    time.sleep(2)
+    alive = [p for p in cancel.running if psutil.pid_exists(p)]
+    check("Rust engine: Cancel ends a running action and its processes",
+          reply.get("exit_code") == -3 and cancel.running and not alive and took < 60, f"sfc {cancel.running}, left {alive}, {took:.0f} s, {str(reply)[:800]}")
+    audit = (root / "Logs" / f"{run_id}.jsonl").read_text(encoding="utf-8")
+    check("Rust engine: the cancelled run is on record", '"exit_code": -3' in audit, audit[-1500:])
+    _, reply = e.end(e.send("run", action="os_info"))
+    check("Rust engine: runs on after a Cancel", reply.get("exit_code") == 0, str(reply)[:500])
+    check("Rust engine: ends when its input ends", e.close() == 0)
+
+    settings(root, rust_engine=False)
+    with Watch("pfx.exe") as seen:
+        code, text = run([exe, "--preset", "Moja sada ’1", "--live"], cwd=str(root))
+    check('"rust_engine": false runs the batch in Python, pfx.exe is not started', code in (0, 2) and text.count(": OK") == 3 and not seen.seen, f"{code} {seen.seen} {text}")
+    settings(root)
+    (root / "App/pfx.exe").rename(root / "App/pfx.gone")
+    code, text = run([exe, "--preset", "Moja sada ’1", "--live"], cwd=str(root))
+    check("without App\\pfx.exe the Python engine takes over and says so", code in (0, 2) and text.count(": OK") == 3 and "Python engine" in text, f"{code} {text}")
+    (root / "App/pfx.gone").rename(root / "App/pfx.exe")
+    with open(root / "App/pfx.exe", "ab") as f:
+        f.write(b"x")
+    with Watch("pfx.exe") as seen:
+        code, text = run([exe, "--preset", "Moja sada ’1", "--live"], cwd=str(root))
+    check("a changed App\\pfx.exe is never started", not seen.seen and "does not match" in text, f"{code} {seen.seen} {text}")
+
+
+def defender(tag):
+    log(ps("Get-Service WinDefend | Format-List Status,StartType; Get-MpComputerStatus | Format-List AMRunningMode,*Enabled,AntivirusSignature*")[1])
+    log(ps(r"""Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection' ForceDefenderPassiveMode -EA SilentlyContinue
+      Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' * -EA SilentlyContinue
+      Set-Service WinDefend -StartupType Automatic -EA SilentlyContinue; Start-Service WinDefend -EA SilentlyContinue
+      $p = Get-MpPreference; foreach ($x in $p.ExclusionPath) { Remove-MpPreference -ExclusionPath $x }
+      foreach ($x in $p.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $x }; foreach ($x in $p.ExclusionExtension) { Remove-MpPreference -ExclusionExtension $x }
+      Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false -DisableArchiveScanning $false -DisableScriptScanning $false -DisableBlockAtFirstSeen $false -MAPSReporting Advanced -SubmitSamplesConsent NeverSend -PUAProtection Enabled
+      Update-MpSignature""")[1])
+    time.sleep(20)
+    status = ps("Get-MpComputerStatus | Format-List AMRunningMode,RealTimeProtectionEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated; Get-MpPreference | Format-List Exclusion*,MAPSReporting")[1]
+    log(status)
+    cmd = r"C:\Program Files\Windows Defender\MpCmdRun.exe"
+    newest = sorted(glob.glob(r"C:\ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe"))
+    cmd = newest[-1] if newest else cmd
+
+    def scan(path):
+        r = subprocess.run([cmd, "-Scan", "-ScanType", "3", "-File", str(path), "-DisableRemediation"], capture_output=True, text=True, errors="replace")
+        return r.returncode, r.stdout.strip()
+    # The control: the harmless EICAR test text, put together only here. Without a hit a clean scan proves nothing.
+    eicar = WORK / "control"
+    eicar.mkdir()
+    try:
+        (eicar / "e.txt").write_text("X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
+    except OSError as exc:
+        log("control file:", exc)
+    time.sleep(3)
+    control = scan(eicar)
+    threats = ps("Get-MpThreatDetection | ForEach-Object { $_.Resources }")[1]
+    works = control[0] == 2 or "pfa\\control" in threats
+    check("Defender works on this runner (control file found)", True if works else None, f"{control} {threats} {status}")
+    root = unpack(ZIP_NEW, WORK / "av")
+    copy = WORK / "av" / "files"
+    copy.mkdir()
+    for f in ("PortableFix-Portable.zip", "PortableFix-Setup.exe"):
+        shutil.copyfile(NEW / f, copy / f)
+    for name, path in (("ZIP", copy / "PortableFix-Portable.zip"), ("Setup", copy / "PortableFix-Setup.exe"), ("unpacked folder", root),
+                       ("App\\pfx.exe", root / "App/pfx.exe"), ("App\\PortableFix.exe", root / "App/PortableFix.exe")):
+        code, text = scan(path)
+        check(f"Defender scan of the {name}", (code == 0 and "no threats" in text) if works else None, f"{code} {text}")
+    realtime = "RealTimeProtectionEnabled     : True" in status or re.search(r"RealTimeProtectionEnabled\s*: True", status)
+    settings(root)
+    code, text = run([root / "App/PortableFix.exe", "--preset", "Moja sada ’1", "--live"], cwd=str(root))
+    with_pfx = code in (0, 2) and text.count(": OK") == 3 and "cannot be used" not in text
+    start([root / "App/PortableFix.exe"], cwd=str(root))
+    main, said = wait_main(root)
+    close(root)
+    found = ps("Get-MpThreatDetection | ForEach-Object { $_.Resources }; Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 60 | Where-Object Id -in 1116,1117,1121,1006 | Format-List TimeCreated,Message")[1]
+    log(found)
+    ours = [l for l in found.splitlines() if re.search(r"pfa\\av|PortableFix|pfx", l, re.I)]
+    check("Defender real-time protection lets the app and pfx.exe from Windows\\Temp run", (with_pfx and main and not said and not ours) if realtime else None,
+          f"realtime {bool(realtime)}, {code} {text[-600:]} {said} {ours}")
+
+
+def interrupted(tag):
+    def stage(root):
+        """The staged package as launch_swap leaves it."""
+        unpack(ZIP_NEW, root / "_update_stage")
+        (root / "_update_stage/version.txt").write_text(VERSION)
+        (root / "Data/update_status.txt").write_text("in_progress\n")
+
+    def swap(root, names):
+        for name in names:
+            (root / name).rename(root / f"{name}.old")
+            (root / "_update_stage/PortableFix" / name).rename(root / name)
+
+    def finished(tag, root, lua):
+        diff = is_release(root, ZIP_NEW)
+        check(f"{tag}: finished at the next start", not diff, f"different: {diff[:12]}")
+        use(tag, root, lua)
+
+    for lua in (True, False):
+        who = "not elevated" if lua else "as administrator"
+        for names in (["App"], ["App", "Modules"], ["App", "Modules", "Vendor"]):
+            def cut(tag):
+                root = unpack(ZIP_OLD, WORK / f"cut{len(names)}{lua}", HOSTILE)
+                settings(root)
+                stage(root)
+                swap(root, names)
+                start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{root / "PortableFix.cmd"}""', lua=lua, cwd=r"C:\Windows")
+                main, said = wait_main(root)
+                shot("interrupted_" + "_".join(names))
+                log("said:", said)
+                if not check(f"{tag}: the app starts", main, said):
+                    return
+                close(root)
+                finished(tag, root, lua)
+            attempt(f"update cut after {'+'.join(names)}, {who}", cut)
+
+    def by_cli(tag):
+        root = unpack(ZIP_OLD, WORK / "cutcli", HOSTILE)
+        settings(root)
+        stage(root)
+        swap(root, ["App"])
+        code, text = run([root / "App/PortableFix.exe", "--preset", "Moja sada ’1"], cwd=str(root))
+        log(code, text[-500:])
+        finished(tag, root, False)
+    attempt("update cut after App, next start is a command line", by_cli)
+
+    def locked(tag):
+        """The fix of PR #187: a repair that failed (a file held by an antivirus) is tried again."""
+        root = unpack(ZIP_OLD, WORK / "cutlocked", HOSTILE)
+        settings(root)
+        stage(root)
+        swap(root, ["App"])
+        victim = next((root / "Modules").glob("*/actions.yaml"))
+        import win32file
+        handle = win32file.CreateFile(str(victim), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+        start([root / "App/PortableFix.exe"], cwd=str(root))
+        main, said = wait_main(root)
+        log("with a held file:", said)
+        close(root)
+        kept = (root / "_update_stage").exists()
+        handle.Close()
+        start([root / "App/PortableFix.exe"], cwd=str(root))
+        main, said = wait_main(root)
+        close(root)
+        check(f"{tag}: the new files were kept", kept)
+        finished(tag, root, False)
+    attempt("update repair blocked by a held file, then a second start", locked)
+
+    for lua, when in ((True, "App.old"), (False, "Vendor.old"), (True, "Modules.old")):
+        def killed(tag):
+            """1.25.0's real updater, killed in the middle of its swap."""
+            root = unpack(ZIP_OLD, WORK / f"kill{when}{lua}", HOSTILE)
+            settings(root)
+            begin_update(root, lua)
+            swaps, end = [], time.time() + 120
+            while time.time() < end and not (root / when).exists():
+                if not swaps:
+                    swaps = [p for p in psutil.process_iter(["name", "cmdline"])
+                             if p.info["name"].lower() == "powershell.exe" and "PortableFixUpdate" in " ".join(p.info["cmdline"] or [])]
+            for p in swaps:
+                p.kill()
+            state = sorted(p.name for p in root.iterdir())
+            status = (root / "Data/update_status.txt").read_text() if (root / "Data/update_status.txt").exists() else None
+            log("killed", swaps, "left:", state, status)
+            if not swaps or not (root / when).exists() or status is None or "in_progress" not in status:
+                check(f"{tag}: caught in the middle", None, f"{swaps} {state} {status}")
+                return
+            time.sleep(2)
+            start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{root / "PortableFix.cmd"}""', lua=lua, cwd=r"C:\Windows")
+            main, said = wait_main(root)
+            log("said:", said)
+            close(root)
+            new, old = is_release(root, ZIP_NEW), is_release(root, ZIP_OLD)
+            # Before the new App was in place there is nothing to finish: the old version is put back whole.
+            check(f"{tag}: whole afterwards ({'1.26.0' if not new else '1.25.0' if not old else 'MIXED'})", main and (not new or not old),
+                  f"{state} {status} dialogs {said} new {new[:8]} old {old[:8]}")
+        attempt(f"1.25.0's updater killed when {when} appears, {'not elevated' if lua else 'as administrator'}", killed)
+
+
+def drives(tag):
+    """A read-only or full drive blocks changes, with a reason."""
+    root = unpack(ZIP_NEW, WORK / "drives")
+    settings(root)
+    exe = root / "App/PortableFix.exe"
+    preset = WORK / "m.json"
+    preset.write_text(json.dumps({"name": "m", "actions": ["tune_foreground_priority"]}))
+    value = MODERATE["tune_foreground_priority"][0]
+
+    def blocked(tag, state):
+        was = reg_value(*value)
+        for engine_on in (True, False):
+            settings(root, rust_engine=engine_on)
+            code, text = run([exe, "--preset", preset, "--live", "--accept-risk", "MODERATE", "--out", state], cwd=str(root))
+            why = re.search(r"undo\.ps1|audit log|read-only|not enough space|write.?protect|os error 19|os error 112|WinError 19|Errno 28", text)
+            check(f"{tag}: {'Rust' if engine_on else 'Python'} command line changes nothing and says why",
+                  code not in (0, "timeout") and reg_value(*value) == was and why, f"{code} {was} {reg_value(*value)} {text}")
+        e = Engine(root, state)
+        if e.hello.get("type") == "hello":
+            _, reply = e.end(e.send("run", action="tune_foreground_priority", accept_risk="MODERATE", restore_point="done"))
+            e.close()
+        else:
+            reply = {"type": "error", "text": e.p.stderr.read().decode("utf-8", "replace")}
+        check(f"{tag}: the window's engine refuses the change with a reason", reply["type"] == "error" and reply.get("text") and reg_value(*value) == was, reply)
+
+    def readonly(tag):
+        volume = disk("T", "ntfs", 200)
+        (volume / "state").mkdir()
+        print(ps("Set-Partition -DriveLetter T -IsReadOnly $true; Get-Partition -DriveLetter T | Format-List IsReadOnly")[1])
+        try:
+            (volume / "x").write_text("x")
+            raise RuntimeError("the volume is not read-only")
+        except PermissionError:
+            pass
+        except OSError as exc:
+            log(exc)
+        blocked(tag, volume / "state")
+    attempt("read-only drive", readonly)
+
+    def full(tag):
+        volume = disk("U", "fat32", 100)
+        (volume / "state").mkdir()
+        size = 1 << 20
+        with open(volume / "fill.bin", "wb", buffering=0) as f:
+            while size:
+                try:
+                    if f.write(b"\0" * size) != size:
+                        size //= 2
+                except OSError:
+                    size //= 2
+        log("free:", shutil.disk_usage(volume).free)
+        blocked(tag, volume / "state")
+    attempt("full drive", full)
+
+    def readonly_app(tag):
+        volume = disk("V", "ntfs", 400)
+        app = unpack(ZIP_NEW, volume)
+        settings(app)
+        ps("Set-Partition -DriveLetter V -IsReadOnly $true")
+        start([app / "App/PortableFix.exe"], cwd=str(app))
+        main, said = wait_main(app)
+        shot("readonly_app")
+        close(app)
+        check(f"{tag}: starts and says where the records go", main and any("not writable" in t or "zapis" in t for d in said for t in d)
+              and any("AppData\\Local\\PortableFix" in t for d in said for t in d), said)
+    attempt("app on a read-only drive", readonly_app)
+
+
+def fips(tag):
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy") as k:
+        winreg.SetValueEx(k, "Enabled", 0, winreg.REG_DWORD, 1)
+    on = ps("[System.Security.Cryptography.CryptoConfig]::AllowOnlyFipsAlgorithms")[1]
+    if not check("harness: the FIPS policy is on", on.strip() == "True", on):
+        return
+    for lua in (True, False):
+        attempt(f"FIPS on, 1.25.0 portable, {'not elevated' if lua else 'as administrator'}",
+                lambda tag: update(tag, unpack(ZIP_OLD, WORK / f"fips{lua}", HOSTILE), lua))
+
+    def undo(tag):
+        root = unpack(ZIP_NEW, WORK / "fipsundo", HOSTILE)
+        name, values = "tune_foreground_priority", MODERATE["tune_foreground_priority"]
+        was = [reg_value(*v) for v in values]
+        e = Engine(root)
+        run_id, reply = e.end(e.send("run", action=name, accept_risk="MODERATE", restore_point="declined_confirmed"))
+        e.close()
+        changed = [reg_value(*v) for v in values]
+        code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", root / "Backups" / str(run_id) / "undo.ps1"])
+        after = [reg_value(*v) for v in values]
+        check(f"{tag}: MODERATE action and undo", changed != was and after == was and code == 0, f"{was} {changed} {after} {code} {text} {str(reply)[:600]}")
+    attempt("FIPS on", undo)
+
+
+# --- the window ------------------------------------------------------------
+
+def dump(hwnd, name):
+    lines = [f"{k}: {n}" for k, n, _ in controls(hwnd) if n]
+    (OUT / f"tree_{name}.txt").write_text("\n".join(lines), encoding="utf-8")
+    return lines
+
+
+def button(root, *names, seconds=30, partial=False, contains=""):
+    end = time.time() + seconds
+    while time.time() < end:
+        for h in windows(root):
+            for kind, name, c in controls(h):
+                plain = name.replace("&", "")
+                if kind in ("Button", "RadioButton", "CheckBox", "SplitButton", "MenuItem") and (
+                        plain in names or partial and any(n in plain for n in names)) and contains in plain and c.is_enabled():
+                    return h, c
+        time.sleep(0.5)
+    return None, None
+
+
+def page(main, label):
+    for kind, name, c in controls(main):
+        if kind == "ListItem" and name.split("   ")[0].split(", selected")[0] == label:
+            c.click_input()
+            time.sleep(1.5)
+            return True
+    return False
+
+
+def tick(main, label):
+    """Finds the action with the window's own search and ticks it."""
+    for kind, name, c in controls(main):
+        if kind == "Edit" and name.startswith("Search actions"):
+            c.set_edit_text(label)
+            break
+    time.sleep(2)
+    for kind, name, c in controls(main):
+        if kind == "CheckBox" and label in name:
+            if c.get_toggle_state() == 0:
+                c.click_input()
+            time.sleep(1)
+            return c.get_toggle_state() == 1
+    return False
+
+
+def batch(root, main, label, tag, cancel_after=0, close_after=0, before_run=None):
+    """Ticks one action, runs it live and answers what the window asks. Returns the dialogs' texts."""
+    for _ in range(2):  # a page button may still show the previous run
+        if tick(main, label):
+            break
+    shot(f"{tag}_ticked")
+    if before_run:
+        before_run()
+    _, b = button(root, "Apply 1 selected")
+    if b is None:
+        dump(main, f"{tag}_no_run")
+        raise RuntimeError("no button 'Apply 1 selected'")
+    press(b)
+    said, end, begun, acted = [], time.time() + 420, None, False
+    while time.time() < end:
+        others = [h for h in windows(root) if h != main]
+        for h in others:
+            text = texts(h)
+            if text and text not in said:
+                said.append(text)
+                log("dialog:", text)
+                shot(f"{tag}_dialog{len(said)}")
+            names = {n.replace("&", ""): c for k, n, c in controls(h) if k == "Button"}
+            for k, n, c in controls(h):
+                if k == "CheckBox" and "I understand" in n and c.get_toggle_state() == 0:
+                    c.click_input()
+                    time.sleep(0.5)
+            for wanted in ("Run actions", "Continue without a restore point"):
+                if wanted in names:
+                    press(names[wanted])
+                    time.sleep(1)
+                    begun = begun or time.time()
+                    break
+            else:
+                if any("Report" in n or "report" in n for n in names):  # the summary
+                    press(names.get("Close") or next(iter(names.values())))
+                    time.sleep(1)
+                    return said
+                for wanted in ("Close anyway", "OK", "Close"):
+                    if wanted in names:
+                        press(names[wanted])
+                        break
+        if not others and begun is None:
+            begun = time.time()
+        if cancel_after and not acted and time.time() - begun > cancel_after if begun else False:
+            acted = True
+            _, c = button(root, "Cancel", seconds=5)
+            if c:
+                press(c)
+        if close_after and not acted and time.time() - begun > close_after if begun else False:
+            acted = True
+            win32gui.PostMessage(main, win32con.WM_CLOSE, 0, 0)
+        if not app_pids(root):
+            return said
+        time.sleep(0.7)
+    shot(f"{tag}_timeout")
+    dump(main, f"{tag}_timeout")
+    raise RuntimeError(f"the batch did not end: {said}")
+
+
+def newest_log(root):
+    return max((Path(root) / "Logs").glob("*.jsonl"), key=lambda p: p.stat().st_mtime).read_text(encoding="utf-8")
+
+
+def set_scale(steps):
+    """The display scale of the first monitor, `steps` above the recommended one (100 -> 125 % is 1)."""
+    user32 = ctypes.windll.user32
+    n, m = ctypes.c_uint32(), ctypes.c_uint32()
+    user32.GetDisplayConfigBufferSizes(2, ctypes.byref(n), ctypes.byref(m))
+    paths, modes = (ctypes.c_byte * (72 * n.value))(), (ctypes.c_byte * (64 * m.value))()
+    if user32.QueryDisplayConfig(2, ctypes.byref(n), paths, ctypes.byref(m), modes, None):
+        return False
+    packet = (ctypes.c_int32 * 6)()
+    packet[0], packet[1] = -4, 24
+    ctypes.memmove(ctypes.byref(packet, 8), paths, 12)
+    packet[5] = steps
+    return user32.DisplayConfigSetDeviceInfo(packet) == 0
+
+
+def gui(tag):
+    host = socket.gethostname()
+    root = unpack(ZIP_NEW, WORK / "gui", HOSTILE)
+    settings(root, last_host=host)
+    exe = root / "App/PortableFix.exe"
+
+    def pages(tag):
+        start([exe], cwd=str(root))
+        main, said = wait_main(root)
+        if not check("window: starts without a warning", main and not said, said):
+            return
+        log(dump(main, "main")[:60])
+        labels = [n for k, n, _ in controls(main) if k == "ListItem" and n.strip()]
+        bad = []
+        for i, label in enumerate(labels):
+            name = label.split("   ")[0]
+            if not page(main, name):
+                bad.append(name)
+                continue
+            shot(f"page{i:02}_{re.sub(r'[^A-Za-z0-9]+', '_', name)}")
+            if not app_pids(root) or [h for h in windows(root) if h != main]:
+                bad.append((name, [texts(h) for h in windows(root) if h != main]))
+        check(f"window: every page opens ({len(labels)})", len(labels) > 8 and not bad, f"{labels} {bad}")
+        crash = [str(p) for p in root.rglob("crash*.log") if p.stat().st_size]
+        check("window: closes, no crash.log", close(root) and not crash, crash)
+
+    attempt("window pages", pages)
+
+    values = MODERATE["tune_foreground_priority"]
+
+    def live(tag):
+        settings(root, last_host=host)
+        was = [reg_value(*v) for v in values]
+        start([exe], cwd=str(root))
+        main, _ = wait_main(root)
+        with Watch("pfx.exe") as seen:
+            said = batch(root, main, "Foreground app priority boost", "moderate")
+        changed = [reg_value(*v) for v in values]
+        entries = [json.loads(x) for x in newest_log(root).splitlines()]
+        check("window: a MODERATE action live through pfx.exe", changed != was and seen.seen and any(x.get("engine_run") for x in entries),
+              f"{was} {changed} {seen.seen} {said}")
+        script = max((root / "Backups").glob("*/undo.ps1"), key=lambda p: p.stat().st_mtime)
+        run_id = script.parent.name
+        dump(main, "after_batch")
+        page(main, "Reports")
+        shot("reports")
+        dump(main, "reports")
+        h, b = button(root, "Undo…", partial=True)
+        command = ""
+        if b:
+            press(b)
+            time.sleep(3)
+            shot("undo_view")
+            for h in windows(root):
+                for kind, name, c in controls(h):
+                    if kind == "Edit":
+                        try:
+                            value = c.get_value()
+                        except Exception:
+                            continue
+                        if "ReadAllBytes" in value:
+                            command = value
+            _, b = button(root, "Close")
+            if b:
+                press(b)
+        check("window: Undo... shows the command of a verified script", command, "no command found")
+        (WORK / "undo_cmd.ps1").write_text(command, encoding="utf-8-sig")
+        code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WORK / "undo_cmd.ps1"])
+        after = [reg_value(*v) for v in values]
+        check("window: that command restores the PC", after == was and "FAILED" not in text, f"{was} {changed} {after} {code} {text}")
+        package(main, run_id)
+        close(root)
+
+    def package(main, run_id):
+        page(main, "Reports")
+        time.sleep(2)
+        _, b = button(root, "Save client package", partial=True)
+        press(b)
+        time.sleep(2)
+        shot("package_dialog")
+        h, b = button(root, "Save package")
+        log(texts(h))
+        press(b)
+        time.sleep(10)
+        made = sorted((root / "Reports").glob("*.zip"), key=lambda p: p.stat().st_mtime)
+        if not check("window: saves the client package", made, list((root / "Reports").iterdir())):
+            return
+        names = {host.lower(), os.environ["USERNAME"].lower(), "ján vzorový".lower()}
+        accounts = {host.lower(), os.environ["USERNAME"].lower(), os.environ["COMPUTERNAME"].lower()}
+        hits = []
+        with zipfile.ZipFile(made[-1]) as z:
+            listing = z.namelist()
+            for n in listing:
+                raw = z.read(n)
+                for text in (n, raw.decode("utf-8", "replace"), raw.decode("utf-16-le", "replace"), raw[1:].decode("utf-16-le", "replace")):
+                    hits += [(n, a, text.lower()[max(0, text.lower().find(a) - 60):][:140]) for a in accounts if a in text.lower()]
+        shutil.copyfile(made[-1], OUT / "client-package.zip")
+        log(made[-1].name, listing)
+        source = newest_log(root).lower()
+        check("harness: the technician's own log does name the account or the PC", any(a in source for a in accounts))
+        check("client package: no account name, no PC name (file name included)", not hits and not any(a in made[-1].name.lower() for a in accounts), f"{made[-1].name} {hits[:10]}")
+
+    attempt("window, MODERATE action", live)
+
+    def cancelled(tag):
+        settings(root, last_host=host)
+        start([exe], cwd=str(root))
+        main, _ = wait_main(root)
+        batch(root, main, "System File Checker (verify only)", "cancel", cancel_after=15)
+        text = newest_log(root)
+        time.sleep(2)
+        left = [p.pid for p in psutil.process_iter(["name"]) if p.info["name"].lower() == "sfc.exe"]
+        check("window: Cancel ends a running action", '"exit_code": -3' in text and not left, f"{left} {text[-1500:]}")
+        close(root)
+    attempt("window, Cancel", cancelled)
+
+    def closed(tag):
+        settings(root, last_host=host)
+        start([exe], cwd=str(root))
+        main, _ = wait_main(root)
+        said = batch(root, main, "System File Checker (verify only)", "close", close_after=15)
+        end = time.time() + 90
+        while app_pids(root) and time.time() < end:
+            time.sleep(1)
+        left = [p.info["name"] for p in psutil.process_iter(["name"]) if p.info["name"].lower() in ("sfc.exe", "pfx.exe", "portablefix.exe")]
+        check("window: closed during a run it asks, then ends the action and itself", not left and said, f"{left} {said}")
+    attempt("window closed during a run", closed)
+
+    def full(tag):
+        volume = disk("W", "fat32", 500)
+        app = unpack(ZIP_NEW, volume)
+        settings(app, last_host=host)
+        was = [reg_value(*v) for v in values]
+        start([app / "App/PortableFix.exe"], cwd=str(app))
+        main, _ = wait_main(app)
+
+        def fill():
+            with open(volume / "fill.bin", "wb", buffering=0) as f:
+                size = 1 << 22
+                while size:
+                    try:
+                        if f.write(b"\0" * size) != size:
+                            size //= 2
+                    except OSError:
+                        size //= 2
+        said = batch(app, main, "Foreground app priority boost", "full", before_run=fill)
+        lines = dump(main, "full_after") + [t for d in said for t in d]
+        after = [reg_value(*v) for v in values]
+        why = [t for t in lines if re.search(r"undo\.ps1 could not|audit log|free space|full", t, re.I)]
+        check("window: a stick that fills up blocks the change and says why", after == was and why, f"{was} {after} {said} {why}")
+        close(app)
+    attempt("window, full stick", full)
+
+    def scaled(tag):
+        done = set_scale(1)
+        time.sleep(3)
+        dpi = ctypes.windll.user32.GetDpiForSystem()
+        settings(root, last_host=host)
+        env = {}
+        if not done:
+            env = {"QT_SCALE_FACTOR": "1.25"}
+        start([exe], cwd=str(root), env=env)
+        main, said = wait_main(root)
+        win_dpi = ctypes.windll.user32.GetDpiForWindow(main) if main else 0
+        opened = [page(main, n) for n in ("All actions", "Reports")] if main else []
+        for n in ("All actions", "Reports"):
+            page(main, n)
+            shot(f"scale125_{n.replace(' ', '_')}")
+        r = win32gui.GetWindowRect(main)
+        screen = (ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1))
+        log("scale: windows", done, "system dpi", dpi, "window dpi", win_dpi, r, screen)
+        check(f"window at 125 % ({'Windows display scale' if win_dpi == 120 else 'emulated by QT_SCALE_FACTOR' if env else 'NOT scaled'}): starts, pages open",
+              (main and not said and all(opened)) if win_dpi == 120 or env else None, f"{done} {win_dpi} {said} {opened}")
+        close(root)
+    attempt("window at 125 %", scaled)
+
+
+def main():
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    log(sys.getwindowsversion(), "user", os.environ["USERNAME"], "session", win32process.GetCurrentProcessId())
+    for f in sorted(NEW.iterdir()):
+        log("tested:", f.name, sha(f) if f.is_file() else "")
+    log("old:", {f.name: sha(f) for f in OLD.iterdir()})
+    # The first PowerShell of a runner scans its modules for a long time; a PC has that cache.
+    ps("Get-Module -ListAvailable | Out-Null; Get-Command -Name Get-Volume, Get-NetAdapter | Out-Null; Start-Sleep 15")
+    token_facts()
+    if SCENARIO.startswith("portable-"):
+        portable(SCENARIO.split("-")[1])
+    elif SCENARIO == "setup":
+        attempt("Setup 1.25.0 per user, not elevated", setup_install, False, True, True)
+        attempt("Setup 1.25.0 in Program Files, as administrator", setup_install, True, False, False)
+        attempt("Setup 1.26.0 per user", new_setup, False)
+        attempt("Setup 1.26.0 in Program Files", new_setup, True)
+    else:
+        attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui}[SCENARIO])
+    (OUT / "results.json").write_text(json.dumps(RESULTS, indent=1, ensure_ascii=False), encoding="utf-8")
+    with open(os.environ.get("GITHUB_STEP_SUMMARY", OUT / "summary.md"), "a", encoding="utf-8") as f:
+        f.write(f"### {SCENARIO}\n\n| check | result |\n|---|---|\n")
+        for r in RESULTS:
+            f.write(f"| {r['name']} | {r['state']} |\n")
+    print("\n=== RESULTS")
+    for r in RESULTS:
+        print(r["state"], "|", r["name"], "" if r["state"] == "passed" else "| " + r["detail"][:400].replace("\n", " "))
+    return 1 if any(r["state"] == "FAILED" for r in RESULTS) else 0
+
+
+if __name__ == "__main__":
+    os._exit(main())

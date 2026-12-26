@@ -1,0 +1,75 @@
+name: Acceptance of the draft release
+# Branch test/accept-1.26.0 only, never merged. Tests the draft's own files.
+on:
+  push:
+    branches: [test/accept-1.26.0]
+permissions:
+  contents: read
+concurrency:
+  group: accept
+  cancel-in-progress: true
+jobs:
+  fetch:
+    # Only a token that may write can read a draft. This job downloads, and nothing else.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download the draft's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir draft
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
+            --jq '.[] | select(.tag_name == "v1.26.0") | {id, draft, target_commitish, assets: [.assets[] | {id, name, digest}]}' > release.json
+          cat release.json
+          jq -r '.assets[] | "\(.id) \(.name)"' release.json | while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "draft/$name"
+          done
+          jq -r '.assets[] | "\(.digest | ltrimstr("sha256:"))  draft/\(.name)"' release.json | tee sums
+          sha256sum -c sums
+          { echo '### Tested files'; echo '```'; jq -r .target_commitish release.json; cat sums; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: draft
+          path: draft
+          if-no-files-found: error
+          retention-days: 3
+  accept:
+    name: ${{ matrix.scenario }} (${{ matrix.os }})
+    needs: fetch
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        scenario: [portable-ntfs, portable-fat32, portable-exfat, setup, engine, defender, interrupted, drives, fips, gui]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.10"
+      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9 pillow==11.2.1 PyYAML==6.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: draft
+          path: draft
+      - name: Get 1.25.0 as published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.25.0 -D old && sha256sum old/* draft/*
+      - name: ${{ matrix.scenario }}
+        env:
+          PYTHONUTF8: "1"
+        run: python accept/accept.py ${{ matrix.scenario }} draft old out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: out-${{ matrix.scenario }}-${{ matrix.os }}
+          path: out
+          retention-days: 14
