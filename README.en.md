@@ -222,9 +222,9 @@ PowerShell.
   reads it) and is never put into a package or diagnostics export. Masking
   happens only when the client copy and the package are written - the audit
   log and `undo.ps1` on the stick are never changed. In the package's copy of
-  `undo.ps1` the computer name and user names are masked in comments and
-  messages only: its commands must restore the exact paths, so a path with a
-  user name or an account SID can remain in them. Windows' built-in reports
+  `undo.ps1` the same data is masked in the commands too, so that copy is for
+  reading only and stops at once when run; undo with the original on the
+  stick. Windows' built-in reports
   in `diagnostics/` are not redacted, and `diagnostics/README.txt` says
   so. It masks by the shape of a value and the English property name
   (`SerialNumber`, `SSID`) - not a guarantee: a value printed without

@@ -1,10 +1,13 @@
 import json
 import os
+import subprocess
+import sys
 import zipfile
 
 import pytest
 
 from portablefix import handoff
+from portablefix.ops import ps_str
 from portablefix.paths import system_tool
 
 HOST = "PC-KLIENT"
@@ -649,38 +652,51 @@ def test_redacted_package_masks_report_and_audit_log_but_not_the_originals(tmp_p
         "Joined <ssid>",
     ]
     assert entries[0]["run_id"] == RUN and entries[0]["hostname"] == "<pc>"
-    # undo.ps1 must keep working: its commands are copied as they are.
-    assert files["undo.ps1"] == undo
+    assert "jnovak" not in files["undo.ps1"].decode("utf-8")
     readme = files["README.txt"].decode("utf-8-sig")
     assert "REDIGOVANÉ PRE KLIENTA" in readme and "REDACTED FOR THE CLIENT" in readme
-    assert "príkazy sú nezmenené" in readme and "its commands are unchanged" in readme
+    assert "len na čítanie a nespustí sa" in readme and "for reading only and does not run" in readme
     # The files on the stick are exactly as they were.
     assert {p: p.read_bytes() for p in originals} == originals
 
 
-def test_redacted_package_masks_names_in_undo_comments_but_not_in_commands(tmp_path):
-    script = (
-        "\ufeff# PortableFix undo script\r\n# run_id: {run}\r\n# computer: {pc}\r\n"
-        "# full report: C:\\Users\\{user}\\PF\\Reports\\{report}.html\r\n\r\n"
-        "$__pfUndoFailed = 0\r\n# undo step 1 of 2\r\n& {{ try {{\r\n"
-        "# a: restores the state (C:\\Users\\{user}\\PF\\a.json)\r\n& {{\r\n"
-        "Write-Output ('Skipped the HKCU values of {account} (S-1-5-21-1-2-3-1001): x. Run undo.ps1 as an administrator.') }}\r\n"
-        "Write-Output 'Skipped the HKCU values of {account} (S-1-5-21-1-2-3-1001): y. Run undo.ps1 as {account}.' }}\r\n"
-        "$v = 'C:\\Users\\jnovak\\x\r\n# C:\\Users\\jnovak\\y'\r\n"
-    )
-    for host in ("DIELNA-PC01", "PC"):
-        state = tmp_path / host
-        _write_run(state, host=host)
-        path = state / "Backups" / RUN / "undo.ps1"
-        original = script.format(run=RUN, pc=host, user="jnovak", report=f"{host}_{RUN}", account=f"{host}\\jnovak").encode()
-        path.write_bytes(original)
+@pytest.mark.parametrize("host", ["DIELNA-PC01", "PC"])
+@pytest.mark.parametrize("user", ["jnovak", "Jan Novak", "Ján Kováč", "Юрий", "O'Brien", "O\u2019Brien"])
+def test_redacted_package_masks_names_and_sids_in_the_undo_copy_only(tmp_path, host, user):
+    def script(pc, user, report, account, sid, entra):
+        skipped = f"Skipped the HKCU values of {account} (S-1-5-21-{sid}-1001): y. Run undo.ps1 as {account}."
+        return (
+            f"# PortableFix undo script\r\n# run_id: {RUN}\r\n# computer: {pc}\r\n"
+            f"# full report: C:\\Users\\{user}\\PF\\Reports\\{report}.html\r\n\r\n"
+            "$__pfUndoFailed = 0\r\n# undo step 1 of 2\r\n& { try {\r\n"
+            f"# a: restores the state (C:\\Users\\{user}\\PF\\a.json)\r\n& {{\r\n"
+            f"Write-Output {ps_str(skipped)} }}\r\n"
+            f"Copy-Item {ps_str(f'C:/Users/{user}/x.bak')} {ps_str(f'C:{chr(92)}Users{chr(92)}{user}')}\r\n"
+            f"$p = 'Registry::HKEY_USERS\\S-1-5-21-{sid}-1001_Classes\\CLSID', 'HKU\\S-1-12-1-{entra}_Classes', 'S-1-5-32-544'\r\n"
+            "$v = 'C:\\Users\\Public\\x', 'C:\\Users\\Default\\y'; Get-Item 'C:\\Users\\Public' 'a\\b'\r\n"
+        )
 
-        redacted = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "r.zip", redact=True))
-        full = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "f.zip"))
+    state = tmp_path / "state"
+    _write_run(state, host=host)
+    path = state / "Backups" / RUN / "undo.ps1"
+    original = ("\ufeff" + script(host, user, f"{host}_{RUN}", f"{host}\\{user}", "11-22-33", "11-22-33-44")).encode()
+    path.write_bytes(original)
 
-        assert redacted["undo.ps1"].decode() == script.format(
-            run=RUN, pc="<pc>", user="<user>", report="<pc>", account="<user>")
-        assert full["undo.ps1"] == path.read_bytes() == original
+    redacted = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "r.zip", redact=True))
+    full = _zip_texts(handoff.build_handoff_zip(state, host, RUN, tmp_path / "f.zip"))
+
+    assert redacted["undo.ps1"].decode() == (
+        f"\ufeff{handoff.UNDO_COPY_STOP}\r\n" + script("<pc>", "<user>", "<pc>", "<user>", "<sid>", "<sid>"))
+    assert full["undo.ps1"] == path.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
+def test_the_masked_undo_copy_stops_before_its_first_step(tmp_path):
+    copy = tmp_path / "undo.ps1"
+    copy.write_bytes(handoff._redacted_undo_script("# x\r\nWrite-Output 'ran'\r\n", [], [], []).encode())
+    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(copy)],
+                          capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert done.returncode != 0 and b"ran" not in done.stdout
 
 
 def test_redacted_package_leaves_out_an_undo_script_that_is_not_utf8(tmp_path):
