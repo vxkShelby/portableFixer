@@ -521,7 +521,7 @@ def elevated_catalog(tmp: Path) -> dict:
 
     def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
         lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
-        return {"Data/SHA256SUMS": signing.sign(lines.encode(), seed).decode()}
+        return {"Data/SHA256SUMS": signing.sign(f"#portablefix-version:{APP_VERSION}\n{lines}".encode(), seed).decode()}
 
     signed = shipped | manifest(shipped)
     trees = {

@@ -288,7 +288,7 @@ that last value only after exactly that confirmation, never as a default.
 DESTRUCTIVE is refused with a `restore_point` that is `declined`. The registry
 backup is an offer the technician may leave out, so its value is only recorded.
 A parent never sends a refusal on to another engine. The three are written into
-`action_started`. A signed manifest of another version than pfx's own is refused at the start. An action that restarts Windows is refused, whatever was accepted.
+`action_started`. A signed manifest of another version than pfx's own counts as none, at every read (`integrity::installed_body`). An action that restarts Windows is refused, whatever was accepted.
 
 **What stays with the parent**, as `pfx run` does not do it either: asking the technician
 (`accept_risk`, `restore_point` and `hive_backup` are the answers, the engine cannot check them),
@@ -924,13 +924,12 @@ Phase 1, hand-over package (`handoff.rs`):
   items, target user, temp protection, ops state, variables, helpers.
 - DRY-RUN without a preview builds no argv at all.
 
-- **Rollback (replay)**: nothing compares `#portablefix-version:` with a
-  minimum, as in Python's integrity check. Someone who can write the stick
-  can put back an older, genuinely signed release (modules, Vendor and the
-  manifest together) and it verifies. The updater refuses a downgrade
-  (`update.rs`); the runtime check does not. A compiled-in minimum would
-  need bumping at every release; deferred to the broker, which will hold
-  the last version it saw.
+- **Rollback (replay)**: pfx takes only the manifest of its own version
+  (`integrity::installed_body`, at every read), so an older, genuinely signed
+  release's modules, Vendor and manifest put on the stick count as unsigned.
+  Python starts only the pfx.exe of its own version (`verified_copy`). What stays:
+  Python's own module check does not compare the version, and someone who can write the stick can put back a
+  whole older release, PortableFix.exe included; the broker, which will hold the last version it saw, is for that.
 - **One key, no domain separation**: the release key signs both
   `Data/SHA256SUMS` and the zip's `.sha256`. Tested: a signed `.sha256`
   used as SHA256SUMS fails closed (every real file is "not in the manifest",

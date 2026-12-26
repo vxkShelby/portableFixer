@@ -20,6 +20,13 @@
 //! Only [`exec`] starts processes and only `win` uses `unsafe`; nothing
 //! opens a socket (rust/clippy.toml).
 
+/// `version.APP_VERSION`, read from the Python source: a release raises it in one place.
+pub fn app_version() -> &'static str {
+    let source = include_str!("../../../portablefix/version.py");
+    let quoted = source.split_once("APP_VERSION = \"").and_then(|(_, rest)| rest.split_once('"'));
+    quoted.expect("version.py names the version").0
+}
+
 pub mod audit;
 pub mod casefold;
 pub mod catalog;

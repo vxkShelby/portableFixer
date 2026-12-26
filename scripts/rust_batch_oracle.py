@@ -519,7 +519,7 @@ def live(folder: Path) -> int:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("live runs a whole preset for real - CI runners only")
     # What a release holds of the catalog, signed with the test key.
-    app, manifest = folder / "app", ""
+    app, manifest = folder / "app", f"#portablefix-version:{rust_oracle.APP_VERSION}\n"
     shutil.copytree(ROOT / "Modules", app / "Modules")
     for path in sorted(p for p in (app / "Modules").rglob("*") if p.is_file()):
         manifest += f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(app).as_posix()}\n"
