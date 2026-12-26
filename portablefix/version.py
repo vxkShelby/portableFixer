@@ -1,6 +1,6 @@
 import unicodedata
 
-APP_VERSION = "1.25.0"
+APP_VERSION = "1.26.0"
 
 # Python's own int() limit (sys.get_int_max_str_digits), pinned here so an
 # environment variable cannot change how a version compares; the Rust port

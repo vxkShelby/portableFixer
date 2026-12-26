@@ -8,260 +8,159 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
-## Unreleased
+## 1.26.0 - 2026-12-26
 
-- Security: running as administrator, PortableFix and undo.ps1 take the Program
-  Files, ProgramData and system drive folders from Windows itself, not from
-  environment variables, which a user can change without administrator rights.
-- Security: "Disable autologon" and "Trim unused process memory", run as
-  administrator, compile their helper code in a folder only administrators can
-  open, not in the signed-in user's temp folder, where that user could replace it.
-- Security: the packaged app accepts only the signed `Data\SHA256SUMS` of its own
-  version. Before, the modules and file list of an older release copied over a
-  newer app still loaded. Now no built-in module loads then: always copy a
-  release whole (`App`, `Modules`, `Vendor` and `Data\SHA256SUMS`).
-- An update cut off while its new folders were being put in place (stick pulled,
-  power lost) is finished at the next start when the new program is already there.
-- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
-  window runs its actions, and the command line (`--preset`, `--visits`, ...) its
-  work, through it. The present engine takes over when it cannot start, and runs
-  everything with `"rust_engine": false` in `Data\settings.json`; also, without
+### Before you update
+
+- **The first start is in preview.** The app now remembers which PC it last ran
+  on: "Apply changes" stays on only on that same PC. On the first start after
+  this update, and on every other PC, it goes back to "Preview only (DRY-RUN)"
+  and says so.
+- **Copy a release whole.** When you update by hand, replace `App`, `Modules`,
+  `Vendor` and `Data\SHA256SUMS` together. The app accepts only the signed file
+  list of its own version: with files of two versions mixed, no built-in module
+  loads.
+- **There is a second program, `App\pfx.exe`.** It is not Authenticode-signed
+  either, so an antivirus may question it. When it is missing or cannot start,
+  the app works without it. To switch it off, put `"rust_engine": false` into
+  `Data\settings.json`.
+- **Data of a read-only stick moves.** When the app's folder is not writable,
+  settings, reports, backups and undo scripts are now in
+  `%LOCALAPPDATA%\PortableFix`, not in `%TEMP%\PortableFix`, where temp cleanups
+  could delete them. The old folder is moved once. When it cannot be moved
+  (another drive, a file in use, running as administrator), it stays in use and
+  the temp cleanup spares it. A temp folder outside your user profile is neither
+  moved nor used: copy that data by hand.
+- **Undo scripts of earlier versions still run**, but the run history shows them
+  as "not verified" and offers no command for them.
+- **Backups of user folders made by an earlier version** may hold files with
+  paths over 260 characters that their manifest does not list. The guided
+  restore refuses such a backup; copy the files by hand from its `Files` folder.
+- **Your own actions (`UserModules`):** an `undo_command` must name programs that
+  are not part of Windows by full path.
+- **Scripts that use `--preset`:** a preset file must end in `.json` or be given
+  with a path (`.\myfile`). A plain name is always a built-in or saved preset.
+- **winget actions as administrator** start only the App Installer package under
+  Program Files, and only when nobody but administrators can change it. When
+  they cannot, they say why.
+
+### New
+
+- **New look and layout.** Calmer colours, one accent, and red only for what
+  really changes the PC. The navigation has a find box, the number of ticked
+  actions on each entry and an "All actions" page. A bar at the bottom always
+  shows what is selected (count, highest risk, actions without an undo script,
+  restarts) next to the Run button, then the progress and the result. The output
+  panel stays closed until something writes to it.
+- **"Preview only (DRY-RUN) | Apply changes"** replaces the DRY-RUN tick box. A
+  strip stays on screen while changes are on. A preview also lists what the real
+  run will ask, and each action that is not SAFE shows whether it has an undo
+  script.
+- **Finding actions:** they are grouped by topic (Network, Printing, Windows
+  Update...), and one risk filter replaces the four "Risk:" pages. "Select all
+  shown" and Ctrl+A tick only the actions you can see.
+- **Pages instead of menus and dialogs:** Reports (saved runs with report, undo
+  and client package, the visits log, deleting client data), Job and hand-over,
+  Hardware tests (nine checks with a checklist, for the hand-over form) and
+  Program updates (was "Winget updates"). All settings are in one dialog behind
+  the gear, including the language (also Ctrl+L) and the report branding.
+- **Uninstaller and program updates** are sortable lists with the result of each
+  item in its row.
+- **Service report:** the HTML report starts with a page for the customer (what
+  to do, what was found and fixed, the state of the PC, intake and hand-over
+  with two lines to sign) and has a folded "Technical record". A preview says at
+  the top that nothing on the PC was changed.
+- **"What is not working?"** knows 11 more problems (new Windows version not
+  offered, PIN, OneDrive, Office activation, anti-cheat, Xbox app, missing DLL,
+  blocked saving, keyboard layout and more) and finds a problem by its pasted
+  error code (`0x80073712`).
+- **Undo from the run history:** "Undo..." shows what the script reverts, what
+  it cannot, and the command to run it. PortableFix does not run it by itself.
+  The command is offered only for a script that has not changed since a run made
+  as administrator wrote it (its SHA-256 is kept in
+  `HKLM\SOFTWARE\PortableFix`).
+- **Client package:** one dialog with the path, the Windows diagnostics tick and
+  whether the copy is redacted. An existing file is replaced only after a
+  question. Scanner logs saved as UTF-16 are masked too; a log that is not
+  readable text is left out, and the package's README names it.
+- **Command line:** `--list-actions`, `--symptom "<text>"` and `--json`. The two
+  queries also answer while the PortableFix window is open.
+- **Engine in Rust:** the window's actions and the command line run through
+  `App\pfx.exe`. The Python engine takes over when it cannot start and, without
   administrator rights, when you have your own `UserModules` or
-  `"allow_modified_modules": true`. The audit log names the engine's run in
-  `engine_run`; a line without it was done by the present engine.
-  `App\pfx.exe` is checked like every other program file (signed
-  `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
-- Window: when undo.ps1 cannot be written, the remaining actions that change
-  the system are skipped. Uninstalling, leftover cleanup and program updates
-  stop the same way. An action that restarts Windows does not run when
-  undo.ps1, the report or the audit log cannot be written. A message names
-  what was skipped. A failed write no longer destroys the previous undo.ps1.
-- Program updates: when the check after an update run ended at once, Refresh and
-  the tabs could stay disabled. They now always come back.
-- Command line: `--preset` takes built-in and saved names first. Before, a file
-  called for example `quick_clean` in the current folder replaced the built-in
-  preset. A preset file must now end in `.json` or be given with a path
-  (`.\myfile`).
-- Command line: when undo.ps1 cannot be written, the remaining actions that
-  change the system are skipped; a live run whose pre-flight result cannot be
-  written to the audit log does not start.
-- A client package with "Redact for the client" also masks names in scanner logs
-  saved as UTF-16. A scanner log that is not readable text is left out, and the
-  package's README names it. Such a package is no longer refused when an
-  unfinished audit line holds an emoji.
-- "Select all shown" and Ctrl+A tick only the actions you can see: not those in
-  a folded group. When nothing is shown, a message says so.
-- The review before a live run names the user whose profile the settings go to,
-  when that is not the account PortableFix runs as.
-- Switching between "Preview only" and "Apply changes" renames the uninstall and
-  program update buttons at once.
-- Client package: `.zip` is added to a typed name, and an existing file is
-  replaced only after a question.
-- Settings: "Check now" answers in the dialog, "Show the files" opens the list of
-  changed files, and during a run the language and view say what they wait for.
-- "Show selected only" can be left when nothing is ticked any more.
-- Program updates: a risk filter no longer hides the list, and "Refresh" stays on
-  the "Standard set" and "Ignored" tabs.
-- Picking the items of an action is in the app's language, not always in Slovak.
-- Saving the job (Ctrl+J) after a switch to the Home view no longer ends in an
-  internal error.
-- The interface has a new look: calmer colours, one accent, and red only for
-  what really changes the PC.
-- Hardware tests: every test has a "Not tested" button, the keyboard test can
-  be left with the keyboard (hold Esc for one second), and pressed keys and
-  finished touchpad targets get a check mark and a count, not only a colour.
-- Hardware tests: a checklist of all nine checks with their results, ready to
-  be placed on the job page.
-- Uninstaller and program updates are real lists: sortable columns, a details
-  line for the focused row, a count of what is ticked, and the result of each
-  item in its row. Uninstalling asks for a tick before the red button works;
-  a per-user uninstall command is confirmed one entry at a time.
-- Batch results: one sentence says what happened, failed actions come first,
-  "Open report" is the one main button. "Select the failed ones" replaces the
-  selection and asks first if you ticked something else since; recommended
-  fixes are added to the selection.
-- Client package: a dialog with the path, the Windows diagnostics tick (off
-  every time) and whether the copy is redacted.
-- Undo view: lists what the script reverts and what it cannot, then the
-  script, then numbered steps to run it.
-- Delete old client data: a checklist, so single items can be kept, and a
-  confirmation with a tick; the result stays in the dialog.
-- New Reports page in the navigation: saved runs as a list with report, undo
-  and client package for the focused run. The Reports folder, the visits log
-  and "Purge client data" moved from the settings menu to its "More" menu.
-  The Job page shows the hardware tests as a checklist.
-- PortableFix update: the questions have "Download update" / "Restart and
-  update" buttons, and work that blocks the restart is named before the click.
-- A bar at the bottom always shows what is selected (count, highest risk,
-  actions without an undo script, restarts) next to the Run button. While a
-  batch runs it shows the progress and Cancel; afterwards the result, with
-  the summary, the report and "Select failed".
-- The output panel is closed until something writes to it and then takes no
-  height; the "Output" button in the bottom bar opens it.
-- The navigation has a find box, the number of ticked actions on each entry
-  and an "All actions" page. Search results show on "All actions"; a click on
-  any entry ends the search.
-- Each page has a header with its name, how many actions it has and how many
-  are selected, the risk filter (for that page) and one "Select" menu.
-- The Dashboard shows the health of the PC right under "Analyze", with "Select
-  all recommended". The category tiles are gone; the navigation has them.
-- "Job and hand-over" is a page: the job, the hand-over forms and the hardware
-  tests. The saved runs are on the Reports page. "Winget updates" is now called
-  "Program updates".
-- "This PC" (the system panel) opens from the top bar and takes no width when
-  closed. It starts closed on screens narrower than 1440 px.
-- A preset asks before it replaces a selection made by hand. Health fixes and
-  symptoms add to the selection instead of replacing it. Each says in the
-  bottom bar what it did.
-- Ctrl+A selects the actions of the current page only. On "All actions" it
-  needs a search or a risk filter first.
-- The settings button opens one Settings dialog: language, look and view,
-  technician and company, updates and network, data on this stick, help. The
-  settings menu is gone.
-- A newer version of PortableFix is a dot on the settings button and a line
-  on the Dashboard, not a banner. The language button is gone from the top
-  bar; the language is in the settings and on Ctrl+L.
-- Whose profile the settings go to is on the account chip in the top bar. A
-  row appears only when the signed-in user could not be told for sure or
-  under Administrator Protection.
-- An internal error shows as a notice with "Open log" until dismissed.
-- "Job" is one window with three tabs: the job, the intake and the hand-over.
-  Technician, company and redaction are shown there and changed in Settings;
-  the separate report branding dialog is gone. A hardware test started from
-  the hand-over tab is saved at once.
-- Check boxes show a tick, radio buttons a dot, and lists, number and date
-  fields have arrows in the theme's colours. The calendar uses the app's
-  language and colours.
-- The preview of one action opens with its whole output in a box that scrolls
-  and has a Copy button. Notices use the same dialog as the questions.
-- Deleting a saved preset asks first. Overwriting a preset and exporting
-  diagnostics ask with named buttons instead of Yes / No.
-- On a small screen with two notices every navigation entry still shows: "+1"
-  sits beside the second notice and the list drops the gaps between its groups.
-- The HTML report is headed "Service report" with the client, the device and
-  the date, and has two parts: the customer's page (what to do, what was found
-  and fixed, the state of the PC, intake and hand-over side by side with two
-  lines to sign in print) and a folded "Technical record" with everything else,
-  on its own pages in print. A run of previews says "Preview only - nothing on
-  this PC was changed" at the top. Restart and failures are named once at the
-  top and link into the record.
-- Security: running as administrator, PortableFix no longer lets a program or
-  PowerShell module planted in one of your own folders run with administrator
-  rights. The winget actions start only the App Installer package under
-  Program Files, after checking that nobody but administrators can change it,
-  and say why when they cannot.
-- Security: an action for chosen items stops, before it changes anything, when
-  the saved list of those items was changed or cannot be read. `undo.ps1` uses
-  programs from the Windows folders and PowerShell modules from Windows and
-  Program Files only, also when you start it yourself; that window gets its own
-  paths back at the end. Undo commands of your own actions must name other
-  programs by full path.
-- Program names, folders, package ids and command output with HTML in them are
-  shown as plain text in tooltips, labels and message boxes, never rendered.
-- When the app's folder is not writable, reports, backups and `undo.ps1` go to
-  `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
-  cleanups could delete them. Settings, reports, backups and undo scripts of an
-  earlier version are moved there once. When they cannot be moved (another
-  drive, a file in use, running as administrator), the old folder stays in use
-  and the temp cleanup leaves it alone. A temp folder outside your user profile
-  may be shared, so data there is neither moved nor used: copy it by hand.
-- A missing `App\pfx.exe`, for example removed by an antivirus, no longer blocks
-  updates or "Restart as administrator"; the app works without it. A changed one
-  still does.
-- Settings actions with undo, the undo command and the update installer also work
-  under the Windows FIPS policy.
-- Updates: the installer tries again when an antivirus holds the file that tells
-  the app it is ready.
-- "Purge client data", run as administrator, also removes the check value of each
-  deleted undo script from the registry.
-- A damaged `settings.json` with a number of thousands of digits or thousands of
-  nested brackets no longer stops the app from starting; it uses the defaults.
-- Setup shows the licence and refuses a folder where `App`, `Modules` or
+  `"allow_modified_modules": true`. Audit log lines written through `pfx.exe`
+  have an `engine_run` value.
+
+### Undo and safety
+
+- **No undo script, no changes:** when `undo.ps1` cannot be written, the
+  remaining actions that change the system, uninstalls, leftover cleanup and
+  program updates do not run, and a message names them. An action that restarts
+  Windows also waits for the report and the audit log. A failed write no longer
+  destroys the previous `undo.ps1`.
+- **Original values are kept:** running an action again, in the same visit or on
+  a later day, no longer overwrites the values its undo needs. This covers among
+  others Defender exclusions, telemetry, printers, System Restore, Windows
+  features, Office add-ins and power plans.
+- **Guided restore of a backup from another PC** writes its undo list before the
+  first copy, so a cancelled restore can be undone. Backup, check and restore
+  handle paths over 260 characters.
+- **Power plan undo:** undo of "Turn wake timers off", "Turn USB selective
+  suspend off" and the High Performance switch no longer changes the active plan
+  by mistake, and plans deleted since are skipped.
+- **Undo reaches earlier visits:** undo of the wake timer and USB suspend
+  actions, "Remove offline/ghost printers" and "Reset entire print system" also
+  restores what they changed in earlier visits. Their descriptions now say so.
+- **Undo of "Clear Windows Update policy leftovers"** refuses a backup file that
+  holds any other registry key. The registry backup of a leftover cleanup is in
+  `%ProgramData%\PortableFix`, locked to administrators.
+- **BitLocker key prompt:** "Diagnostics + fixes" no longer ticks the Secure Boot
+  2023 certificate task repair; the text names it for ticking by hand.
+- **Whose profile:** the review before a live run names the user whose profile
+  the settings go to, when that is not the account PortableFix runs as.
+- **Confirmations:** uninstalling, updates and closing during a batch ask in one
+  dialog with the complete list, a button that names the action, and Cancel as
+  the default. Replacing a selection or deleting a preset asks first.
+
+### Security (running as administrator)
+
+- PortableFix no longer runs a program or PowerShell module planted in a folder
+  the signed-in user can write. Windows' own folders come from Windows, not from
+  environment variables, and `undo.ps1` follows the same rule.
+- "Disable autologon" and "Trim unused process memory" compile their helper code
+  in a folder only administrators can open.
+- An action for chosen items stops before it changes anything when the saved
+  list of those items was changed or cannot be read.
+- An update checks `App` against the signed file list once more before it starts
+  the new version, and puts the old one back if a file was changed. Its script
+  and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`. This applies from
+  the next update on: the update to 1.26.0 is still done by the old version.
+- Names and command output with HTML in them are shown as plain text.
+  `crash.log` no longer holds file paths and names.
+
+### Fixes
+
+- **Updates:** one cut off while the new folders were being put in place (stick
+  pulled, power lost) is finished at the next start when the new program is
+  already there. An antivirus that reads or holds the updater's files no longer
+  makes it lose its result.
+- **Windows FIPS policy:** autorun, disk health, battery, hosts file, device wake
+  and settings actions, undo and the update installer now work under it.
+- **Crash:** saving a report, writing a crash log or opening a bug report no
+  longer asks WMI for the Windows version, which could crash the whole app. A
+  damaged `settings.json` no longer stops the app from starting.
+- **Setup** shows the licence and refuses a folder where `App`, `Modules` or
   `Vendor` belongs to another program.
-- Two starts at the same moment no longer wait 60 seconds for each other
-  without a window.
-- The licence texts of all bundled components ship in `Vendor/Licenses/`.
-- The "start here" card opens by itself after the first-run wizard and stays
-  open until it is closed, also when the language or the view changes.
-- Screen readers get a name for every field and list in the main window and
-  the job, hand-over, purge, summary and hardware test dialogs.
-- The active half of the mode switch no longer has its text cut off.
-- The window fits a 1366 x 768 laptop: presets, symptom chips and tiles wrap
-  onto more rows, and from the fifth saved preset on they fold behind "More
-  presets".
-- Without administrator rights the top bar shows a short "read-only" label;
-  the explanation and the restart button have a row of their own.
-- Text boxes, the search box and the winget progress bars grow with the
-  Windows text size, and the small buttons are at least 24 pixels high.
-- Tab moves on from the multi-line fields of the job, intake and branding
-  forms instead of typing a tab character.
-- "What is not working?" knows 11 more problems (new Windows version not
-  offered, PIN, OneDrive, Office activation, anti-cheat, Xbox app, missing
-  DLL, blocked saving, keyboard layout and more), uses the reports added in
-  1.25.0 and finds a problem by its pasted error code (`0x80073712`).
-- Command line for scripts: `--list-actions`, `--symptom "<text>"` and
-  `--json`. The two queries also answer while the PortableFix window is open,
-  and with `--json` a refused start (window open, update running) is JSON too.
-- "Diagnostics + fixes" for a BitLocker key prompt no longer ticks the Secure
-  Boot 2023 certificate task repair; the text names it for ticking by hand.
-- Guided restore and backup check: a file named `Count`, `Keys`, `Remove` or
-  `ContainsKey` directly in the backup's `Files` folder no longer breaks the
-  comparison with the manifest.
-- Running a telemetry, printer removal, System Restore or Windows feature action
-  again on a later day no longer overwrites the original values that undo needs.
-- Undo of Clear Windows Update policy leftovers refuses a backup file that
-  holds any other registry key.
-- "Undo…" in the run history shows the undo script of that run and the command
-  to run it. PortableFix does not run it by itself. The command is offered only
-  for a script that is unchanged since a run made as administrator wrote it
-  (its SHA-256 is kept in `HKLM\SOFTWARE\PortableFix`); other scripts are shown
-  as not verified, among them those of earlier versions. A run with a tweak
-  that restores the exact previous values is verified too: the run reports the
-  SHA-256 of the file with those values, and a file changed afterwards gives no
-  undo step.
-- The registry backup of a leftover cleanup is kept in
-  `%ProgramData%\PortableFix`, locked to administrators, instead of the app's
-  folder, and undo reports when it cannot be imported.
-- Error boxes no longer write file paths and names into `crash.log`, only the
-  operation, the error type and its code.
-- Uninstalling, winget and closing during a batch ask in one dialog: the risk,
-  the complete list, a button that names the action, Cancel as the default.
-- Cancel says that it is waiting for the current step, and the running action is
-  named above the progress bar.
-- Error boxes name what failed and can open the log. Failed actions get a hint
-  for a pending restart, a file in use and no network.
-- Actions are grouped by topic (Network, Printing, Windows Update...) inside
-  each category; a group folds, shows how many actions are selected and can
-  be selected as a whole.
-- The four "Risk:" pages are now one risk filter above the list. It works
-  across all categories and together with the search, and "Select all" ticks
-  only the actions the filter shows.
-- The live winget update list is on the "Winget updates" page; the dashboard
-  keeps one status line with a link.
-- New "Hardware tests" page. Its results go into the hand-over form.
-- F6 and Shift+F6 move between the parts of the window. Tab goes from action
-  to action; the Right arrow reaches a row's preview and details.
-- Undo of the High Performance plan switch no longer changes the plan to
-  Balanced when the action ran twice or had not switched anything.
-- An update run as administrator on a stick or a per-user install checks
-  `App` against the signed file list once more before it starts the new
-  version, and puts the old one back if a file was changed in between. Its
-  script and logs are in `C:\Windows\Temp\PortableFixUpdateLog-*`, not `%TEMP%`.
-- Saving a report, writing a crash log or opening a bug report no longer asks WMI
-  for the Windows version, which could crash the whole app.
-- An update no longer loses its outcome, or its "ready" signal, when another
-  program such as an antivirus reads that file at the same moment.
-- Undo of "Turn wake timers off" and "Turn USB selective suspend off" no longer
-  switches the active power plan and skips plans that were deleted since; before,
-  a deleted plan made it fail every time. The descriptions say that undo also
-  restores other plans changed in earlier visits.
-- A client package with "Redact for the client" keeps UTF-16 scanner logs that
-  contain characters such as …, • or ™. They were left out as not readable.
-- A report of a visit without actions prints its technical record too.
-- The descriptions of "Remove offline/ghost printers" and "Reset entire print
-  system" say that undo also re-adds printers removed in earlier visits.
-- Autorun, disk health, battery, hosts file and device wake actions also work on
-  a PC with the Windows FIPS policy, which blocked the way they computed a hash.
+- **Client data:** deleting it can keep single items and, as administrator, also
+  removes the check values of the deleted undo scripts from the registry.
+- **Errors** name what failed and can open the log. Failed actions get a hint for
+  a pending restart, a file in use and no network. Cancel says that it is
+  waiting for the current step.
+- **Small screens and accessibility:** the window fits a 1366 x 768 laptop and
+  follows the Windows text size. Fields and lists have names for screen readers.
+  F6 and Shift+F6 move between the parts of the window, and Tab leaves
+  multi-line fields.
+- **Licences** of all bundled components are in `Vendor\Licenses`.
 
 ## 1.25.0 - 2026-12-23
 
