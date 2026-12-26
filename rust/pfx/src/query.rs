@@ -63,7 +63,7 @@ pub struct Query {
     pub since: String,
     purge: bool,
     pub older_than: Option<i64>,
-    pub pc: String,
+    pub pc: Option<String>,
     pub yes: bool,
     list_actions: bool,
     symptom: Option<String>,
@@ -228,7 +228,7 @@ fn parse(argv: &[String]) -> Result<Query, String> {
                 query.older_than =
                     Some(days.ok_or_else(|| format!("argument {name}: invalid int value: {}", repr(value)))?);
             }
-            "--pc" => query.pc = value.into(),
+            "--pc" => query.pc = Some(value.into()),
             "--yes" => query.yes = true,
             "--list-actions" => query.list_actions = true,
             "--symptom" => query.symptom = Some(value.into()),
@@ -503,6 +503,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_pc_name_is_refused_and_never_means_every_pc() {
+        for value in ["", "  "] {
+            let query = parse(&argv(&["--purge-client-data", "--yes", "--pc", value])).unwrap();
+            assert_eq!(query.pc.as_deref(), Some(value));
+            #[cfg(windows)]
+            {
+                let refused = crate::client_data::purge(&query, std::path::Path::new("no-such-folder")).err();
+                assert_eq!(refused.as_deref(), Some("--pc: NAME must not be empty"));
+            }
+        }
+        assert_eq!(parse(&argv(&["--purge-client-data"])).unwrap().pc, None);
+    }
+
+    #[test]
     fn an_update_refuses_everything_and_a_window_only_more_than_a_query() {
         let line = argv(&["--list-actions"]);
         let refused = |runs_nothing, taken: &str| refusal(&line, runs_nothing, |what| what == taken);
@@ -543,7 +557,7 @@ mod tests {
                         ("since", or_none(&q.since)),
                         ("purge_client_data", Value::Bool(q.purge)),
                         ("older_than", q.older_than.map_or(Value::Null, |days| Value::Int(days.into()))),
-                        ("pc", or_none(&q.pc)),
+                        ("pc", or_none(q.pc.as_deref().unwrap_or_default())),
                         ("yes", Value::Bool(q.yes)),
                         ("list_actions", Value::Bool(q.list_actions)),
                         ("symptom", q.symptom.map_or(Value::Null, |complaint| text(&complaint))),

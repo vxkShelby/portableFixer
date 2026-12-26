@@ -4,12 +4,13 @@
 //!
 //! Only files of that run go in: never the settings, another run's logs, or
 //! anything that resolves outside the state folder. With [`Options::redact`]
-//! PortableFix's own files are masked for the client; undo.ps1 (it must revert
-//! exactly) and the Windows reports are not, and the README says so.
+//! PortableFix's own files are masked for the client (undo.ps1 is then for
+//! reading only); the Windows reports are not, and the README says so.
 
 use crate::json;
 use crate::preflight::built_in_argv;
 use crate::report::html::render_report_html;
+use base64::engine::{general_purpose::STANDARD, Engine};
 use pfx_core::exec::{run_bounded, CancelHandle, RunError, MAX_CAPTURED_BYTES};
 use pfx_core::integrity::sha256_hex;
 use pfx_core::ops::ps_str;
@@ -113,26 +114,35 @@ REDIGOVANÉ PRE KLIENTA / REDACTED FOR THE CLIENT
 ------------------------------------------------
 V súboroch report.html, report.json, audit_log.jsonl a v logoch skenerov sú mená používateľov
 v cestách, IP a MAC adresy, sériové čísla, časti licenčných kľúčov a názvy
-Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>. Názov
-počítača a údaje, ktoré technik zadal (technik, klient, poznámka), zostali.
-undo.ps1 je nezmenený, aby vrátil zmeny presne. Vstavané reporty Windows
-v priečinku diagnostics/ (ak je pribalený) redigované nie sú.
+Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>, názov
+počítača značkou <pc>. Údaje, ktoré technik zadal (technik, klient,
+poznámka), zostali. V undo.ps1 sú rovnaké údaje a SID účtov skryté aj
+v príkazoch, preto je táto kópia len na čítanie a nespustí sa. Postup
+vyššie platí pre pôvodný undo.ps1, ktorý má technik.
+Vstavané reporty Windows v priečinku diagnostics/ (ak je pribalený)
+redigované nie sú.
 
 In report.html, report.json, audit_log.jsonl and the scanner logs, user names in paths, IP
 and MAC addresses, serial numbers, product-key fragments and Wi-Fi network
-names are replaced by markers such as <user>, <ip> or <serial>. The
-computer name and what the technician entered (technician, client, note)
-stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
-reports in the diagnostics/ folder (if included) are not redacted.
+names are replaced by markers such as <user>, <ip> or <serial>, and the
+computer name by <pc>. What the technician entered (technician, client,
+note) stays. In undo.ps1 the same data and account SIDs are masked in the
+commands too, so this copy is for reading only and does not run. The steps
+above are for the original undo.ps1, which the technician has.
+Windows' built-in reports in the diagnostics/ folder (if included) are not
+redacted.
 "#;
 
-/// Added when a scanner log could not be read as text, and so not masked.
+/// The first line of a masked undo.ps1.
+const UNDO_COPY_STOP: &str = "throw 'This copy is for reading only: names and account SIDs in it are masked. The technician has the original undo.ps1.'";
+
+/// Added when a scanner log or undo.ps1 could not be read as text, and so not masked.
 const LEFT_OUT_README_NOTE: &str = r#"
 Vynechané súbory / Files left out:
 {files}
-Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+Tieto súbory nie sú čitateľný text, preto v nich nebolo možné skryť
 mená. Pôvodné súbory má technik.
-These scanner logs are not readable text, so names in them could not be
+These files are not readable text, so names in them could not be
 masked. The technician has the originals.
 "#;
 
@@ -598,10 +608,54 @@ fn escape_placeholders(mut html: String) -> String {
     html
 }
 
+/// `_decode_undo_script`: None unless it is UTF-8, as the app writes it.
+fn decode_undo_script(data: Vec<u8>) -> Option<String> {
+    String::from_utf8(data).ok().filter(|text| !text.contains('\0'))
+}
+
+/// The user's name between two fixed parts of a message, on one line.
+fn mask_user(line: &str, before: &str, after: &str) -> String {
+    let masked = line.split_once(before).and_then(|(head, rest)| {
+        let (_, tail) = rest.split_once(after)?;
+        Some(format!("{head}{before}{}{after}{tail}", redaction::USER))
+    });
+    masked.unwrap_or_else(|| line.to_owned())
+}
+
+/// `_redacted_undo_script`: masked like the other files, commands too. It then
+/// starts with a stop: run, it could write a masked path back into the registry.
+fn redacted_undo_script(text: &str, keep: &[&str], people: &[&str], hosts: &[&str]) -> String {
+    // How `ps_str` writes a text with a typographic quote (O’Brien).
+    const BEFORE: &str = "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('";
+    const AFTER: &str = "')))";
+    let mut parts = text.strip_prefix('\u{feff}').unwrap_or(text).split(BEFORE);
+    let mut plain = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        let decoded = part
+            .split_once(AFTER)
+            .and_then(|(encoded, rest)| Some((String::from_utf8(STANDARD.decode(encoded).ok()?).ok()?, rest)));
+        match decoded {
+            Some((value, rest)) => plain += &format!("'{}'{rest}", value.replace('\'', "''")),
+            None => plain.extend([BEFORE, part]),
+        }
+    }
+    // Names redact_text cannot know: a computer name too short for it ("PC")
+    // and the account in the "Skipped the HKCU values" message (`ops.undo_script`).
+    let line = |line: &str| {
+        if line.starts_with("# computer: ") {
+            return format!("# computer: {}{}", redaction::PC, if line.ends_with('\r') { "\r" } else { "" });
+        }
+        mask_user(&mask_user(line, "Skipped the HKCU values of ", " (S-1-"), "Run undo.ps1 as ", ".' }")
+    };
+    let text = plain.split('\n').map(line).collect::<Vec<_>>().join("\n");
+    format!("\u{feff}{UNDO_COPY_STOP}\r\n{}", redact_text(&text, keep, people, hosts))
+}
+
 fn write_redacted_sources(
     package: &mut Package,
     sources: &[(String, PathBuf)],
     hostname: &str,
+    run_id: &str,
     names: &LocalNames,
     logs: &ScannerLogs,
 ) -> io::Result<()> {
@@ -637,12 +691,13 @@ fn write_redacted_sources(
                 None => escape_placeholders(masked(&read()?)),
             },
             (AUDIT_LOG, _) => redacted_audit_log(log.take().unwrap_or_default(), &keep, &people, &hosts),
-            (UNDO, _) => {
-                package.file(name, path)?;
-                continue;
-            }
-            // Scanner logs; one that is no text is named in README.txt.
+            // Scanner logs and undo.ps1; one that is no text is named in README.txt.
             _ => match logs.iter().find(|(log, _)| log == name) {
+                Some((_, Some(text))) if name == UNDO => {
+                    // Its report path names the PC in front of "_", where a whole word does not end.
+                    let report = format!("{hostname}_{run_id}");
+                    redacted_undo_script(text, &keep, &people, &[&hosts[..], &[report.as_str()]].concat())
+                }
                 Some((_, Some(text))) => masked(text),
                 _ => continue,
             },
@@ -856,7 +911,7 @@ struct Package {
     options: SimpleFileOptions,
 }
 
-/// The scanner logs of a redacted package by name, as [`decode_scanner_log`] reads them.
+/// The scanner logs and undo.ps1 of a redacted package by name; None: not readable as text.
 type ScannerLogs = Vec<(String, Option<String>)>;
 
 impl Package {
@@ -978,6 +1033,9 @@ fn write_package(
         for (name, path) in sources.iter().filter(|(name, _)| name.starts_with("scanners/")) {
             logs.push((name.clone(), decode_scanner_log(&fs::read(path)?)));
         }
+        if let Some((name, path)) = sources.iter().find(|(name, _)| name == UNDO) {
+            logs.push((name.clone(), decode_undo_script(fs::read(path)?)));
+        }
         let left_out: Vec<_> = logs.iter().filter(|(_, text)| text.is_none()).map(|(n, _)| format!("  {n}")).collect();
         if !left_out.is_empty() {
             readme += &LEFT_OUT_README_NOTE.replace("{files}", &left_out.join("\n"));
@@ -985,7 +1043,7 @@ fn write_package(
     }
     package.text(README, &readme)?;
     match &options.redact {
-        Some(redact) => write_redacted_sources(&mut package, sources, hostname, redact, &logs)?,
+        Some(redact) => write_redacted_sources(&mut package, sources, hostname, run_id, redact, &logs)?,
         None => sources.iter().try_for_each(|(name, path)| package.file(name, path))?,
     }
     if let Some((dir, results)) = diagnostics {
@@ -1086,6 +1144,20 @@ mod tests {
         assert!(matches!(build(&folder, RUN, &Options::default(), &cancel), Err(HandoffError::Io(_))));
         assert_eq!(files_in(&folder), ["out.zip", "state"]);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_masked_undo_script_names_nobody_and_does_not_run() {
+        let quoted = ps_str("C:\\Users\\O\u{2019}Brien\\x");
+        let script = format!(
+            "\u{feff}# computer: PC\r\nCopy-Item {quoted} 'C:\\Users\\Ján Kováč\\x'\r\n\
+             'HKU\\S-1-5-21-1-2-3-1001_Classes' 'C:\\Users\\Public\\x'\r\n"
+        );
+        let expected = format!(
+            "\u{feff}{UNDO_COPY_STOP}\r\n# computer: <pc>\r\nCopy-Item 'C:\\Users\\<user>\\x' 'C:\\Users\\<user>\\x'\r\n\
+             'HKU\\S-1-5-21-<sid>-1001_Classes' 'C:\\Users\\Public\\x'\r\n"
+        );
+        assert_eq!(redacted_undo_script(&script, &[], &[], &[]), expected);
     }
 
     #[cfg(windows)]

@@ -598,6 +598,9 @@ def purge_client_data(args, state_dir: Path, stick_root: Path, out) -> int:
     `stick_root`: the root of the drive the app runs from (m18 writes there)."""
     if args.older_than is not None and args.older_than < 0:
         raise CliError("--older-than: DAYS must be 0 or more")
+    if args.pc is not None and not args.pc.strip():
+        # An empty variable in a script, not "every PC".
+        raise CliError("--pc: NAME must not be empty")
     if retention.bitlocker_unprotected(state_dir):
         out("[PortableFix] WARNING: this drive is not BitLocker-protected - client data on it is readable by anyone who has it.")
     found = retention.find_artefacts(state_dir, stick_root, older_than_days=args.older_than, pc=args.pc)

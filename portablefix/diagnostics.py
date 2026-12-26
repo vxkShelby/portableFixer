@@ -100,7 +100,9 @@ def install_native_logging(base_dir: Path) -> None:
         if native.is_file() and native.stat().st_size:
             os.replace(native, native.with_name("native_crash.prev.log"))
         _native_log = native.open("w", encoding="utf-8")
-        faulthandler.enable(file=_native_log, all_threads=True)
+        # Only the failing thread: walking the others while they run reads freed frames. COM raises
+        # harmless 0x8001010D when a screen reader looks in, and that walk crashed the app (0xC000041D).
+        faulthandler.enable(file=_native_log, all_threads=False)
         if qt_log.is_file() and qt_log.stat().st_size > _QT_LOG_MAX_BYTES:
             qt_log.unlink()
     except OSError:

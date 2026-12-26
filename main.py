@@ -352,6 +352,8 @@ def main() -> int:
     from portablefix.cli import wants_cli
 
     harden_environment()
+    # Not the working folder: the catalog's scripts take the drive PortableFix runs from here, as pfx.exe's do.
+    os.environ["PORTABLEFIX_ROOT"] = str(get_base_dir())
     if wants_cli(sys.argv):
         return _main_cli()
     args = _parse_startup_args(sys.argv)

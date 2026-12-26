@@ -19,13 +19,13 @@ and that it contains personal data, which is why it is opt-in.
 With "Redact for the client" on (research G20), the files PortableFix
 itself wrote - the report and the audit log copy - go into the zip with
 personal data masked (see redaction.py) and the README says so. The
-originals on the stick are never touched. undo.ps1 is left as it is:
-masking a path in it
-would make it restore the wrong thing, and the Windows reports under
-diagnostics/ are not PortableFix's text to rewrite (binary .nfo/.evtx, raw
-console code page), so the README says both plainly.
+originals on the stick are never touched. The copy of undo.ps1 is masked in
+its commands too, so it is for reading only and refuses to run. The Windows
+reports under diagnostics/ are not PortableFix's text to rewrite (binary
+.nfo/.evtx, raw console code page), so the README says both plainly.
 """
 
+import base64
 import codecs
 import json
 import os
@@ -138,27 +138,43 @@ REDIGOVANÉ PRE KLIENTA / REDACTED FOR THE CLIENT
 ------------------------------------------------
 V súboroch report.html, report.json, audit_log.jsonl a v logoch skenerov sú mená používateľov
 v cestách, IP a MAC adresy, sériové čísla, časti licenčných kľúčov a názvy
-Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>. Názov
-počítača a údaje, ktoré technik zadal (technik, klient, poznámka), zostali.
-undo.ps1 je nezmenený, aby vrátil zmeny presne. Vstavané reporty Windows
-v priečinku diagnostics/ (ak je pribalený) redigované nie sú.
+Wi-Fi sietí nahradené značkami ako <user>, <ip> alebo <serial>, názov
+počítača značkou <pc>. Údaje, ktoré technik zadal (technik, klient,
+poznámka), zostali. V undo.ps1 sú rovnaké údaje a SID účtov skryté aj
+v príkazoch, preto je táto kópia len na čítanie a nespustí sa. Postup
+vyššie platí pre pôvodný undo.ps1, ktorý má technik.
+Vstavané reporty Windows v priečinku diagnostics/ (ak je pribalený)
+redigované nie sú.
 
 In report.html, report.json, audit_log.jsonl and the scanner logs, user names in paths, IP
 and MAC addresses, serial numbers, product-key fragments and Wi-Fi network
-names are replaced by markers such as <user>, <ip> or <serial>. The
-computer name and what the technician entered (technician, client, note)
-stay. undo.ps1 is unchanged so that it reverts exactly. Windows' built-in
-reports in the diagnostics/ folder (if included) are not redacted.
+names are replaced by markers such as <user>, <ip> or <serial>, and the
+computer name by <pc>. What the technician entered (technician, client,
+note) stays. In undo.ps1 the same data and account SIDs are masked in the
+commands too, so this copy is for reading only and does not run. The steps
+above are for the original undo.ps1, which the technician has.
+Windows' built-in reports in the diagnostics/ folder (if included) are not
+redacted.
 """
 
-# Added when a scanner log could not be read as text, and so not masked.
+# The first line of a masked undo.ps1.
+UNDO_COPY_STOP = (
+    "throw 'This copy is for reading only: names and account SIDs in it are masked. "
+    "The technician has the original undo.ps1.'"
+)
+# How ops.ps_str writes a text with a typographic quote (O’Brien).
+_PS_BASE64 = re.compile(
+    r"\(\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\('([A-Za-z0-9+/=]*)'\)\)\)"
+)
+
+# Added when a scanner log or undo.ps1 could not be read as text, and so not masked.
 LEFT_OUT_README_NOTE = """\
 
 Vynechané súbory / Files left out:
 {files}
-Tieto logy skenerov nie sú čitateľný text, preto v nich nebolo možné skryť
+Tieto súbory nie sú čitateľný text, preto v nich nebolo možné skryť
 mená. Pôvodné súbory má technik.
-These scanner logs are not readable text, so names in them could not be
+These files are not readable text, so names in them could not be
 masked. The technician has the originals.
 """
 
@@ -743,7 +759,35 @@ def _redacted_report_html(redacted_report: dict | None, html_source: Path, keep:
     return text.encode("utf-8")
 
 
-def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str,
+def _decode_undo_script(data: bytes) -> str | None:
+    """None unless it is UTF-8, as the app writes it: a copy re-saved in another
+    encoding would leave names readable or change its commands."""
+    try:
+        return None if b"\0" in data else data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _redacted_undo_script(text: str, keep: list[str], mask: list[str], hosts: list[str]) -> str:
+    """undo.ps1 masked like the other files, commands too. It then starts with
+    a stop: run, it could write a masked path back into the registry."""
+    def readable(match: re.Match) -> str:
+        try:
+            value = base64.b64decode(match.group(1), validate=True).decode("utf-8")
+        except ValueError:
+            return match.group(0)
+        return "'" + value.replace("'", "''") + "'"
+
+    text = _PS_BASE64.sub(readable, text.removeprefix("\ufeff"))
+    # Names redact_text cannot know: a computer name too short for it ("PC")
+    # and the account in the "Skipped the HKCU values" message (ops.undo_script).
+    text = re.sub(r"(?m)^(# computer: )[^\r\n]*", rf"\1{redaction.PC}", text)
+    text = re.sub(r"(Skipped the HKCU values of ).*?( \(S-1-)", rf"\1{redaction.USER}\2", text)
+    text = re.sub(r"(Run undo\.ps1 as ).*?(\.' \})", rf"\1{redaction.USER}\2", text)
+    return f"\ufeff{UNDO_COPY_STOP}\r\n" + redaction.redact_text(text, keep, mask, hosts)
+
+
+def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]], hostname: str, run_id: str,
                             logs: dict[str, str | None]) -> None:
     paths = dict(sources)
     report_data = _load_report_json(paths.get(ARC_REPORT_JSON))
@@ -770,13 +814,16 @@ def _write_redacted_sources(zf: zipfile.ZipFile, sources: list[tuple[str, Path]]
         elif arcname == ARC_AUDIT_LOG:
             _write_bytes(zf, arcname, _redacted_audit_log(source, keep, mask, hosts))
         elif arcname in logs:
-            # Scanner logs list file paths - user names included.
+            # Scanner logs list file paths - user names included. Also undo.ps1.
             text = logs[arcname]
             if text is None:
                 continue  # Named in README.txt.
-            _write_bytes(zf, arcname, redaction.redact_text(text, keep, mask, hosts).encode("utf-8"))
-        else:
-            zf.write(source, arcname=arcname)
+            if arcname == ARC_UNDO:
+                # Its report path names the PC in front of "_", where a whole word does not end.
+                text = _redacted_undo_script(text, keep, mask, [*hosts, f"{hostname}_{run_id}"])
+            else:
+                text = redaction.redact_text(text, keep, mask, hosts)
+            _write_bytes(zf, arcname, text.encode("utf-8"))
 
 
 def build_handoff_zip(
@@ -798,8 +845,8 @@ def build_handoff_zip(
     worker thread) and adds them under diagnostics/; with it off no command
     is started at all.
 
-    redact masks personal data in the package's copies of the report and
-    the audit log (research G20); the files on disk stay as they are.
+    redact masks personal data in the package's copies of the report, the
+    audit log and undo.ps1 (research G20); the files on disk stay as they are.
     """
     sources = package_sources(state_dir, hostname, run_id)
     if not sources:
@@ -824,12 +871,14 @@ def build_handoff_zip(
                     readme += REDACTED_README_NOTE
                     logs = {arcname: _decode_scanner_log(source.read_bytes()) for arcname, source in sources
                             if arcname.startswith(ARC_SCANNERS_DIR + "/")}
+                    logs.update((arcname, _decode_undo_script(source.read_bytes())) for arcname, source in sources
+                                if arcname == ARC_UNDO)
                     left_out = [arcname for arcname, text in logs.items() if text is None]
                     if left_out:
                         readme += LEFT_OUT_README_NOTE.format(files="\n".join(f"  {name}" for name in left_out))
                 _write_text(zf, ARC_README, readme)
                 if redact:
-                    _write_redacted_sources(zf, sources, hostname, logs)
+                    _write_redacted_sources(zf, sources, hostname, run_id, logs)
                 else:
                     for arcname, source in sources:
                         zf.write(source, arcname=arcname)

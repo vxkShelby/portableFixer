@@ -33,11 +33,10 @@ def test_m08_catalog_risk_distribution():
         "hard_disable_smb1",
         "hard_disable_rdp",
         "hard_firewall_enable_all",
-        "hard_disable_autologon",
         "hard_smartscreen_default",
     }
     assert set(by_risk[RiskLevel.REQUIRES_REBOOT]) == {"hard_lsa_protection_enable"}
-    assert RiskLevel.DESTRUCTIVE not in by_risk
+    assert by_risk[RiskLevel.DESTRUCTIVE] == ["hard_disable_autologon"]
 
 
 def test_m08_catalog_only_hardening_actions_have_undo_command():
@@ -50,7 +49,6 @@ def test_m08_catalog_only_hardening_actions_have_undo_command():
         "hard_disable_smb1",
         "hard_disable_rdp",
         "hard_firewall_enable_all",
-        "hard_disable_autologon",
         "hard_lsa_protection_enable",
         "hard_smartscreen_default",
     ):
@@ -91,7 +89,6 @@ def test_m08_catalog_rdp_and_lsa_protection_excluded_from_select_all():
     for action_id in (
         "hard_disable_smb1",
         "hard_firewall_enable_all",
-        "hard_disable_autologon",
         "hard_smartscreen_default",
     ):
         assert by_id[action_id].exclude_from_select_all is False, action_id
@@ -116,14 +113,39 @@ def test_m08_catalog_lsa_protection_uses_reversible_non_uefi_locked_value():
     assert "22621" in action.description_sk
 
 
-def test_m08_catalog_autologon_undo_never_restores_the_password():
-    # Deliberate design choice from the source research: persisting the
-    # recovered plaintext password anywhere (registry or our own backup
-    # file) would just relocate the exact secret-at-rest problem this
-    # action exists to fix.
-    module = load_module(CATALOG_PATH)
-    action = next(a for a in module.actions if a.id == "hard_disable_autologon")
-    assert "DefaultPassword" not in action.undo_command
+def test_m08_catalog_autologon_is_confirmed_as_irreversible():
+    # The deleted password is deliberately saved nowhere (that would only move
+    # the secret), so no undo can bring autologon back: the review must ask
+    # for the "irreversible" tick and select-all must skip it.
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hard_disable_autologon")
+    assert action.risk == RiskLevel.DESTRUCTIVE and not action.has_undo
+    assert action.exclude_from_select_all
+    assert "CANNOT BE UNDONE" in action.description_en and "NEDÁ SA VRÁTIŤ" in action.description_sk
+
+
+FIREWALL_STUBS = [
+    # The parameter type of the real Set-NetFirewallProfile: PowerShell
+    # converts text to it, but not a [bool].
+    "Add-Type 'public enum GpoBoolean { False = 0, True = 1, NotConfigured = 2 }'",
+    "function Get-NetFirewallProfile { foreach ($p in @(@('Domain', 'True'), @('Private', 'False'), @('Public', 'NotConfigured'))) "
+    "{ [pscustomobject]@{ Name = $p[0]; Enabled = [GpoBoolean]$p[1] } } }",
+    "function Set-NetFirewallProfile { [CmdletBinding()] param([string[]] $Name, [switch] $All, [GpoBoolean] $Enabled) "
+    "Write-Output ('SET ' + $(if ($All) { 'all' } else { $Name }) + ' ' + $Enabled) }",
+]
+
+
+def test_m08_firewall_undo_restores_every_saved_profile_state(tmp_path):
+    from report_rig import ps_quote, run_ps
+
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hard_firewall_enable_all")
+    stubs = [f"$env:ProgramData = {ps_quote(tmp_path)}", *FIREWALL_STUBS]
+    names = ("Get-NetFirewallProfile", "Set-NetFirewallProfile")
+    result = run_ps(action.command, stubs, names)
+    assert result.returncode == 0 and "SET all True" in result.stdout, result.stdout + result.stderr
+    result = run_ps(action.undo_command, stubs, names)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("SET ")] == [
+        "SET Domain True", "SET Private False", "SET Public NotConfigured"]
 
 
 def test_m08_catalog_autologon_check_never_prints_the_password_itself():
@@ -275,7 +297,6 @@ def test_m08_catalog_uac_restore_verifies_the_registry_write_actually_worked():
 BACKED_UP_HARDENING_IDS = (
     "hard_disable_smb1",
     "hard_disable_rdp",
-    "hard_disable_autologon",
     "sec_wpbt_disable",
     "hard_lsa_protection_enable",
 )
@@ -320,7 +341,6 @@ def test_m08_catalog_hardening_backup_is_written_before_the_change():
     first_change = {
         "hard_disable_smb1": "Set-SmbServerConfiguration",
         "hard_disable_rdp": "Set-ItemProperty",
-        "hard_disable_autologon": "Set-ItemProperty",
         "sec_wpbt_disable": "Set-ItemProperty",
         "hard_lsa_protection_enable": "Set-ItemProperty",
     }
@@ -347,10 +367,6 @@ def test_m08_catalog_hardening_undos_only_weaken_when_the_saved_state_was_weak()
     assert "Enable-NetFirewallRule -Name $names" in rdp.undo_command
     assert "Enable-NetFirewallRule -Group" not in rdp.undo_command
 
-    autologon = by_id["hard_disable_autologon"].undo_command
-    assert "if ([string]$b.AutoAdminLogon -eq '1')" in autologon
-    assert autologon.index("$b.AutoAdminLogon -eq '1'") < autologon.index("-Value '1'")
-
     wpbt = by_id["sec_wpbt_disable"].undo_command
     assert "'absent' -eq $b.DisableWpbtExecution" in wpbt
     assert wpbt.index("'absent' -eq $b.DisableWpbtExecution") < wpbt.index("Remove-ItemProperty")
@@ -375,15 +391,12 @@ def test_m08_catalog_lsa_protection_leaves_an_already_enabled_setting_alone():
     assert action.command.index("if ($already)") < action.command.index("-Value 2")
 
 
-def test_m08_catalog_autologon_backup_never_stores_the_password():
-    # Only AutoAdminLogon is backed up - DefaultPassword appears solely in
-    # the Remove-ItemProperty that deletes it and in the LSA secret clear.
-    module = load_module(CATALOG_PATH)
-    action = next(a for a in module.actions if a.id == "hard_disable_autologon")
-    before_change = action.command.split("Set-Content -Path $bk", 1)[0]
-    assert "DefaultPassword" not in before_change
+def test_m08_catalog_autologon_never_reads_or_saves_the_password():
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "hard_disable_autologon")
     assert "Remove-ItemProperty -Path $w -Name DefaultPassword" in action.command
-    assert "[PSCustomObject]@{ AutoAdminLogon = $prior }" in action.command
+    assert "Get-ItemProperty -Path $w -Name AutoAdminLogon" in action.command
+    assert action.command.count("Get-ItemProperty") == 1
+    assert "Set-Content" not in action.command and "$bk" not in action.command
 
 
 def test_m08_catalog_autologon_clears_the_lsa_secret_too():

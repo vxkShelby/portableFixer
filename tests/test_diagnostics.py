@@ -3,6 +3,8 @@ import sys
 import zipfile
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from portablefix.diagnostics import (
     build_bug_report_url,
     crash_log_path,
@@ -176,3 +178,32 @@ def test_native_logging_keeps_the_last_crash_and_writes_qt_warnings(tmp_path):
     assert "access violation" in (tmp_path / "Logs" / "native_crash.prev.log").read_text(encoding="utf-8")
     assert diagnostics.native_crash_log_path(tmp_path).read_text(encoding="utf-8") == ""
     assert "QtWarningMsg: QThread: Destroyed" in diagnostics.qt_log_path(tmp_path).read_text(encoding="utf-8")
+
+
+def test_native_logging_never_walks_the_stacks_of_running_threads(tmp_path):
+    # UI Automation makes COM raise 0x8001010D, which it handles itself. Dumping every
+    # thread for it read frames in use by other threads and crashed the app at start.
+    import ctypes
+    import faulthandler
+    import threading
+
+    from PySide6.QtCore import qInstallMessageHandler
+
+    from portablefix import diagnostics
+
+    done = threading.Event()
+    other = threading.Thread(target=done.wait)
+    other.start()
+    try:
+        diagnostics.install_native_logging(tmp_path)
+        with pytest.raises(OSError):  # ctypes catches it, as COM does
+            ctypes.WinDLL("kernel32").RaiseException(0x8001010D, 0, 0, None)
+    finally:
+        done.set()
+        other.join()
+        qInstallMessageHandler(None)
+        faulthandler.disable()
+        diagnostics._native_log.close()
+    log = diagnostics.native_crash_log_path(tmp_path).read_text(encoding="utf-8")
+    assert "0x8001010d" in log and "test_diagnostics.py" in log
+    assert "threading.py" not in log

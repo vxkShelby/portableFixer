@@ -100,8 +100,8 @@ def test_m17_clear_policy_keys_verifies_the_keys_are_actually_gone():
     module = load_module(CATALOG_PATH)
     action = next(a for a in module.actions if a.id == "browser_clear_policy_keys")
     assert "if (Test-Path -Path $e.P) { $failed += $e.R }" in action.command
-    # Domain refusal, failed backup, failed removal.
-    assert action.command.count("exit 1") == 3
+    # Domain refusal, old backup not set aside, failed backup, failed removal.
+    assert action.command.count("exit 1") == 4
     assert action.command.index("reg export") < action.command.index("Remove-Item")
 
 
@@ -319,15 +319,24 @@ POLICY_KEYS = {
 }
 POLICY_STUBS = r"""
 function Test-Path { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath) $p = $(if ($LiteralPath) { $LiteralPath } else { $Path }); if ($p -like 'HK*:*') { return $global:__pfKeys.Contains($p) }; Microsoft.PowerShell.Management\Test-Path -LiteralPath $p }
-function Remove-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, [switch] $Recurse, [switch] $Force) [Console]::Out.WriteLine('STUB Remove-Item ' + $Path); $global:__pfKeys.Remove($Path) | Out-Null }
-function reg { $a = @($args); [Console]::Out.WriteLine('STUB reg ' + ($a -join ' ')); if ($a[0] -eq 'export') { if ($env:PF_EXPORT_FAIL) { $global:LASTEXITCODE = 1; return }; [IO.File]::WriteAllText($a[2], 'Windows Registry Editor Version 5.00') }; $global:LASTEXITCODE = 0 }
+function Remove-Item { [CmdletBinding()] param([Parameter(Position=0)] $Path, $LiteralPath, [switch] $Recurse, [switch] $Force) if ($LiteralPath) { [IO.File]::Delete($LiteralPath); return }; [Console]::Out.WriteLine('STUB Remove-Item ' + $Path); $global:__pfKeys.Remove($Path) | Out-Null }
+function reg { $a = @($args); [Console]::Out.WriteLine('STUB reg ' + ($a -join ' ')); if ($a[0] -eq 'export') { if ($env:PF_EXPORT_FAIL) { [IO.File]::WriteAllText($a[2], 'half'); $global:LASTEXITCODE = 1; return }; [IO.File]::WriteAllText($a[2], 'Windows Registry Editor Version 5.00') }; $global:LASTEXITCODE = 0 }
 function dsregcmd { 'AzureAdJoined : NO'; $global:LASTEXITCODE = 0 }
 function Get-CimInstance { [CmdletBinding()] param($ClassName) [pscustomobject]@{ PartOfDomain = $false } }
 foreach ($n in 'Test-Path', 'Remove-Item', 'reg', 'dsregcmd', 'Get-CimInstance') { if ((Get-Command $n -EA SilentlyContinue | Select-Object -First 1).CommandType -ne 'Function') { exit 97 } }
 """
 
+# Copied from the 1.26.0 catalog.
+UNDO_1_26_0 = (
+    r"""$dir = "$env:ProgramData\PortableFix\browser_policy"; $restored = @(); """
+    r"""foreach ($n in 'chrome_hklm', 'edge_hklm', 'chrome_wow', 'edge_wow', 'chrome_user', 'edge_user') { $f = Join-Path $dir ($n + '.reg'); """
+    r"""if (-not (Test-Path -LiteralPath $f)) { continue }; reg import $f 2>$null | Out-Null; """
+    r"""if ($LASTEXITCODE -eq 0) { $restored += $n } else { Write-Output ('reg import of ' + $f + ' failed (exit code ' + $LASTEXITCODE + ').') } }; """
+    r"""if ($restored.Count) { Write-Output ('Browser policy keys restored from: ' + ($restored -join ', ') + '.') } else { Write-Output 'No browser policy backup found - nothing to restore.' }"""
+)
 
-def _run_policy_clear(tmp_path, field="command", keys=POLICY_KEYS, export_fail=False):
+
+def _run_policy_clear(tmp_path, field="command", keys=POLICY_KEYS, export_fail=False, sid="S-1-5-21-1", undo=None):
     program_data = tmp_path / "ProgramData"
     program_data.mkdir(exist_ok=True)
     script = "\n".join([
@@ -335,7 +344,7 @@ def _run_policy_clear(tmp_path, field="command", keys=POLICY_KEYS, export_fail=F
         f"$env:ProgramData = '{program_data}'", f"$env:PF_EXPORT_FAIL = '{'1' if export_fail else ''}'",
         "$global:__pfKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)",
         *[f"[void]$global:__pfKeys.Add('{k}')" for k in sorted(keys)],
-        POLICY_STUBS, getattr(_m17("browser_clear_policy_keys"), field),
+        POLICY_STUBS, f"$__pfUserSid = '{sid}'", undo or getattr(_m17("browser_clear_policy_keys"), field),
     ])
     result = subprocess.run(
         [_powershell_or_skip(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", helpers_for(script) + script],
@@ -349,10 +358,49 @@ def _run_policy_clear(tmp_path, field="command", keys=POLICY_KEYS, export_fail=F
 def test_m17_clear_policy_keys_does_not_remove_a_key_whose_backup_failed(tmp_path):
     # reg export of a key used to be fire-and-forget (2>$null | Out-Null):
     # with no .reg file the key was deleted anyway and undo imported nothing.
-    result, ran, _ = _run_policy_clear(tmp_path, export_fail=True)
+    result, ran, folder = _run_policy_clear(tmp_path, export_fail=True)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "failed - not removing it. Nothing was changed." in result.stdout
     assert [line for line in ran if line.startswith("STUB Remove-Item")] == []
+    assert list(folder.iterdir()) == []  # a rerun must not keep a half-written file as the first backup
+
+
+CHROME = {"HKLM:\\SOFTWARE\\Policies\\Google\\Chrome", "HKCU:\\SOFTWARE\\Policies\\Google\\Chrome"}
+
+
+def _imported(ran):
+    return sorted(line.rsplit("\\", 1)[1] for line in ran if line.startswith("STUB reg import"))
+
+
+def test_m17_clear_policy_keys_rerun_keeps_the_first_export_for_undo(tmp_path):
+    _, _, folder = _run_policy_clear(tmp_path, keys=CHROME)
+    first = ["chrome_hklm.reg", "chrome_user_S-1-5-21-1.reg"]
+    for name in first:
+        (folder / name).write_text("original", encoding="utf-8")
+    result, _, _ = _run_policy_clear(tmp_path, keys=CHROME)
+    assert result.returncode == 0 and "kept for undo" in result.stdout, result.stdout + result.stderr
+    assert [(folder / name).read_text(encoding="utf-8") for name in first] == ["original"] * 2
+    assert len(list(folder.glob("chrome_*_????????_??????.reg"))) == 2
+    _, ran, _ = _run_policy_clear(tmp_path, field="undo_command")
+    assert _imported(ran) == first
+
+
+def test_m17_clear_policy_keys_keeps_two_users_apart_and_the_files_of_1_26_0(tmp_path):
+    folder = tmp_path / "ProgramData" / "PortableFix" / "browser_policy"
+    folder.mkdir(parents=True)
+    old = folder / "chrome_user.reg"
+    old.write_text("saved by 1.26.0", encoding="utf-8")
+    user_key = {"HKCU:\\SOFTWARE\\Policies\\Google\\Chrome"}
+    for sid in ("S-1-5-21-1", "S-1-5-21-2"):
+        result, _, _ = _run_policy_clear(tmp_path, keys=user_key, sid=sid)
+        assert result.returncode == 0 and "kept for undo" not in result.stdout, result.stdout + result.stderr
+    _, ran, _ = _run_policy_clear(tmp_path, field="undo_command", sid="S-1-5-21-2")
+    assert _imported(ran) == ["chrome_user_S-1-5-21-2.reg"]
+    assert (folder / "chrome_user_S-1-5-21-1.reg").exists()
+    # The undo.ps1 of 1.26.0 carries its own command, with the old names.
+    assert old.read_text(encoding="utf-8") == "saved by 1.26.0"
+    _, ran, _ = _run_policy_clear(tmp_path, undo=UNDO_1_26_0)
+    assert _imported(ran) == ["chrome_user.reg"]
 
 
 def test_m17_clear_policy_keys_backs_up_and_removes_every_policy_hive(tmp_path):
@@ -361,16 +409,34 @@ def test_m17_clear_policy_keys_backs_up_and_removes_every_policy_hive(tmp_path):
     removed = {line.split(" ", 2)[2] for line in ran if line.startswith("STUB Remove-Item")}
     assert removed == POLICY_KEYS
     assert sorted(p.name for p in folder.iterdir()) == [
-        "chrome_hklm.reg", "chrome_user.reg", "chrome_wow.reg", "edge_hklm.reg", "edge_user.reg", "edge_wow.reg",
+        "chrome_hklm.reg", "chrome_user_S-1-5-21-1.reg", "chrome_wow.reg",
+        "edge_hklm.reg", "edge_user_S-1-5-21-1.reg", "edge_wow.reg",
     ]
-    assert "STUB reg export HKCU\\SOFTWARE\\Policies\\Google\\Chrome" in "\n".join(ran)
+    assert "STUB reg export HKU\\S-1-5-21-1\\SOFTWARE\\Policies\\Google\\Chrome" in "\n".join(ran)
     assert "HKLM\\SOFTWARE\\WOW6432Node\\Policies\\Microsoft\\Edge" in result.stdout
     # Undo imports only the files that exist.
     (folder / "edge_wow.reg").unlink()
     result, ran, _ = _run_policy_clear(tmp_path, field="undo_command")
     assert result.returncode == 0, result.stdout + result.stderr
     imported = [line.rsplit("\\", 1)[1] for line in ran if line.startswith("STUB reg import")]
-    assert sorted(imported) == ["chrome_hklm.reg", "chrome_user.reg", "chrome_wow.reg", "edge_hklm.reg", "edge_user.reg"]
+    assert sorted(imported) == [
+        "chrome_hklm.reg", "chrome_user_S-1-5-21-1.reg", "chrome_wow.reg", "edge_hklm.reg", "edge_user_S-1-5-21-1.reg",
+    ]
+
+
+@pytest.mark.parametrize("age_hours, imports", [(1, 6), (13, 0)])
+def test_m17_undo_never_imports_the_backups_of_an_earlier_visit(tmp_path, age_hours, imports):
+    _, _, folder = _run_policy_clear(tmp_path)
+    for backup in folder.iterdir():
+        stamp = backup.stat().st_mtime - age_hours * 3600
+        os.utime(backup, (stamp, stamp))
+    result, ran, _ = _run_policy_clear(tmp_path, keys=set())  # nothing left to remove: exit 0, so undo is recorded
+    assert result.returncode == 0 and ran == [], result.stdout + result.stderr
+    # Set aside, not deleted: they may be the only copy of the old policy.
+    assert len(list(folder.glob("*.reg.old"))) == 6 - imports
+    result, ran, _ = _run_policy_clear(tmp_path, field="undo_command")
+    assert len([line for line in ran if line.startswith("STUB reg import")]) == imports, result.stdout + result.stderr
+    assert list(folder.glob("*.reg")) == []  # imported once, then consumed
 
 
 def test_m17_clear_policy_keys_with_no_policy_present_removes_nothing(tmp_path):
