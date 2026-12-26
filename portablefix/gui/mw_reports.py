@@ -73,21 +73,35 @@ class PackageDialog(DialogShell):
         self.body.addStretch(1)
         self.add_buttons(self._t("package_save"))
         self.path_edit.textChanged.connect(lambda _text: self._check())
+        self._agreed: Path | None = None  # the file picker asked about replacing this one
         self._check()
 
     def _t(self, key: str) -> str:
         return i18n.translate(key, self.language)
 
     def _check(self) -> None:
-        self.set_reason("" if self.path_edit.text().strip() else self._t("package_reason_path"))
+        self.set_reason("" if Path(self.path_edit.text().strip()).name else self._t("package_reason_path"))
 
     def _browse(self) -> None:
         dest, _ = QFileDialog.getSaveFileName(self, self.windowTitle(), self.path_edit.text(), "Zip (*.zip)")
         if dest:
             self.path_edit.setText(dest)
+            self._agreed = Path(dest)
 
     def destination(self) -> Path:
-        return Path(self.path_edit.text().strip())
+        path = Path(self.path_edit.text().strip())
+        return path if path.suffix.lower() == ".zip" else path.with_name(path.name + ".zip")
+
+    def accept(self) -> None:
+        if not self.confirm_button.isEnabled():
+            return
+        dest = self.destination()
+        if dest != self._agreed and os.path.exists(dest) and not confirm_dialog.ask(
+            self, self.windowTitle(), self._t("package_overwrite").format(name=dest.name),
+            self._t("preset_overwrite_verb"), language=self.language,
+        ):
+            return
+        super().accept()
 
 
 class ReportsMixin:

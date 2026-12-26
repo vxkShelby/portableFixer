@@ -787,6 +787,27 @@ def test_scanner_logs_go_into_the_zip_but_not_the_tools_data(tmp_path):
         redacted = zf.read("scanners/msert_scan/msert.log").decode("utf-8")
     assert "jan" not in redacted and "Threat Detected: X" in redacted
 
+def test_scanner_logs_of_the_engines_runs_are_found_by_the_audit_log(tmp_path):
+    from portablefix.audit_log import append_entry, make_entry
+
+    state = tmp_path / "state"
+    _write_run(state)
+    for run in (RUN, "engine-1", "other"):
+        logs = state / "Backups" / run / "scanners" / "kvrt_scan" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "scan.log").write_text(run, encoding="utf-8")
+    # The log lies on the stick: a name that leaves Backups\\<run> is ignored.
+    for run in ("engine-1", "", "../Backups/other", "engine-1"):
+        entry = make_entry("m24", "kvrt_scan", "", 0, "", False, RUN)
+        entry.engine_run = run
+        append_entry(state, RUN, entry)
+
+    names = [name for name, _ in handoff.package_sources(state, HOST, RUN) if name.startswith("scanners/")]
+    assert names == ["scanners/kvrt_scan/scan.log", "scanners/engine-1/kvrt_scan/scan.log"]
+    lines = (state / "Logs" / f"{RUN}.jsonl").read_text(encoding="utf-8").splitlines()
+    assert ['"engine_run"' in line for line in lines] == [False, True, False, True, True]
+
+
 def test_json_escaped_names_in_the_text_fallbacks_are_masked_whole(tmp_path):
     # A torn audit line / unparsable report.json is redacted as text: the
     # \uXXXX tail of "Jiří" stayed readable after <user>.

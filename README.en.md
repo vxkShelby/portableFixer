@@ -740,8 +740,8 @@ PowerShell.
   days at startup. An update run as administrator logs to
   `C:\Windows\Temp\PortableFixUpdateLog-*` instead (cleared by
   `system_temp`).
-- **Quiet mode (no background network):** a toggle above the system
-  info panel, saved in `Data/settings.json` (`quiet_mode`, off by
+- **Quiet mode (no background network):** a switch in Settings ›
+  Updates and network, saved in `Data/settings.json` (`quiet_mode`, off by
   default). When on, the app never reaches the network on its own: it
   stops the ping to 8.8.8.8 every 4 s, the VPN check (powershell.exe
   every 60 s), the GitHub update check at startup and the automatic

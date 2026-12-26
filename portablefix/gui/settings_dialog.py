@@ -203,8 +203,15 @@ class SettingsDialog(DialogShell):
         self._action_row(layout, [
             ("check_updates", self._t("settings_check_now")), ("update_details", self._t("shell_update_details")),
         ])
+        # The answer to "Check now": the status bar is behind this dialog.
+        self.update_answer = self._text(layout, "")
+        self.update_answer.hide()
         self.quiet_checkbox = self._switch(layout, "quiet_mode", self._t("quiet_mode_toggle"), self._t("quiet_mode_tooltip"))
         self.winget_checkbox = self._switch(layout, "winget_auto_check", self._t("settings_menu_winget_auto"), "")
+
+    def show_update_answer(self, text: str) -> None:
+        self.update_answer.setText(text)
+        self.update_answer.show()
 
     def _build_data(self, layout) -> None:
         self._text(layout, self._t("settings_data_line").format(

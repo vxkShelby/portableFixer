@@ -23,6 +23,7 @@ compare string by string. Windows only: the plans contain paths, which
 pathlib joins with the OS separator.
 """
 import collections
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -67,6 +68,7 @@ from portablefix.i18n import _STRINGS  # noqa: E402
 from portablefix.module_engine import load_all_modules, load_catalog  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
+from portablefix.version import APP_VERSION  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_redaction_oracle  # noqa: E402
@@ -385,9 +387,10 @@ def _audit_lines() -> list:
     ]
     entries[0].duration_sec = round(12.3456, 2)
     entries[1].duration_sec = 0.0001
-    lines = [json.dumps(dataclasses.asdict(e)) for e in entries]
+    entries.append(dataclasses.replace(entries[0], engine_run="20260924T100001-ffff1111"))
+    lines = [audit_log.entry_line(e) for e in entries]
     # An older line without the later fields: read with the defaults.
-    lines.append(json.dumps({k: v for k, v in dataclasses.asdict(entries[0]).items()
+    lines.append(json.dumps({k: v for k, v in json.loads(lines[0]).items()
                              if k not in ("metrics", "duration_sec", "items")}))
     return lines
 
@@ -407,7 +410,7 @@ def phase2(tmp: Path, modules) -> dict:
         "undo_script": _undo_script_cases(tmp),
         "hostname": socket.gethostname(),
         # [line, what Python writes back after reading it]
-        "audit_lines": [[line, json.dumps(dataclasses.asdict(audit_log.AuditEntry(**json.loads(line))))]
+        "audit_lines": [[line, audit_log.entry_line(audit_log.AuditEntry(**json.loads(line)))]
                         for line in _audit_lines()],
         "item_lines": ITEM_LINES,
         "item_ids_parsed": [i.id for i in items_mod.parse_items(ITEM_LINES)],
@@ -518,7 +521,7 @@ def elevated_catalog(tmp: Path) -> dict:
 
     def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
         lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
-        return {"Data/SHA256SUMS": signing.sign(lines.encode(), seed).decode()}
+        return {"Data/SHA256SUMS": signing.sign(f"#portablefix-version:{APP_VERSION}\n{lines}".encode(), seed).decode()}
 
     signed = shipped | manifest(shipped)
     trees = {
@@ -858,7 +861,7 @@ def check_audit(path: Path) -> int:
     lines = path.read_text(encoding="utf-8").splitlines()
     for line in lines:
         entry = audit_log.AuditEntry(**json.loads(line))
-        again = json.dumps(dataclasses.asdict(entry))
+        again = audit_log.entry_line(entry)
         if again != line:
             print(f"audit line differs after a Python round trip:\n  rust:   {line}\n  python: {again}")
             return 1
@@ -1057,9 +1060,62 @@ def _run_file(path: Path):
     return "\n".join(line for line in text.split("\n") if not line.startswith("# generated: "))
 
 
+def _on_elevated_ci() -> bool:
+    return os.environ.get("GITHUB_ACTIONS") == "true" and elevation.is_admin()
+
+
+# main.py as the shipped program with `rust_engine` on: it must hand each command line to App\\pfx.exe (P2.4).
+# The manifest is signed with the test key, which only this Python trusts; exit code 99: Python did the work itself.
+FORWARDER = """import sys
+sys.path[:0] = [{app!r}, {tests!r}]
+import signing_keys
+from portablefix import cli, signing
+signing.PUBLIC_KEYS = (signing_keys.TEST_PUBLIC_KEY,)
+run = cli.run
+cli.run = lambda argv, deps=None: run(argv, deps=deps) if deps is not None else sys.exit(99)
+import main
+sys.exit(main.main())
+"""
+
+
+def forwarding_app(app: Path, pfx: Path) -> list[str]:
+    """Gives a copy of the app what it needs to forward; the command that starts it."""
+    for name in ("App", "Data"):
+        (app / name).mkdir(exist_ok=True)
+    shutil.copy(pfx, app / "App" / "pfx.exe")
+    line = f"#portablefix-version:{APP_VERSION}\n{hashlib.sha256(pfx.read_bytes()).hexdigest()}  App/pfx.exe\n"
+    (app / "Data" / "SHA256SUMS").write_bytes(signing.sign(line.encode(), bytes(range(32))))
+    starter = app / "forward.py"
+    starter.write_text(FORWARDER.format(app=str(app), tests=str(ROOT / "tests")), encoding="utf-8")
+    return [sys.executable, str(starter)]
+
+
+@contextlib.contextmanager
+def forwarding_checkout(pfx: Path):
+    """[the command] of a copy of this checkout under Program Files, whose
+    catalog pfx takes as 1.x does; [] where that cannot be."""
+    if not _on_elevated_ci():
+        print("compare-cli: not through main.py's forwarding (elevated CI runners only)")
+        yield []
+        return
+    app = Path(os.environ["ProgramFiles"]) / f"PortableFix-test-{os.urandom(4).hex()}"
+    try:
+        app.mkdir()
+        shutil.copy(ROOT / "main.py", app)
+        for name in ("portablefix", "Modules"):
+            shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns("__pycache__"))
+        command = forwarding_app(app, pfx)
+        saved = json.loads((ROOT / "Data" / "settings.json").read_text(encoding="utf-8"))
+        (app / "Data" / "settings.json").write_text(
+            json.dumps({**saved, "allow_modified_modules": True, "rust_engine": True}), encoding="utf-8")
+        yield [command]
+    finally:
+        shutil.rmtree(app, ignore_errors=True)
+
+
 def compare_run_cli(pfx: Path) -> int:
     """RUN_CASES: same stdout, exit code, audit log, undo.ps1, report.json and page."""
-    if os.environ.get("GITHUB_ACTIONS") != "true" or not elevation.is_admin():
+    if not _on_elevated_ci():
         print("compare-cli: whole runs skipped (elevated CI runners only)")
         return 0
     failed, codes = 0, set()
@@ -1071,8 +1127,7 @@ def compare_run_cli(pfx: Path) -> int:
         for name, text in RUN_CATALOG.items():
             (app / "Modules" / name).mkdir(parents=True)
             (app / "Modules" / name / "actions.yaml").write_text(text, encoding="utf-8")
-        (app / "Data").mkdir()
-        (app / "Data" / "settings.json").write_text(json.dumps(RUN_SETTINGS), encoding="utf-8")
+        forwarded = forwarding_app(app, pfx)
         presets = app / "presets"
         presets.mkdir()
         for name, preset in RUN_PRESETS.items():
@@ -1099,7 +1154,9 @@ def compare_run_cli(pfx: Path) -> int:
         for template, extra in cases:
             args = [a.replace("{state}", str(state)).replace("{p}", str(presets)) for a in template]
             results = []
-            for cmd in ([sys.executable, str(app / "main.py")], [str(pfx.resolve()), "--root", str(app)]):
+            for cmd in ([sys.executable, str(app / "main.py")], [str(pfx.resolve()), "--root", str(app)], forwarded):
+                (app / "Data" / "settings.json").write_text(
+                    json.dumps({**RUN_SETTINGS, "rust_engine": cmd is forwarded}), encoding="utf-8")
                 shutil.rmtree(state, ignore_errors=True)
                 state.mkdir()
                 extra["before"]()
@@ -1109,12 +1166,14 @@ def compare_run_cli(pfx: Path) -> int:
                 files = {_RUN_ID.sub("<run>", str(p.relative_to(state))): _RUN_ID.sub("<run>", str(_run_file(p)))
                          for p in state.rglob("*") if p.is_file()}
                 results.append((run.returncode, stdout, files))
-            python, rust = results
+            python = results[0]
             codes.add(python[0])
-            print(f"run {template}: exit {python[0]} / {rust[0]}, {len(python[2])} files", flush=True)
-            if python != rust:
+            print(f"run {template}: exit {' / '.join(str(r[0]) for r in results)}, {len(python[2])} files", flush=True)
+            for name, rust in zip(("rust", "forwarded"), results[1:]):
+                if python == rust:
+                    continue
                 failed += 1
-                print(f"MISMATCH {template}\n  python: {python[1][:3000]!r}\n  rust:   {rust[1][:3000]!r}")
+                print(f"MISMATCH {template} ({name})\n  python: {python[1][:3000]!r}\n  rust:   {rust[1][:3000]!r}")
                 for name in sorted(python[2].keys() | rust[2].keys()):
                     if python[2].get(name) != rust[2].get(name):
                         print(f"  {name}\n    python: {python[2].get(name, 'no file')[:6000]}\n    rust:   {rust[2].get(name, 'no file')[:6000]}")
@@ -1199,7 +1258,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
     assert not errors and engine.hello["errors"] == [], (errors, engine.hello)
     assert engine.hello["type"] == "hello" and engine.hello["protocol"] == 1, engine.hello
     failed, runs = 0, 0
-    for action_id in [*_ALL[:-1], "t_problem"]:
+    for action_id in [*_ALL, "t_problem"]:
         action = actions[action_id]
         item_ids = ["b2", "a1"] if action.items_command else None
         for kind in ("preview", "run"):
@@ -1217,8 +1276,11 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 "recorded": True, "lines": lines, "findings": pfjson.findings(run.pfjson),
             }
             fields = {"items": item_ids} if item_ids else {}
+            accepted = {
+                "SAFE": {}, "DESTRUCTIVE": {"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"},
+            }.get(action.risk.value, {"accept_risk": "MODERATE", "restore_point": "declined", "hive_backup": "declined"})
             if not dry_run:
-                fields |= {"language": "sk"} | ({} if action.risk.value == "SAFE" else {"accept_risk": "MODERATE", "backup": "declined"})
+                fields |= {"language": "sk"} | accepted
             started, *told, result = engine.ask(kind, action=action_id, **fields)
             rust = {k: v for k, v in result.items() if k not in ("type", "seq", "run_id")}
             rust["lines"] = [r["text"] for r in told if r["type"] == "line"]
@@ -1230,7 +1292,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 continue
             log = engine.log(result["run_id"])
             assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
-            assert dry_run or log[0]["warning_text"] == ("" if action.risk.value == "SAFE" else "accept_risk MODERATE, backup declined"), log
+            assert dry_run or log[0]["warning_text"] == ", ".join(" ".join(field) for field in accepted.items()), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file
     checked = engine.ask("check", action="t_change")[-1]
@@ -1242,12 +1304,15 @@ def compare_engine(pfx: Path, app: Path) -> int:
     before = sorted(engine.state.rglob("*"))
     for code, kind, fields in [
         ("refused", "run", {"action": "t_change"}), ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done"}), ("refused", "check", {"action": "t_read"}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done", "items": ["gone"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done"}), ("refused", "check", {"action": "t_read"}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done", "items": ["gone"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "restore_point": "done"}),
         ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "restore_point": "declined", "hive_backup": "done"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
         ("unknown_action", "run", {"action": "no_such"}),
     ]:
         reply = engine.ask(kind, **fields)[-1]
@@ -1334,7 +1399,7 @@ def state_copy(state: Path, pc: str) -> None:
         path.rename(path.with_name(path.name.replace("DIELNA-PC01", pc)))
 
 
-def compare_state_cli(pfx: Path) -> int:
+def compare_state_cli(pfx: Path, forwarded: list[list[str]]) -> int:
     """Same stdout, exit code, and files left behind (names and bytes)."""
     failed = 0
     pc = f"PF-TEST-{os.urandom(8).hex()}"
@@ -1345,16 +1410,18 @@ def compare_state_cli(pfx: Path) -> int:
             assert "--yes" not in args or pc in args
             handle = update_swap.create_mutex(mutex)[0] if mutex else 0
             results = []
-            for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"]):
+            for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"], *forwarded):
                 state_copy(state, pc)
                 run = subprocess.run([*cmd, *args], stdout=subprocess.PIPE, cwd=ROOT, timeout=120)
                 left = {str(p.relative_to(state)): p.read_bytes() if p.is_file() else None for p in state.rglob("*")}
                 results.append((run.returncode, run.stdout, left))
             update_swap.close_handle(handle)
-            python, rust = results
-            if python != rust:
+            python = results[0]
+            for name, rust in zip(("rust", "forwarded"), results[1:]):
+                if python == rust:
+                    continue
                 failed += 1
-                print(f"MISMATCH {template} ({mutex}): exit {python[0]} / {rust[0]}")
+                print(f"MISMATCH {template} ({mutex}, {name}): exit {python[0]} / {rust[0]}")
                 print(f"  python: {python[1][:1500]!r}\n  rust:   {rust[1][:1500]!r}")
                 print("  files:", sorted(k for k in python[2].keys() | rust[2].keys() if python[2].get(k, 0) != rust[2].get(k, 0)))
     print(f"compare-cli: {len(STATE_CASES)} command lines on a state folder, {failed} mismatch(es)")
@@ -1373,6 +1440,12 @@ def compare_cli(pfx: Path) -> int:
             return compare_cli(pfx)
         finally:
             saved.unlink()
+    with forwarding_checkout(pfx) as forwarded:
+        failed = compare_line_cli(pfx, forwarded) + compare_state_cli(pfx, forwarded)
+    return 1 if failed + compare_run_cli(pfx) else 0
+
+
+def compare_line_cli(pfx: Path, forwarded: list[list[str]]) -> int:
     failed = 0
     for args, mutex in CLI_CASES:
         handle = 0
@@ -1381,20 +1454,21 @@ def compare_cli(pfx: Path) -> int:
             if not handle:
                 raise OSError(f"could not create {mutex}: {error}")
         try:
-            python, rust = (
+            python, *others = (
                 subprocess.run([*cmd, *args], stdout=subprocess.PIPE, cwd=ROOT, timeout=120)
-                for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"])
+                for cmd in ([sys.executable, str(ROOT / "main.py")], [str(pfx.resolve()), "--root", str(ROOT), "--unverified"], *forwarded)
             )
         finally:
             update_swap.close_handle(handle)
-        if (python.returncode, python.stdout) != (rust.returncode, rust.stdout):
+        for name, rust in zip(("rust", "forwarded"), others):
+            if (python.returncode, python.stdout) == (rust.returncode, rust.stdout):
+                continue
             failed += 1
-            print(f"MISMATCH {args} ({mutex}): exit {python.returncode} / {rust.returncode}")
-            for name, run in (("python", python), ("rust", rust)):
-                print(f"  {name}: {run.stdout[:600]!r}")
-    print(f"compare-cli: {len(CLI_CASES)} command lines, {failed} mismatch(es)")
-    failed += compare_state_cli(pfx) + compare_run_cli(pfx)
-    return 1 if failed else 0
+            print(f"MISMATCH {args} ({mutex}, {name}): exit {python.returncode} / {rust.returncode}")
+            for who, run in (("python", python), (name, rust)):
+                print(f"  {who}: {run.stdout[:600]!r}")
+    print(f"compare-cli: {len(CLI_CASES)} command lines through {2 + len(forwarded)} programs, {failed} mismatch(es)")
+    return failed
 
 
 def main(argv: list[str]) -> int:

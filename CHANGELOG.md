@@ -16,14 +16,19 @@ this repository.
 - Security: "Disable autologon" and "Trim unused process memory", run as
   administrator, compile their helper code in a folder only administrators can
   open, not in the signed-in user's temp folder, where that user could replace it.
-- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. The
-  app does not use it yet. It is checked like every other program file (signed
+- The package now also holds `App\pfx.exe`, the engine rewritten in Rust. It is
+  off: only with `"rust_engine": true` in `Data\settings.json` does the window run
+  its actions, and the command line (`--preset`, `--visits`, ...) its work,
+  through it, and the present engine takes over when it cannot
+  start. It is checked like every other program file (signed
   `SHA256SUMS`), and its licences are in `Vendor\Licenses\rust-crates.txt`.
 - Window: when undo.ps1 cannot be written, the remaining actions that change
   the system are skipped. Uninstalling, leftover cleanup and program updates
   stop the same way. An action that restarts Windows does not run when
   undo.ps1, the report or the audit log cannot be written. A message names
   what was skipped. A failed write no longer destroys the previous undo.ps1.
+- Program updates: when the check after an update run ended at once, Refresh and
+  the tabs could stay disabled. They now always come back.
 - Command line: `--preset` takes built-in and saved names first. Before, a file
   called for example `quick_clean` in the current folder replaced the built-in
   preset. A preset file must now end in `.json` or be given with a path
@@ -35,6 +40,22 @@ this repository.
   saved as UTF-16. A scanner log that is not readable text is left out, and the
   package's README names it. Such a package is no longer refused when an
   unfinished audit line holds an emoji.
+- "Select all shown" and Ctrl+A tick only the actions you can see: not those in
+  a folded group. When nothing is shown, a message says so.
+- The review before a live run names the user whose profile the settings go to,
+  when that is not the account PortableFix runs as.
+- Switching between "Preview only" and "Apply changes" renames the uninstall and
+  program update buttons at once.
+- Client package: `.zip` is added to a typed name, and an existing file is
+  replaced only after a question.
+- Settings: "Check now" answers in the dialog, "Show the files" opens the list of
+  changed files, and during a run the language and view say what they wait for.
+- "Show selected only" can be left when nothing is ticked any more.
+- Program updates: a risk filter no longer hides the list, and "Refresh" stays on
+  the "Standard set" and "Ignored" tabs.
+- Picking the items of an action is in the app's language, not always in Slovak.
+- Saving the job (Ctrl+J) after a switch to the Home view no longer ends in an
+  internal error.
 - The interface has a new look: calmer colours, one accent, and red only for
   what really changes the PC.
 - Hardware tests: every test has a "Not tested" button, the keyboard test can

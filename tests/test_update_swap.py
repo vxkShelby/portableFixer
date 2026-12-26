@@ -777,11 +777,11 @@ def test_elevated_work_dir_is_closed_to_standard_users():
 def test_installed_app_files_come_only_from_the_running_versions_signed_manifest(tmp_path, version, expected):
     (tmp_path / "Data").mkdir()
     sums = tmp_path / "Data" / "SHA256SUMS"
-    assert update_swap._installed_app_files(tmp_path) == {}
+    assert update_swap.installed_app_files(tmp_path) == {}
     sums.write_bytes(sums_for(release_files(), version=version))
-    assert list(update_swap._installed_app_files(tmp_path)) == expected
+    assert list(update_swap.installed_app_files(tmp_path)) == expected
     sums.write_bytes(sums.read_bytes().replace(b"App/", b"App/x"))
-    assert update_swap._installed_app_files(tmp_path) == {}
+    assert update_swap.installed_app_files(tmp_path) == {}
 
 
 def test_launch_swap_succeeds_on_ready_and_marks_the_hand_off(tmp_path, staged, fake_popen):

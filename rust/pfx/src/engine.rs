@@ -53,7 +53,8 @@ enum Request {
         items: Vec<String>,
         language: Option<Language>,
         accept_risk: Option<AcceptRisk>,
-        backup: Option<Backup>,
+        restore_point: Option<Backup>,
+        hive_backup: Option<Backup>,
     },
     Cancel {
         seq: u64,
@@ -75,14 +76,17 @@ enum AcceptRisk {
     Destructive,
 }
 
-/// The restore point (and for DESTRUCTIVE the registry backup) before the
+/// What became of the restore point, or of the registry backup, before the
 /// action, as the parent tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backup {
     Done,
-    /// Not made, and a person chose to go on.
+    /// Not made.
     Declined,
+    /// Not made, and a person who was told so confirmed going on without it: the
+    /// only way past "no restore point" for DESTRUCTIVE.
+    DeclinedConfirmed,
 }
 
 impl Backup {
@@ -90,6 +94,7 @@ impl Backup {
         match self {
             Backup::Done => "done",
             Backup::Declined => "declined",
+            Backup::DeclinedConfirmed => "declined_confirmed",
         }
     }
 }
@@ -142,12 +147,12 @@ fn stop(current: &Current) {
 /// The request as the command line of the same command of pfx. `start` gives
 /// the folders and the user; everything of a single run comes from the request.
 fn job(request: Request, start: &Args) -> (u64, Args) {
-    let (command, apply, seq, action, items, language, accepted, backup) = match request {
-        Request::Check { seq, action } => ("check", false, seq, action, vec![], None, None, None),
-        Request::Items { seq, action } => ("items", false, seq, action, vec![], None, None, None),
-        Request::Preview { seq, action, items } => ("run", false, seq, action, items, None, None, None),
-        Request::Run { seq, action, items, language, accept_risk, backup } => {
-            ("run", true, seq, action, items, language, accept_risk, backup)
+    let (command, apply, seq, action, items, language, accepted, backups) = match request {
+        Request::Check { seq, action } => ("check", false, seq, action, vec![], None, None, (None, None)),
+        Request::Items { seq, action } => ("items", false, seq, action, vec![], None, None, (None, None)),
+        Request::Preview { seq, action, items } => ("run", false, seq, action, items, None, None, (None, None)),
+        Request::Run { seq, action, items, language, accept_risk, restore_point, hive_backup } => {
+            ("run", true, seq, action, items, language, accept_risk, (restore_point, hive_backup))
         }
         Request::Cancel { .. } => unreachable!("answered by serve"),
     };
@@ -165,7 +170,8 @@ fn job(request: Request, start: &Args) -> (u64, Args) {
             AcceptRisk::Moderate => RiskLevel::Moderate,
             AcceptRisk::Destructive => RiskLevel::Destructive,
         }),
-        backup,
+        restore_point: backups.0,
+        hive_backup: backups.1,
         ..start.clone()
     };
     (seq, args)
@@ -454,8 +460,10 @@ mod tests {
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":"moderate"}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":"REQUIRES_REBOOT"}"#, Some(1)),
             (r#"{"type":"run","seq":1,"action":"a","accept_risk":true}"#, Some(1)),
-            (r#"{"type":"run","seq":1,"action":"a","backup":"no"}"#, Some(1)),
-            (r#"{"type":"run","seq":1,"action":"a","backup":true}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","restore_point":"no"}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","backup":"done"}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","hive_backup":true}"#, Some(1)),
+            (r#"{"type":"run","seq":1,"action":"a","restore_point":"confirmed"}"#, Some(1)),
             // Repeated and unknown keys, and what a request may never carry.
             (r#"{"type":"run","seq":1,"action":"a","action":"b"}"#, Some(1)),
             (r#"{"type":"check","type":"run","seq":1,"action":"a"}"#, Some(1)),
@@ -552,10 +560,13 @@ mod tests {
         let destructive = id(&|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
         assert!(run(&destructive, r#","accept_risk":"MODERATE""#).1.contains("the accepted risk is MODERATE"));
         let restarts = id(&|a| a.restarts_pc);
-        assert!(run(&moderate, r#","accept_risk":"MODERATE""#).1.contains("backup must be given"));
-        let declined = run(&destructive, r#","accept_risk":"DESTRUCTIVE","backup":"declined""#);
-        assert!(declined.1.contains("not run without a backup"));
-        assert!(run(&restarts, r#","accept_risk":"DESTRUCTIVE","backup":"done""#).1.contains("restarts Windows"));
+        assert!(run(&moderate, r#","accept_risk":"MODERATE""#).1.contains("restore_point must be given"));
+        let accepted = r#","accept_risk":"DESTRUCTIVE","restore_point":"declined""#;
+        assert!(run(&destructive, accepted).1.contains("hive_backup must be given"));
+        let declined = run(&destructive, &format!(r#"{accepted},"hive_backup":"done""#));
+        assert!(declined.1.contains("not run without a restore point"));
+        let restart = run(&restarts, r#","accept_risk":"DESTRUCTIVE","restore_point":"done""#);
+        assert!(restart.1.contains("restarts Windows"));
         let plain = id(&|a| a.risk == RiskLevel::Safe && a.items_command.is_none() && a.check_command.is_none());
         assert!(run(&plain, r#","items":["x"]"#).1.contains("takes no items"));
         for kind in ["check", "items"] {

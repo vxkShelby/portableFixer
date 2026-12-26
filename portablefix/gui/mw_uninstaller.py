@@ -219,7 +219,6 @@ class UninstallerPanelMixin:
         page.current_changed.connect(show_details)
         # The mode can change while another page is shown.
         page.shown.connect(refresh_selection)
-        self._uninstaller_refresh_mode = refresh_selection
         load_programs()
 
         cleanup_container = QWidget()

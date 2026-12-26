@@ -59,6 +59,9 @@ class AuditEntry:
     # after make_entry like `command`. None = not timed (_system events,
     # logs written before the field existed).
     duration_sec: float | None = None
+    # The run id pfx.exe used for this action (portablefix/rust_engine.py):
+    # its own log and Backups folder. Left out of the line when Python ran it.
+    engine_run: str = ""
 
 
 def make_entry(
@@ -117,8 +120,15 @@ def audit_log_path(base_dir: Path, run_id: str) -> Path:
     return base_dir / "Logs" / f"{run_id}.jsonl"
 
 
+def entry_line(entry: AuditEntry) -> str:
+    data = asdict(entry)
+    if not entry.engine_run:
+        del data["engine_run"]
+    return json.dumps(data)
+
+
 def append_entry(base_dir: Path, run_id: str, entry: AuditEntry) -> None:
     path = audit_log_path(base_dir, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(asdict(entry)) + "\n")
+        f.write(entry_line(entry) + "\n")

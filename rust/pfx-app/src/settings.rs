@@ -99,6 +99,7 @@ pub struct Settings {
     pub home_mode: bool,
     pub theme: String,
     pub last_host: String,
+    pub rust_engine: bool,
 }
 
 impl Default for Settings {
@@ -144,6 +145,7 @@ impl Settings {
             home_mode: is_true("home_mode"),
             theme: one_of("theme", &SUPPORTED_THEMES, DEFAULT_THEME),
             last_host: data.get("last_host").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            rust_engine: is_true("rust_engine"),
         }
     }
 
@@ -177,6 +179,7 @@ impl Settings {
             ("home_mode", Value::Bool(self.home_mode)),
             ("theme", text(&self.theme)),
             ("last_host", text(&self.last_host)),
+            ("rust_engine", Value::Bool(self.rust_engine)),
         ];
         Value::Map(fields.into_iter().map(|(key, value)| (Value::Str(key.into()), value)).collect())
     }

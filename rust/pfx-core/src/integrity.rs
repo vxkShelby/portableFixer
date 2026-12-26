@@ -83,6 +83,17 @@ pub fn verified_body<'a>(data: &'a [u8], keys: &[[u8; 32]]) -> Option<&'a [u8]> 
         .then_some(body)
 }
 
+/// [`verified_body`] of the manifest of an app folder: only one of this very
+/// version. An older release is signed too, and with its files put on the
+/// stick its old actions and scripts would run. Every read of [`MANIFEST`]
+/// that is trusted goes through here, so a swap between two reads gains nothing.
+fn installed_body<'a>(data: &'a [u8], keys: &[[u8; 32]]) -> Option<&'a [u8]> {
+    let body = verified_body(data, keys)?;
+    let version = parse_manifest_version(&String::from_utf8_lossy(body))?;
+    let ours = crate::update::parse_version(crate::app_version());
+    (crate::update::parse_version(&version).ok()? == ours.ok()?).then_some(body)
+}
+
 /// `parse_sha256sums_text`: Python `splitlines`/`strip`/`split(None, 1)`
 /// semantics, lines that do not split in two are skipped (that is how the
 /// version and signature lines stay invisible to old clients).
@@ -167,13 +178,13 @@ pub(crate) fn real_files(root: &Path, links: &mut Vec<PathBuf>) -> Vec<PathBuf> 
 
 /// `check_integrity`: files under `dirs` that differ from the manifest, are
 /// not in it, or are listed but gone, plus every link found. When
-/// `required`, a missing, unreadable or unsigned manifest is the one finding
+/// `required`, a missing, unreadable or unsigned manifest, or one of another version, is the one finding
 /// [`MANIFEST`] (fail closed); otherwise the check is skipped.
 pub fn check_integrity(base: &Path, dirs: &[&str], required: bool, keys: &[[u8; 32]]) -> Vec<String> {
     let Ok(raw) = std::fs::read(base.join(MANIFEST)) else {
         return if required { vec![MANIFEST.into()] } else { vec![] };
     };
-    let body = if required { verified_body(&raw, keys) } else { Some(raw.as_slice()) };
+    let body = if required { installed_body(&raw, keys) } else { Some(raw.as_slice()) };
     let Some(body) = body else { return vec![MANIFEST.into()] };
     let Ok(text) = std::str::from_utf8(body) else {
         return if required { vec![MANIFEST.into()] } else { vec![] };
@@ -231,11 +242,11 @@ pub fn undersized(base: &Path, keys: &[[u8; 32]]) -> Vec<String> {
 }
 
 /// rel path -> sha256 from the signed part of the manifest; empty when
-/// missing or not signed by a release key.
+/// missing, not signed by a release key or of another version.
 pub fn signed_hashes(base: &Path, keys: &[[u8; 32]]) -> Hashes {
     std::fs::read(base.join(MANIFEST))
         .ok()
-        .and_then(|raw| verified_body(&raw, keys).map(|b| parse_sha256sums_text(&String::from_utf8_lossy(b))))
+        .and_then(|raw| installed_body(&raw, keys).map(|b| parse_sha256sums_text(&String::from_utf8_lossy(b))))
         .unwrap_or_default()
 }
 
@@ -337,6 +348,11 @@ mod tests {
         vec![test_key().verifying_key().to_bytes()]
     }
 
+    /// The manifest of this version with these lines, signed.
+    fn sign_manifest(lines: &str) -> Vec<u8> {
+        sign(format!("{MANIFEST_VERSION_PREFIX}{}\n{lines}", crate::app_version()).as_bytes())
+    }
+
     /// `signing.sign`.
     fn sign(body: &[u8]) -> Vec<u8> {
         let sig = test_key().sign(body).to_bytes();
@@ -402,7 +418,7 @@ mod tests {
             .iter()
             .map(|rel| format!("{}  {rel}\n", sha256_file(&dir.join(rel)).unwrap()))
             .collect();
-        std::fs::write(dir.join(MANIFEST), sign(lines.as_bytes())).unwrap();
+        std::fs::write(dir.join(MANIFEST), sign_manifest(&lines)).unwrap();
         dir
     }
 
@@ -426,13 +442,51 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_of_another_version_or_none_loads_nothing() {
+        use crate::catalog::{load_catalog, load_catalog_elevated};
+        let dir = tree("version");
+        let yaml = "module_id: m01\nactions: []\n";
+        std::fs::write(dir.join("Modules/m01/actions.yaml"), yaml).unwrap();
+        let lines: String = ["Modules/m01/actions.yaml", "Modules/m02/actions.yaml", "Vendor/v.dll"]
+            .iter()
+            .map(|rel| format!("{}  {rel}\n", sha256_file(&dir.join(rel)).unwrap()))
+            .collect();
+        let loaded = || {
+            let allowed = load_catalog_elevated(&dir, true, &keys()).0.len();
+            assert_eq!(load_catalog(&dir, true, &keys()).0.len(), allowed);
+            assert_eq!(load_catalog_elevated(&dir, false, &keys()).0.len(), allowed);
+            allowed
+        };
+        std::fs::write(dir.join(MANIFEST), sign_manifest(&lines)).unwrap();
+        assert_eq!(loaded(), 1);
+        let refused = || {
+            assert_eq!(loaded(), 0);
+            assert_eq!(check_integrity(&dir, &TARGET_DIRS, true, &keys()), [MANIFEST]);
+            assert!(signed_hashes(&dir, &keys()).iter().next().is_none());
+            assert!(verified_scanners_copy(&dir, &keys(), &dir).is_err());
+        };
+        for version in ["1.0.0", "999.0", "x", ""] {
+            let body = format!("{MANIFEST_VERSION_PREFIX}{version}\n{lines}");
+            std::fs::write(dir.join(MANIFEST), sign(body.as_bytes())).unwrap();
+            refused();
+        }
+        // Right version, no signature; then nothing that can be read.
+        let unsigned = format!("{MANIFEST_VERSION_PREFIX}{}\n{lines}", crate::app_version());
+        std::fs::write(dir.join(MANIFEST), unsigned).unwrap();
+        refused();
+        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
+        refused();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_empty_or_foreign_signed_manifest_is_not_ok() {
         let dir = tree("undersized");
         assert!(undersized(&dir, &keys()).is_empty());
         // Review M6 (was Suspected): a validly signed file of another kind -
         // the zip's `<hex>  PortableFix-Portable.zip` - used as SHA256SUMS.
         let foreign = format!("{}  PortableFix-Portable.zip\n", "ab".repeat(32));
-        std::fs::write(dir.join(MANIFEST), sign(foreign.as_bytes())).unwrap();
+        std::fs::write(dir.join(MANIFEST), sign_manifest(&foreign)).unwrap();
         assert!(!check_integrity(&dir, &TARGET_DIRS, true, &keys()).is_empty(), "fails closed: files not listed");
         assert_eq!(blocked_module_dirs(&dir, &keys()), HashSet::from([ALL_MODULES.into()]));
         assert_eq!(undersized(&dir, &keys()).len(), 1);
@@ -451,7 +505,7 @@ mod tests {
         std::fs::create_dir_all(base.join(rel).parent().unwrap()).unwrap();
         std::fs::write(base.join(rel), b"function Invoke-Scan {}").unwrap();
         let body = format!("{}  {rel}\n", sha256_hex(b"function Invoke-Scan {}"));
-        std::fs::write(base.join(MANIFEST), sign(body.as_bytes())).unwrap();
+        std::fs::write(base.join(MANIFEST), sign_manifest(&body)).unwrap();
         let out = base.join("out");
         std::fs::create_dir_all(&out).unwrap();
         let copy = verified_scanners_copy(&base, &keys(), &out).unwrap();
