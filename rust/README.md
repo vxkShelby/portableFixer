@@ -216,7 +216,7 @@ mean for `pfx run` and hold for every request. The catalog is loaded and
 verified once. The first line is
 
 ```
-{"type": "hello", "seq": null, "protocol": 1, "version": "1.25.0", "errors": []}
+{"type": "hello", "seq": null, "protocol": 1, "version": "1.26.0", "errors": []}
 ```
 
 `errors` names the modules that did not load. It does not start while an
