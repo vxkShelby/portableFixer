@@ -19,6 +19,9 @@ bad = os.environ.get("FAKE_PFX_HELLO", "")
 if bad == "exit":
     print("refused: An update is being installed", file=sys.stderr)
     sys.exit(1)
+if bad == "crash":
+    print("cannot start", file=sys.stderr)
+    sys.exit(1)
 if bad == "text":
     print("not json", flush=True)
     time.sleep(60)
@@ -57,7 +60,7 @@ for line in sys.stdin:
     if action == "ops":
         folder = state / "Backups" / run_id / "state"
         folder.mkdir(parents=True)
-        (folder / "ops.json").write_text("{}")
+        (folder / f"{action}.json").write_text("{}")
     if action in ("dies", "ops"):
         os._exit(3)
     logs = state / "Backups" / run_id / "scanners" / action / "logs"

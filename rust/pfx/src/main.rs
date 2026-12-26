@@ -108,8 +108,9 @@ struct Args {
     apply: bool,
     /// What the program that drives the engine accepted for this run; no switch sets it.
     accept_risk: Option<RiskLevel>,
-    /// What it says about the backup before an action above SAFE.
-    backup: Option<engine::Backup>,
+    /// What it says about the two backups before an action above SAFE.
+    restore_point: Option<engine::Backup>,
+    hive_backup: Option<engine::Backup>,
     language: String,
     redact: bool,
     positional: Vec<String>,
@@ -228,6 +229,22 @@ fn catalog(args: &Args) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Why a catalog of another release is refused: its signature is good, but it
+/// could be an older one, put on the stick for what it still allowed. (Its
+/// files are read after this: the parent and the app folder's ACL guard that.)
+fn other_version(root: &Path) -> Option<String> {
+    let raw = std::fs::read(root.join(MANIFEST)).ok()?;
+    let keys = release_keys();
+    let body = String::from_utf8_lossy(verified_body(&raw, &keys)?).into_owned();
+    version_refusal(parse_manifest_version(&body).as_deref())
+}
+
+fn version_refusal(signed: Option<&str>) -> Option<String> {
+    let ours = pfx_app::app_version();
+    let same = signed.is_some_and(|v| update::parse_version(v).is_ok_and(|v| Ok(v) == update::parse_version(ours)));
+    (!same).then(|| format!("the signed manifest is of version {}, this is pfx {ours}", signed.unwrap_or("(none)")))
 }
 
 /// [`load_modules`] for a command that starts PowerShell.
@@ -365,7 +382,12 @@ fn is_elevated() -> bool {
 }
 
 /// Why this action must not be applied, if it must not.
-fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>, backup: Option<engine::Backup>) -> Option<String> {
+fn apply_refusal(
+    action: &ActionDef,
+    accepted: Option<RiskLevel>,
+    restore_point: Option<engine::Backup>,
+    hive_backup: Option<engine::Backup>,
+) -> Option<String> {
     let accepted = accepted.unwrap_or(RiskLevel::Safe);
     if action.risk.rank() > accepted.rank() {
         return Some(format!("{} is {} - the accepted risk is {}", action.id, action.risk.as_str(), accepted.as_str()));
@@ -373,12 +395,18 @@ fn apply_refusal(action: &ActionDef, accepted: Option<RiskLevel>, backup: Option
     if action.restarts_pc {
         return Some(format!("{} restarts Windows - not run headless", action.id));
     }
-    if action.risk != RiskLevel::Safe && backup.is_none() {
-        return Some(format!("{} is {} - backup must be given: done or declined", action.id, action.risk.as_str()));
+    let destructive = action.risk == RiskLevel::Destructive;
+    for (name, given, needed) in [
+        ("restore_point", restore_point, action.risk != RiskLevel::Safe),
+        // Optional in the window too: it only has to be on record what became of it.
+        ("hive_backup", hive_backup, destructive),
+    ] {
+        if needed && given.is_none() {
+            return Some(format!("{} is {} - {name} must be given", action.id, action.risk.as_str()));
+        }
     }
-    let covered = matches!(backup, Some(engine::Backup::Done | engine::Backup::DeclinedConfirmed));
-    if action.risk == RiskLevel::Destructive && !covered {
-        return Some(format!("{} is DESTRUCTIVE - not run without a backup", action.id));
+    if destructive && restore_point == Some(engine::Backup::Declined) {
+        return Some(format!("{} is DESTRUCTIVE - not run without a restore point", action.id));
     }
     None
 }
@@ -520,7 +548,7 @@ fn run_one(
 ) -> Result<Option<Ran>, String> {
     let (module, action) = find_action(args, catalog)?;
     if args.apply {
-        if let Some(why) = apply_refusal(action, args.accept_risk, args.backup) {
+        if let Some(why) = apply_refusal(action, args.accept_risk, args.restore_point, args.hive_backup) {
             return Err(format!("refused: {why}"));
         }
     }
@@ -633,8 +661,10 @@ fn run_action(
         if let Some(accepted) = args.accept_risk.filter(|_| action.risk != RiskLevel::Safe) {
             begun.decision = "proceed".into();
             begun.warned = true;
-            let backup = args.backup.map_or("not given", engine::Backup::as_str);
-            begun.warning_text = format!("accept_risk {}, backup {backup}", accepted.as_str());
+            let [restore_point, hive_backup] =
+                [args.restore_point, args.hive_backup].map(|b| b.map_or("not given", engine::Backup::as_str));
+            begun.warning_text =
+                format!("accept_risk {}, restore_point {restore_point}, hive_backup {hive_backup}", accepted.as_str());
         }
         audit::append_entry(&state_dir, run_id, &begun)
             .map_err(|e| format!("refused: the audit log could not be written, nothing was changed: {e}"))?;
@@ -937,29 +967,38 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_of_another_version_is_refused() {
+        assert_eq!(version_refusal(Some(pfx_app::app_version())), None);
+        for other in [Some("1.0.0"), Some("999.0"), Some("x"), None] {
+            assert!(version_refusal(other).unwrap().contains("the signed manifest is of version"));
+        }
+    }
+
+    #[test]
     fn temp_cleanups_are_no_longer_refused_but_above_safe_still_is() {
         let temp = action(|a| a.id == "user_temp");
         use engine::Backup::{Declined, DeclinedConfirmed, Done};
-        assert_eq!(apply_refusal(&temp, None, None), None);
+        assert_eq!(apply_refusal(&temp, None, None, None), None);
         let moderate = action(|a| a.risk == RiskLevel::Moderate && !a.restarts_pc);
-        assert!(apply_refusal(&moderate, None, Some(Done)).unwrap().contains("SAFE"));
-        assert!(apply_refusal(&moderate, Some(RiskLevel::Moderate), None).unwrap().contains("backup must be given"));
-        for backup in [Done, Declined] {
-            assert_eq!(apply_refusal(&moderate, Some(RiskLevel::Moderate), Some(backup)), None);
+        assert!(apply_refusal(&moderate, None, Some(Done), None).unwrap().contains("SAFE"));
+        let accepted = Some(RiskLevel::Moderate);
+        assert!(apply_refusal(&moderate, accepted, None, Some(Done)).unwrap().contains("restore_point must be given"));
+        for point in [Done, Declined, DeclinedConfirmed] {
+            assert_eq!(apply_refusal(&moderate, accepted, Some(point), None), None);
         }
         let destructive = action(|a| a.risk == RiskLevel::Destructive && !a.restarts_pc);
-        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(Done)).unwrap().contains("MODERATE"));
-        assert!(apply_refusal(&destructive, Some(RiskLevel::Moderate), Some(DeclinedConfirmed)).is_some());
-        assert!(apply_refusal(&destructive, Some(RiskLevel::Destructive), None).is_some());
-        for backup in [Done, DeclinedConfirmed] {
-            assert_eq!(apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(backup)), None);
-        }
-        let without = apply_refusal(&destructive, Some(RiskLevel::Destructive), Some(Declined));
-        assert!(without.unwrap().contains("not run without a backup"));
         let restarts = action(|a| a.restarts_pc);
-        for backup in [Done, DeclinedConfirmed] {
-            let refused = apply_refusal(&restarts, Some(RiskLevel::Destructive), Some(backup));
-            assert!(refused.unwrap().contains("restarts Windows"));
+        let all = Some(RiskLevel::Destructive);
+        assert!(apply_refusal(&destructive, all, None, Some(Done)).unwrap().contains("restore_point must be given"));
+        assert!(apply_refusal(&destructive, all, Some(Done), None).unwrap().contains("hive_backup must be given"));
+        for hives in [Done, Declined, DeclinedConfirmed].map(Some) {
+            for point in [Done, DeclinedConfirmed].map(Some) {
+                assert!(apply_refusal(&destructive, accepted, point, hives).unwrap().contains("MODERATE"));
+                assert_eq!(apply_refusal(&destructive, all, point, hives), None);
+                assert!(apply_refusal(&restarts, all, point, hives).unwrap().contains("restarts Windows"));
+            }
+            let without = apply_refusal(&destructive, all, Some(Declined), hives);
+            assert!(without.unwrap().contains("not run without a restore point"));
         }
     }
 

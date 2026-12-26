@@ -654,16 +654,22 @@ def forward(argv: list[str], before_start=lambda: None) -> int | None:
         return None
     _use_utf8_when_redirected()
     as_json = "--json" in argv[1:] and "--help" not in argv[1:] and "-h" not in argv[1:]
+    said = []
+
+    def relay(line: str) -> None:
+        said.append(True)
+        say(line)
+
     try:
-        code = rust_engine.run_command_line(base_dir, argv[1:], say, before_start)
+        code, errors = rust_engine.run_command_line(base_dir, argv[1:], relay, before_start)
     except rust_engine.EngineUnavailable as exc:
         if not as_json:
             say(f"[PortableFix] The Rust engine cannot be used ({exc}) - the Python engine does it.")
         return None
-    if EXIT_OK <= code <= EXIT_FROM_TEMP:
+    if EXIT_OK <= code <= EXIT_FROM_TEMP and (said or not errors):
         return code
-    # It died. Not done again here: part of it may have run.
-    line = f"[PortableFix] pfx.exe ended unexpectedly (exit {code:#x}) - what it had started is in Logs."
+    # It died, or said nothing but an error. Not done again here: part of it may have run.
+    line = f"[PortableFix] pfx.exe ended unexpectedly (exit {code:#x}) - what it had started is in Logs. {errors}".rstrip()
     say(json.dumps({"exit_code": EXIT_ERROR, "messages": [line]}, indent=2) if as_json else line)
     return EXIT_ERROR
 

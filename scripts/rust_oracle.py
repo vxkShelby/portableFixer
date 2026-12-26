@@ -68,6 +68,7 @@ from portablefix.i18n import _STRINGS  # noqa: E402
 from portablefix.module_engine import load_all_modules, load_catalog  # noqa: E402
 from portablefix.target_user import TargetUser  # noqa: E402
 from portablefix.update_swap_script import SWAP_SCRIPT  # noqa: E402
+from portablefix.version import APP_VERSION  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_redaction_oracle  # noqa: E402
@@ -1082,7 +1083,7 @@ def forwarding_app(app: Path, pfx: Path) -> list[str]:
     for name in ("App", "Data"):
         (app / name).mkdir(exist_ok=True)
     shutil.copy(pfx, app / "App" / "pfx.exe")
-    line = f"{hashlib.sha256(pfx.read_bytes()).hexdigest()}  App/pfx.exe\n"
+    line = f"#portablefix-version:{APP_VERSION}\n{hashlib.sha256(pfx.read_bytes()).hexdigest()}  App/pfx.exe\n"
     (app / "Data" / "SHA256SUMS").write_bytes(signing.sign(line.encode(), bytes(range(32))))
     starter = app / "forward.py"
     starter.write_text(FORWARDER.format(app=str(app), tests=str(ROOT / "tests")), encoding="utf-8")
@@ -1276,8 +1277,8 @@ def compare_engine(pfx: Path, app: Path) -> int:
             }
             fields = {"items": item_ids} if item_ids else {}
             accepted = {
-                "SAFE": {}, "DESTRUCTIVE": {"accept_risk": "DESTRUCTIVE", "backup": "declined_confirmed"},
-            }.get(action.risk.value, {"accept_risk": "MODERATE", "backup": "declined"})
+                "SAFE": {}, "DESTRUCTIVE": {"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"},
+            }.get(action.risk.value, {"accept_risk": "MODERATE", "restore_point": "declined", "hive_backup": "declined"})
             if not dry_run:
                 fields |= {"language": "sk"} | accepted
             started, *told, result = engine.ask(kind, action=action_id, **fields)
@@ -1303,15 +1304,15 @@ def compare_engine(pfx: Path, app: Path) -> int:
     before = sorted(engine.state.rglob("*"))
     for code, kind, fields in [
         ("refused", "run", {"action": "t_change"}), ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done"}), ("refused", "check", {"action": "t_read"}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "backup": "done", "items": ["gone"]}),
-        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "backup": "done"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "done"}), ("refused", "run", {"action": "t_read", "items": ["a1"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done"}), ("refused", "check", {"action": "t_read"}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "restore_point": "done", "items": ["gone"]}),
+        ("refused", "run", {"action": "t_pick", "accept_risk": "MODERATE", "items": ["a1'; calc"], "restore_point": "done"}),
         ("refused", "run", {"action": "t_change", "accept_risk": "MODERATE"}),
-        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "backup": "declined"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE", "restore_point": "declined", "hive_backup": "done"}),
         ("refused", "run", {"action": "t_wipe", "accept_risk": "DESTRUCTIVE"}),
-        ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE", "backup": "declined_confirmed"}),
-        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "backup": "declined_confirmed"}),
+        ("refused", "run", {"action": "t_wipe", "accept_risk": "MODERATE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
+        ("refused", "run", {"action": "t_offline", "accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined"}),
         ("unknown_action", "run", {"action": "no_such"}),
     ]:
         reply = engine.ask(kind, **fields)[-1]

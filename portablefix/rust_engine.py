@@ -6,16 +6,23 @@ pfx.exe runs with this process's rights, often as an administrator, from a
 folder a standard user may be able to write. So its bytes are read once,
 checked against the signed Data/SHA256SUMS, and a copy of those same bytes is
 started from a new folder that only administrators (not elevated: this user)
-can write. Nothing beside App\\pfx.exe - a DLL, a manifest - is there.
+can write. A manifest of another version does not count: with an older signed
+release's files on the stick, that release's pfx.exe would be started. Nothing beside App\\pfx.exe - a DLL, a manifest - is there.
 
+<<<<<<< HEAD
 The Python engine takes over only while no request was sent, or no command
 line started (EngineUnavailable). A refusal is final, and so is a run that got lost: it may
+=======
+The Python engine takes over only while no request was sent
+(EngineUnavailable). A refusal is final, also one instead of a greeting, and so is a run that got lost: it may
+>>>>>>> rust/p22-python-runs-engine
 have changed something.
 """
 
 import ctypes
 import hashlib
 import json
+import os
 import queue
 import shutil
 import subprocess
@@ -26,7 +33,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import action_service, elevation, paths
+from . import action_service, elevation, ops, paths
 from .executor import (
     CANCELLED_EXIT_CODE,
     CHECK_HARD_CAP_SEC,
@@ -35,9 +42,9 @@ from .executor import (
     TIMEOUT_EXIT_CODE,
     PlanRun,
 )
-from .integrity import signed_hashes
 from .models import ActionDef
 from .target_user import TargetUser, is_valid_sid
+from .update_swap import installed_app_files
 from .version import APP_VERSION
 
 ENGINE_EXE = "App/pfx.exe"
@@ -54,10 +61,17 @@ class EngineUnavailable(Exception):
     """pfx.exe cannot be used at all, and nothing was asked of it."""
 
 
+class EngineRefused(Exception):
+    """pfx.exe started and refused to work now (an update, another window):
+    the answer for this action. The next one may ask again."""
+
+
 @dataclass(frozen=True)
 class EngineJob:
-    """One run as the window wants it. accept_risk and backup hold what the
-    technician confirmed ("" when nothing was); the engine refuses without them."""
+    """One run as the window wants it. accept_risk holds what the technician
+    confirmed, restore_point and hive_backup what became of each ("done",
+    "declined", "declined_confirmed"), "" when nothing was confirmed; the
+    engine refuses without them."""
     action: ActionDef
     dry_run: bool
     base_dir: Path
@@ -68,7 +82,8 @@ class EngineJob:
     allow_modified_modules: bool = False
     item_ids: list[str] | None = None
     accept_risk: str = ""
-    backup: str = ""
+    restore_point: str = ""
+    hive_backup: str = ""
 
     def wanted(self) -> tuple:
         """The arguments an engine for this job starts with, and the one setting
@@ -86,9 +101,9 @@ class EngineJob:
 
 def verified_copy(base_dir: Path) -> Path:
     """A private copy of App\\pfx.exe, made of the bytes that were checked."""
-    expected = signed_hashes(base_dir).get(ENGINE_EXE)
+    expected = installed_app_files(Path(base_dir)).get(ENGINE_EXE)
     if expected is None:
-        raise EngineUnavailable("App\\pfx.exe is not in a signed Data\\SHA256SUMS")
+        raise EngineUnavailable(f"App\\pfx.exe is not in a signed Data\\SHA256SUMS of version {APP_VERSION}")
     folder = None
     try:
         with open(Path(base_dir) / ENGINE_EXE, "rb") as handle:
@@ -113,43 +128,55 @@ def verified_copy(base_dir: Path) -> Path:
         raise EngineUnavailable(str(exc)) from exc
 
 
-def _end_with_this_process(process: subprocess.Popen) -> None:
-    """A Job Object that ends pfx.exe (and pfx its own children) when this
-    process is ended. What an action starts on purpose is not in it."""
-    kernel32 = ctypes.WinDLL("kernel32")
+def _start_tied(argv: list[str], flags: int, **pipes) -> subprocess.Popen:
+    """Starts argv in a Job Object that ends it (and pfx its own children) when
+    this process is ended. What an action starts on purpose is not in it.
+    EngineUnavailable: not one instruction of it ran."""
+    kernel32, resume = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll").NtResumeProcess
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    resume.argtypes = [wintypes.HANDLE]
     # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9) of 64-bit Windows, with LimitFlags =
     # KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK. The handle stays open until this process ends.
     limits = (ctypes.c_uint32 * 36)()
     limits[4] = 0x2000 | 0x1000
     job = kernel32.CreateJobObjectW(None, None)
-    if kernel32.SetInformationJobObject(job, 9, limits, ctypes.sizeof(limits)):
-        kernel32.AssignProcessToJobObject(job, int(process._handle))
+    if not job or not kernel32.SetInformationJobObject(job, 9, limits, ctypes.sizeof(limits)):
+        raise EngineUnavailable("no Job Object for pfx.exe")
+    try:
+        # CREATE_SUSPENDED: it runs only once it is in the job.
+        process = subprocess.Popen(argv, creationflags=flags | 0x4, **pipes)
+    except OSError as exc:
+        raise EngineUnavailable(f"pfx.exe does not start: {exc}") from exc
+    if not kernel32.AssignProcessToJobObject(job, int(process._handle)) or resume(int(process._handle)):
+        process.kill()
+        process.communicate()
+        raise EngineUnavailable("pfx.exe could not be put into a Job Object")
+    return process
 
 
-def run_command_line(base_dir: Path, argv: list[str], say, before_start) -> int:
+def run_command_line(base_dir: Path, argv: list[str], say, before_start) -> tuple[int, str]:
     """`argv` (PortableFix.exe's own switches) through pfx.exe, its lines to
-    say(); returns its exit code. before_start() comes last before the start."""
+    say(). Returns its exit code and what it wrote to stderr. before_start()
+    comes last before the start. It keeps this process's current folder: the
+    file names in argv may be relative to it."""
     exe = verified_copy(base_dir)
+    errors = exe.with_name("stderr.txt")
     try:
         before_start()
         # Without a console of its own to share (a windowed exe) it would open one.
         flags = 0 if ctypes.WinDLL("kernel32").GetConsoleCP() else subprocess.CREATE_NO_WINDOW
-        try:
-            process = subprocess.Popen(
-                [str(exe), "--root", str(base_dir), *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, creationflags=flags,
+        with open(errors, "wb") as stderr:
+            process = _start_tied(
+                [str(exe), "--root", str(base_dir), *argv], flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
             )
-        except OSError as exc:
-            raise EngineUnavailable(f"pfx.exe does not start: {exc}") from exc
-        _end_with_this_process(process)
         while True:
             try:
                 for line in process.stdout:
                     say(line.decode("utf-8", "replace").removesuffix("\n").removesuffix("\r"))
-                return process.wait()
+                return process.wait(), errors.read_text(encoding="utf-8", errors="replace").strip()[:500]
             except KeyboardInterrupt:
                 pass  # pfx got the Ctrl+C too: it ends the action, records it and says so
     finally:
@@ -162,6 +189,7 @@ class _Engine:
     def __init__(self, job: EngineJob):
         self.wanted = job.wanted()
         self.busy = False
+        self.errors: list[str] = []
         self._seq = 0
         self._send_lock = threading.Lock()
         self._replies: queue.Queue = queue.Queue()
@@ -172,17 +200,23 @@ class _Engine:
                 self.process = subprocess.Popen(
                     [str(exe), "engine", *self.wanted[0]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    # Not the window's folder, maybe on the stick: PowerShell and cmd look there for programs.
+                    cwd=paths._system32_dir() if os.name == "nt" else None,
                 )
         except OSError as exc:  # also what a policy or an antivirus blocks
             shutil.rmtree(exe.parent, ignore_errors=True)
             raise EngineUnavailable(f"pfx.exe does not start: {exc}") from exc
         self._reader = threading.Thread(target=self._read, args=(exe.parent,), daemon=True)
         self._reader.start()
-        hello = self.next(START_TIMEOUT_SEC) or {}
+        hello = self.next(START_TIMEOUT_SEC)
+        if hello is None and self.process.returncode == 1 and "refused:" in self._stderr:
+            raise EngineRefused(self._stderr)
+        hello = hello or {}
         if (hello.get("type"), hello.get("protocol"), hello.get("version")) != ("hello", PROTOCOL, APP_VERSION):
             self.kill()
             self._reader.join(STOP_TIMEOUT_SEC)
             raise EngineUnavailable(self._stderr or "pfx.exe gave no valid greeting")
+        self.errors = [str(error) for error in hello.get("errors") or []]
 
     def _read(self, folder: Path) -> None:
         """Always reading, so that neither side waits for the other. Ends with
@@ -225,47 +259,52 @@ class _Engine:
 
     def stop(self) -> None:
         """The end of its input ends the engine. A run in progress is cancelled
-        by it, cleaned up and recorded, which may take longer than the wait here."""
+        by it, cleaned up and recorded, so that is waited for."""
         try:
             self.process.stdin.close()
         except (OSError, ValueError):
             pass
         try:
-            self.process.wait(STOP_TIMEOUT_SEC)
+            self.process.wait(CLEANUP_TIMEOUT_SEC + 60 if self.busy else STOP_TIMEOUT_SEC)
         except subprocess.TimeoutExpired:
-            if not self.busy:
-                self.kill()
+            self.kill()
 
 
 # One engine for the window's whole session: it runs one action at a time, like
 # the window. A start that failed is not tried again for the same settings.
 _current: _Engine | None = None
 _failed: tuple[tuple, str] | None = None
+# The window stops the engine from its own thread, a run starts it from another.
+_lock = threading.RLock()
 
 
 def stop() -> None:
     """Before an update, before "Restart as administrator" and when the window
     closes: the engine holds the window's mutex until it ends."""
     global _current
-    engine, _current = _current, None
-    if engine is not None:
-        engine.stop()
+    with _lock:
+        engine, _current = _current, None
+        if engine is not None:
+            engine.stop()
 
 
 def _engine_for(job: EngineJob) -> _Engine:
+    """The engine for this job, marked busy: the caller clears that."""
     global _current, _failed
     wanted = job.wanted()
-    if _failed is not None and _failed[0] == wanted:
-        raise EngineUnavailable(_failed[1])
-    if _current is not None and (_current.wanted != wanted or _current.process.poll() is not None):
-        stop()
-    if _current is None:
-        try:
-            _current = _Engine(job)
-        except EngineUnavailable as exc:
-            _failed = (wanted, str(exc))
-            raise
-    return _current
+    with _lock:
+        if _failed is not None and _failed[0] == wanted:
+            raise EngineUnavailable(_failed[1])
+        if _current is not None and (_current.wanted != wanted or _current.process.poll() is not None):
+            stop()
+        if _current is None:
+            try:
+                _current = _Engine(job)
+            except EngineUnavailable as exc:
+                _failed = (wanted, str(exc))
+                raise
+        _current.busy = True
+        return _current
 
 
 class EngineRun(PlanRun):
@@ -303,12 +342,15 @@ class EngineRun(PlanRun):
         except EngineUnavailable as exc:
             emit(f"[PortableFix] The Rust engine cannot be used ({exc}) - the Python engine runs this action.")
             return super().run(emit)
-        if self.cancel_requested:
-            emit("[PortableFix] Action cancelled by user.")
-            self.undo = action_service.UndoOutcome()
-            return CANCELLED_EXIT_CODE
-        self._engine.busy = True
+        except EngineRefused as exc:
+            return self._refused(str(exc), emit)
         try:
+            if self.cancel_requested:
+                emit("[PortableFix] Action cancelled by user.")
+                self.undo = action_service.UndoOutcome()
+                return CANCELLED_EXIT_CODE
+            while self._engine.errors:
+                emit(f"[PortableFix] Rust engine: {self._engine.errors.pop(0)}")
             return self._ask(emit)
         except Exception:
             # Nothing past this point may reach the Python engine.
@@ -321,7 +363,8 @@ class EngineRun(PlanRun):
         fields = {"items": list(job.item_ids)} if job.item_ids else {}
         if not job.dry_run:
             fields["language"] = job.language
-            fields |= {k: v for k, v in (("accept_risk", job.accept_risk), ("backup", job.backup)) if v}
+            fields |= {k: v for k, v in (
+                ("accept_risk", job.accept_risk), ("restore_point", job.restore_point), ("hive_backup", job.hive_backup)) if v}
         # The item listing, the checks before and after, the action and its cleanup, each at its own limit.
         deadline = time.monotonic() + (
             (HARD_CAP_SEC if action.hard_cap_sec is None else action.hard_cap_sec)
@@ -352,11 +395,7 @@ class EngineRun(PlanRun):
                 self.captured_output.append(reply["text"])
                 emit(reply["text"])
             elif kind == "error" and reply["code"] != "internal_error":
-                line = f"[PortableFix] Refused by the Rust engine, nothing was changed: {reply['text']}"
-                self.captured_output = [line]
-                self.undo = action_service.UndoOutcome()
-                emit(line)
-                return REFUSED_EXIT_CODE
+                return self._refused(reply["text"], emit)
             elif kind == "error":
                 self._lost(f"The Rust engine failed ({reply['text']})")
                 emit(self.captured_output[-1])
@@ -369,6 +408,13 @@ class EngineRun(PlanRun):
                 self.captured_output, self.undo = output, undo
                 return code
 
+    def _refused(self, why: str, emit) -> int:
+        line = f"[PortableFix] Refused by the Rust engine, nothing was changed: {why}"
+        self.captured_output = [line]
+        self.undo = action_service.UndoOutcome()
+        emit(line)
+        return REFUSED_EXIT_CODE
+
     def _lost(self, what: str) -> int:
         """No answer to a run that may have started: its processes end with the
         engine, and whatever it changed is listed like after a failed run."""
@@ -377,10 +423,11 @@ class EngineRun(PlanRun):
         self.captured_output.append(f"[PortableFix] {what} - the action may have changed something.")
         self.undo = action_service.UndoOutcome()
         if not job.dry_run:
-            # One action per run id, so at most one file.
-            saved = [*(job.state_dir / "Backups" / self.engine_run_id / "state").glob("*.json")] if self.engine_run_id else []
+            # The name it has while there is no file: one action per run id.
+            folder = Path(job.state_dir) / "Backups" / self.engine_run_id / "state"
+            saved = folder / f"{ops.state_file_stem(job.action.id)}.json"
             self.undo = action_service.undo_outcome(
                 job.action, -1, language=job.language, target_user=job.target_user, item_ids=job.item_ids,
-                ops_state=saved[0] if saved else None,
+                ops_state=saved if self.engine_run_id and saved.is_file() else None,
             )
         return -1

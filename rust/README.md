@@ -209,7 +209,7 @@ P2.1; the window uses it, P2.2). Requests are JSON lines on its
 standard input, replies are JSON lines on its standard output. There is no
 pipe name and no pairing: only the parent holds the two ends. The message
 shapes are those of section 5 of the broker document, without `catalog`,
-`undo`, `bye` and the consent window, and with `accept_risk` and `backup`.
+`undo`, `bye` and the consent window, and with `accept_risk`, `restore_point` and `hive_backup`.
 
 **Start.** `--root`, `--state-dir`, `--language` (default `en`) and `--user` mean what they
 mean for `pfx run` and hold for every request. The catalog is loaded and
@@ -231,7 +231,7 @@ A caller that knows another `protocol` must not go on.
 | `check` | `action` | the action's state check |
 | `items` | `action` | the action's item listing |
 | `preview` | `action`, `items`? | `pfx run`: the DRY-RUN |
-| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `backup`? (`done`, `declined`, `declined_confirmed`) | `pfx run --apply` |
+| `run` | `action`, `items`?, `language`? (`sk`, `en`: of the "not reversible" line), `accept_risk`? (`MODERATE`, `DESTRUCTIVE`), `restore_point`?, `hive_backup`? (each `done`, `declined`, `declined_confirmed`) | `pfx run --apply` |
 | `cancel` | `run_id` | ends the run in progress: the whole process tree, then the cleanup command; a second one ends the cleanup too |
 
 Each has a `seq`, a whole number higher than in every accepted request before.
@@ -280,16 +280,18 @@ another engine without asking.
 `run_one`, `exec::run`): only a verified catalog, and never `--unverified`
 elevated or in a release build; the %TEMP% protection; items only while they
 are still listed; `action_started` on record before anything changes; the audit
-entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `backup` must say
-what became of the restore point (for DESTRUCTIVE also of the registry backup):
-`done`, or `declined` when it was not made. DESTRUCTIVE runs with `done`, or with
-`declined_confirmed`: one of the two was not made, and a technician who was told
-so confirmed going on without it. A parent sends that value only after exactly
-that confirmation, never as a default, and never sends a refusal on to another
-engine. `accept_risk` and `backup` are written into `action_started`. An action that restarts Windows is refused, whatever was accepted.
+entry and undo.ps1 after it. Above SAFE `accept_risk` must cover the action and `restore_point`
+must say what became of the restore point; for DESTRUCTIVE `hive_backup` must say
+the same of the registry backup. `done`; `declined`: not made; `declined_confirmed`:
+not made, and a technician who was told so confirmed going on without it. A parent sends
+that last value only after exactly that confirmation, never as a default.
+DESTRUCTIVE is refused with a `restore_point` that is `declined`. The registry
+backup is an offer the technician may leave out, so its value is only recorded.
+A parent never sends a refusal on to another engine. The three are written into
+`action_started`. A signed manifest of another version than pfx's own is refused at the start. An action that restarts Windows is refused, whatever was accepted.
 
 **What stays with the parent**, as `pfx run` does not do it either: asking the technician
-(`accept_risk` and `backup` are the answers, the engine cannot check them),
+(`accept_risk`, `restore_point` and `hive_backup` are the answers, the engine cannot check them),
 the pre-flight checks, the restore point and the registry backup before a
 change, the order of a batch, masking what it shows for a client
 (`--redact` is refused, because `output` is the full record).
@@ -323,25 +325,27 @@ actions of a batch, DRY-RUN too, and a card's Preview. The state chips, the
 item list and the restore point stay in Python.
 
 - **Which pfx.exe.** It runs with the window's rights. `App\pfx.exe` is read once
-  and hashed against the signed `Data/SHA256SUMS`; a copy of those same bytes is
+  and hashed against the signed `Data/SHA256SUMS` of the running version (an older
+  signed release put on the stick does not count); a copy of those same bytes is
   started from a new folder: below Windows' own Temp folder when elevated, and
   only when the folder's ACL lets nobody but administrators write. So neither the
   file nor anything beside it (a DLL, `pfx.exe.manifest`) can be swapped between the
   check and the start.
 - **When Python runs the action instead**: pfx.exe is missing, not covered by a
-  signed manifest, changed, blocked or gives no valid `hello` of this version
+  signed manifest of this version, changed, blocked or gives no valid `hello` of this version
   within 60 s, or the signed-in user is unknown. The console says why. Nothing
-  was asked of the engine then. From the first byte of a request on there is no way
+  was asked of the engine then. An engine that starts and says `refused:` instead of
+  `hello` (an update is being installed, a window with other rights) has refused the
+  action; the next action asks again. From the first byte of a request on there is no way
   back: a refusal is the result (exit code -5, nothing changed), and an engine that
   dies or is killed at its deadline is a failed run that may have changed
   something, listed as such for undo.ps1.
 - **Never sent**: a real run of an action that restarts Windows. The window prepares
   for the restart and has always run it itself; the engine has no way to do it.
-- **`backup`** is `done` when the restore point (for DESTRUCTIVE also the registry
-  backup) was made in this batch. `declined_confirmed` needs, for each that was not
-  made, the technician's yes to "continue without it", or for the registry backup
-  the confirmed review screen that offered it and was left unticked. Anything else
-  is `declined`, which the engine refuses for DESTRUCTIVE.
+- **`restore_point` and `hive_backup`** are `done` when made in this batch.
+  `declined_confirmed` comes only from the two dialogs that say one failed, after the
+  technician's yes to "continue without it". Anything else is `declined`, also a
+  registry backup left unticked on the review screen.
 - **Records.** The window writes its own audit entry and undo.ps1 as before, with the
   engine's `undo_steps`. The entry names the engine's run id (`engine_run`); by it
   the hand-over package, in both programs, finds the logs of a scanner. Nothing is
@@ -354,13 +358,17 @@ own switches to the same kind of private copy, as they were typed, after Python'
 checks (an update or an open window is still answered by Python, and an interrupted
 update repaired). The window's mutex is let go just before the start, because pfx
 takes it itself. Python does the work only when no process was started; a pfx.exe
-that dies is exit code 1. `--root` and `--unverified` are never handed on: this
+that dies, or prints nothing but an error, is exit code 1 with that error. `--root` and `--unverified` are never handed on: this
 program refuses them. Killing PortableFix.exe ends pfx.exe too (Job Object).
 
 What a security review must look at: `verified_copy` (read once, the elevated
 folder and its ACL check before the file is written), that `EngineUnavailable` is
-raised nowhere after `send`, and `_engine_backup` with the four places in
-`main_window.py` that set `_backup_states`.
+raised nowhere after `send`, and the places in `main_window.py` that set
+`_backup_states`.
+
+`verified_copy` refuses, and Python runs the actions, when the process creates files its
+user owns instead of Administrators: an owner can change the ACL. That is so when
+PortableFix is started from an elevated Git Bash.
 
 ## Build and test
 

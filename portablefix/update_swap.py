@@ -761,7 +761,7 @@ def _app_files(manifest: dict[str, str]) -> dict[str, str]:
     return {rel: digest for rel, digest in manifest.items() if rel.startswith("App/")}
 
 
-def _installed_app_files(install_dir: Path) -> dict[str, str]:
+def installed_app_files(install_dir: Path) -> dict[str, str]:
     """What the signed manifest of the running version says App/ holds, or {}
     without one. Another version's manifest does not count: it could be an
     older signed release put there to have that one started elevated."""
@@ -914,7 +914,7 @@ def write_swap_job(
         "VerifyApp": bool(verify_app),
         "AppDir": str(install_dir / "App"),
         "NewAppFiles": app_files(staged.app_files),
-        "OldAppFiles": app_files(_installed_app_files(install_dir)) if verify_app else [],
+        "OldAppFiles": app_files(installed_app_files(install_dir)) if verify_app else [],
         "AppExe": str(install_dir / "App" / "PortableFix.exe"),
         "MutexName": UPDATE_MUTEX_NAME,
     }
