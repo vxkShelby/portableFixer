@@ -182,13 +182,14 @@ def _with_old_state(new: Path) -> Path:
     try:
         temp = Path(tempfile.gettempdir())
         old = temp / "PortableFix"
-        # The Windows Temp folder (services) is shared: anyone could have put it there.
-        if old == new or temp.resolve() == resolve_windir_temp_root() or _has_state(new):
+        # In a shared temp folder another user could have planted settings and undo scripts.
+        private = temp.resolve().is_relative_to(Path.home().resolve())
+        if old == new or not private or _has_state(new):
             return new
         found = [old / name for name in _STATE_NAMES if os.path.lexists(old / name)]
         if not found or not all(map(_is_real_dir, [old, *found])):
             return new
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: no home folder
         return new
     # Never moved as administrator: a user picks both folders (the environment,
     # a junction), so could have a folder of their own put into Program Files.

@@ -933,7 +933,8 @@ Ak USB nie je zapisovateľné, runtime priečinky sa presunú do
 `%LOCALAPPDATA%\PortableFix` (ak nejde ani ten, do `%TEMP%\PortableFix`);
 aplikácia pri štarte ukáže, kam. Údaje, ktoré verzia 1.25 a staršie nechali
 v `%TEMP%\PortableFix`, sa tam raz presunú; ak sa to nedá, používajú sa
-ďalej na pôvodnom mieste.
+ďalej na pôvodnom mieste. Ak je `%TEMP%` mimo vášho profilu, môžu tam
+zapisovať aj iní používatelia: tieto údaje ostanú bez zmeny a nepoužijú sa.
 
 ## Build
 

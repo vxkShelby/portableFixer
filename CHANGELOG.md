@@ -133,7 +133,8 @@ this repository.
   cleanups could delete them. Settings, reports, backups and undo scripts of an
   earlier version are moved there once. When they cannot be moved (another
   drive, a file in use, running as administrator), the old folder stays in use
-  and the temp cleanup leaves it alone.
+  and the temp cleanup leaves it alone. A temp folder outside your user profile
+  may be shared, so data there is neither moved nor used: copy it by hand.
 - A missing `App\pfx.exe`, for example removed by an antivirus, no longer blocks
   updates or "Restart as administrator"; the app works without it. A changed one
   still does.

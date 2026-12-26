@@ -4,7 +4,7 @@
 //! The environment is passed in (`&|name| std::env::var_os(name)` in the
 //! app), so a test never changes the process's own.
 
-use pfx_core::temp::STATE_NAMES;
+use pfx_core::temp::{resolve, STATE_NAMES};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -69,9 +69,10 @@ fn old_state_dir(new: &Path, env: Env) -> Option<PathBuf> {
     let temp = temp_dir(env)?;
     let old = temp.components().collect::<PathBuf>().join("PortableFix");
     let state = |dir: &Path| STATE_NAMES.iter().filter_map(|n| dir.join(n).symlink_metadata().ok()).collect::<Vec<_>>();
-    let shared = pfx_core::temp::resolve(&temp) == pfx_core::temp::windows_temp_root();
+    // In a shared temp folder another user could have planted settings and undo scripts.
+    let private = resolve(&temp)?.starts_with(resolve(&home_dir(env)?)?);
     let found = state(&old);
-    if old == new || shared || !state(new).is_empty() || found.is_empty() {
+    if old == new || !private || !state(new).is_empty() || found.is_empty() {
         return None;
     }
     // Neither a link nor a junction: `is_dir` is false for both.

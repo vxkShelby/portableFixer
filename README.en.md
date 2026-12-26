@@ -953,7 +953,8 @@ If the USB stick isn't writable, runtime folders move to
 `%LOCALAPPDATA%\PortableFix` (or, when that fails too, to
 `%TEMP%\PortableFix`); the app shows the folder at startup. Data that version
 1.25 or older left in `%TEMP%\PortableFix` is moved there once, or stays in
-use where it is when it cannot be moved.
+use where it is when it cannot be moved. If `%TEMP%` is outside your user
+profile, other users may be able to write there: that data is left alone.
 
 ## Build
 

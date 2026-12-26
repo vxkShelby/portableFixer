@@ -644,6 +644,7 @@ def old_and_new(tmp_path, monkeypatch):
     # An apostrophe, as in a user called O'Neil: doubled in the undo steps.
     monkeypatch.setattr(paths.tempfile, "gettempdir", lambda: str(tmp_path / "O'N" / "Temp"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "O'N"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "O'N")
     (tmp_path / "file").write_text("x")
     old, new = tmp_path / "O'N" / "Temp" / "PortableFix", tmp_path / "O'N" / "PortableFix"
     for name in ("Data/settings.json", "Reports/r.html", "Backups/run1/undo.ps1"):
@@ -732,10 +733,33 @@ def test_the_old_state_is_never_taken_through_a_link(old_and_new, tmp_path, link
     assert link.is_junction() and outside.is_dir()
 
 
-def test_the_shared_windows_temp_folder_is_not_searched_for_an_old_state(old_and_new, monkeypatch):
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("home", ["other", "O'N/Tem", None])
+def test_a_state_in_a_temp_folder_outside_the_profile_is_not_used(old_and_new, monkeypatch, tmp_path, home, admin):
+    # Shared by every user (C:\\Temp, the Windows Temp): anyone could have planted it.
+    from portablefix import elevation
+
     old, new, resolve = old_and_new
-    monkeypatch.setattr(paths, "resolve_windir_temp_root", lambda: old.parent.resolve())
-    assert resolve() == new and (old / "Data").is_dir()
+    before = _files(old)
+    monkeypatch.setattr(elevation, "is_admin", lambda: admin)
+
+    def get_home():
+        if home is None:
+            raise RuntimeError("Could not determine home directory.")
+        return tmp_path / home
+
+    monkeypatch.setattr(Path, "home", get_home)
+    assert resolve() == new and _files(new) == {} and _files(old) == before
+
+
+def test_a_temp_folder_that_leads_out_of_the_profile_is_not_private(old_and_new, monkeypatch, tmp_path):
+    if os.name != "nt":
+        pytest.skip("junctions")
+    old, new, resolve = old_and_new
+    old.parent.rename(tmp_path / "shared")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(old.parent), str(tmp_path / "shared")], check=True,
+                   capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert resolve() == new and _files(new) == {}
 
 
 def test_the_temp_cleanup_spares_an_old_state_still_in_temp(tmp_path, monkeypatch):
