@@ -1,5 +1,5 @@
 """Runs an action of the window through App\\pfx.exe instead of executor.PlanRun
-(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md), and the
+(setting `rust_engine`, on by default; the protocol: "pfx engine" in rust/README.md), and the
 command line of cli.py (run_command_line).
 
 pfx.exe runs with this process's rights, often as an administrator, from a
@@ -21,6 +21,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -38,6 +39,8 @@ from .executor import (
     PlanRun,
 )
 from .models import ActionDef
+from .module_engine import USER_MODULES_DIR
+from .settings import Settings
 from .target_user import TargetUser, is_valid_sid
 from .update_swap import installed_app_files
 from .version import APP_VERSION
@@ -92,6 +95,18 @@ class EngineJob:
             "--user", user.target_sid, *(("--profile", user.profile) if user.profile else ()),
             *(("--admin-protection",) if user.admin_protection else ()),
         ), self.allow_modified_modules)
+
+
+def chosen(settings: Settings, base_dir: Path) -> bool:
+    """Whether pfx.exe is asked at all. Not from a checkout, which has none. And
+    not where it would refuse what this program runs: without administrator
+    rights pfx loads signed files only, no UserModules/ and no edited catalog."""
+    base = Path(base_dir)
+    if not settings.rust_engine or not (getattr(sys, "frozen", False) or (base / ENGINE_EXE).is_file()):
+        return False
+    return elevation.is_admin() or not (
+        settings.allow_modified_modules or any((base / USER_MODULES_DIR).glob("*/actions.yaml"))
+    )
 
 
 def verified_copy(base_dir: Path) -> Path:

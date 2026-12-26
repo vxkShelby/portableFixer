@@ -432,12 +432,13 @@ fn undated(content: &str) -> String {
     content.lines().filter(|line| !line.starts_with("# generated: ")).collect::<Vec<_>>().join("\n")
 }
 
-/// Audit entries as Python's lines, without times and Rust's `action_started`:
+/// Audit entries as Python's lines, without times, the engine's mark and Rust's `action_started`:
 /// there must be exactly one right before each action of a real run.
 fn audit_lines(audit: &[AuditEntry]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut begun: Option<&AuditEntry> = None;
     for entry in audit {
+        assert_eq!(entry.engine_run, "R1");
         if entry.action_id == "action_started" {
             assert!(begun.is_none() && !entry.dry_run);
             begun = Some(entry);
@@ -454,6 +455,7 @@ fn audit_lines(audit: &[AuditEntry]) -> Vec<String> {
         let mut entry = entry.clone();
         entry.timestamp.clear();
         entry.hostname.clear();
+        entry.engine_run.clear();
         entry.duration_sec = None;
         if entry.action_id == "batch_duration" {
             entry.output.clear();

@@ -43,6 +43,16 @@ def test_winget_ignored_and_auto_check_round_trip(tmp_path):
     assert loaded.winget_auto_check_minutes == 30
 
 
+def test_the_rust_engine_is_on_unless_the_file_says_otherwise(tmp_path):
+    for data, on in (({}, True), ({"language": "en"}, True), ({"rust_engine": True}, True), ({"rust_engine": False}, False),
+                     ({"rust_engine": "false"}, False), ({"rust_engine": None}, False)):
+        _write_raw(tmp_path, json.dumps(data))
+        settings = load_settings(tmp_path)
+        assert settings.rust_engine is on, data
+        save_settings(tmp_path, settings)
+        assert load_settings(tmp_path).rust_engine is on, data
+
+
 def _write_raw(tmp_path, payload: str):
     path = settings_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)

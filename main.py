@@ -312,8 +312,8 @@ def _attach_parent_console() -> None:
 def _main_cli() -> int:
     """The headless run (research G21, portablefix/cli.py) - same mutexes as
     the window, so nothing that changes anything runs beside a window or an
-    update. cli.run prints the refusal, as JSON with --json. With `rust_engine`
-    in settings.json pfx.exe does the work (cli.forward), after the same checks."""
+    update. cli.run prints the refusal, as JSON with --json. Unless `rust_engine`
+    is off in settings.json pfx.exe does the work (cli.forward), after the same checks."""
     from portablefix import cli
 
     _attach_parent_console()

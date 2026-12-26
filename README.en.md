@@ -148,7 +148,7 @@ PowerShell.
   key is built into `portablefix/signing.py`). At startup the packaged app
   checks the signature and the hashes and does **not load** a built-in
   module whose files do not match (with a missing or unsigned
-  `SHA256SUMS`, or a change in `Vendor/` or `Modules/symptoms.yaml`, no
+  `SHA256SUMS`, one of another version, or a change in `Vendor/` or `Modules/symptoms.yaml`, no
   built-in module at all; the `Vendor/` DLLs and fonts are then not loaded
   either; a symlink/junction there or a file that cannot be read counts as
   a change). `UserModules/` is not blocked by this check. Whoever edits the

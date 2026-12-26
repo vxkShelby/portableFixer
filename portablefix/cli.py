@@ -640,8 +640,8 @@ def run(argv: list[str], *, assets_dir: Path | None = None, deps: Deps | None = 
 
 
 def forward(argv: list[str], before_start=lambda: None) -> int | None:
-    """The same command line through App\\pfx.exe when `rust_engine` is set in
-    settings.json: its exit code, or None when nothing was started and run()
+    """The same command line through App\\pfx.exe when that engine is chosen
+    (rust_engine.chosen): its exit code, or None when nothing was started and run()
     has to do it. before_start(): pfx takes the window's mutex itself, so the
     caller lets go of it there."""
     from . import rust_engine
@@ -650,7 +650,7 @@ def forward(argv: list[str], before_start=lambda: None) -> int | None:
     # pfx's own options, which this program refuses: not a way to another catalog.
     if any(arg.split("=", 1)[0] in ("--root", "--unverified") for arg in argv[1:]):
         return None
-    if not load_settings(paths.resolve_writable_base_dir(base_dir)[0]).rust_engine:
+    if not rust_engine.chosen(load_settings(paths.resolve_writable_base_dir(base_dir)[0]), base_dir):
         return None
     _use_utf8_when_redirected()
     as_json = "--json" in argv[1:] and "--help" not in argv[1:] and "-h" not in argv[1:]

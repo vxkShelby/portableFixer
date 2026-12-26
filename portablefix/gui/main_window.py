@@ -2810,7 +2810,7 @@ class MainWindow(
     ) -> rust_engine.EngineJob | None:
         """The run for pfx.exe, None when Python runs it. `accepted`: the
         technician confirmed the warning of this very action."""
-        if not self.settings.rust_engine or (action.restarts_pc and not dry_run):
+        if not rust_engine.chosen(self.settings, self.assets_dir) or (action.restarts_pc and not dry_run):
             # pfx has no way to restart Windows: this window prepares for it
             # (_prepare_for_restart) and has always run such an action itself.
             return None

@@ -277,6 +277,7 @@ impl<'a> Run<'a, '_> {
     fn append(&mut self, mut entry: AuditEntry) -> std::io::Result<()> {
         entry.dry_run = !self.opts.live;
         entry.run_id = self.opts.run_id.to_owned();
+        entry.engine_run = self.opts.run_id.to_owned();
         entry.elevated = self.deps.elevated;
         entry.target_user = self.deps.target.target_user.clone();
         entry.target_user_sid = self.deps.target.target_sid.clone().unwrap_or_default();

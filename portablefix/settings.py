@@ -92,9 +92,9 @@ class Settings:
     # live on the next client's PC (start_on_host).
     last_host: str = ""
     # Actions of the window run through App\pfx.exe, the engine rewritten in
-    # Rust (rust_engine.py). Off until it is proven on real hardware; set by
-    # hand in settings.json. The Python engine takes over when it cannot start.
-    rust_engine: bool = False
+    # Rust (rust_engine.py). false, set by hand in settings.json, is the Python
+    # engine, which also takes over when pfx.exe cannot start.
+    rust_engine: bool = True
 
     def start_on_host(self, host: str) -> bool:
         """Back to DRY-RUN on another (or an unknown) PC; the same PC keeps
@@ -170,7 +170,8 @@ def load_settings(base_dir: Path) -> Settings:
         home_mode=data.get("home_mode") is True,
         theme=data.get("theme") if data.get("theme") in SUPPORTED_THEMES else DEFAULT_THEME,
         last_host=last_host if isinstance(last_host, str) else "",
-        rust_engine=data.get("rust_engine") is True,
+        # Not in the file (1.25 and older): the default. Anything but true there: off.
+        rust_engine=data.get("rust_engine", True) is True,
         branding_company=branding.clean_text(data.get("branding_company"), branding.MAX_COMPANY_LENGTH),
         branding_company_id=branding.clean_text(data.get("branding_company_id"), branding.MAX_COMPANY_ID_LENGTH),
         branding_contact=branding.clean_text(data.get("branding_contact"), branding.MAX_CONTACT_LENGTH),

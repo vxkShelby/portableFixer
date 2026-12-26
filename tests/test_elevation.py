@@ -5,6 +5,7 @@ import pytest
 
 from portablefix import elevation
 from portablefix.elevation import is_admin, relaunch_as_admin
+from signing_keys import VERSION_LINE
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +89,7 @@ def _signed_release(base):
         for p in sorted(base.rglob("*")) if p.is_file()
     )
     (base / "Data").mkdir()
-    (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(lines.encode()))
+    (base / "Data" / "SHA256SUMS").write_bytes(sign_for_tests(VERSION_LINE + lines.encode()))
 
 
 def test_elevation_blockers_from_source_is_empty(tmp_path, monkeypatch):

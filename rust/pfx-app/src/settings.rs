@@ -145,7 +145,7 @@ impl Settings {
             home_mode: is_true("home_mode"),
             theme: one_of("theme", &SUPPORTED_THEMES, DEFAULT_THEME),
             last_host: data.get("last_host").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            rust_engine: is_true("rust_engine"),
+            rust_engine: data.get("rust_engine").is_none() || is_true("rust_engine"),
         }
     }
 

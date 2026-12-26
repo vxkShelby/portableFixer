@@ -519,9 +519,9 @@ def elevated_catalog(tmp: Path) -> dict:
     user = {own: _module_yaml("shop", "shop_action")}
     edited = {"Modules/m02_b/actions.yaml": _module_yaml("m02_b", "b", "Write-Output evil")}
 
-    def manifest(files: dict, seed: bytes = TEST_SEED) -> dict:
+    def manifest(files: dict, seed: bytes = TEST_SEED, version: str = f"#portablefix-version:{APP_VERSION}\n") -> dict:
         lines = "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {rel}\n" for rel, text in files.items())
-        return {"Data/SHA256SUMS": signing.sign(f"#portablefix-version:{APP_VERSION}\n{lines}".encode(), seed).decode()}
+        return {"Data/SHA256SUMS": signing.sign(f"{version}{lines}".encode(), seed).decode()}
 
     signed = shipped | manifest(shipped)
     trees = {
@@ -536,6 +536,8 @@ def elevated_catalog(tmp: Path) -> dict:
         "no manifest": shipped | user,
         "unsigned manifest": shipped | user | {"Data/SHA256SUMS": manifest(shipped)["Data/SHA256SUMS"].split("ed25519:")[0]},
         "another key": shipped | user | manifest(shipped, bytes(range(1, 33))),
+        "older release": shipped | user | manifest(shipped, version="#portablefix-version:1.0.0\n"),
+        "no version": shipped | user | manifest(shipped, version=""),
     }
     public_key = bytes(SigningKey(TEST_SEED).verify_key)
     cases = []
@@ -1047,6 +1049,7 @@ def _run_file(path: Path):
         # pfx records every real action once more before it starts (rust/README.md, Deviations).
         entries = [e for e in map(json.loads, text.splitlines()) if e["action_id"] != "action_started"]
         for entry in entries:
+            entry.pop("engine_run", None)  # compare_run_cli looks at it
             entry |= {"timestamp": "", "duration_sec": None, "output": "" if entry["action_id"] == "batch_duration" else entry["output"]}
         return json.dumps(entries)
     if path.parent.name == "Reports" and path.suffix == ".json":
@@ -1163,6 +1166,9 @@ def compare_run_cli(pfx: Path) -> int:
                 run = subprocess.run([*cmd, *args, "--out", str(state)], stdout=subprocess.PIPE, cwd=presets, timeout=300,
                                      env={**os.environ, **extra["env"]})
                 stdout = _RUN_ID.sub("<run>", run.stdout.decode("utf-8"))
+                for log in state.glob("Logs/*.jsonl"):
+                    marks = {e.get("engine_run") for e in map(json.loads, log.read_text(encoding="utf-8").splitlines())}
+                    assert marks == {log.stem if results else None}, (cmd, log.stem, marks)  # Python's own run comes first
                 files = {_RUN_ID.sub("<run>", str(p.relative_to(state))): _RUN_ID.sub("<run>", str(_run_file(p)))
                          for p in state.rglob("*") if p.is_file()}
                 results.append((run.returncode, stdout, files))
@@ -1292,6 +1298,7 @@ def compare_engine(pfx: Path, app: Path) -> int:
                 continue
             log = engine.log(result["run_id"])
             assert [e["action_id"] for e in log] == ([] if dry_run else ["action_started"]) + [action_id], log
+            assert {e["engine_run"] for e in log} == {result["run_id"]}, log
             assert dry_run or log[0]["warning_text"] == ", ".join(" ".join(field) for field in accepted.items()), log
             undo_file = engine.state / "Backups" / result["run_id"] / "undo.ps1"
             assert undo_file.exists() == bool(undone.steps or undone.irreversible), undo_file

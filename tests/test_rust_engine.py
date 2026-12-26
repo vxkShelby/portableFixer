@@ -330,10 +330,31 @@ def test_a_command_line_goes_to_pfx_as_it_is(forward):
     assert order == [0]  # the mutex is let go before pfx wants it
 
 
+def test_pfx_is_the_default_where_it_runs_what_python_runs(forward, monkeypatch):
+    settings = forward.base / "Data" / "settings.json"
+    settings.unlink()
+    assert forward("--list-actions")[0] == 2
+    settings.write_text('{"allow_modified_modules": true}', encoding="utf-8")
+    assert forward("--list-actions") == (None, [])
+    settings.unlink()
+    own = forward.base / "UserModules" / "shop" / "actions.yaml"
+    own.parent.mkdir(parents=True)
+    own.write_text("module_id: shop\nactions: []\n", encoding="utf-8")
+    assert forward("--list-actions") == (None, [])
+    # As administrator both take the same catalogs.
+    monkeypatch.setattr(elevation, "is_admin", lambda: True)
+    assert rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+    # A checkout has no pfx.exe and says nothing; the shipped app says why Python runs it.
+    (forward.base / "App" / "pfx.exe").unlink()
+    assert not rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert rust_engine.chosen(cli.load_settings(forward.base), forward.base)
+
+
 def test_python_does_it_when_pfx_cannot_be_used(forward):
     released = []
     settings = forward.base / "Data" / "settings.json"
-    settings.write_text("{}", encoding="utf-8")
+    settings.write_text('{"rust_engine": false}', encoding="utf-8")
     assert forward("--list-actions") == (None, [])
     settings.write_text('{"rust_engine": true}', encoding="utf-8")
     # pfx's own options are refused by Python, never a way to another catalog.
