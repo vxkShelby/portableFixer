@@ -150,9 +150,8 @@ def test_m18_catalog_restore_and_external_backup_exclude_from_select_all():
 # lookups (Get-Partition, Get-CimInstance), the Shell Folders registry read
 # and Get-FileHash are functions (functions win command lookup), and the
 # script exits 97 unless each name really resolves to the stub. The
-# PortableFix drive is a PSDrive E: rooted in tmp_path and the script starts
-# there, the same as the frozen app starts every PowerShell in its install
-# root. The robocopy stub prints Slovak lines on purpose - nothing may key
+# PortableFix drive is a PSDrive E: rooted in tmp_path, named by PORTABLEFIX_ROOT
+# alone: the script starts in the Windows folder, as under `pfx engine`. The robocopy stub prints Slovak lines on purpose - nothing may key
 # off them.
 
 BACKUP_ID = "backup_user_data_external"
@@ -222,7 +221,7 @@ class Box:
         return [c for c in self.log.read_text(encoding="utf-8-sig").splitlines() if c.startswith(prefix)]
 
     def run(self, command: str, *, system_drive="C:", partitions=None, free_space=500 * 1024**3,
-            usf=None, robocopy_exit=None, location="E:\\", computer="PC1", extra_stubs=(), extra_names=(),
+            usf=None, robocopy_exit=None, root="E:\\", computer="PC1", extra_stubs=(), extra_names=(),
             env=None, user_env=None, prelude=True):
         """partitions: drive letter -> disk number (a missing letter makes
         Get-Partition throw, as for a network drive). usf: registry value ->
@@ -304,14 +303,14 @@ class Box:
             "SystemDrive": system_drive, "USERPROFILE": self.technician,
             "LOCALAPPDATA": self.technician / "AppData" / "Local", "APPDATA": self.technician / "AppData" / "Roaming",
             "COMPUTERNAME": computer, "USERNAME": "technik",
-            "ProgramData": self.tmp / "ProgramData", **(env or {}),
+            "ProgramData": self.tmp / "ProgramData", "PORTABLEFIX_ROOT": root, **(env or {}),
         }
         env_lines = [f"$env:{k} = {_ps_quote(v)}" for k, v in env_vars.items()]
         if prelude:
             env_lines.append(_client(self.profile).prelude().rstrip("; "))
         setup = [
             f"New-PSDrive -Name E -PSProvider FileSystem -Root {_ps_quote(self.drive)} -Scope Global | Out-Null",
-            f"Set-Location {_ps_quote(location)}",
+            "Set-Location $env:SystemRoot",
         ]
         script = "; ".join(
             ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"] + env_lines + preload + stubs + list(extra_stubs) + [guard] + setup + [helpers_for(command) + command]
@@ -487,7 +486,7 @@ def test_g14_backup_hash_failure_fails_and_leaves_an_empty_hash_in_the_manifest(
         ({"partitions": {"C": 0, "E": 0}}, "another partition of physical disk 0"),
         ({"free_space": 1024}, "Not enough free space on E:"),
         ({"free_space": None}, "Cannot read the free space of E:"),
-        ({"location": "Env:\\"}, "not running from a drive letter"),
+        ({"root": "Env:\\"}, "not running from a drive letter"),
     ],
 )
 def test_g14_backup_refuses_without_copying_anything(tmp_path, kwargs, reason):
@@ -612,9 +611,17 @@ def test_g14_verify_without_a_backup_says_so_and_fails(tmp_path):
 
 def test_g14_verify_off_a_drive_letter_says_no_backup(tmp_path):
     box = Box(tmp_path)
-    result = box.run(_action(VERIFY_ID).command, location="Env:\\")
+    result = box.run(_action(VERIFY_ID).command, root="Env:\\")
     assert result.returncode == 2, result.stdout + result.stderr
     assert "VERDICT: NO BACKUP - PortableFix is not running from a drive letter" in result.stdout
+
+
+def test_no_catalog_script_takes_anything_from_the_working_folder():
+    # pfx engine starts PowerShell in System32, the command line wherever the caller is.
+    for path in CATALOG_PATH.parents[1].rglob("*"):
+        if path.suffix in (".yaml", ".ps1"):
+            text = path.read_text(encoding="utf-8-sig").lower()
+            assert "get-location" not in text and "$pwd" not in text, path
 
 
 def test_g14_verify_unfinished_backup_without_manifest_fails(tmp_path):

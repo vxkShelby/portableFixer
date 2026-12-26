@@ -8,6 +8,13 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+- **Backups to the stick work again.** With the Rust engine, "Back up user data to
+  another drive", the Wi-Fi and Windows key exports, and the list, check and
+  restore of such backups took C: for the drive PortableFix runs from. They
+  refused or found no backup.
+
 ## 1.26.0 - 2026-12-26
 
 ### Before you update
