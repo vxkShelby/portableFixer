@@ -278,6 +278,13 @@ def test_elevated_the_copy_goes_to_an_administrators_folder_or_nowhere(engine, t
         rust_engine.verified_copy(engine.base)
 
 
+def test_an_engine_that_does_not_know_the_action_is_replaced(engine):
+    lines = []
+    assert engine("unknown").run(lines.append) == rust_engine.REFUSED_EXIT_CODE
+    assert "python ran" not in lines
+    assert engine("ok").run() == 0 and engine.starts() == 2
+
+
 # --- cli.forward: PortableFix.exe's own command line ------------------------
 
 FAKE_COMMAND = """import json, sys
@@ -373,6 +380,16 @@ def test_python_does_it_when_pfx_cannot_be_used(forward):
     forward.shim.Popen = blocked
     code, [line] = forward("--list-actions")
     assert code is None and "blocked by policy" in line
+
+
+@pytest.mark.parametrize("code, falls_back", [(0xC0000135, True), (0xC0000142, True), (0xC0000022, True), (0xC0000005, False), (0, False), (1, False)])
+def test_a_silent_pfx_is_replaced_only_when_windows_could_not_load_it(forward, monkeypatch, code, falls_back):
+    monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code, ""))
+    got, [line] = forward("--list-actions")
+    assert (got, f"{code:#x}" in line) == (None if falls_back else cli.EXIT_ERROR, True)
+    # Something said, or an error: it ran.
+    monkeypatch.setattr(rust_engine, "run_command_line", lambda *a: (code or 1, "why"))
+    assert forward("--list-actions")[0] == cli.EXIT_ERROR
 
 
 def test_a_pfx_that_dies_is_an_error_and_is_not_run_again(forward):

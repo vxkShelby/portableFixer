@@ -149,11 +149,11 @@ impl Settings {
         }
     }
 
-    /// `dataclasses.asdict`, in the order Python writes the keys.
+    /// `dataclasses.asdict`, in the order Python writes the keys; `rust_engine` only when it is off.
     fn to_value(&self) -> Value {
         let text = |s: &String| Value::Str(s.clone());
         let list = |items: &[String]| Value::Seq(items.iter().map(text).collect());
-        let fields = [
+        let mut fields = vec![
             ("language", text(&self.language)),
             ("dry_run", Value::Bool(self.dry_run)),
             ("winget_ignored_ids", list(&self.winget_ignored_ids)),
@@ -179,8 +179,10 @@ impl Settings {
             ("home_mode", Value::Bool(self.home_mode)),
             ("theme", text(&self.theme)),
             ("last_host", text(&self.last_host)),
-            ("rust_engine", Value::Bool(self.rust_engine)),
         ];
+        if !self.rust_engine {
+            fields.push(("rust_engine", Value::Bool(false)));
+        }
         Value::Map(fields.into_iter().map(|(key, value)| (Value::Str(key.into()), value)).collect())
     }
 

@@ -204,5 +204,8 @@ def save_settings(base_dir: Path, settings: Settings) -> None:
     # Write-then-rename so a crash or a yanked USB stick mid-write leaves the
     # previous settings.json intact instead of a truncated file.
     tmp_path = path.with_name(path.name + ".tmp")
-    tmp_path.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
+    data = asdict(settings)
+    if settings.rust_engine:
+        del data["rust_engine"]  # only the user's "off" is saved, so a release can still change the default
+    tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp_path, path)

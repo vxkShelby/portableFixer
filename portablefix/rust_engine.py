@@ -53,6 +53,10 @@ START_TIMEOUT_SEC = 60
 STOP_TIMEOUT_SEC = 10
 # What pfx itself uses for a run its gate refused (pfx-core/src/exec.rs).
 REFUSED_EXIT_CODE = -5
+# Exit codes with which Windows ends a program it could not load: access denied, not
+# a valid image, a missing DLL, ordinal or entry point, a DLL that failed to start,
+# a file the code integrity policy refuses. Not one instruction of main ran.
+NOT_LOADED = {0xC0000022, 0xC000007B, 0xC0000135, 0xC0000138, 0xC0000139, 0xC0000142, 0xC0000428}
 
 
 class EngineUnavailable(Exception):
@@ -405,6 +409,10 @@ class EngineRun(PlanRun):
                 self.captured_output.append(reply["text"])
                 emit(reply["text"])
             elif kind == "error" and reply["code"] != "internal_error":
+                if reply["code"] == "unknown_action":
+                    # The window has it: this engine read another catalog. The next action starts a new one.
+                    self._engine.busy = False
+                    self._engine.stop()
                 return self._refused(reply["text"], emit)
             elif kind == "error":
                 self._lost(f"The Rust engine failed ({reply['text']})")

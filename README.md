@@ -156,6 +156,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   integrite sa zobrazí aj tak; ako správca z USB kľúča alebo z inštalácie
   pre jedného používateľa sa toto nastavenie ignoruje). Spustené zo zdrojákov (`python main.py`) sa
   nič neblokuje.
+- **Engine:** akcie bežia cez `App\pfx.exe` (Rust). Ak chcete doterajší
+  engine v Pythone, dajte do `Data/settings.json` ručne `"rust_engine": false`.
 - **HTML report:** v jazyku aplikácie, so súhrnom zlyhaných akcií (odkazy
   priamo na detail), prehľadom podľa modulov/kategórií, filtrom
   (všetky / len zlyhané / len zmeny) a vyhľadávaním. Tlačidlo **Tlačiť /

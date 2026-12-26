@@ -157,6 +157,8 @@ PowerShell.
   administrator from a USB stick or a per-user install the setting is
   ignored). Run from source
   (`python main.py`) nothing is blocked.
+- **Engine:** actions run through `App\pfx.exe` (Rust). To use the previous
+  Python engine, put `"rust_engine": false` into `Data/settings.json` by hand.
 - **HTML report:** in the app's language, with a failed-actions summary
   (links straight to the details), a per-module/category overview, filters
   (all / failed only / changes only) and search. **Print / save as PDF**

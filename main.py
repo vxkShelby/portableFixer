@@ -97,13 +97,14 @@ def _trusted_font_paths(base_dir: Path) -> list[Path]:
 
 def _update_status_message(install_dir, language: str) -> str | None:
     """What to tell the user about an update that ran while no app was open
-    to report on it (the detached swap script), or None. Recovery runs
-    first, and before MainWindow loads Modules/: a swap interrupted by a
-    pulled USB stick can leave Modules/ stranded as Modules.old."""
-    restored = updater.recover_interrupted_swap(install_dir)
+    to report on it (the detached swap script), or None. Runs before
+    MainWindow loads Modules/: a swap interrupted by a pulled USB stick is
+    finished when the new exe is in place, otherwise it can have left
+    Modules/ stranded as Modules.old."""
     status = updater.consume_update_status(install_dir)
-    if status == updater.UPDATE_STATUS_IN_PROGRESS and not restored and updater.finish_interrupted_swap(install_dir):
-        status = updater.UPDATE_STATUS_OK
+    if status == updater.UPDATE_STATUS_IN_PROGRESS and updater.finish_interrupted_swap(install_dir):
+        return None
+    restored = updater.recover_interrupted_swap(install_dir)
     key = updater.update_status_message_key(status, restored)
     if key is None:
         return None
@@ -331,7 +332,8 @@ def _main_cli() -> int:
     if not _acquire_single_instance_lock():
         return cli.run(sys.argv, deps=beside_a_window)
     # As the window does: a swap cut short can leave Modules\ as Modules.old.
-    updater.recover_interrupted_swap(get_base_dir())
+    if not (updater.swap_in_progress(get_base_dir()) and updater.finish_interrupted_swap(get_base_dir())):
+        updater.recover_interrupted_swap(get_base_dir())
     code = cli.forward(sys.argv, before_start=_release_single_instance_lock)
     if code is not None:
         return code

@@ -47,7 +47,7 @@ fn flag(value: &Value, key: &str) -> bool {
     value.get(key) == Some(&Value::Bool(true))
 }
 
-/// Every field is in the saved file, so equal bytes mean equal values, and
+/// Every field is in the saved file (no `rust_engine`: on), so equal bytes mean equal values, and
 /// Python reads back from Rust's file what it reads from its own.
 #[test]
 fn settings_are_read_and_saved_like_python() {

@@ -50,6 +50,9 @@ for line in sys.stdin:
     if action == "refused":
         say(type="error", seq=seq, code="refused", text="refused: not today")
         continue
+    if action == "unknown":
+        say(type="error", seq=seq, code="unknown_action", text="unknown action")
+        continue
     if action == "bug":
         say(type="error", seq=seq, code="internal_error", text="oops")
         sys.exit(1)

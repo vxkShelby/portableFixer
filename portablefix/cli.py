@@ -666,9 +666,13 @@ def forward(argv: list[str], before_start=lambda: None) -> int | None:
         if not as_json:
             say(f"[PortableFix] The Rust engine cannot be used ({exc}) - the Python engine does it.")
         return None
-    if EXIT_OK <= code <= EXIT_FROM_TEMP and (said or not errors):
+    if code in rust_engine.NOT_LOADED and not said and not errors:
+        if not as_json:
+            say(f"[PortableFix] pfx.exe does not start on this PC (exit {code:#x}) - the Python engine does it.")
+        return None
+    if EXIT_OK <= code <= EXIT_FROM_TEMP and said:
         return code
-    # It died, or said nothing but an error. Not done again here: part of it may have run.
+    # It died, or said nothing (every command says something). Not done again here: part of it may have run.
     line = f"[PortableFix] pfx.exe ended unexpectedly (exit {code:#x}) - what it had started is in Logs. {errors}".rstrip()
     say(json.dumps({"exit_code": EXIT_ERROR, "messages": [line]}, indent=2) if as_json else line)
     return EXIT_ERROR

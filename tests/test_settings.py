@@ -51,6 +51,7 @@ def test_the_rust_engine_is_on_unless_the_file_says_otherwise(tmp_path):
         assert settings.rust_engine is on, data
         save_settings(tmp_path, settings)
         assert load_settings(tmp_path).rust_engine is on, data
+        assert json.loads(settings_path(tmp_path).read_text(encoding="utf-8")).get("rust_engine") is (None if on else False)
 
 
 def _write_raw(tmp_path, payload: str):
