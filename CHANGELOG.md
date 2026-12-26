@@ -21,6 +21,14 @@ this repository.
   System Protection off and delete its restore points, switch a Windows feature
   back, or import old Chrome, Edge or Windows Update policies. A backup now counts
   for 12 hours, as in the security actions. Old policy exports stay on the disk.
+  The other side of this: when an action is run again on a later day, the
+  `undo.ps1` of the earlier day may no longer revert it. If you want the older
+  state back, run that undo before you run the action again.
+- **Running an action twice in one visit keeps the first backup.** After a first
+  run that only partly worked, a second run of "Disable telemetry services" or
+  "Disable CEIP and Compatibility Appraiser tasks" saved the half-changed state,
+  and undo left some of them off. "Clear Chrome/Edge policy keys" replaced its
+  first export, also with that of another user of the same PC.
 - **Undo of "Enable firewall on all profiles" works.** It always failed before.
 - **Undo of the debloat policies restores the previous value** (telemetry,
   widgets, Copilot, Recall, activity history, location, Spotlight, tailored

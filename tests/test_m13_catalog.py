@@ -540,6 +540,45 @@ def test_m13_diagtrack_backup_of_an_earlier_visit_is_not_undone(tmp_path):
     assert "START" not in result.stdout and "SET Automatic" not in result.stdout
 
 
+def test_m13_diagtrack_rerun_after_a_partial_run_keeps_the_original_state(tmp_path):
+    action = _m13_action("debloat_disable_diagtrack")
+
+    def stubs(diagtrack):
+        return [
+            f"function Get-Service {{ [CmdletBinding()] param($Name) [pscustomobject]@{{ Name = $Name; StartType = $(if ($Name -eq 'DiagTrack') {{ '{diagtrack}' }} else {{ 'Manual' }}) }} }}",
+            "function Get-ItemProperty { [CmdletBinding()] param([Parameter(Position=0)] $Path, $Name) }",
+            "function Stop-Service { [CmdletBinding()] param($Name, [switch] $Force) }",
+            "function Start-Service { [CmdletBinding()] param($Name) }",
+            "function Set-Service { [CmdletBinding()] param($Name, $StartupType) [Console]::Out.WriteLine('SET ' + $Name + ' ' + $StartupType) }",
+        ]
+
+    stubbed = ("Get-Service", "Get-ItemProperty", "Stop-Service", "Start-Service", "Set-Service")
+    _run_with_stubs(tmp_path, action.command, stubs("Automatic"), stubbed)
+    # DiagTrack was disabled, dmwappushservice could not be: the second run sees a mix.
+    result, _ = _run_with_stubs(tmp_path, action.command, stubs("Disabled"), stubbed)
+    assert "kept for undo" in result.stdout, result.stdout + result.stderr
+    result, _ = _run_with_stubs(tmp_path, action.undo_command, stubs("Disabled"), stubbed)
+    assert "SET DiagTrack Automatic" in result.stdout and "SET dmwappushservice Manual" in result.stdout, result.stdout + result.stderr
+
+
+def test_m13_ceip_rerun_after_a_partial_run_keeps_the_original_state(tmp_path):
+    action = _m13_action("debloat_disable_ceip_tasks")
+
+    def stubs(consolidator):
+        return [
+            f"function Get-ScheduledTask {{ [CmdletBinding()] param($TaskPath, $TaskName) [pscustomobject]@{{ State = $(if ($TaskName -eq 'Consolidator') {{ '{consolidator}' }} else {{ 'Ready' }}) }} }}",
+            "function Disable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) }",
+            "function Enable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) [Console]::Out.WriteLine('ENABLE ' + $TaskName) }",
+        ]
+
+    stubbed = ("Get-ScheduledTask", "Disable-ScheduledTask", "Enable-ScheduledTask")
+    _run_with_stubs(tmp_path, action.command, stubs("Ready"), stubbed)
+    result, _ = _run_with_stubs(tmp_path, action.command, stubs("Disabled"), stubbed)
+    assert "kept for undo" in result.stdout, result.stdout + result.stderr
+    result, _ = _run_with_stubs(tmp_path, action.undo_command, stubs("Disabled"), stubbed)
+    assert "ENABLE Consolidator" in result.stdout and "Restored 7 task(s)" in result.stdout, result.stdout + result.stderr
+
+
 # --- debloat_remove_onedrive: refuses over-the-shoulder, checks the exit code -
 
 IDENTITY_CALL = "[Security.Principal.WindowsIdentity]::GetCurrent()"
