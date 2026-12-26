@@ -107,7 +107,7 @@ def made_up_state(state: Path) -> None:
         write(backups / "undo.ps1", "\ufeffCopy-Item 'C:\\Users\\jnovak\\x'\r\n".encode())
     if rng.random() < 0.5:
         logs = backups / "scanners" / rng.choice(["msert_scan", "KVRT"]) / "logs"
-        found = "Threat in C:\\Users\\jnovak\\a.exe\r\nUser: Jan Novak \u0159" + rng.choice(["", "\U0001f601", "\U0001f600"])
+        found = "Threat in C:\\Users\\jnovak\\a.exe\r\nUser: Jan Novak \u0159" + rng.choice(["", "\u2026 \u2022\u2122\u2500", "\U0001f601", "\U0001f600"])
         for name, encoding in (("b.log", "utf-8"), ("A.txt", "utf-8-sig"), ("c.log", "utf-16"), ("\u017elt\u00fd.log", "cp1250")):
             write(logs / name, found.encode(encoding, errors="replace"))
         write(logs / "d.log", b"\xfe\xff" + found.encode("utf-16-be") + b"x")

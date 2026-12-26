@@ -298,7 +298,7 @@ WAKE_ROWS = [("HID\\VID_046D&PID_C54D&MI_00\\7&1D4C56D6&0&0000_0", True), ("PCI\
              ("USB\\ROOT_HUB30\\4&2_0", False)]
 
 
-def _run_fix(tmp_path, script, *, setting=None, ac=1, dc=2, powercfg_exit=0):
+def _run_fix(tmp_path, script, *, setting=None, ac=1, dc=2, powercfg_exit=0, others=(), plans_fail=False):
     """Stateful stubs: the wake list lives in $global:W, Set-CimInstance flips it;
     the power plan has one AC and one DC index of `setting`."""
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -309,11 +309,14 @@ def _run_fix(tmp_path, script, *, setting=None, ac=1, dc=2, powercfg_exit=0):
                      for n, e in WAKE_ROWS)
     idx = (f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN}}}\\AC\\{{{setting}}}'; SettingIndexValue = {ac} }}, "
            f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerSettingDataIndex\\{{{PLAN}}}\\DC\\{{{setting}}}'; SettingIndexValue = {dc} }}")
+    plans = ", ".join(f"[pscustomobject]@{{ InstanceID = 'Microsoft:PowerPlan\\{{{p}}}'; IsActive = ${str(p == PLAN).lower()} }}"
+                      for p in (*others, PLAN))
+    plan_answer = "throw 'WMI broken'" if plans_fail else plans
     stubs = [
         f"$global:W = @({rows})",
         "function Get-CimInstance { [CmdletBinding()] param([string] $Namespace, [string] $ClassName, [string] $Filter) "
         "if ($ClassName -eq 'MSPower_DeviceWakeEnable') { $global:W } "
-        f"elseif ($ClassName -eq 'Win32_PowerPlan') {{ [pscustomobject]@{{ InstanceID = 'Microsoft:PowerPlan\\{{{PLAN}}}'; IsActive = $true }} }} "
+        f"elseif ($ClassName -eq 'Win32_PowerPlan') {{ {plan_answer} }} "
         f"else {{ @({idx}) }} }}",
         "function Set-CimInstance { [CmdletBinding()] param($InputObject, [hashtable] $Property) "
         f"Add-Content -Path {_q(str(log))} -Value ('set ' + $InputObject.InstanceName + ' ' + $Property.Enable); "
@@ -446,9 +449,68 @@ def test_power_setting_fix_keeps_every_plan_changed_in_the_visit(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     assert json.loads(bk.read_text(encoding="utf-8-sig")) == [{"Plan": other, "AC": 2, "DC": 1}, {"Plan": PLAN, "AC": 1, "DC": 0}]
     (tmp_path / "calls.log").unlink()
-    undone, calls, _ = _run_fix(tmp_path, action.undo_command, setting=setting)
+    undone, calls, _ = _run_fix(tmp_path, action.undo_command, setting=setting, others=[other])
     assert undone.returncode == 0, undone.stdout + undone.stderr
     assert [c.split(" ", 2)[1] + " " + c.split(" ")[2] + " " + c.split(" ")[-1] for c in calls] == [
         f"/setacvalueindex {other} 2", f"/setdcvalueindex {other} 1", f"/setacvalueindex {PLAN} 1",
-        f"/setdcvalueindex {PLAN} 0", f"/setactive {other} {other}"]
+        f"/setdcvalueindex {PLAN} 0", f"/setactive {PLAN} {PLAN}"]
     assert not bk.exists()
+
+
+POWER_IDS = ["wake_timers_disable", "usb_selective_suspend_disable"]
+OTHER = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+
+
+def _saved(tmp_path, action_id, entries, hours_old=0):
+    bk = tmp_path / "ProgramData" / "PortableFix" / f"{action_id}_backup.json"
+    bk.parent.mkdir(parents=True)
+    bk.write_text(json.dumps(entries), encoding="utf-8")
+    stamp = bk.stat().st_mtime - hours_old * 3600
+    os.utime(bk, (stamp, stamp))
+    return bk
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+def test_power_setting_undo_of_an_inactive_plan_does_not_switch_the_active_one(tmp_path, action_id):
+    bk = _saved(tmp_path, action_id, [{"Plan": OTHER, "AC": 2, "DC": 1}])
+    undone, calls, _ = _run_fix(tmp_path, _action(action_id).undo_command, others=[OTHER])
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert len(calls) == 2 and not [c for c in calls if "/setactive" in c]
+    assert not bk.exists()
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+def test_power_setting_undo_skips_a_deleted_plan(tmp_path, action_id):
+    bk = _saved(tmp_path, action_id, [{"Plan": OTHER, "AC": 2, "DC": 1}, {"Plan": PLAN, "AC": 1, "DC": 1}])
+    undone, calls, _ = _run_fix(tmp_path, _action(action_id).undo_command)
+    assert undone.returncode == 0, undone.stdout + undone.stderr
+    assert f"Power plan {OTHER} does not exist any more - skipped." in undone.stdout
+    assert len(calls) == 3 and all(PLAN in c for c in calls)
+    assert not bk.exists()
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+def test_power_setting_undo_keeps_the_backup_when_the_plans_cannot_be_read(tmp_path, action_id):
+    bk = _saved(tmp_path, action_id, [{"Plan": PLAN, "AC": 1, "DC": 1}])
+    undone, calls, _ = _run_fix(tmp_path, _action(action_id).undo_command, plans_fail=True)
+    assert undone.returncode != 0 and "nothing changed" in undone.stdout
+    assert calls == [] and bk.exists()
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+@pytest.mark.parametrize("now", [1, 0])
+def test_power_setting_fix_keeps_other_plans_saved_in_an_earlier_visit(tmp_path, action_id, now):
+    # The backup is the only copy of the client's values for the other plan.
+    setting = "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"
+    other = {"Plan": OTHER, "AC": 2, "DC": 1}
+    bk = _saved(tmp_path, action_id, [other, {"Plan": PLAN, "AC": 2, "DC": 2}], hours_old=13)
+    run, _, _ = _run_fix(tmp_path, _action(action_id).command, setting=setting, ac=now, dc=now)
+    assert run.returncode == 0, run.stdout + run.stderr
+    prior = 1 if now else 2  # already off: the values saved earlier stay the ones to go back to
+    assert json.loads(bk.read_text(encoding="utf-8-sig")) == [other, {"Plan": PLAN, "AC": prior, "DC": prior}]
+
+
+@pytest.mark.parametrize("action_id", POWER_IDS)
+def test_power_setting_description_says_undo_also_restores_earlier_visits(action_id):
+    action = _action(action_id)
+    assert "pri skorších návštevách" in action.description_sk and "in earlier visits" in action.description_en

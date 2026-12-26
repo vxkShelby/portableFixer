@@ -230,6 +230,17 @@ this repository.
   for the Windows version, which could crash the whole app.
 - An update no longer loses its outcome, or its "ready" signal, when another
   program such as an antivirus reads that file at the same moment.
+- Undo of "Turn wake timers off" and "Turn USB selective suspend off" no longer
+  switches the active power plan and skips plans that were deleted since; before,
+  a deleted plan made it fail every time. The descriptions say that undo also
+  restores other plans changed in earlier visits.
+- A client package with "Redact for the client" keeps UTF-16 scanner logs that
+  contain characters such as …, • or ™. They were left out as not readable.
+- A report of a visit without actions prints its technical record too.
+- The descriptions of "Remove offline/ghost printers" and "Reset entire print
+  system" say that undo also re-adds printers removed in earlier visits.
+- Autorun, disk health, battery, hosts file and device wake actions also work on
+  a PC with the Windows FIPS policy, which blocked the way they computed a hash.
 
 ## 1.25.0 - 2026-12-23
 
