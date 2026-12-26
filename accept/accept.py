@@ -1168,8 +1168,17 @@ def gui(tag):
         in_name = any(a in made[-1].name.lower() for a in accounts)
         check("client package: no account or PC name in the report, the log, the README and the file name",
               not in_name and not [x for x in hits if x[0] != "undo.ps1"], f"{made[-1].name} {hits[:10]}")
-        # Documented as left unchanged, and still what the owner's checklist asks for: reported as it is.
         check("client package: no account or PC name in undo.ps1", not [x for x in hits if x[0] == "undo.ps1"], hits[:10])
+        # Masking must not break the client's copy: the same change again, reverted by the packaged script.
+        hive, key, name = values[0]
+        before = reg_value(hive, key, name)
+        with winreg.OpenKey(hive, key, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, 38)
+        with zipfile.ZipFile(made[-1]) as z:
+            (WORK / "package_undo.ps1").write_bytes(z.read("undo.ps1"))
+        code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WORK / "package_undo.ps1"])
+        check("client package: its undo.ps1 still restores the PC", before[0] != 38 and code == 0 and reg_value(hive, key, name) == before
+              and "FAILED" not in text, f"{before} {reg_value(hive, key, name)} {code} {text}")
 
     attempt("window, MODERATE action", live)
 
