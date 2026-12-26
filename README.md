@@ -722,8 +722,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
   nemaže; staršie ako 14 dní appka pri štarte odstráni. Aktualizácia
   spustená s právami správcu zapisuje do
   `C:\Windows\Temp\PortableFixUpdateLog-*` (čistí ich `system_temp`).
-- **Tichý režim (bez siete na pozadí):** prepínač nad panelom
-  systémových informácií, uložený v `Data/settings.json`
+- **Tichý režim (bez siete na pozadí):** prepínač v časti Nastavenia ›
+  Aktualizácie a sieť, uložený v `Data/settings.json`
   (`quiet_mode`, predvolene vypnutý). Keď je zapnutý, appka sama od
   seba nekontaktuje sieť: vypne ping na 8.8.8.8 každé 4 s, kontrolu
   VPN (powershell.exe každých 60 s), kontrolu aktualizácií na GitHube

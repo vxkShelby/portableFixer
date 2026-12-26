@@ -597,11 +597,11 @@ class LayoutMixin:
         menu = QMenu(self.page_select_button)
         self.page_select_all_action = menu.addAction(self._t("shell_page_select_shown"))
         self.page_select_all_action.triggered.connect(
-            lambda _checked=False: self._apply_selection(self._shown_ids(self._page_action_ids()), "all"))
+            lambda _checked=False: self._select_shown("all"))
         self.page_select_safe_action = menu.addAction(
             self._t("select_risk_only").format(risk=self._risk_text(RiskLevel.SAFE)))
         self.page_select_safe_action.triggered.connect(
-            lambda _checked=False: self._apply_selection(self._shown_ids(self._page_action_ids()), RiskLevel.SAFE.value))
+            lambda _checked=False: self._select_shown(RiskLevel.SAFE.value))
         menu.addSeparator()
         self.page_select_none_action = menu.addAction(self._t("shell_page_select_none"))
         self.page_select_none_action.triggered.connect(
@@ -624,6 +624,9 @@ class LayoutMixin:
         self.risk_clear_button = self._make_selection_button(
             self._t("shell_risk_clear"), lambda: self.risk_filter.setCurrentIndex(0))
         row.addWidget(self.risk_clear_button)
+        self.show_all_button = self._make_selection_button(
+            self._t("shell_show_all"), lambda: self._show_selected_only(False))
+        row.addWidget(self.show_all_button)
         box.setHidden(True)
         self._search_empty_box = box
         return box
@@ -783,7 +786,6 @@ class LayoutMixin:
             label.setObjectName("sectionHeading")
             return label
 
-        self.job_summary_label = None
         if not self.settings.home_mode:
             job_row = QHBoxLayout()
             job_row.addWidget(heading(self._t("shell_job_heading")))
@@ -834,6 +836,7 @@ class LayoutMixin:
         self._health_tiles: dict = {}
         self._module_groups: dict[str, _ModuleGroup] = {}
         self.hw_checklist = None
+        self.job_summary_label = None  # the Home view builds no Job page
         self._action_risk_badges: dict[str, QLabel] = {}
         self._row_alignment_groups: list[list[str]] = []
         for category in self._categories_order:
@@ -973,10 +976,16 @@ class LayoutMixin:
         self.global_select_none_button.triggered.connect(
             lambda _checked=False: self._apply_selection(list(self._action_checkboxes), "none"))
         self.global_select_none_button.setEnabled(False)
-        menu.aboutToShow.connect(lambda: self.show_selected_action.setChecked(self._selected_only))
+        menu.aboutToShow.connect(self._sync_show_selected_action)
         button.setMenu(menu)
         self._selection_menu = menu
         return button
+
+    def _sync_show_selected_action(self) -> None:
+        self.show_selected_action.setChecked(self._selected_only)
+        # With nothing ticked any more it is still the way out of that list.
+        self.show_selected_action.setEnabled(
+            self._selected_only or any(cb.isChecked() for cb in self._action_checkboxes.values()))
 
     def _fill_load_preset_menu(self) -> None:
         menu = self._load_preset_menu
