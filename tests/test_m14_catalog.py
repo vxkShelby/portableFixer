@@ -979,6 +979,12 @@ def test_remove_offline_printers_rerun_merges_the_visits_backup_and_undo_consume
         "Stara Kyocera", "Zaseknuta", "Kancelaria HP"]
 
 
+@pytest.mark.parametrize("action_id", [OFFLINE_ID, "print_reset_print_system"])
+def test_description_says_undo_also_re_adds_printers_of_earlier_visits(action_id):
+    action = _action(action_id)
+    assert "pri skorších návštevách" in action.description_sk and "in earlier visits" in action.description_en
+
+
 def test_remove_offline_printers_exits_non_zero_when_every_removal_failed(tmp_path):
     program_data = tmp_path / "ProgramData"
     program_data.mkdir()

@@ -830,6 +830,17 @@ def test_scanner_logs_are_masked_in_every_encoding(tmp_path, encoding):
     assert files["scanners/kvrt_scan/scan.log"] == b"Threat in C:\\Users\\<user>\\a.exe\n"
 
 
+@pytest.mark.parametrize("encoding, mark", [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-16-le", b"")])
+def test_utf16_scanner_log_with_typographic_characters_is_kept_and_masked(encoding, mark):
+    # Both bytes of these are printable ASCII (U+2026), or the low one is NUL (U+2500).
+    text = "Scanning\u2026 \u2022 Tool\u2122 \u2500\u2500 C:\\Users\\jnovak\\a.exe"
+    assert handoff._decode_scanner_log(mark + text.encode(encoding)) == text
+    # A name in 8-bit text in between is still never let through, at either alignment.
+    for foreign in (b" & jnovak ", b" & Jo ", b" &  Jo  ", b"& 10 "):
+        foreign += b" " * (len(foreign) % 2)
+        assert handoff._decode_scanner_log(mark + text.encode(encoding) + foreign) is None
+
+
 def test_torn_audit_line_with_an_emoji_does_not_fail_the_redacted_package(tmp_path):
     # Half of an escaped surrogate pair cannot be encoded as UTF-8.
     state = tmp_path / "state"

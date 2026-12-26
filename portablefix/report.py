@@ -813,6 +813,17 @@ _JS = """
     var d = a && document.getElementById(a.getAttribute('href').slice(1));
     while (d) { if (d.tagName === 'DETAILS') d.open = true; d = d.parentElement; }
   });
+  // Browsers without ::details-content would print collapsed output - open
+  // every <details> for the printout and restore the user's state afterwards.
+  var reopened = [];
+  window.addEventListener('beforeprint', function () {
+    reopened = Array.prototype.slice.call(document.querySelectorAll('details:not([open])'));
+    reopened.forEach(function (d) { d.open = true; });
+  });
+  window.addEventListener('afterprint', function () {
+    reopened.forEach(function (d) { d.open = false; });
+    reopened = [];
+  });
   var bar = document.getElementById('pf-toolbar');
   if (!bar) return;
   var cards = Array.prototype.slice.call(document.querySelectorAll('.card[data-status]'));
@@ -852,17 +863,6 @@ _JS = """
     if (!a) return;
     var target = document.getElementById(a.getAttribute('href').slice(1));
     if (target && target.hidden) { mode = 'all'; search.value = ''; apply(); }
-  });
-  // Browsers without ::details-content would print collapsed output - open
-  // every <details> for the printout and restore the user's state afterwards.
-  var reopened = [];
-  window.addEventListener('beforeprint', function () {
-    reopened = Array.prototype.slice.call(document.querySelectorAll('details:not([open])'));
-    reopened.forEach(function (d) { d.open = true; });
-  });
-  window.addEventListener('afterprint', function () {
-    reopened.forEach(function (d) { d.open = false; });
-    reopened = [];
   });
   bar.hidden = false;
   apply();

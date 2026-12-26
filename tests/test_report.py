@@ -2098,3 +2098,10 @@ def test_link_into_the_folded_record_opens_it(tmp_path):
     from portablefix.report import _JS
 
     assert "d.tagName === 'DETAILS'" in _JS and _JS.index("a[href^=\"#\"]") < _JS.index("if (!bar) return;")
+
+
+def test_printing_opens_the_folded_record_also_in_a_report_without_actions():
+    # No actions, no toolbar: the script stops at the check for it.
+    from portablefix.report import _JS
+
+    assert _JS.index("'beforeprint'") < _JS.index("'afterprint'") < _JS.index("if (!bar) return;")

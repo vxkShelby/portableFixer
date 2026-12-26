@@ -619,7 +619,8 @@ def _unescape_json_text(text: str) -> str:
 def _decode_scanner_log(data: bytes) -> str | None:
     """The text of a scanner log, or None unless it is surely UTF-8 or
     UTF-16: in text decoded wrongly, or in part, no pattern matches and names
-    stay readable."""
+    stay readable. So no legacy code page either: ANSI (cp1250) and OEM
+    (cp852) text both decode without an error, only one of them correctly."""
     if data.startswith(codecs.BOM_UTF16_LE):
         encoding, data = "utf-16-le", data[2:]
     elif data.startswith(codecs.BOM_UTF16_BE):
@@ -634,12 +635,14 @@ def _decode_scanner_log(data: bytes) -> str | None:
     else:
         encoding = "utf-8-sig"
     if encoding != "utf-8-sig":
-        first, second = data[::2], data[1::2]
-        # A NUL on the wrong side: shifted by a byte, or the other byte order.
+        low, high = (data[::2], data[1::2]) if encoding == "utf-16-le" else (data[1::2], data[::2])
+        # A NUL as the low byte: shifted by a byte, or the other byte order.
         # (Also a real U+xx00, as in some emoji: left out rather than guessed.)
-        # Two ASCII letters in one unit: 8-bit text in between.
-        if 0 in (first if encoding == "utf-16-le" else second) or any(
-            32 <= a < 127 and 32 <= b < 127 for a, b in zip(first, second)
+        # Two ASCII characters in one unit: 8-bit text in between, even after
+        # a byte order mark. U+20xx-27xx (… • ™ ─) is real text: read as 8-bit,
+        # its high byte is a space or a mark, never a letter or digit of a name.
+        if any(
+            not 0x20 <= hi <= 0x27 and (lo == 0 or (32 <= lo < 127 and 32 <= hi < 127)) for lo, hi in zip(low, high)
         ):
             return None
     try:

@@ -500,7 +500,7 @@ fn newlines(text: &str) -> String {
 
 /// `_decode_scanner_log`: the text of a scanner log, None unless it is surely
 /// UTF-8 or UTF-16: in text decoded wrongly, or in part, no pattern matches
-/// and names stay readable.
+/// and names stay readable. So no legacy code page either.
 fn decode_scanner_log(data: &[u8]) -> Option<String> {
     let (little, data) = match data {
         [0xff, 0xfe, rest @ ..] => (true, rest),
@@ -521,11 +521,15 @@ fn decode_scanner_log(data: &[u8]) -> Option<String> {
         }
     };
     let (pairs, []) = data.as_chunks::<2>() else { return None };
-    // A NUL on the wrong side: shifted by a byte, or the other byte order.
+    // A NUL as the low byte: shifted by a byte, or the other byte order.
     // (Also a real U+xx00, as in some emoji: left out rather than guessed.)
-    // Two ASCII letters in one unit: 8-bit text in between.
-    let wrong = usize::from(!little);
-    if pairs.iter().any(|pair| pair[wrong] == 0 || pair.iter().all(|b| (32..127).contains(b))) {
+    // Two ASCII characters in one unit: 8-bit text in between, even after a
+    // byte order mark. U+20xx-27xx (… • ™ ─) is real text: read as 8-bit,
+    // its high byte is a space or a mark, never a letter or digit of a name.
+    let low = usize::from(!little);
+    if pairs.iter().any(|pair| {
+        !(0x20..=0x27).contains(&pair[1 - low]) && (pair[low] == 0 || pair.iter().all(|b| (32..127).contains(b)))
+    }) {
         return None;
     }
     let unit = if little { u16::from_le_bytes } else { u16::from_be_bytes };
