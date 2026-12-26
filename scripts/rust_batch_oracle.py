@@ -445,7 +445,7 @@ def _audit(state: Path) -> list[dict]:
 def _compare_round(first: Path, rust: Path, last: Path) -> tuple[list[str], dict[str, list[str]]]:
     """The audit log and the --json object of Rust against the Python runs
     before and after it, and the parts of the report: the same entries in the same order, every field equal
-    but the times and the run id. Command output holds times and counters: where
+    but the times, the run id and the engine's mark. Command output holds times and counters: where
     the two Python runs differ, Rust must have every line that both have.
     Returns what differs, and by action the command output that does."""
     problems, output = [], {}
@@ -462,9 +462,11 @@ def _compare_round(first: Path, rust: Path, last: Path) -> tuple[list[str], dict
     identical = 0
     for before, ours, after in zip(*logs):
         name = ours["action_id"]
+        if (before.get("engine_run"), ours.get("engine_run")) != (None, ours["run_id"]):
+            problems.append(f"{name}: engine_run {ours.get('engine_run')!r}, python {before.get('engine_run')!r}")
         for field in before.keys() | ours.keys():
             a, r, b = before.get(field), ours.get(field), after.get(field)
-            if field in ("timestamp", "run_id", "duration_sec") or r in (a, b):
+            if field in ("timestamp", "run_id", "duration_sec", "engine_run") or r in (a, b):
                 continue
             if field == "output" and name != "batch_duration":
                 case = [{"exit_code": 0, "check_state": None, "skipped": False, "captured": (x or "").split("\n")} for x in (a, r, b)]
