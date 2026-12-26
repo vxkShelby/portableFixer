@@ -386,6 +386,7 @@ def _audit_lines() -> list:
     ]
     entries[0].duration_sec = round(12.3456, 2)
     entries[1].duration_sec = 0.0001
+    entries.append(dataclasses.replace(entries[0], engine_run="20260924T100001-ffff1111"))
     lines = [audit_log.entry_line(e) for e in entries]
     # An older line without the later fields: read with the defaults.
     lines.append(json.dumps({k: v for k, v in json.loads(lines[0]).items()
@@ -408,7 +409,7 @@ def phase2(tmp: Path, modules) -> dict:
         "undo_script": _undo_script_cases(tmp),
         "hostname": socket.gethostname(),
         # [line, what Python writes back after reading it]
-        "audit_lines": [[line, json.dumps(dataclasses.asdict(audit_log.AuditEntry(**json.loads(line))))]
+        "audit_lines": [[line, audit_log.entry_line(audit_log.AuditEntry(**json.loads(line)))]
                         for line in _audit_lines()],
         "item_lines": ITEM_LINES,
         "item_ids_parsed": [i.id for i in items_mod.parse_items(ITEM_LINES)],
@@ -859,7 +860,7 @@ def check_audit(path: Path) -> int:
     lines = path.read_text(encoding="utf-8").splitlines()
     for line in lines:
         entry = audit_log.AuditEntry(**json.loads(line))
-        again = json.dumps(dataclasses.asdict(entry))
+        again = audit_log.entry_line(entry)
         if again != line:
             print(f"audit line differs after a Python round trip:\n  rust:   {line}\n  python: {again}")
             return 1

@@ -10073,6 +10073,8 @@ def test_the_engine_gets_no_restart_and_nothing_while_the_setting_is_off(qtbot, 
 
 
 def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     from portablefix import action_service, rust_engine
 
     window = _review_window(qtbot, tmp_path, monkeypatch, "run_engine_record")
@@ -10080,6 +10082,7 @@ def test_what_the_engine_reports_goes_into_the_windows_own_record(qtbot, tmp_pat
 
     def run(self, emit):
         self.captured_output, self.engine_run_id = ["from the engine"], "engine-1"
+        self._engine = SimpleNamespace(send=lambda *args, **fields: None)
         self.undo = action_service.UndoOutcome(steps=["Write-Output 'engine-undo'"])
         self.recorded = self._job.action.id != "tweak_one"
         return 0
