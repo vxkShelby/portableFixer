@@ -5,7 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCENARIOS = "portable-ntfs portable-fat32 portable-exfat setup engine defender interrupted drives fips gui probe".split()
+SCENARIOS = """portable-ntfs@1.25.0 portable-ntfs@1.26.0 portable-fat32@1.25.0 portable-fat32@1.26.0 portable-exfat@1.25.0 portable-exfat@1.26.0 setup@1.25.0 setup@1.26.0 engine@1.26.0
+defender@1.26.0 interrupted@1.26.0 drives@1.26.0 fips@1.26.0 gui@1.26.0 probe@1.26.0 signatures@1.26.0 user_backup@1.26.0 changes@1.26.0""".split()
 sys.stdout.reconfigure(encoding="utf-8")
 folder = Path(tempfile.mkdtemp())
 subprocess.run(["gh", "run", "download", sys.argv[1], "-R", "vxkShelby/portableFixer", "-p", "out-*", "-D", str(folder)], check=False)

@@ -22,7 +22,7 @@ jobs:
         run: |
           mkdir draft
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
-            --jq '.[] | select(.tag_name == "v1.26.0") | {id, draft, target_commitish, assets: [.assets[] | {id, name, digest}]}' > release.json
+            --jq '.[] | select(.tag_name == "v1.26.1") | {id, draft, target_commitish, assets: [.assets[] | {id, name, digest}]}' > release.json
           cat release.json
           jq -r '.assets[] | "\(.id) \(.name)"' release.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "draft/$name"
@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: [portable-ntfs, portable-fat32, portable-exfat, setup, engine, defender, interrupted, drives, fips, gui, probe]
+        scenario: ["portable-ntfs@1.25.0", "portable-ntfs@1.26.0", "portable-fat32@1.25.0", "portable-fat32@1.26.0", "portable-exfat@1.25.0", "portable-exfat@1.26.0", "setup@1.25.0", "setup@1.26.0", "engine@1.26.0", "defender@1.26.0", "interrupted@1.26.0", "drives@1.26.0", "fips@1.26.0", "gui@1.26.0", "probe@1.26.0", "signatures@1.26.0", "user_backup@1.26.0", "changes@1.26.0"]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60
@@ -54,16 +54,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12.10"
-      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9 pillow==11.2.1 PyYAML==6.0.2
+      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9 pillow==11.2.1 PyYAML==6.0.2 PyNaCl==1.5.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: draft
           path: draft
-      - name: Get 1.25.0 as published
+      - name: Get the old version as published
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v1.25.0 -D old && sha256sum old/* draft/*
+          SCENARIO: ${{ matrix.scenario }}
+        run: gh release download "v${SCENARIO#*@}" -D old && sha256sum old/* draft/*
       - name: ${{ matrix.scenario }}
         env:
           PYTHONUTF8: "1"

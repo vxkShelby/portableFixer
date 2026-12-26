@@ -28,14 +28,14 @@ import yaml
 from PIL import ImageGrab
 from pywinauto import Desktop
 
-SCENARIO, NEW, OLD, OUT = sys.argv[1], *(Path(p).resolve() for p in sys.argv[2:5])
+(SCENARIO, OLDV), NEW, OLD, OUT = sys.argv[1].split("@"), *(Path(p).resolve() for p in sys.argv[2:5])
 OUT.mkdir(parents=True, exist_ok=True)
 WORK = Path(r"C:\pfa")
 WORK.mkdir(exist_ok=True)
 ZIP_NEW, ZIP_OLD = NEW / "PortableFix-Portable.zip", OLD / "PortableFix-Portable.zip"
 REPO = Path(__file__).resolve().parent.parent
 HOSTILE = "Jano’s PF [2024] ľščť"
-VERSION = "1.26.0"
+VERSION = "1.26.1"
 RESULTS = []
 NOT_TESTED = object()
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -354,12 +354,13 @@ def settings(root, **more):
 def fill_state(root, lua):
     """Settings, a preset, reports and undo as somebody who used 1.25.0 has them: a real live run
     of 1.25.0, and a visit with undo.ps1 made by v1.23.0's code (tests/fixtures/state_1x)."""
-    settings(root)
+    # From 1.26 on "Apply changes" stays on, on the PC it was last used on.
+    settings(root, **({} if OLDV == "1.25.0" else {"last_host": socket.gethostname()}))
     for name in ("Backups", "Logs", "Reports"):
         shutil.copytree(REPO / "tests/fixtures/state_1x/v1.23.0" / name, Path(root) / name, dirs_exist_ok=True)
     code, text = run([Path(root) / "App/PortableFix.exe", "--preset", "Moja sada ’1", "--live"], lua=lua, cwd=str(root))
     if code not in (0, 2):
-        raise RuntimeError(f"1.25.0 could not make its own state: {code} {text}")
+        raise RuntimeError(f"{OLDV} could not make its own state: {code} {text}")
     return {k: v for k, v in tree(root, ["Backups", "Logs", "Reports"]).items() if not k.endswith(".gitkeep")}
 
 
@@ -385,15 +386,15 @@ def begin_update(root, lua):
             if not text or text in said:
                 continue
             said.append(text)
-            log("1.25.0 asks:", text)
+            log(OLDV, "asks:", text)
             for kind, name, c in controls(h):
-                if kind == "Button" and name.replace("&", "") in ("Yes", "Áno"):
+                if kind == "Button" and name.replace("&", "") in ("Yes", "Áno", "Restart and update"):
                     press(c)
                     return said
         time.sleep(0.5)
     shot("no_question")
     main = [t for h in windows(root) for t in texts(h) if "pdate" in t]
-    raise RuntimeError(f"1.25.0 never asked to restart. Dialogs: {said}; window: {main[:20]}")
+    raise RuntimeError(f"{OLDV} never asked to restart. Dialogs: {said}; window: {main[:20]}")
 
 
 def use(tag, root, lua):
@@ -426,7 +427,13 @@ def update(tag, root, lua, before=None):
     state = before or fill_state(root, lua)
     begin_update(root, lua)
     end = time.time() + 240
-    while time.time() < end and not ((root / "App/PortableFix.exe").is_file() and (root / "App/pfx.exe").is_file()):
+    exe, new = root / "App/PortableFix.exe", FILES[ZIP_NEW]["App/PortableFix.exe"]
+    while time.time() < end:
+        try:
+            if sha(exe) == new:
+                break
+        except OSError:
+            pass  # being replaced
         time.sleep(1)
     main, said = wait_main(root, 180)
     shot(f"updated_{re.sub(r'[^A-Za-z0-9]+', '_', tag)}")
@@ -444,7 +451,9 @@ def update(tag, root, lua, before=None):
     check(f"{tag}: reports, logs and undo survive", not lost and any("undo.ps1" in k for k in state), f"changed or gone: {lost}")
     have = json.loads((root / "Data/settings.json").read_text(encoding="utf-8"))
     changed = {k: have.get(k) for k, v in SETTINGS.items() if k != "dry_run" and have.get(k) != v}
-    check(f"{tag}: settings and presets survive, first start in preview", not changed and have.get("dry_run") is True,
+    preview = OLDV == "1.25.0"
+    check(f"{tag}: settings and presets survive, {'first start in preview' if preview else 'the mode stays on the same PC'}",
+          not changed and have.get("dry_run") is preview,
           f"changed {changed}, dry_run {have.get('dry_run')}")
     update_logs(re.sub(r"[^A-Za-z0-9]+", "_", tag))
     use(tag, root, lua)
@@ -518,7 +527,7 @@ def portable(fs):
         def one(tag):
             root = unpack(ZIP_OLD, volume / ("u" if lua else "a"), HOSTILE)
             update(tag, root, lua)
-        attempt(f"1.25.0 portable on {fs.upper()}, {'not elevated' if lua else 'as administrator'}", one)
+        attempt(f"{OLDV} portable on {fs.upper()}, {'not elevated' if lua else 'as administrator'}", one)
 
 
 def setup_install(tag, all_users, lua_setup, lua_update):
@@ -526,7 +535,7 @@ def setup_install(tag, all_users, lua_setup, lua_update):
     code, _ = run([OLD / "PortableFix-Setup.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                    "/ALLUSERS" if all_users else "/CURRENTUSER", f"/LOG={OUT / 'setup-old.log'}"], lua=lua_setup)
     if code != 0 or is_release(target, ZIP_OLD):
-        raise RuntimeError(f"Setup 1.25.0: {code} {is_release(target, ZIP_OLD)[:5]}")
+        raise RuntimeError(f"Setup {OLDV}: {code} {is_release(target, ZIP_OLD)[:5]}")
     update(tag, target, lua_update)
     hive = winreg.HKEY_LOCAL_MACHINE if all_users else winreg.HKEY_CURRENT_USER
     key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B4E6C6A0-3F5D-4B7C-9E1A-2C8D6F0A1B3E}_is1"
@@ -624,8 +633,8 @@ def engine(tag):
         log("SecurityCenter2:", ps("Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName AntiVirusProduct")[1])
     same = {n for n in failed if known.get(n) == dict(lines)[n]}
     check(f"Rust engine: SAFE batch (full_diagnostic) live as administrator, {23 - len(failed)} of 23 OK"
-          + (f"; {', '.join(sorted(same))} fails the same in 1.25.0 on this Windows" if same else ""),
-          len(lines) == 23 and failed == same and len(failed) < 3 and code in ((1,) if failed else (0, 2)) and copies, f"{code} {lines} 1.25.0: {known} {copies}")
+          + (f"; {', '.join(sorted(same))} fails the same in {OLDV} on this Windows" if same else ""),
+          len(lines) == 23 and failed == same and len(failed) < 3 and code in ((1,) if failed else (0, 2)) and copies, f"{code} {lines} {OLDV}: {known} {copies}")
     check("Rust engine: it runs from an administrators-only copy in Windows\\Temp, removed afterwards",
           copies and all(c.lower().startswith(r"c:\windows\temp\portablefix-engine-") for c in copies)
           and not list(Path(r"C:\Windows\Temp").glob("PortableFix-engine-*")), copies)
@@ -841,9 +850,9 @@ def interrupted(tag):
             close(root)
             new, old = is_release(root, ZIP_NEW), is_release(root, ZIP_OLD)
             # Before the new App was in place there is nothing to finish: the old version is put back whole.
-            check(f"{tag}: whole afterwards ({'1.26.0' if not new else '1.25.0' if not old else 'MIXED'})", main and (not new or not old),
+            check(f"{tag}: whole afterwards ({VERSION if not new else OLDV if not old else 'MIXED'})", main and (not new or not old),
                   f"{state} {status} dialogs {said} new {new[:8]} old {old[:8]}")
-        attempt(f"1.25.0's updater killed when {when} appears, {'not elevated' if lua else 'as administrator'}", killed)
+        attempt(f"{OLDV}'s updater killed when {when} appears, {'not elevated' if lua else 'as administrator'}", killed)
 
 
 def drives(tag):
@@ -921,7 +930,7 @@ def fips(tag):
     if not check("harness: the FIPS policy is on", on.strip() == "True", on):
         return
     for lua in (True, False):
-        attempt(f"FIPS on, 1.25.0 portable, {'not elevated' if lua else 'as administrator'}",
+        attempt(f"FIPS on, {OLDV} portable, {'not elevated' if lua else 'as administrator'}",
                 lambda tag: update(tag, unpack(ZIP_OLD, WORK / f"fips{lua}", HOSTILE), lua))
 
     def undo(tag):
@@ -946,9 +955,9 @@ def probe(tag):
         winreg.SetValueEx(k, "DumpFolder", 0, winreg.REG_EXPAND_SZ, str(dumps))
         winreg.SetValueEx(k, "DumpType", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "DumpCount", 0, winreg.REG_DWORD, 20)
-    roots = {"1.25.0": unpack(ZIP_OLD, WORK / "probe-old"), VERSION: unpack(ZIP_NEW, WORK / "probe-new")}
+    roots = {OLDV: unpack(ZIP_OLD, WORK / "probe-old"), VERSION: unpack(ZIP_NEW, WORK / "probe-new")}
     lost = {}
-    for n in range(20):
+    for n in range(25):
         for version, root in roots.items():
             for looked in (False, True):
                 settings(root, dry_run=True)
@@ -973,13 +982,280 @@ def probe(tag):
     for version in roots:
         for looked in (False, True):
             bad = lost.get((version, looked), [])
-            check(f"20 starts of {version}, {'probed while the window is built' if looked else 'left alone'}: the window stays", not bad, bad)
+            check(f"25 starts of {version}, {'probed while the window is built' if looked else 'left alone'}: the window stays", not bad, bad)
     cdb = Path(os.environ["ProgramFiles(x86)"]) / r"Windows Kits\10\Debuggers\x64\cdb.exe"
     for dump in sorted(dumps.glob("*.dmp"))[:4]:
         if cdb.exists():
             r = subprocess.run([str(cdb), "-z", str(dump), "-c", ".ecxr; kn 40; q"], capture_output=True, text=True, errors="replace", timeout=300)
             log(dump.name, r.stdout[-5000:])
     evidence(tag)
+
+
+def signatures(tag):
+    """What a 1.25.0 or 1.26.0 client checks, with PyNaCl and with the published 1.26.0's own pfx.exe."""
+    import base64
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+    key = re.search(r'b64decode\("([^"]{44})"\)', (REPO / "portablefix/signing.py").read_text(encoding="utf-8")).group(1)
+
+    def signed(data):
+        body, line = data.rstrip(b"\r\n").rsplit(b"\n", 1)
+        if not line.startswith(b"ed25519:"):
+            return None
+        try:
+            VerifyKey(base64.b64decode(key)).verify(body + b"\n", base64.b64decode(line[8:]))
+        except BadSignatureError:
+            return None
+        return body
+    outer = (NEW / "PortableFix-Portable.zip.sha256").read_bytes()
+    body = signed(outer)
+    check("signature of PortableFix-Portable.zip.sha256 verifies with the key in signing.py", body, outer)
+    check("the signed hash is the ZIP's", body and body.split()[0].decode().lower() == sha(ZIP_NEW), body)
+    with zipfile.ZipFile(ZIP_NEW) as z:
+        name = next(n for n in z.namelist() if n.replace("\\", "/").endswith("Data/SHA256SUMS"))
+        inner = z.read(name)
+    sums = signed(inner)
+    check("signature of Data\\SHA256SUMS verifies with the key in signing.py", sums, inner[-200:])
+    text = (sums or b"").decode("utf-8")
+    listed = {}
+    for line in text.splitlines():
+        m = re.match(r"([0-9a-fA-F]{64})\s+\*?(.+)$", line)
+        if m:
+            listed[m.group(2).replace("\\", "/")] = m.group(1).lower()
+    shipped = {k: v for k, v in FILES[ZIP_NEW].items() if k.startswith(BODY)}
+    check("Data\\SHA256SUMS lists exactly the shipped files, and its version is " + VERSION, {k: v for k, v in listed.items() if k.startswith(BODY)} == shipped
+          and VERSION in text[:400], f"{len(listed)} {len(shipped)} {text[:300]}")
+    check("harness: a changed list does not verify", not signed(outer.replace(outer[:1], b"0" if outer[:1] != b"0" else b"1", 1)) and not signed(inner.replace(b"App", b"Apq", 1)))
+    setup = (NEW / "PortableFix-Setup.exe.sha256").read_text().split()[0].lower()
+    check("PortableFix-Setup.exe.sha256 is the hash of Setup", setup == sha(NEW / "PortableFix-Setup.exe"), setup)
+
+    old, new = unpack(ZIP_OLD, WORK / "sig-old"), unpack(ZIP_NEW, WORK / "sig-new")
+    release = WORK / "release.json"
+    base = f"https://github.com/vxkShelby/portableFixer/releases/download/v{VERSION}/"
+    release.write_text(json.dumps({"tag_name": f"v{VERSION}", "body": "", "assets": [
+        {"name": n, "browser_download_url": base + n} for n in ("PortableFix-Portable.zip", "PortableFix-Portable.zip.sha256", "PortableFix-Setup.exe")]}))
+    args = [old / "App/pfx.exe", "update-verify", release, NEW / "PortableFix-Portable.zip.sha256", "--current", OLDV, "--file", ZIP_NEW, "--stage", new]
+    code, out = run(args)
+    check(f"the published {OLDV}'s pfx.exe accepts the release (tag, signatures, hashes, every file)", code == 0, out)
+    bad = WORK / "bad.sha256"
+    bad.write_bytes(outer.replace(b"ed25519:", b"ed25519:A", 1))
+    args[3] = bad
+    code, out = run(args)
+    check(f"harness: the published {OLDV}'s pfx.exe refuses a broken signature", code != 0, out)
+
+
+def user_backup(tag):
+    """m18 from another drive than C:, through the engine the window uses, and the command line."""
+    docs = Path(os.environ["USERPROFILE"]) / "Documents"
+    docs.mkdir(exist_ok=True)
+    marker = docs / "pfa záloha ľščť.txt"
+    host = os.environ["COMPUTERNAME"]
+
+    def out(reply):
+        return "\n".join(reply.get("output") or []) or str(reply)
+
+    def full(tag, drive, app):
+        marker.write_text("obsah zálohy", encoding="utf-8")
+        settings(app)
+        e = Engine(app)
+        risk = {"accept_risk": "MODERATE", "restore_point": "declined_confirmed"}
+        _, r = e.end(e.send("run", action="backup_user_data_external", **risk))
+        made = list((Path(drive) / "PortableFix_Backups").glob(f"{host}_*"))
+        check(f"{tag}: 'Back up user data to another drive' writes to {drive}", r.get("exit_code") == 0 and len(made) == 1
+              and any(p.name == marker.name for p in made[0].rglob("*.txt")), f"{made} {out(r)[-1500:]}")
+        _, r = e.end(e.send("run", action="backup_verify_external"))
+        check(f"{tag}: 'Verify backup' finds it and it matches", r.get("exit_code") == 0 and "VERDICT: OK" in out(r), out(r)[-1200:])
+        _, r = e.end(e.send("run", action="backup_list_existing"))
+        check(f"{tag}: 'List existing backups' lists it", made and made[0].name in out(r), out(r)[-1200:])
+        _, r = e.end(e.send("items", action="backup_restore_from_other_pc"))
+        ids = r.get("items") or []
+        check(f"{tag}: 'Restore a backup' offers it", made and made[0].name in ids, r)
+        marker.unlink()
+        run_id, r = e.end(e.send("run", action="backup_restore_from_other_pc", items=[made[0].name] if made else ["none"], **risk))
+        back = [p for p in Path(os.environ["USERPROFILE"]).rglob(marker.name)]
+        check(f"{tag}: 'Restore a backup' brings a deleted file back", r.get("exit_code") == 0 and back and back[0].read_text(encoding="utf-8") == "obsah zálohy",
+              f"{back} {out(r)[-1500:]}")
+        _, r = e.end(e.send("run", action="backup_wifi_profiles", **risk))
+        check(f"{tag}: Wi-Fi export goes to {drive}, not refused (the runner has no Wi-Fi)", "REFUSED" not in out(r) and f"Folder: {drive}PortableFix_ReinstallPrep" in out(r), out(r)[-800:])
+        _, r = e.end(e.send("run", action="backup_oem_product_key", **risk))
+        log("OEM key:", out(r)[-500:])
+        e.close()
+        preset = WORK / "m18.json"
+        preset.write_text(json.dumps({"name": "m18", "actions": ["backup_list_existing", "backup_verify_external"]}))
+        for lua in (False, True):
+            for rust in (True, False):
+                settings(app, rust_engine=rust)
+                code, text = run([app / "App/PortableFix.exe", "--preset", preset, "--live"], lua=lua, cwd=r"C:\Windows")
+                check(f"{tag}: command line, {'Rust' if rust else 'Python'} engine, {'not elevated' if lua else 'as administrator'}: lists and verifies the backup",
+                      code in (0, 2) and "VERDICT: OK" in text and made and made[0].name in text, f"{code} {text[-1500:]}")
+
+    def vhd(tag, letter, fs):
+        volume = disk(letter, fs, 3000)
+        full(tag, f"{letter}:\\", unpack(ZIP_NEW, volume, HOSTILE))
+    attempt("m18 from an NTFS drive", vhd, "M", "ntfs")
+    attempt("m18 from an exFAT drive", vhd, "O", "exfat")
+
+    def subst(tag):
+        target = WORK / "substroot"
+        target.mkdir()
+        subprocess.run(["subst", "Q:", str(target)], check=True)
+        try:
+            full(tag, "Q:\\", unpack(ZIP_NEW, Path("Q:\\"), HOSTILE))
+        finally:
+            subprocess.run(["subst", "Q:", "/D"])
+    attempt("m18 from a subst drive", subst)
+
+    def control(tag):
+        app = unpack(ZIP_OLD, Path("M:\\"), "old")
+        e = Engine(app)
+        _, r = e.end(e.send("run", action="backup_verify_external"))
+        e.close()
+        check(f"harness: {OLDV} shows the regression on the same drive", "VERDICT: OK" not in out(r), out(r)[-600:])
+    attempt("m18, the old release", control)
+
+    def system_drive(tag):
+        app = unpack(ZIP_NEW, WORK / "m18c")
+        e = Engine(app)
+        _, r = e.end(e.send("run", action="backup_user_data_external", accept_risk="MODERATE", restore_point="declined_confirmed"))
+        e.close()
+        check(f"{tag}: still refused", r.get("exit_code") != 0 and "system drive" in out(r), out(r)[-600:])
+    attempt("m18 backup from C:", system_drive)
+
+
+def changes(tag):
+    """The CHANGELOG's undo fixes, for real on this throwaway PC."""
+    root = unpack(ZIP_NEW, WORK / "changes", HOSTILE)
+    settings(root)
+    exe = root / "App/PortableFix.exe"
+    e = Engine(root)
+    ALL = {"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed", "hive_backup": "declined_confirmed"}
+
+    def act(action, risk=None):
+        return e.end(e.send("run", action=action, **(risk or {**ALL, "accept_risk": "MODERATE"})))
+
+    def undo(run_id):
+        script = root / "Backups" / str(run_id) / "undo.ps1"
+        if not script.is_file():
+            return "none", ""
+        return run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
+
+    hives = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+    folder = Path(os.environ["ProgramData"]) / "PortableFix"
+
+    def write(place, value):
+        with winreg.CreateKeyEx(place[0], place[1], 0, winreg.KEY_SET_VALUE) as k:
+            if value is None:
+                try:
+                    winreg.DeleteValue(k, place[2])
+                except FileNotFoundError:
+                    pass
+            else:
+                winreg.SetValueEx(k, place[2], 0, winreg.REG_SZ if isinstance(value, str) else winreg.REG_DWORD, value)
+
+    catalog = {a["id"]: a for a in yaml.safe_load((root / "Modules/m13_debloat/actions.yaml").read_text(encoding="utf-8"))["actions"]}
+    policies = {}
+    for name in ("telemetry", "widgets", "recall_clicktodo", "activity_history", "location", "lockscreen_spotlight", "tailored_experiences", "feedback"):
+        action = f"debloat_disable_{name}"
+        policies[action] = [((hives[o["reg_set"]["path"][:4]], o["reg_set"]["path"][5:], o["reg_set"]["name"]), o["reg_set"]["value"]) for o in catalog[action]["ops"]]
+    policies["debloat_disable_copilot"] = [((winreg.HKEY_CURRENT_USER, r"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot"), 1)]
+    policies["debloat_block_app_reinstall"] = [((winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\UScheduler_Oobe\\" + n, "workCompleted"), 1)
+                                               for n in ("OutlookUpdate", "DevHomeUpdate")]
+    for action, targets in policies.items():
+        def policy(tag):
+            for prior in ("set by an administrator", "not set"):
+                for place, value in targets:
+                    write(place, None if prior == "not set" else 1 - value)
+                was = [reg_value(*p) for p, _ in targets]
+                run_id, r = act(action)
+                now = [reg_value(*p) for p, _ in targets]
+                code, text = undo(run_id)
+                after = [reg_value(*p) for p, _ in targets]
+                check(f"undo of {action} restores a value that was {prior}", r.get("exit_code") == 0 and code == 0 and after == was
+                      and [v and v[0] for v in now] == [v for _, v in targets], f"{was} {now} {after} {code} {text[-800:]} {str(r)[:500]}")
+        attempt(action, policy)
+
+    def firewall(tag):
+        state = "(Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Enabled }) -join ' '"
+        ps("Set-NetFirewallProfile -Name Domain,Private -Enabled True; Set-NetFirewallProfile -Name Public -Enabled False")
+        was = ps(state)[1]
+        run_id, r = act("hard_firewall_enable_all")
+        now = ps(state)[1]
+        code, text = undo(run_id)
+        after = ps(state)[1]
+        check("undo of 'Enable firewall on all profiles' works", "Public=False" in was and "False" not in now and after == was and code == 0, f"{was} | {now} | {after} | {code} {text}")
+    attempt("firewall", firewall)
+
+    def services(tag):
+        state = "(Get-Service DiagTrack,dmwappushservice -EA SilentlyContinue | ForEach-Object { $_.Name + '=' + $_.StartType }) -join ' '"
+        ps("Set-Service DiagTrack -StartupType Automatic; Set-Service dmwappushservice -StartupType Manual -EA SilentlyContinue")
+        was = ps(state)[1]
+        act("debloat_disable_diagtrack")
+        ps("Set-Service DiagTrack -StartupType Manual")  # the first run only partly worked
+        run_id, r = act("debloat_disable_diagtrack")
+        now = ps(state)[1]
+        code, text = undo(run_id)
+        after = ps(state)[1]
+        check("telemetry services: two runs in one visit, undo restores the first state", "DiagTrack=Automatic" in was and "DiagTrack=Disabled" in now and after == was, f"{was} | {now} | {after} | {code} {text}")
+    attempt("services", services)
+
+    def tasks(tag):
+        state = r"(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\','\Microsoft\Windows\Customer Experience Improvement Program\','\Microsoft\Windows\Feedback\Siuf\' -EA SilentlyContinue | Sort-Object TaskName | ForEach-Object { $_.TaskName + '=' + ($_.State -ne 'Disabled') }) -join '; '"
+        ps(r"Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\' -TaskName Consolidator; Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\' -TaskName UsbCeip")
+        was = ps(state)[1]
+        act("debloat_disable_ceip_tasks")
+        ps(r"Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\' -TaskName Consolidator")
+        run_id, r = act("debloat_disable_ceip_tasks")
+        now = ps(state)[1]
+        code, text = undo(run_id)
+        after = ps(state)[1]
+        check("CEIP tasks: two runs in one visit, undo restores the first state", "Consolidator=True" in was and "UsbCeip=True" in was and "Consolidator=False" in now and after == was, f"{was} | {now} | {after} | {code} {text}")
+    attempt("tasks", tasks)
+
+    chrome = (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Google\Chrome", "HomepageLocation")
+    windows_update = (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "PfaMark")
+    for label, action, place, saved, risk in (("Chrome/Edge policy keys", "browser_clear_policy_keys", chrome, "browser_policy", ALL),
+                                              ("Windows Update policy", "wu_policy_leftovers_clear", windows_update, "wu_policy_backup", None)):
+        def twice(tag):
+            write(place, "https://first.example")
+            act(action, risk)
+            gone = reg_value(*place)
+            write(place, "https://second.example")
+            time.sleep(1.2)
+            run_id, r = act(action, risk)
+            code, text = undo(run_id)
+            after = reg_value(*place)
+            check(f"{label}: cleared twice in one visit, undo restores the first state", gone is None and after and after[0] == "https://first.example", f"{gone} {after} {code} {text[-900:]} {str(r)[:900]}")
+
+        def earlier(tag):
+            write(place, "https://weeks-ago.example")
+            act(action, risk)
+            kept = [p for p in (folder / saved).rglob("*") if p.is_file()]
+            for p in kept:
+                os.utime(p, (time.time() - 20 * 86400,) * 2)
+            run_id, r = act(action, risk)  # nothing to change now
+            code, text = undo(run_id)
+            check(f"{label}: nothing to change, undo leaves an earlier visit's backup alone", kept and r.get("exit_code") == 0 and reg_value(*place) is None, f"{kept} {reg_value(*place)} {code} {text[-900:]} {str(r)[:900]}")
+        attempt(label, twice)
+        attempt(label + ", earlier visit", earlier)
+
+    was = reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "AutoAdminLogon")
+    _, r = act("hard_disable_autologon")
+    check("'Disable autologon' is refused with only the MODERATE risk accepted", r["type"] == "error"
+          and reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "AutoAdminLogon") == was, r)
+    e.close()
+    code, text = run([exe, "--list-actions", "--json"], cwd=str(root))
+    check("'Disable autologon' is listed as DESTRUCTIVE", next(a["risk"] for a in json.loads(text)["actions"] if a["id"] == "hard_disable_autologon") == "DESTRUCTIVE")
+
+    for rust in (True, False):
+        settings(root, rust_engine=rust)
+        before = tree(root, ["Backups", "Logs", "Reports"])
+        for argv in (["--pc", ""], ["--pc="], ["--pc", " "]):
+            code, text = run([exe, "--purge-client-data", *argv, "--yes"], cwd=str(root))
+            check(f"--purge-client-data {argv} --yes is refused, {'Rust' if rust else 'Python'} engine", code == 1 and before and tree(root, ["Backups", "Logs", "Reports"]) == before, f"{code} {text[-600:]}")
+    for name, why in (("a batch not continued after a restart keeps its undo steps", "needs a restart of the PC in the middle of a batch"),
+                      ("undo of System Protection and Windows features from an earlier visit", "Windows Server has no System Restore; features need restarts"),
+                      ("'Select all' skips 'Disable autologon' in the window", "not automated")):
+        check(name, NOT_TESTED, why)
 
 
 # --- the window ------------------------------------------------------------
@@ -1141,12 +1417,13 @@ def gui(tag):
     values = MODERATE["tune_foreground_priority"]
 
     def live(tag):
+        values = MODERATE["tune_disable_game_dvr"]  # HKCU: its undo.ps1 names the account's SID
         settings(root, last_host=host)
         was = [reg_value(*v) for v in values]
         start([exe], cwd=str(root))
         main, _ = wait_main(root)
         with Watch("pfx.exe") as seen:
-            said = batch(root, main, "Foreground app priority boost", "moderate")
+            said = batch(root, main, "Disable Xbox Game Bar background recording", "moderate")
         changed = [reg_value(*v) for v in values]
         entries = [json.loads(x) for x in newest_log(root).splitlines()]
         check("window: a MODERATE action live through pfx.exe", changed != was and seen.seen and any(x.get("engine_run") for x in entries),
@@ -1180,10 +1457,10 @@ def gui(tag):
         code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WORK / "undo_cmd.ps1"])
         after = [reg_value(*v) for v in values]
         check("window: that command restores the PC", after == was and "FAILED" not in text, f"{was} {changed} {after} {code} {text}")
-        package(main, run_id)
+        package(main, script)
         close(root)
 
-    def package(main, run_id):
+    def package(main, original):
         page(main, "Reports")
         time.sleep(2)
         _, b = button(root, "Save client package", partial=True)
@@ -1213,16 +1490,18 @@ def gui(tag):
         check("client package: no account or PC name in the report, the log, the README and the file name",
               not in_name and not [x for x in hits if x[0] != "undo.ps1"], f"{made[-1].name} {hits[:10]}")
         check("client package: no account or PC name in undo.ps1", not [x for x in hits if x[0] == "undo.ps1"], hits[:10])
-        # Masking must not break the client's copy: the same change again, reverted by the packaged script.
-        hive, key, name = values[0]
-        before = reg_value(hive, key, name)
-        with winreg.OpenKey(hive, key, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, 38)
         with zipfile.ZipFile(made[-1]) as z:
             (WORK / "package_undo.ps1").write_bytes(z.read("undo.ps1"))
+        masked = (WORK / "package_undo.ps1").read_text(encoding="utf-8-sig")
+        sid = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")[1].strip()
+        whole = original.read_text(encoding="utf-8-sig")
+        check("client package: the account's SID is in the original undo.ps1 and masked in the copy", sid.startswith("S-1-5-21-") and sid in whole
+              and sid not in masked, f"{sid} {sid in whole} {masked[:600]}")
+        values = MODERATE["tune_disable_game_dvr"]
+        before = [reg_value(*v) for v in values]
         code, text = run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WORK / "package_undo.ps1"])
-        check("client package: its undo.ps1 still restores the PC", before[0] != 38 and code == 0 and reg_value(hive, key, name) == before
-              and "FAILED" not in text, f"{before} {reg_value(hive, key, name)} {code} {text}")
+        check("client package: its undo.ps1 refuses to run, says why, changes nothing", code != 0 and "reading only" in text
+              and [reg_value(*v) for v in values] == before, f"{code} {text}")
 
     attempt("window, MODERATE action", live)
 
@@ -1311,15 +1590,17 @@ def main():
     if SCENARIO.startswith("portable-"):
         portable(SCENARIO.split("-")[1])
     elif SCENARIO == "setup":
-        attempt("Setup 1.25.0 per user, not elevated", setup_install, False, True, True)
-        attempt("Setup 1.25.0 in Program Files, as administrator", setup_install, True, False, False)
-        attempt("Setup 1.26.0 per user", new_setup, False)
-        attempt("Setup 1.26.0 in Program Files", new_setup, True)
+        attempt(f"Setup {OLDV} per user, not elevated", setup_install, False, True, True)
+        attempt(f"Setup {OLDV} in Program Files, as administrator", setup_install, True, False, False)
+        if OLDV != "1.25.0":
+            attempt(f"Setup {VERSION} per user", new_setup, False)
+            attempt(f"Setup {VERSION} in Program Files", new_setup, True)
     else:
-        attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui, "probe": probe}[SCENARIO])
+        attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui, "probe": probe,
+                           "signatures": signatures, "user_backup": user_backup, "changes": changes}[SCENARIO])
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=1, ensure_ascii=False), encoding="utf-8")
     with open(os.environ.get("GITHUB_STEP_SUMMARY", OUT / "summary.md"), "a", encoding="utf-8") as f:
-        f.write(f"### {SCENARIO}\n\n| check | result |\n|---|---|\n")
+        f.write(f"### {SCENARIO} (from {OLDV})\n\n| check | result |\n|---|---|\n")
         for r in RESULTS:
             f.write(f"| {r['name']} | {r['state']} |\n")
     print("\n=== RESULTS")
