@@ -181,7 +181,10 @@ def _with_old_state(new: Path, move: bool) -> Path:
     `move` only while holding the single-instance lock: another PortableFix, maybe
     an elevated one, can be using the old folder in place. One that runs without
     the lock (--visits) uses it in place too, and a move meanwhile can only make
-    it fail to read or write its files there."""
+    it fail to read or write its files there.
+
+    An undo script verified before the move stays so: it is not edited, and the
+    path in its registry hive comment is then the old one."""
     from .elevation import is_admin
 
     try:
