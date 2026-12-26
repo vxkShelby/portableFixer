@@ -1,0 +1,63 @@
+name: UIA startup crash probe
+# Branch test/uia-startup-crash only, never merged.
+on:
+  push:
+    branches: [test/uia-startup-crash]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with: {python-version: "3.12.10"}
+      - run: pip install --require-hashes -r requirements-build.lock
+      - run: .\uia\build.ps1
+        shell: powershell
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: {name: builds, path: out, if-no-files-found: error, retention-days: 3}
+  run:
+    name: ${{ matrix.mode }} ${{ matrix.os }} ${{ matrix.part }}
+    needs: build
+    continue-on-error: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        mode: [probe]
+        part: [1, 2]
+        include:
+          - {os: windows-2025, mode: cdb, part: 1}
+          - {os: windows-2022, mode: cdb, part: 1}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with: {python-version: "3.12.10"}
+      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with: {name: builds, path: builds}
+      - name: Debugger and CPython symbols
+        if: matrix.mode == 'cdb'
+        shell: pwsh
+        run: |
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path $cdb)) {
+            Invoke-WebRequest "https://go.microsoft.com/fwlink/?linkid=2272610" -OutFile sdk.exe
+            Start-Process .\sdk.exe -Wait -ArgumentList "/features","OptionId.WindowsDesktopDebuggers","/quiet","/norestart"
+          }
+          Test-Path $cdb
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.12.10/amd64/core_pdb.msi" -OutFile "$PWD\core_pdb.msi"
+          Start-Process msiexec -Wait -ArgumentList "/a","$PWD\core_pdb.msi","/qn","TARGETDIR=C:\pysym"
+          Get-ChildItem C:\pysym -Recurse | Select-Object FullName, Length
+      - run: python uia/probe.py ${{ matrix.mode }} builds out ${{ matrix.mode == 'cdb' && 12 || 40 }}
+        env: {PYTHONUTF8: "1"}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with: {name: "out-${{ matrix.mode }}-${{ matrix.os }}-${{ matrix.part }}", path: "out/*.*", retention-days: 7}
