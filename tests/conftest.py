@@ -132,6 +132,14 @@ def _no_undo_hashes_in_the_registry(monkeypatch):
     recorded = {}
     monkeypatch.setattr(undo, "_record_sha256", recorded.__setitem__)
     monkeypatch.setattr(undo, "_recorded_sha256", recorded.get)
+    monkeypatch.setattr(undo, "forget_sha256", lambda run_id: recorded.pop(run_id, None))
+
+
+@pytest.fixture(autouse=True)
+def _leave_the_real_old_state_alone(monkeypatch):
+    """A test's fallback folder must not take over the developer's own
+    %TEMP%\\PortableFix. tests/test_paths.py calls the real function."""
+    monkeypatch.setattr("portablefix.paths._with_old_state", lambda new: new)
 
 
 def _ask_through_message_box(parent, title, text, confirm_text, *, risk="", live=False, danger=False, **_options):

@@ -1023,3 +1023,24 @@ def test_wait_for_process_exit_waits_for_a_real_process():
 def test_startup_helpers_are_harmless_off_windows():
     assert update_swap.update_mutex_present() is False
     assert update_swap.wait_for_process_exit(os.getpid(), 0.01) is True
+
+
+@pytest.mark.parametrize("name, stages", [("App/pfx.exe", True), ("App/other.exe", False), ("Vendor/pfx.exe", False)])
+def test_stage_update_goes_on_only_without_pfx_exe(tmp_path, name, stages):
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    zip_path = _zip(tmp_path, sums=sums_for({**release_files(), name: b"engine"}))
+    if stages:
+        assert name in stage_update(zip_path, install_dir).app_files
+        return
+    with pytest.raises(UpdateStageError, match="missing from the package"):
+        stage_update(zip_path, install_dir)
+
+
+def test_stage_update_refuses_a_changed_pfx_exe(tmp_path):
+    install_dir = tmp_path / "install"
+    make_install(install_dir)
+    sums = sums_for({**release_files(), "App/pfx.exe": b"engine"})
+    zip_path = _zip(tmp_path, files={**release_files(), "App/pfx.exe": b"changed"}, sums=sums)
+    with pytest.raises(UpdateStageError, match="App/pfx.exe does not match"):
+        stage_update(zip_path, install_dir)

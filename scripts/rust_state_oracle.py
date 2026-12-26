@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import _winapi
 import winreg
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from portablefix import hive_backup, install_registry, paths, restore_point, settings  # noqa: E402
+from portablefix import elevation, hive_backup, install_registry, paths, restore_point, settings  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -125,6 +126,10 @@ def state_dir_cases(trees: Path) -> list[dict]:
         (trees / name).mkdir()
         (trees / name / "PortableFix").write_text("x", encoding="utf-8")
     (trees / "file").write_text("x", encoding="utf-8")
+    # The state of 1.25 and older; "taken": the new folder has its own; "linked": a junction among the four.
+    for name in ("old/PortableFix/Data", "old/PortableFix/Backups", "taken/PortableFix/Logs", "linked/PortableFix/Data"):
+        (trees / name).mkdir(parents=True)
+    _winapi.CreateJunction(str(trees / "old"), str(trees / "linked/PortableFix/Logs"))
 
     def at(name):
         return str(trees / name)
@@ -142,6 +147,9 @@ def state_dir_cases(trees: Path) -> list[dict]:
         (bad, {"TEMP": at("temp"), "TMPDIR": at("tmp")}),
         (bad, {"TEMP": at("missing"), "TMP": at("tmp")}),
         (bad, {"TEMP": at("file"), "TMP": at("temp/../tmp/")}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("old")}),
+        (bad, {"LOCALAPPDATA": at("taken"), "TEMP": at("old")}),
+        (bad, {"LOCALAPPDATA": at("local"), "TEMP": at("linked")}),
         (bad, {"USERPROFILE": at("home")}),
         (bad, {"TEMP": at("no_temp"), "USERPROFILE": at("home")}),
         (bad, {"TEMP": at("no_temp"), "HOMEDRIVE": home.drive, "HOMEPATH": str(home)[2:]}),
@@ -150,11 +158,14 @@ def state_dir_cases(trees: Path) -> list[dict]:
     ]
     cases = []
     for base, env in envs:
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tempfile, "tempdir", None):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tempfile, "tempdir", None), \
+                mock.patch.object(elevation, "is_admin", lambda: True):  # nothing is moved, as in Rust
             try:
                 found, fallback = paths.resolve_writable_base_dir(Path(base))
                 result = {"dir": str(found), "fallback": fallback}
-                shutil.rmtree(found)  # Rust has to make it again.
+                result["entries"] = len(os.listdir(found))
+                if not result["entries"]:
+                    shutil.rmtree(found)  # Rust has to make it again.
             except RuntimeError as e:
                 result = {"error": str(e)}
         cases.append({"base": base, "env": env, **result})

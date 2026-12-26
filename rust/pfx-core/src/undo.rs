@@ -672,6 +672,14 @@ fn record_sha256(run_id: &str, sha256: &str) {
     let _ = (run_id, sha256);
 }
 
+/// `undo.forget_sha256`: for a run whose Backups folder was deleted.
+pub fn forget_sha256(run_id: &str) {
+    #[cfg(windows)]
+    crate::win::set_registry_raw(crate::win::Hive::LocalMachine, HASH_KEY, run_id, None);
+    #[cfg(not(windows))]
+    let _ = run_id;
+}
+
 /// The script's SHA-256 when it is the one recorded as administrator when
 /// that run's undo.ps1 was written. None: the file was changed or planted, or
 /// the run was made without administrator rights or by an earlier version.
@@ -723,7 +731,7 @@ pub fn saved_steps_verified(state_dir: &Path, run_id: &str, steps: &[String]) ->
 pub fn run_command(path: &Path, sha256: &str) -> Option<String> {
     Some(format!(
         "{} -NoProfile -ExecutionPolicy Bypass -Command {{ {}$b = [IO.File]::ReadAllBytes({}); \
-         $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-'; \
+         $h = [BitConverter]::ToString((New-Object Security.Cryptography.SHA256CryptoServiceProvider).ComputeHash($b)) -replace '-'; \
          if ($h -ne '{sha256}') {{ Write-Output 'undo.ps1 changed since it was reviewed - not run.'; exit 1 }}; \
          . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))) }}",
         crate::exec::powershell_executable()?,

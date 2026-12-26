@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import subprocess
 import sys
@@ -160,6 +161,76 @@ def _is_usable_dir(directory: Path) -> bool:
         return False
 
 
+_STATE_NAMES = ("Data", "Logs", "Reports", "Backups")
+
+
+def _is_real_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink() and not path.is_junction()
+
+
+def _has_state(folder: Path) -> bool:
+    return any(os.path.lexists(folder / name) for name in _STATE_NAMES)
+
+
+def _with_old_state(new: Path) -> Path:
+    """Where the state is once what 1.25 and older kept in %TEMP%\\PortableFix
+    is taken over: `new`, or the old folder when it cannot be moved. One rename,
+    so it is never half moved, and none to another volume. Mirrored, without the
+    move, by old_state_dir in rust/pfx-app/src/state.rs."""
+    from .elevation import is_admin
+
+    try:
+        temp = Path(tempfile.gettempdir())
+        old = temp / "PortableFix"
+        # The Windows Temp folder (services) is shared: anyone could have put it there.
+        if old == new or temp.resolve() == resolve_windir_temp_root() or _has_state(new):
+            return new
+        found = [old / name for name in _STATE_NAMES if os.path.lexists(old / name)]
+        if not found or not all(map(_is_real_dir, [old, *found])):
+            return new
+    except OSError:
+        return new
+    # Never moved as administrator: a user picks both folders (the environment,
+    # a junction), so could have a folder of their own put into Program Files.
+    # A folder name ps_str has to encode cannot be replaced in the undo steps.
+    plain = all(_undo_import(folder).startswith("reg import '") for folder in (old, new))
+    if plain and not is_admin() and _is_real_dir(new):
+        try:
+            new.rmdir()  # only an empty one goes
+            old.rename(new)
+        except OSError:
+            if _has_state(new):  # another start was faster
+                return new
+        else:
+            _repoint_undo_steps(old, new)
+            return new
+    return old if _is_usable_dir(old) else new
+
+
+def _undo_import(folder: Path) -> str:
+    """How an undo step of 1.25 begins that imports a deleted registry entry's
+    backup from below `folder`: the full path is in the step."""
+    from .ops import ps_str
+
+    return "reg import " + ps_str(f"{folder}\\")[:-1]
+
+
+def _repoint_undo_steps(old: Path, new: Path) -> None:
+    before, after = _undo_import(old), _undo_import(new)
+    files = [(path, before, after) for path in new.glob("Backups/*/undo.ps1") if _is_real_dir(path.parent)]
+    files.append((new / "Data" / "pending_batch.json", json.dumps(before, ensure_ascii=False)[1:-1],
+                  json.dumps(after, ensure_ascii=False)[1:-1]))
+    for path, a, b in files:
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            raw = b"" if path.is_symlink() else path.read_bytes()
+            if a.encode("utf-8") in raw:
+                tmp.write_bytes(raw.replace(a.encode("utf-8"), b.encode("utf-8")))
+                os.replace(tmp, path)
+        except OSError:
+            pass  # that step then reports that it cannot find its backup, which is still there
+
+
 def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
     probe = base_dir / ".write_test"
     try:
@@ -174,7 +245,7 @@ def resolve_writable_base_dir(base_dir: Path) -> tuple[Path, bool]:
     candidates = _fallback_state_dirs()
     for fallback in candidates:
         if _is_usable_dir(fallback):
-            return fallback, True
+            return _with_old_state(fallback), True
     tried = ", ".join(str(c) for c in candidates) or "%LOCALAPPDATA%, %TEMP%"
     raise RuntimeError(
         f"Neither {base_dir} nor any fallback folder ({tried}) is writable. "

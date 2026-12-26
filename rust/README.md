@@ -68,7 +68,7 @@ build scripts. See "Threat notes" and "Deviations".
 | `pfx-app` `report::data` | `report.build_report_data`, `health.py`, `history.py`, `intake.py` | what report.json holds, from the audit log and the earlier reports |
 | `pfx-app` `report::html` | the rest of `report.py` (without the Qt thread) | the page of a report, byte for byte, and the files of a run: the technician's and the masked copy for the client |
 | `pfx-app` `json` | `json.loads`, `json.dumps(indent=2)` | also reads what a person may have typed: `NaN`, a lone surrogate, a huge integer |
-| `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable |
+| `pfx-app` `state` | `paths.resolve_writable_base_dir` | the state folder when the app's own is not writable. The state of 1.25 and older in `%TEMP%\PortableFix` is used where it is; only `paths.py` moves it |
 | `pfx-app` `install_registry` | `install_registry.py` | the version shown in Apps & Features after an update |
 | `pfx-app` `preflight` | `preflight.py`, `disk_health.py`, `panel_safety.py` | what blocks or warns before a real batch; programs that must not be uninstalled or are running |
 | `pfx-app` `safety` | `restore_point.py`, `hive_backup.py` (without the Qt threads) | the restore-point command and its result, the 24-hour limit put back, `reg save` of the hives. The caller starts the process (`exec::run_bounded`) |

@@ -111,7 +111,8 @@ fn the_state_folder_is_the_same() {
                     (text(&case, "dir"), flag(&case, "fallback")),
                     "{case:?}"
                 );
-                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a probe file is left in {}", dir.display());
+                let entries = Value::Int(std::fs::read_dir(&dir).unwrap().count() as i128);
+                assert_eq!(Some(&entries), case.get("entries"), "a probe file is left in {}", dir.display());
             }
             Err(error) => assert_eq!(error, text(&case, "error"), "{case:?}"),
         }

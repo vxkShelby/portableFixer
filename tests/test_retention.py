@@ -269,3 +269,18 @@ def test_this_sessions_open_native_crash_log_is_not_listed(tmp_path, monkeypatch
     with open(native, "a", encoding="utf-8") as held:
         monkeypatch.setattr(diagnostics, "_native_log", held)
         assert _names(retention.find_artefacts(tmp_path / "state", now=NOW)) == []
+
+
+def test_the_undo_hash_goes_with_the_backups_of_its_run(stick, monkeypatch):
+    root, state = stick
+    forgotten = []
+    monkeypatch.setattr(retention.undo, "forget_sha256", forgotten.append)
+    found = retention.find_artefacts(state, root, now=NOW)
+    retention.purge([a for a in found if a.root.name != "Backups"])
+    assert forgotten == []
+    backup = next(a for a in found if a.path.name == OLD)
+    monkeypatch.setattr(retention, "_remove", lambda path: (_ for _ in ()).throw(OSError("in use")))
+    assert retention.purge([backup])[0] == [] and forgotten == []
+    monkeypatch.undo()
+    monkeypatch.setattr(retention.undo, "forget_sha256", forgotten.append)
+    assert retention.purge([backup])[0] == [backup.path] and forgotten == [OLD]

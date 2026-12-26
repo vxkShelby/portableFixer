@@ -32,6 +32,7 @@ pub const SHA256_ASSET: &str = "portablefix-portable.zip.sha256";
 /// `updater._TRUSTED_DOWNLOAD_HOSTS`.
 pub const TRUSTED_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
 pub const MANIFEST_EXE: &str = "App/PortableFix.exe";
+const ENGINE_EXE: &str = "App/pfx.exe";
 pub const SWAP_FOLDERS: [&str; 3] = ["App", "Modules", "Vendor"];
 /// `update_swap._FREE_SPACE_FACTOR` / `_FREE_SPACE_EXTRA`.
 const FREE_SPACE_FACTOR: f64 = 1.1;
@@ -459,6 +460,12 @@ pub fn verify_stage(
     }
     for (rel, expected) in manifest.iter() {
         let path = safe_parts(rel)?.iter().fold(root.to_path_buf(), |p, part| p.join(part));
+        // `engine_is_gone`: an antivirus may remove this one file, and the app works without it.
+        if rel == ENGINE_EXE
+            && std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         if !path.is_file() {
             return Err(format!("{rel} is listed in SHA256SUMS but missing from the package"));
         }

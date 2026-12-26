@@ -79,7 +79,7 @@ def _signed_release(base):
 
     from signing_keys import sign_for_tests
 
-    (base / "App").mkdir()
+    (base / "App").mkdir(exist_ok=True)
     (base / "App" / "PortableFix.exe").write_bytes(b"exe")
     (base / "Modules" / "m01").mkdir(parents=True)
     (base / "Modules" / "m01" / "actions.yaml").write_bytes(b"module_id: m01\n")
@@ -173,3 +173,22 @@ def test_harden_environment_changes_only_an_elevated_process(monkeypatch):
     monkeypatch.setattr(elevation, "is_admin", lambda: True)
     elevation.harden_environment()
     assert elevation.os.environ == {"PATH": "safe", "TEMP": "kept"} and dropped
+
+
+def test_only_a_missing_pfx_exe_does_not_block_elevation(tmp_path, monkeypatch):
+    import sys
+
+    from portablefix.elevation import elevation_blockers
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    (tmp_path / "App").mkdir()
+    engine = tmp_path / "App" / "pfx.exe"
+    engine.write_bytes(b"engine")
+    _signed_release(tmp_path)
+    assert elevation_blockers(tmp_path) == []
+    engine.write_bytes(b"changed")
+    assert elevation_blockers(tmp_path) == ["App/pfx.exe"]
+    engine.unlink()
+    assert elevation_blockers(tmp_path) == []
+    (tmp_path / "App" / "PortableFix.exe").unlink()
+    assert elevation_blockers(tmp_path) == ["App/PortableFix.exe"]

@@ -57,7 +57,16 @@ function Log([string]$Message) {
 function Write-Marker([string]$Text) {
     $aside = $Cfg.MarkerFile + '.tmp'
     Set-Content -LiteralPath $aside -Value $Text -Encoding ASCII
-    Move-Item -LiteralPath $aside -Destination $Cfg.MarkerFile
+    # Retried: AV may hold the file that was just written.
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            Move-Item -LiteralPath $aside -Destination $Cfg.MarkerFile -ErrorAction Stop
+            return
+        } catch {
+            Log ('could not rename the marker: ' + $_.Exception.Message)
+            Start-Sleep -Milliseconds 200
+        }
+    }
 }
 
 # The app that started this script has quit by the time most of these are
@@ -285,9 +294,10 @@ function Restore-Backups {
     }
 }
 
+# Not SHA256.Create(): that class refuses to run under the Windows FIPS policy.
 function Get-Sha256([string]$Path) {
     try {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $sha = New-Object System.Security.Cryptography.SHA256CryptoServiceProvider
         try {
             return [System.BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($Path)))
         } finally {
@@ -303,7 +313,8 @@ function Get-Sha256([string]$Path) {
 # user can write the install (a stick, a per-user install), so whatever sits
 # in App\ when it starts the exe gets administrator rights without a UAC
 # prompt - minutes after the app hashed it. True when App\ holds exactly the
-# files listed (Path, Sha256: from a signed manifest, passed by the app).
+# files listed (Path, Sha256: from a signed manifest, passed by the app); only
+# one marked MayBeGone (App\pfx.exe) may be missing.
 # They then stay open, readable but not writable, renameable or deletable,
 # until this script ends - and with them App\ cannot be renamed either.
 # Modules\ and Vendor\ are not hashed here: the elevated app checks them
@@ -377,26 +388,33 @@ $lockedFiles = @()
 $linkAbove = ''
 function Lock-App($Files) {
     Unlock-App
-    $script:lockedFiles = $Files
+    $here = @()
     $script:linkAbove = Get-LinkAbove
     $problem = ''
     if ($Files.Count -eq 0) { $problem = 'no signed file list' }
     foreach ($f in $Files) {
         $stream = $null
+        $gone = $false
         # Retried like a rename: AV may hold a file that was just moved.
-        for ($i = 0; ($i -lt [int]$Cfg.RenameTries) -and (-not $stream); $i++) {
+        for ($i = 0; ($i -lt [int]$Cfg.RenameTries) -and (-not $stream) -and (-not $gone); $i++) {
             if ($i -gt 0) { Start-Sleep -Milliseconds ([int]$Cfg.RenameDelayMs) }
             try {
                 $stream = [System.IO.File]::Open($f.Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+            } catch [System.IO.FileNotFoundException] {
+                $problem = $f.Path + ': ' + $_.Exception.Message
+                $gone = [bool]$f.MayBeGone
             } catch {
                 $problem = $f.Path + ': ' + $_.Exception.Message
             }
         }
+        # Left out of $here, so one that turns up later is an extra file.
+        if ($gone) { Log ($f.Path + ' is missing, going on without it'); $problem = ''; continue }
         if (-not $stream) { break }
         $problem = ''
+        $here += $f
         $appLocks.Add($stream)
         try {
-            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $sha = New-Object System.Security.Cryptography.SHA256CryptoServiceProvider
             $got = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
             $sha.Dispose()
             if ($got -ne $f.Sha256) { $problem = $f.Path + ' has SHA256 ' + $got + ', expected ' + $f.Sha256 }
@@ -405,7 +423,8 @@ function Lock-App($Files) {
         }
         if ($problem) { break }
     }
-    if (-not $problem) { $problem = Get-AppExtra $Files }
+    $script:lockedFiles = $here
+    if (-not $problem) { $problem = Get-AppExtra $here }
     if ($problem) {
         Log ('App check FAILED: ' + $problem)
         Unlock-App

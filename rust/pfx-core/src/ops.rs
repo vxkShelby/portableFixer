@@ -514,7 +514,7 @@ pub fn apply_script(action_id: &str, op_list: &[Op], message: &str) -> String {
     // The Python app compares this hash with the file it reads back; pfx only strips the line.
     body.push(
         "Write-Output ('PFJSON:' + (ConvertTo-Json -Compress -InputObject @{ ops_state_sha256 = \
-         ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(\
+         ([BitConverter]::ToString((New-Object Security.Cryptography.SHA256CryptoServiceProvider).ComputeHash(\
          (New-Object Text.UTF8Encoding($false)).GetBytes($pfJson))) -replace '-') }))"
             .to_owned(),
     );

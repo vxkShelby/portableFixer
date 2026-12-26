@@ -130,8 +130,19 @@ this repository.
   shown as plain text in tooltips, labels and message boxes, never rendered.
 - When the app's folder is not writable, reports, backups and `undo.ps1` go to
   `%LOCALAPPDATA%\PortableFix` instead of `%TEMP%\PortableFix`, where temp
-  cleanups could delete them. Data already in the old folder stays there,
-  so settings start from the defaults in the new one.
+  cleanups could delete them. Settings, reports, backups and undo scripts of an
+  earlier version are moved there once. When they cannot be moved (another
+  drive, a file in use, running as administrator), the old folder stays in use
+  and the temp cleanup leaves it alone.
+- A missing `App\pfx.exe`, for example removed by an antivirus, no longer blocks
+  updates or "Restart as administrator"; the app works without it. A changed one
+  still does.
+- Settings actions with undo, the undo command and the update installer also work
+  under the Windows FIPS policy.
+- Updates: the installer tries again when an antivirus holds the file that tells
+  the app it is ready.
+- "Purge client data", run as administrator, also removes the check value of each
+  deleted undo script from the registry.
 - A damaged `settings.json` with a number of thousands of digits or thousands of
   nested brackets no longer stops the app from starting; it uses the defaults.
 - Setup shows the licence and refuses a folder where `App`, `Modules` or
