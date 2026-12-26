@@ -1,5 +1,6 @@
 """Runs an action of the window through App\\pfx.exe instead of executor.PlanRun
-(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md).
+(setting `rust_engine`; the protocol: "pfx engine" in rust/README.md), and the
+command line of cli.py (run_command_line).
 
 pfx.exe runs with this process's rights, often as an administrator, from a
 folder a standard user may be able to write. So its bytes are read once,
@@ -8,11 +9,12 @@ started from a new folder that only administrators (not elevated: this user)
 can write. A manifest of another version does not count: with an older signed
 release's files on the stick, that release's pfx.exe would be started. Nothing beside App\\pfx.exe - a DLL, a manifest - is there.
 
-The Python engine takes over only while no request was sent
-(EngineUnavailable). A refusal is final, also one instead of a greeting, and so is a run that got lost: it may
-have changed something.
+The Python engine takes over only while no request was sent, or no command
+line started (EngineUnavailable). A refusal is final, also one instead of a
+greeting, and so is a run that got lost: it may have changed something.
 """
 
+import ctypes
 import hashlib
 import json
 import os
@@ -22,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,6 +121,61 @@ def verified_copy(base_dir: Path) -> Path:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
         raise EngineUnavailable(str(exc)) from exc
+
+
+def _start_tied(argv: list[str], flags: int, **pipes) -> subprocess.Popen:
+    """Starts argv in a Job Object that ends it (and pfx its own children) when
+    this process is ended. What an action starts on purpose is not in it.
+    EngineUnavailable: not one instruction of it ran."""
+    kernel32, resume = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll").NtResumeProcess
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    resume.argtypes = [wintypes.HANDLE]
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9) of 64-bit Windows, with LimitFlags =
+    # KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK. The handle stays open until this process ends.
+    limits = (ctypes.c_uint32 * 36)()
+    limits[4] = 0x2000 | 0x1000
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job or not kernel32.SetInformationJobObject(job, 9, limits, ctypes.sizeof(limits)):
+        raise EngineUnavailable("no Job Object for pfx.exe")
+    try:
+        # CREATE_SUSPENDED: it runs only once it is in the job.
+        process = subprocess.Popen(argv, creationflags=flags | 0x4, **pipes)
+    except OSError as exc:
+        raise EngineUnavailable(f"pfx.exe does not start: {exc}") from exc
+    if not kernel32.AssignProcessToJobObject(job, int(process._handle)) or resume(int(process._handle)):
+        process.kill()
+        process.communicate()
+        raise EngineUnavailable("pfx.exe could not be put into a Job Object")
+    return process
+
+
+def run_command_line(base_dir: Path, argv: list[str], say, before_start) -> tuple[int, str]:
+    """`argv` (PortableFix.exe's own switches) through pfx.exe, its lines to
+    say(). Returns its exit code and what it wrote to stderr. before_start()
+    comes last before the start. It keeps this process's current folder: the
+    file names in argv may be relative to it."""
+    exe = verified_copy(base_dir)
+    errors = exe.with_name("stderr.txt")
+    try:
+        before_start()
+        # Without a console of its own to share (a windowed exe) it would open one.
+        flags = 0 if ctypes.WinDLL("kernel32").GetConsoleCP() else subprocess.CREATE_NO_WINDOW
+        with open(errors, "wb") as stderr:
+            process = _start_tied(
+                [str(exe), "--root", str(base_dir), *argv], flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
+            )
+        while True:
+            try:
+                for line in process.stdout:
+                    say(line.decode("utf-8", "replace").removesuffix("\n").removesuffix("\r"))
+                return process.wait(), errors.read_text(encoding="utf-8", errors="replace").strip()[:500]
+            except KeyboardInterrupt:
+                pass  # pfx got the Ctrl+C too: it ends the action, records it and says so
+    finally:
+        shutil.rmtree(exe.parent, ignore_errors=True)
 
 
 class _Engine:

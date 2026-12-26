@@ -247,6 +247,12 @@ def _acquire_single_instance_lock(retry_sec: float = 0.0) -> bool:
     return _retry(_try_single_instance_lock, retry_sec)
 
 
+def _release_single_instance_lock() -> None:
+    global _single_instance_handle
+    update_swap.close_handle(_single_instance_handle)
+    _single_instance_handle = 0
+
+
 def _other_instance_closing() -> bool:
     """True while another instance's window is closed but the process still
     waits for its background work (G2-9; CLOSING_MUTEX_NAME)."""
@@ -306,7 +312,8 @@ def _attach_parent_console() -> None:
 def _main_cli() -> int:
     """The headless run (research G21, portablefix/cli.py) - same mutexes as
     the window, so nothing that changes anything runs beside a window or an
-    update. cli.run prints the refusal, as JSON with --json."""
+    update. cli.run prints the refusal, as JSON with --json. With `rust_engine`
+    in settings.json pfx.exe does the work (cli.forward), after the same checks."""
     from portablefix import cli
 
     _attach_parent_console()
@@ -315,14 +322,21 @@ def _main_cli() -> int:
     if "--visits" in sys.argv:
         # Only reads Reports/ and writes a CSV/HTML beside it: no reason to
         # wait for a window or an update to finish.
-        return cli.run(sys.argv)
+        code = cli.forward(sys.argv)
+        return cli.run(sys.argv) if code is None else code
     if update_swap.update_mutex_present():
         return cli.run(sys.argv, deps=cli.Deps(refusal="An update is being installed - try again in a minute."))
+    # --list-actions and --symptom only read the catalog: they still answer.
+    beside_a_window = cli.Deps(refusal="PortableFix is already running.", queries_allowed=True)
     if not _acquire_single_instance_lock():
-        # --list-actions and --symptom only read the catalog: they still answer.
-        return cli.run(sys.argv, deps=cli.Deps(refusal="PortableFix is already running.", queries_allowed=True))
+        return cli.run(sys.argv, deps=beside_a_window)
     # As the window does: a swap cut short can leave Modules\ as Modules.old.
     updater.recover_interrupted_swap(get_base_dir())
+    code = cli.forward(sys.argv, before_start=_release_single_instance_lock)
+    if code is not None:
+        return code
+    if not _single_instance_handle and not _acquire_single_instance_lock():
+        return cli.run(sys.argv, deps=beside_a_window)
     return cli.run(sys.argv)
 
 

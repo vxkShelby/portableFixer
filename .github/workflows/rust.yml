@@ -261,6 +261,9 @@ jobs:
       # catalog under Program Files that changes nothing, elevated).
       - name: Every switch of PortableFix's own command line through both programs
         if: runner.os == 'Windows'
+        # Not bash: Git Bash makes the user, not Administrators, the owner of new files, and
+        # then the app rightly takes no folder for an administrators-only one.
+        shell: pwsh
         run: python ../scripts/rust_oracle.py compare-cli target/debug/pfx.exe
 
       - name: pfx run / check / undo (refusals; DRY-RUN and audit log when not elevated)

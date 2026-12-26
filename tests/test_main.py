@@ -824,6 +824,37 @@ def test_headless_run_leaves_the_refusal_to_cli_and_never_repairs_beside_a_windo
     assert (tmp_path / "Modules.old").is_dir()
 
 
+def test_headless_run_goes_to_pfx_without_the_lock_and_python_takes_it_back(tmp_path, monkeypatch):
+    from portablefix import cli
+
+    main_module = _fake_main_env(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(main_module.sys, "argv", ["PortableFix.exe", "--list-actions"])
+    monkeypatch.setattr(main_module.update_swap, "update_mutex_present", lambda: False)
+    monkeypatch.setattr(main_module.update_swap, "close_handle", lambda handle: None)
+    free = [True, True, False]
+
+    def acquire(*args, **kwargs):
+        main_module._single_instance_handle = 5 if free.pop(0) else 0
+        return bool(main_module._single_instance_handle)
+
+    monkeypatch.setattr(main_module, "_acquire_single_instance_lock", acquire)
+    monkeypatch.setattr(main_module, "_single_instance_handle", 0)
+    held, answers = [], [4, None]
+
+    def forward(argv, before_start=None):
+        before_start()
+        held.append(main_module._single_instance_handle)
+        return answers.pop(0)
+
+    ran = []
+    monkeypatch.setattr(cli, "forward", forward)
+    monkeypatch.setattr(cli, "run", lambda argv, deps=None: ran.append(deps and deps.refusal) or 0)
+    assert main_module.main() == 4 and not ran
+    # pfx did not start, and a window opened meanwhile: refused like any other time.
+    assert main_module.main() == 0 and ran == ["PortableFix is already running."]
+    assert held == [0, 0]
+
+
 def test_qt_button_texts_follow_the_ui_language():
     # G8: Qt 6 asks for "&Yes" in the QPlatformTheme context, which
     # qtbase_sk.qm only has under QDialogButtonBox.
