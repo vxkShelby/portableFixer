@@ -652,7 +652,7 @@ def old_and_new(tmp_path, monkeypatch):
         (old / name).write_text(name)
 
     def resolve():
-        folder, fallback = resolve_writable_base_dir(tmp_path / "file" / "app")
+        folder, fallback = resolve_writable_base_dir(tmp_path / "file" / "app", take_over=True)
         assert fallback
         return folder
 
@@ -675,6 +675,7 @@ def test_the_state_of_1_25_is_moved_once(old_and_new):
 def test_moved_undo_steps_find_their_registry_backup(old_and_new):
     import json
 
+    from portablefix import undo
     from portablefix.ops import ps_str
 
     old, new, resolve = old_and_new
@@ -683,9 +684,17 @@ def test_moved_undo_steps_find_their_registry_backup(old_and_new):
         return "reg import " + ps_str(str(root / "Backups" / "run1" / "uninstall_x.reg"))
 
     (old / "Backups" / "run1" / "undo.ps1").write_text("\ufeff" + step(old), encoding="utf-8")
+    hives = "\n#   {}\\Backups\\run1\\hives-1  (SOFTWARE.hiv, SYSTEM.hiv)\n"
+    (old / "Backups" / "run2").mkdir()
+    (old / "Backups" / "run2" / "undo.ps1").write_text(hives.format(old), encoding="utf-8")
+    (old / "Backups" / "run3").mkdir()
+    (old / "Backups" / "run3" / "undo.ps1").write_text(hives.format(old), encoding="utf-8")
+    undo._record_sha256("run3", "ab" * 32)  # verified: must stay byte for byte
     (old / "Data" / "pending_batch.json").write_text(json.dumps({"undo_steps": [step(old)]}), encoding="utf-8")
     assert resolve() == new
     assert (new / "Backups" / "run1" / "undo.ps1").read_text(encoding="utf-8") == "\ufeff" + step(new)
+    assert (new / "Backups" / "run2" / "undo.ps1").read_text(encoding="utf-8") == hives.format(new)
+    assert (new / "Backups" / "run3" / "undo.ps1").read_text(encoding="utf-8") == hives.format(old)
     assert json.loads((new / "Data" / "pending_batch.json").read_text(encoding="utf-8")) == {"undo_steps": [step(new)]}
 
 
@@ -774,3 +783,47 @@ def test_the_temp_cleanup_spares_an_old_state_still_in_temp(tmp_path, monkeypatc
     assert action_service.temp_protection(action, tmp_path / "app") == (None, None)
     (temp / "PortableFix" / "Backups").mkdir(parents=True)
     assert action_service.temp_protection(action, tmp_path / "app") == (temp / "PortableFix", None)
+
+
+def test_without_the_lock_the_old_state_is_used_where_it_is(old_and_new, tmp_path):
+    old, new, _ = old_and_new
+    before = _files(old)
+    assert resolve_writable_base_dir(tmp_path / "file" / "app") == (old, True)
+    assert _files(old) == before
+
+
+@pytest.mark.parametrize("arg, locked, moved", [("--visits", True, False), ("--list-actions", False, False), ("--list-actions", True, True)])
+def test_the_command_line_moves_the_old_state_only_with_the_lock(old_and_new, monkeypatch, tmp_path, arg, locked, moved):
+    import main
+    from portablefix import cli
+
+    old, new, _ = old_and_new
+    monkeypatch.setattr(sys, "argv", ["PortableFix.exe", arg])
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(main, "get_base_dir", lambda: tmp_path / "file" / "app")
+    monkeypatch.setattr(main, "_attach_parent_console", lambda: None)
+    monkeypatch.setattr(main.update_swap, "update_mutex_present", lambda: False)
+    monkeypatch.setattr(main, "_acquire_single_instance_lock", lambda: locked)
+    monkeypatch.setattr(main, "_single_instance_handle", 1)
+    monkeypatch.setattr(main.updater, "recover_interrupted_swap", lambda folder: [])
+    monkeypatch.setattr(cli, "forward", lambda argv, before_start=None: None)
+    monkeypatch.setattr(cli, "run", lambda argv, deps=None: 0)
+    assert main._main_cli() == 0
+    assert (new / "Data").is_dir() == moved and old.exists() != moved
+
+
+def test_a_redirected_temp_cleanup_names_the_old_state(tmp_path, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("junctions")
+    from types import SimpleNamespace
+
+    from portablefix import action_service
+
+    (tmp_path / "real" / "PortableFix" / "Backups").mkdir(parents=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(tmp_path / "Temp"), str(tmp_path / "real")], check=True,
+                   capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    monkeypatch.setenv("TEMP", str(tmp_path / "Temp"))
+    action = SimpleNamespace(id="user_temp")
+    assert action_service.temp_protection(action, tmp_path / "app") == (None, "user_temp_blocked_old_state")
+    app = tmp_path / "real" / "Stick"
+    assert action_service.temp_protection(action, app) == (None, "user_temp_blocked_app_is_temp_root")

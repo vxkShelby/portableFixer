@@ -26,7 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from portablefix import elevation, hive_backup, install_registry, paths, restore_point, settings  # noqa: E402
+from portablefix import hive_backup, install_registry, paths, restore_point, settings  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "state_1x"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -162,8 +162,7 @@ def state_dir_cases(trees: Path) -> list[dict]:
     ]
     cases = []
     for base, env in envs:
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tempfile, "tempdir", None), \
-                mock.patch.object(elevation, "is_admin", lambda: True):  # nothing is moved, as in Rust
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tempfile, "tempdir", None):
             try:
                 found, fallback = paths.resolve_writable_base_dir(Path(base))
                 result = {"dir": str(found), "fallback": fallback}
