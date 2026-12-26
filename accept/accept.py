@@ -123,7 +123,7 @@ def run(argv, lua=False, env=None, cwd=None, timeout=300):
     except subprocess.TimeoutExpired:
         p.kill()
         code = "timeout"
-    text = path.read_bytes().decode("utf-8", "replace")
+    text = path.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
     log("  exit", code, "|", text[-300:].replace("\n", " / "))
     return code, text
 
@@ -179,10 +179,14 @@ def windows(root):
     pids, found = set(app_pids(root)), []
 
     def each(hwnd, _):
-        if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in pids:
+        try:
+            if not (win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in pids):
+                return True
             rect = win32gui.GetWindowRect(hwnd)
             if rect[2] - rect[0] > 60 and rect[3] - rect[1] > 60:
                 found.append(hwnd)
+        except win32gui.error:  # gone meanwhile
+            pass
         return True
     win32gui.EnumWindows(each, None)
     return found
@@ -216,7 +220,10 @@ def texts(hwnd):
 
 
 def is_main(hwnd):
-    r = win32gui.GetWindowRect(hwnd)
+    try:
+        r = win32gui.GetWindowRect(hwnd)
+    except win32gui.error:
+        return False
     return win32gui.GetWindow(hwnd, win32con.GW_OWNER) == 0 and r[2] - r[0] > 700 and r[3] - r[1] > 450
 
 
@@ -225,6 +232,9 @@ def wait_main(root, seconds=120):
     said, end = [], time.time() + seconds
     while time.time() < end:
         found = windows(root)
+        if [h for h in found if not is_main(h)]:
+            time.sleep(1.5)  # a window that is just being built or closed is no dialog
+            found = [h for h in windows(root) if h in found]
         dialogs = [h for h in found if not is_main(h)]
         for h in dialogs:
             text = texts(h)
@@ -233,7 +243,7 @@ def wait_main(root, seconds=120):
                 shot(f"dialog_{time.strftime('%H%M%S')}")
                 log("dialog:", text)
             for kind, name, c in controls(h):
-                if kind == "Button" and name.replace("&", "") in ("OK", "Close"):
+                if kind == "Button" and name.replace("&", "") in ("OK", "Skip", "Preskočiť", "Close"):
                     press(c)
                     break
         main = [h for h in found if is_main(h)]
@@ -767,7 +777,7 @@ def interrupted(tag):
         finished(tag, root, False)
     attempt("update repair blocked by a held file, then a second start", locked)
 
-    for lua, when in ((True, "App.old"), (False, "Vendor.old"), (True, "Modules.old")):
+    for lua, when in ((True, "App.old"), (False, "Modules.old"), (True, "Modules.old"), (True, "Vendor.old"), (False, "Vendor.old")):
         def killed(tag):
             """1.25.0's real updater, killed in the middle of its swap."""
             root = unpack(ZIP_OLD, WORK / f"kill{when}{lua}", HOSTILE)
@@ -777,7 +787,7 @@ def interrupted(tag):
             while time.time() < end and not (root / when).exists():
                 if not swaps:
                     swaps = [p for p in psutil.process_iter(["name", "cmdline"])
-                             if p.info["name"].lower() == "powershell.exe" and "PortableFixUpdate" in " ".join(p.info["cmdline"] or [])]
+                             if p.info["name"].lower() == "powershell.exe" and re.search(r"swap_|PORTAB~|PortableFixUpdate", " ".join(p.info["cmdline"] or []))]
             for p in swaps:
                 p.kill()
             state = sorted(p.name for p in root.iterdir())
@@ -861,7 +871,7 @@ def drives(tag):
         main, said = wait_main(app)
         shot("readonly_app")
         close(app)
-        check(f"{tag}: starts and says where the records go", main and any("not writable" in t or "zapis" in t for d in said for t in d)
+        check(f"{tag}: starts and says where the records go", main and any("not writable" in t or "nedostupný na zápis" in t for d in said for t in d)
               and any("AppData\\Local\\PortableFix" in t for d in said for t in d), said)
     attempt("app on a read-only drive", readonly_app)
 
@@ -963,8 +973,8 @@ def batch(root, main, label, tag, cancel_after=0, close_after=0, before_run=None
                 if k == "CheckBox" and "I understand" in n and c.get_toggle_state() == 0:
                     c.click_input()
                     time.sleep(0.5)
-            for wanted in ("Run actions", "Continue without a restore point"):
-                if wanted in names:
+            for wanted in names:
+                if re.fullmatch(r"Run \d+ of \d+ actions|Run actions|Continue without a restore point|Interrupt and close", wanted):
                     press(names[wanted])
                     time.sleep(1)
                     begun = begun or time.time()
@@ -974,7 +984,7 @@ def batch(root, main, label, tag, cancel_after=0, close_after=0, before_run=None
                     press(names.get("Close") or next(iter(names.values())))
                     time.sleep(1)
                     return said
-                for wanted in ("Close anyway", "OK", "Close"):
+                for wanted in ("OK", "Close"):
                     if wanted in names:
                         press(names[wanted])
                         break
@@ -1102,7 +1112,6 @@ def gui(tag):
         made = sorted((root / "Reports").glob("*.zip"), key=lambda p: p.stat().st_mtime)
         if not check("window: saves the client package", made, list((root / "Reports").iterdir())):
             return
-        names = {host.lower(), os.environ["USERNAME"].lower(), "ján vzorový".lower()}
         accounts = {host.lower(), os.environ["USERNAME"].lower(), os.environ["COMPUTERNAME"].lower()}
         hits = []
         with zipfile.ZipFile(made[-1]) as z:
@@ -1222,4 +1231,6 @@ def main():
 
 
 if __name__ == "__main__":
-    os._exit(main())
+    code = main()
+    sys.stdout.flush()
+    os._exit(code)
