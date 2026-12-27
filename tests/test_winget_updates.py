@@ -1170,3 +1170,75 @@ def test_update_runner_in_install_mode_installs(monkeypatch):
 def test_update_timeout_allows_long_installers():
     # K4: Office or Visual Studio need far more than 5 minutes.
     assert winget_updates._UPDATE_TIMEOUT_SEC >= 30 * 60
+
+
+# --- per-user packages (0x8A15007D): one retry with the user's rights ---------
+
+
+class _UserProcess:
+    pid = 888
+
+    def __init__(self, code=0):
+        self.code, self.returncode = code, None
+
+    def wait(self, timeout=None):
+        if self.code is None:
+            raise subprocess.TimeoutExpired("winget", timeout)
+        self.returncode = self.code
+        return self.code
+
+
+def _update_prohibited_as_admin(process, **kwargs):
+    with patch("portablefix.winget_updates.subprocess.Popen",
+               return_value=_fake_process(0x8A15007D, "refused")) as popen, \
+         patch("portablefix.user_process.start", return_value=process) as start:
+        result = update_package(_packages("A")[0], user_note="as the user", **kwargs)
+    assert popen.call_count == 1 and start.call_count == 1
+    return result, popen, start
+
+
+def test_per_user_package_is_retried_once_with_the_users_rights():
+    result, popen, start = _update_prohibited_as_admin(_UserProcess(0))
+    assert result == (True, "refused\nas the user", 0)
+    [argv] = start.call_args[0]
+    assert argv == [winget_updates._USER_WINGET, *popen.call_args[0][0][1:]]
+
+
+@pytest.mark.parametrize("code", [0x8A15002B, 0x8A15007D])
+def test_failed_retry_reports_its_own_exit_code(code):
+    result, _, _ = _update_prohibited_as_admin(_UserProcess(code))
+    assert result == (False, "refused\nas the user", code)
+
+
+def test_without_an_unelevated_start_the_first_failure_stands():
+    result, _, _ = _update_prohibited_as_admin(None)
+    assert result == (False, "refused", 0x8A15007D)
+
+
+def test_retry_timeout_ends_its_process_tree():
+    process = _UserProcess(None)
+    with patch("portablefix.paths.kill_process_tree") as kill:
+        result, _, _ = _update_prohibited_as_admin(process)
+    assert result == (False, "Update timed out.", None)
+    kill.assert_called_once_with(process)
+
+
+def test_cancel_during_the_retry_ends_it_and_raises_cancelled():
+    canceller = ProcessCanceller()
+
+    class _Cancelled(_UserProcess):
+        def wait(self, timeout=None):
+            canceller.cancel()  # the click lands while the user's winget runs
+            return super().wait(timeout)
+
+    process = _Cancelled(1)
+    with patch.object(executor, "kill_process_tree") as kill, pytest.raises(UpdateCancelled):
+        _update_prohibited_as_admin(process, canceller=canceller)
+    kill.assert_called_once_with(process)
+
+
+def test_runner_hands_the_note_to_the_update():
+    runner = WingetUpdateRunner(_packages("A"), user_note="note")
+    with patch("portablefix.winget_updates.update_package", return_value=(True, "", 0)) as mock_update:
+        runner.run()
+    assert mock_update.call_args.kwargs["user_note"] == "note"

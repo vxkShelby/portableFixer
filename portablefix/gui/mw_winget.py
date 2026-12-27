@@ -463,7 +463,7 @@ class WingetPanelMixin:
 
         def winget_upgrade_command(package_id: str) -> str:
             # Same argv as winget_updates._run_winget_upgrade; its
-            # "--location" retry, when needed, shows up in the output.
+            # "--location" and as-the-user retries show up in the output.
             return (
                 f"winget upgrade --id {package_id} --silent --include-unknown "
                 "--accept-package-agreements --accept-source-agreements --disable-interactivity"
@@ -631,7 +631,9 @@ class WingetPanelMixin:
             console.setVisible(True)
             self._show_console()
             console.appendPlainText(self._t("winget_std_installing" if install else "winget_updating"))
-            runner = winget_updates.WingetUpdateRunner(selected_packages, parent=self, install=install)
+            runner = winget_updates.WingetUpdateRunner(
+                selected_packages, parent=self, install=install, user_note=self._t("winget_user_retry_note"),
+            )
             # The next package starts only once this one is in undo.ps1.
             runner.recorded = threading.Semaphore(0)
             self._winget_update_runner = runner
