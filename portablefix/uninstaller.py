@@ -326,17 +326,20 @@ class UninstallRunner(QThread):
         # program_key -> UninstallPlan, built once by the panel so what runs is
         # exactly what the confirmation showed and the audit records.
         self._plans = plans or {}
+        # Programs waiting behind the current one - what closing would skip.
+        self.queued = max(0, len(programs) - 1)
         # A semaphore the panel releases once a finished program is on record;
         # the next one waits for it. None: no waiting.
         self.recorded = None
         self.finished.connect(self.deleteLater)
 
     def run(self) -> None:
-        for program in self._programs:
+        for index, program in enumerate(self._programs):
             # Closing the window asks to stop: it then waits for the one
             # uninstaller already running, not for the whole list.
             if self.isInterruptionRequested():
                 break
+            self.queued = len(self._programs) - index - 1
             plan = self._plans.get(uninstall_plan.program_key(program)) or program_plan(program)
             # Research G15: the silent queue keeps the timeout; the
             # interactive one waits for the technician's clicks, however long.

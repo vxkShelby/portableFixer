@@ -73,7 +73,7 @@ from .mw_uninstaller import UninstallerPanelMixin
 from .mw_dashboard import DashboardMixin
 from .mw_updates import UpdatesMixin
 from .mw_sysinfo import SysinfoMixin
-from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, rust_engine, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
+from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, rust_engine, session_end, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
 from .. import items as items_mod
 from ..audit_log import append_entry, make_entry
 from ..executor import CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, TIMEOUT_EXIT_CODE, ActionRunner
@@ -636,7 +636,28 @@ class MainWindow(
             cancel_text=self._t("confirm_close_keep_running"), language=self.settings.language,
         )
 
+    def nativeEvent(self, event_type, message):
+        if session_end.is_restart_manager_query(event_type, message) and (
+            self._batch_active or any(map(_thread_running, (
+                self._winget_update_runner, self._uninstall_runner, self._pending_panel_restore_point_runner,
+            )))
+        ):
+            # Closing now would drop the rest of the run: refuse.
+            return True, 0
+        return False, 0
+
     def closeEvent(self, event) -> None:
+        queued = sum(
+            getattr(runner, "queued", 0) for runner in (self._winget_update_runner, self._uninstall_runner)
+            if _thread_running(runner)
+        )
+        if queued and not (self._close_after_restore_point or self._closing_for_update) and not confirm_dialog.ask(
+            self, self._t("app_title"), self._t("confirm_close_skips_queued").format(count=queued),
+            self._t("confirm_close_verb"), cancel_text=self._t("confirm_close_keep_running"),
+            language=self.settings.language,
+        ):
+            event.ignore()
+            return
         rp_runner = self._pending_restore_point_runner
         waiting_key = "closing_waiting_restore_point"
         if not _thread_running(rp_runner) and _thread_running(self._pending_panel_restore_point_runner):

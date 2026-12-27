@@ -769,6 +769,7 @@ fn event_row(event: &Value, language: &str) -> String {
             let label = if panel { format!(" ({label})") } else { String::new() };
             format!("{}{label}: {}", t("report_restore_point"), t(key))
         }
+        "not_run_closing" => format!("{}: <strong>{label}</strong>", t("report_not_run_closing")),
         "risk_declined" => format!("{}: <strong>{label}</strong>{risk}{quote}", t("report_declined")),
         // "Ignore" on the warning; the text quoted lists the programs.
         "running_programs_decision" => {
@@ -1323,6 +1324,7 @@ mod tests {
             "restore_point",
             "restore_point_decision",
             "risk_declined",
+            "not_run_closing",
             "running_programs_decision",
             "protected_program",
             "hive_backup",

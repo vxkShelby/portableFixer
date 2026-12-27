@@ -613,6 +613,13 @@ class UninstallerPanelMixin:
                     for key in waiting:
                         keep_rows.add(key)
                         page.set_text(key, note_column, "")
+                elif waiting and self._close_after_restore_point:
+                    for program in waiting.values():
+                        self._log_system_event(
+                            "not_run_closing", None, "PortableFix was closing - uninstall not started.",
+                            subject=f"_uninstaller/{program.name}", decision="skip",
+                        )
+                    keep_rows.update(waiting)
                 for program in selected:
                     key = uninstall_plan.program_key(program)
                     if key in keep_rows:
@@ -622,6 +629,7 @@ class UninstallerPanelMixin:
                 set_controls_enabled(True)
                 page.set_result(self._t("uninstaller_result").format(ok=counts["ok"], failed=counts["failed"]))
                 show_orphan_cleanup()
+                self._refresh_report()
 
             runner.program_finished.connect(_ignore_deleted(on_program_finished))
             runner.all_finished.connect(_ignore_deleted(on_all_finished))

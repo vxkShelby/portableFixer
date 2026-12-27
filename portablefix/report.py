@@ -1281,6 +1281,8 @@ def _render_event(event: dict, language: str) -> str:
             key = "report_rp_skipped_panel" if panel else "report_rp_skipped"
         title = t("report_restore_point") + (f" ({label})" if panel else "")
         return f"<li>{when}{title}: {t(key)}</li>"
+    if kind == "not_run_closing":
+        return f"<li>{when}{t('report_not_run_closing')}: <strong>{label}</strong></li>"
     if kind == "risk_declined":
         return f"<li>{when}{t('report_declined')}: <strong>{label}</strong>{risk}{quote}</li>"
     if kind == "running_programs_decision":

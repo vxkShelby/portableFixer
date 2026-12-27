@@ -1,6 +1,9 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -5494,6 +5497,7 @@ def test_closing_during_an_uninstall_waits_for_the_running_one_and_skips_the_res
     runner.start()
     assert started.wait(5)
     threading.Timer(0.5, release.set).start()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
 
     window.close()
 
@@ -5537,6 +5541,158 @@ def test_closing_during_a_winget_update_waits_without_blocking(qtbot, tmp_path, 
     assert window.statusBar().currentMessage() == window._t("closing_waiting_winget")
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=10_000)
     assert finished == [True]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows session messages")
+def test_restart_manager_query_is_refused_only_while_something_runs(qtbot, tmp_path, monkeypatch):
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
+    from PySide6.QtCore import QByteArray
+
+    from portablefix import winget_updates
+    from portablefix.gui.main_window import _thread_running
+
+    release = threading.Event()
+
+    def fake_update(package, *a, **k):
+        release.wait(10)
+        return True, "", 0
+
+    monkeypatch.setattr(winget_updates, "update_package", fake_update, raising=False)
+    window = _update_window(qtbot, tmp_path, "run_session_end")
+
+    def ask(lparam):
+        msg = wintypes.MSG(message=0x0011, lParam=lparam)
+        return window.nativeEvent(QByteArray(b"windows_generic_MSG"), ctypes.addressof(msg))
+
+    assert ask(1) == (False, 0)
+    runner = winget_updates.WingetUpdateRunner([_fake_outdated_package()], parent=window)
+    window._winget_update_runner = runner
+    runner.start()
+    qtbot.waitUntil(lambda: _thread_running(runner), timeout=5000)
+
+    assert ask(1) == (True, 0)
+    assert ask(0) == (False, 0)  # a real shutdown is not held up
+
+    release.set()
+    qtbot.waitUntil(lambda: not _thread_running(runner), timeout=10_000)
+
+
+def test_closing_mid_winget_run_asks_and_records_the_packages_it_skips(qtbot, tmp_path, monkeypatch):
+    import threading
+
+    from portablefix import winget_updates
+    from portablefix.gui.main_window import _thread_running
+
+    _stub_restore_point(monkeypatch)
+    first = _fake_outdated_package()
+    second = winget_updates.OutdatedPackage(
+        name="Fake Launcher", id="Fake.Launcher", installed_version="1.0", available_version="2.0", source="winget",
+    )
+    started, release = threading.Event(), threading.Event()
+
+    def fake_update(package, *a, **k):
+        started.set()
+        release.wait(20)
+        return True, "", 0
+
+    monkeypatch.setattr(winget_updates, "update_package", fake_update)
+    window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_close_queue", False, first)
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [first, second])
+    _panel_button(card, window._t("winget_refresh_button")).click()
+
+    def rows():
+        return [cb for cb in _panel_rows(card) if cb.toolTip() in (first.id, second.id)]
+
+    qtbot.waitUntil(lambda: len(rows()) == 2, timeout=10000)
+    answers = [QMessageBox.Yes, QMessageBox.No, QMessageBox.Yes]  # update; keep running; close
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: answers.pop(0))
+    for checkbox in rows():
+        checkbox.setChecked(True)
+    _primary_button(card).click()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    runner = window._winget_update_runner
+    window.show()
+
+    assert not window.close()
+    assert not runner._stop_requested
+    assert not window.close()
+    release.set()
+    qtbot.waitUntil(lambda: window._closed, timeout=20000)
+
+    assert not _thread_running(runner) and not answers
+    entries = [
+        json.loads(line)
+        for line in audit_log_path(window.state_dir, "run_close_queue").read_text(encoding="utf-8").splitlines()
+    ]
+    skipped = [e for e in entries if e["action_id"] == "not_run_closing"]
+    assert len(skipped) == 1 and "Fake.Launcher" in json.dumps(skipped[0])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Restart Manager")
+def test_restart_manager_cannot_close_a_window_that_refuses():
+    # The real API an installer uses, against a child process of this test.
+    import ctypes
+    from ctypes import wintypes
+
+    script = textwrap.dedent("""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QWidget
+        from portablefix import session_end
+
+        class Window(QWidget):
+            def nativeEvent(self, event_type, message):
+                if session_end.is_restart_manager_query(event_type, message):
+                    print("asked", flush=True)
+                    return True, 0
+                return False, 0
+
+            def closeEvent(self, event):
+                print("close", flush=True)
+                event.ignore()
+
+        app = QApplication([])
+        window = Window()
+        window.show()
+        QTimer.singleShot(90_000, app.quit)
+        QTimer.singleShot(0, lambda: print("ready", flush=True))
+        app.exec()
+    """)
+
+    class UniqueProcess(ctypes.Structure):
+        _fields_ = [("pid", wintypes.DWORD), ("started", wintypes.FILETIME)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    restart_manager = ctypes.WinDLL("rstrtmgr")
+    child = subprocess.Popen(
+        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        cwd=Path(__file__).parents[1], env={**os.environ, "QT_QPA_PLATFORM": "windows"},
+    )
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        process = UniqueProcess(pid=child.pid)
+        handle = kernel32.OpenProcess(0x1000, False, child.pid)  # QUERY_LIMITED_INFORMATION
+        unused = wintypes.FILETIME()
+        assert kernel32.GetProcessTimes(handle, process.started, unused, unused, unused)
+        kernel32.CloseHandle(handle)
+        session, key = wintypes.DWORD(), ctypes.create_unicode_buffer(33)
+        assert restart_manager.RmStartSession(ctypes.byref(session), 0, key) == 0
+        try:
+            assert restart_manager.RmRegisterResources(session, 0, None, 1, ctypes.byref(process), 0, None) == 0
+            result = restart_manager.RmShutdown(session, 0, None)
+        finally:
+            restart_manager.RmEndSession(session)
+        alive = child.poll() is None
+    finally:
+        child.kill()
+        output = child.communicate(timeout=30)[0]
+    assert alive and result != 0, (result, output)
+    assert output.split() == ["asked"], output
 
 
 def test_winget_update_says_why_it_does_nothing_while_the_app_update_starts(qtbot, tmp_path, monkeypatch):
@@ -9861,6 +10017,7 @@ def test_uninstall_stops_when_recording_a_program_fails_unexpectedly(qtbot, tmp_
 def test_closing_while_the_runner_waits_for_undo_starts_no_further_program(qtbot, tmp_path, monkeypatch):
     window, card, ran = _start_two_uninstalls(qtbot, tmp_path, monkeypatch, "run_undo_close", ["App One", "App Two"])
     window.show()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     real, writes = undo.create_undo_script, []
 
     def write(*args, **kwargs):
