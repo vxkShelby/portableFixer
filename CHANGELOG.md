@@ -8,6 +8,14 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## 1.26.3 - 2026-12-27
+
+### Fixes
+
+- **Security:** run as administrator, the app now ignores environment variables
+  that could make Qt, pythonnet or OpenSSL load a library chosen by a program
+  without administrator rights. Update as soon as you can.
+
 ## 1.26.2 - 2026-12-27
 
 ### Fixes

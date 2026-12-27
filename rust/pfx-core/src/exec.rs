@@ -124,9 +124,24 @@ pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
 fn dropped_variable(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     !name.is_ascii()
-        || ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_"].iter().any(|p| upper.starts_with(p))
-        || ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"]
-            .contains(&upper.as_str())
+        || ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_", "PYTHONNET_", "OPENSSL_"]
+            .iter()
+            .any(|p| upper.starts_with(p))
+        || [
+            "__COMPAT_LAYER",
+            "PSEXECUTIONPOLICYPREFERENCE",
+            "PSMODULEANALYSISCACHEPATH",
+            "PSMODULEPATH",
+            "QT_PLUGIN_PATH",
+            "QT_QPA_PLATFORM_PLUGIN_PATH",
+            "QT_QPA_GENERIC_PLUGINS",
+            "QT_QPA_PLATFORMTHEME",
+            "QT_STYLE_OVERRIDE",
+            "QT_IM_MODULE",
+            "QML_IMPORT_PATH",
+            "QML2_IMPORT_PATH",
+        ]
+        .contains(&upper.as_str())
 }
 
 const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";

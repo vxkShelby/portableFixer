@@ -434,11 +434,18 @@ def admin_only(path: str) -> bool:
         kernel32.LocalFree(descriptor)
 
 
-# Variables that make powershell.exe (.NET Framework) or Windows load other code
-# into a child. The same list as dropped_variable() in rust/pfx-core/src/exec.rs;
+# Variables that make powershell.exe (.NET Framework), Windows, or this app's own
+# libraries (Qt, pythonnet, OpenSSL) load other code. The same list as dropped_variable() in rust/pfx-core/src/exec.rs;
 # PSModulePath is replaced below instead.
-_CODE_LOADING_PREFIXES = ("COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_")
-_CODE_LOADING_NAMES = ("__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH")
+_CODE_LOADING_PREFIXES = (
+    "COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_", "PYTHONNET_", "OPENSSL_",
+)
+# Qt's by name: its other variables (scaling, the platform) load nothing.
+_CODE_LOADING_NAMES = (
+    "__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH",
+    "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_GENERIC_PLUGINS", "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE", "QT_IM_MODULE", "QML_IMPORT_PATH", "QML2_IMPORT_PATH",
+)
 
 
 def loads_code(name: str) -> bool:
