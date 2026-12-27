@@ -107,6 +107,20 @@ def test_every_page_fits_a_small_laptop(qtbot, tmp_path, real_fonts, size):
     assert window.width() == size[0]
 
 
+def test_problem_rows_fit_a_scaled_laptop_with_this_pc_open(qtbot, tmp_path, real_fonts):
+    window = _real_window(qtbot, tmp_path, is_admin=True, sysinfo_collapsed=False)
+    window.resize(1093, 614)
+    window.show()
+    window._findings = {"security.uac": {
+        "id": "security.uac", "severity": "attention", "area": "security", "msg_sk": "Výzvy UAC sú oslabené.",
+        "msg_en": "UAC prompts are weakened.", "fix": ["hard_uac_restore_default"]}}
+    window._refresh_dashboard()
+    qtbot.wait(50)
+    button = window._fix_buttons["security.uac"]
+    assert button.isVisible() and button.width() >= button.sizeHint().width()
+    assert _action_list(window).horizontalScrollBar().maximum() == 0
+
+
 def test_saved_presets_past_the_limit_fold_behind_a_button(make_window, monkeypatch):
     window = make_window(settings=Settings(language="en", custom_presets=dict(LONG_PRESETS)))
     window.show()

@@ -6,6 +6,7 @@ import socket
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -33,8 +34,8 @@ _AREA_ICONS = {
     "disk": "HardDrive", "crashes": "Warning", "security": "Shield", "updates": "Refresh", "battery": "Battery10",
     "boot": "PowerButton", "hardware": "Component",
 }
-# A longer "Fix: ..." is cut with "..."; its tooltip and name say it all.
-_FIX_BUTTON_WIDTH = 330
+# A page narrower than this has the fix button under its problem, not beside it.
+_PROBLEM_ROW_WIDTH = 700
 
 
 class _DashboardCard(QFrame):
@@ -221,7 +222,14 @@ class DashboardMixin:
         page_layout.addStretch(1)
         return page
 
+    def _place_fix_buttons(self) -> None:
+        narrow = self._problems_card.parentWidget().width() < _PROBLEM_ROW_WIDTH * style.text_scale()
+        direction = QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
+        for body in self._problem_bodies:
+            body.setDirection(direction)
+
     def _on_dashboard_resized(self, width: int) -> None:
+        self._place_fix_buttons()
         columns = max(2, min(4, width // int(_TILE_COLUMN_WIDTH * style.text_scale())))
         if columns != self._dashboard_columns:
             self._dashboard_columns = columns
@@ -348,6 +356,7 @@ class DashboardMixin:
         while self._problems_layout.count():
             self._problems_layout.takeAt(0).widget().deleteLater()
         self._fix_buttons = {}
+        self._problem_bodies: list[QBoxLayout] = []  # a problem's texts and its button
         problems = sorted(health.problems(self._findings), key=lambda f: _HEALTH_STATE_ORDER[f["severity"]])
         tags = []
         for finding in problems:
@@ -379,18 +388,20 @@ class DashboardMixin:
                 label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
                 texts.addWidget(label)
-            row_layout.addLayout(texts, 1)
+            body = QHBoxLayout()
+            body.setSpacing(6)
+            body.addLayout(texts, 1)
+            row_layout.addLayout(body, 1)
+            self._problem_bodies.append(body)
             self._problems_layout.addWidget(row)
             if fixes:
                 name = ", ".join(self._action_label(action_id) for action_id in fixes)
                 text = self._t("dash_fix_dry" if self.settings.dry_run else "dash_fix_live").format(name=name)
-                button = self._make_selection_button("", lambda ids=fixes, n=name: self._fix_problem(ids, n))
+                button = self._make_selection_button(text, lambda ids=fixes, n=name: self._fix_problem(ids, n))
                 button.setObjectName("jobBtn")  # the accent chip: this is what to click
                 button.setProperty("set", "true")
-                row_layout.addWidget(button)
-                button.ensurePolished()
-                button.setText(button.fontMetrics().elidedText(
-                    text, Qt.TextElideMode.ElideRight, int(_FIX_BUTTON_WIDTH * style.text_scale())))
+                button.setMinimumWidth(120)  # cut (the tooltip says it all) before the page scrolls sideways
+                body.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 button.setToolTip(plain_tooltip(text))
                 button.setAccessibleName(f"{text} - {area}: {message}")
                 self._fix_buttons[finding["id"]] = button
@@ -400,6 +411,7 @@ class DashboardMixin:
         width = max((tag.sizeHint().width() for tag in tags), default=0)
         for tag in tags:
             tag.setMinimumWidth(width)
+        self._place_fix_buttons()
         return len(problems)
 
     def _refresh_health_tiles(self) -> None:

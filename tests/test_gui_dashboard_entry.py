@@ -181,7 +181,7 @@ def test_fix_button_starts_only_its_fix_the_way_run_does(qtbot, tmp_path, monkey
 
     # Live: the batch review decides; declined, nothing starts.
     window.mode_live_button.click()
-    assert window._fix_buttons["disk.x"].toolTip() == "Fix: Repair it"
+    assert window._fix_buttons["disk.x"].text() == "Fix: Repair it"
     window._fix_buttons["disk.x"].click()
     assert reviewed == [["hello"]] and started == []
 
@@ -194,7 +194,7 @@ def test_fix_button_starts_only_its_fix_the_way_run_does(qtbot, tmp_path, monkey
 
     # Preview: the button says so and only a dry run starts.
     window.mode_preview_button.click()
-    assert window._fix_buttons["disk.x"].toolTip() == "Preview the fix: Repair it"
+    assert window._fix_buttons["disk.x"].text() == "Preview the fix: Repair it"
     try:
         window._fix_buttons["disk.x"].click()
         assert started == [(["hello"], True)] and len(reviewed) == 1
