@@ -73,7 +73,7 @@ from .mw_uninstaller import UninstallerPanelMixin
 from .mw_dashboard import DashboardMixin
 from .mw_updates import UpdatesMixin
 from .mw_sysinfo import SysinfoMixin
-from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, rust_engine, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
+from .. import action_service, batch_resume, diagnostics, disk_health, elevation, handoff, health, hive_backup, history, i18n, intake, ops, panel_safety, paths, pfjson, preflight, report, restore_point, rust_engine, session_end, snapshot, symptoms, sysinfo, target_user, undo, uninstall_plan, uninstaller, update_swap, updater, winget_updates
 from .. import items as items_mod
 from ..audit_log import append_entry, make_entry
 from ..executor import CANCELLED_EXIT_CODE, POWERSHELL_NOT_FOUND_EXIT_CODE, TIMEOUT_EXIT_CODE, ActionRunner
@@ -636,15 +636,17 @@ class MainWindow(
             cancel_text=self._t("confirm_close_keep_running"), language=self.settings.language,
         )
 
+    def nativeEvent(self, event_type, message):
+        if session_end.is_restart_manager_query(event_type, message) and (
+            self._batch_active or any(map(_thread_running, (
+                self._winget_update_runner, self._uninstall_runner, self._pending_panel_restore_point_runner,
+            )))
+        ):
+            # Closing now would drop the rest of the run: refuse.
+            return True, 0
+        return False, 0
+
     def closeEvent(self, event) -> None:
-        app = QApplication.instance()
-        if app.isSavingSession() and (self._batch_active or any(map(_thread_running, (
-            self._winget_update_runner, self._uninstall_runner, self._pending_panel_restore_point_runner,
-        )))):
-            # Not the technician: Windows or an installer's Restart Manager
-            # asks. Closing would silently drop the rest of the run.
-            event.ignore()
-            return
         queued = sum(
             runner.queued for runner in (self._winget_update_runner, self._uninstall_runner) if _thread_running(runner)
         )
