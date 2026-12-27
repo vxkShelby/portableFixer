@@ -269,9 +269,14 @@ class WingetPanelMixin:
                 attempted_ok = last_results.get(package.id)
                 if attempted_ok is not None:
                     # Still offered after its installer reported success:
-                    # typically an "Unknown" installed version winget can
-                    # never compare, so it lists the package forever.
-                    state = t("winget_row_still_listed" if attempted_ok else "winget_row_failed")
+                    # either an "Unknown" installed version winget can never
+                    # compare, or the installer exited 0 and left the old one.
+                    if not attempted_ok:
+                        state = t("winget_row_failed")
+                    elif winget_updates.has_unknown_installed_version(package):
+                        state = t("winget_row_still_listed")
+                    else:
+                        state = t("winget_row_still_old")
                 add_row(package, [
                     package.name, package.installed_version, package.available_version,
                     getattr(package, "source", "") or "", state,

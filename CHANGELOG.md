@@ -8,6 +8,14 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+### Fixes
+
+- A program whose installer reported success but left the old version
+  installed no longer says winget cannot confirm the version. It says the
+  version is still old and to update inside the program.
+
 ## 1.26.3 - 2026-12-27
 
 ### Fixes
