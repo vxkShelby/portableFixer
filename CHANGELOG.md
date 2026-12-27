@@ -8,6 +8,14 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+### Fixes
+
+- **A home PC is no longer reported as managed by a company.** "Windows
+  Update policy leftovers" counted the Local, Cloud and Deploy Authority
+  entries that unmanaged PCs have, and refused to clear the policy.
+
 ## 1.26.4 - 2026-12-27
 
 ### Fixes
