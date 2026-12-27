@@ -944,13 +944,27 @@ QLabel#wingetBanner[state="ok"] {
 
 /* ---- batch summary ---- */
 QLabel#healthState {
-    font-size: 11pt;
+    font-size: 9pt;
     font-weight: 600;
     color: $muted;
 }
 QLabel#healthState[state="ok"] { color: $ok; }
 QLabel#healthState[state="attention"] { color: $warn; }
 QLabel#healthState[state="critical"] { color: $bad; }
+/* The word in front of each problem on the Overview. */
+QLabel#healthTag {
+    border-radius: 4px;
+    padding: 1px 6px;
+    min-height: 16px;
+    font-size: 9pt;
+    font-weight: 600;
+    background-color: rgba($warn_rgb, $tint);
+    color: $warn;
+}
+QLabel#healthTag[state="critical"] {
+    background-color: rgba($bad_rgb, $tint);
+    color: $bad;
+}
 QLabel#summaryDryRunNote {
     color: $warn;
     font-weight: 600;
@@ -983,6 +997,19 @@ QProgressBar#batchProgress {
 QProgressBar#batchProgress::chunk {
     background-color: rgba($accent_rgb, 90);
     border-radius: 3px;
+}
+
+/* A load reading under its row in the system panel. */
+QProgressBar#meter {
+    background-color: $control_hover;
+    border: none;
+    border-radius: 2px;
+    min-height: 4px;
+    max-height: 4px;
+}
+QProgressBar#meter::chunk {
+    background-color: $accent;
+    border-radius: 2px;
 }
 
 /* ---- tabs ---- */

@@ -110,6 +110,7 @@ def test_every_page_fits_a_small_laptop(qtbot, tmp_path, real_fonts, size):
 def test_saved_presets_past_the_limit_fold_behind_a_button(make_window, monkeypatch):
     window = make_window(settings=Settings(language="en", custom_presets=dict(LONG_PRESETS)))
     window.show()
+    window.category_list.setCurrentRow(2)  # All actions
     custom = [b for key, b in window._preset_buttons.items() if key.startswith("custom:")]
     more = window._more_presets_button
     # A preset and its menu button share a holder; that is what folds away.

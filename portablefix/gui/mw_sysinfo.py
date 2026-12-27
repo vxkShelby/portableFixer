@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -17,6 +18,7 @@ import socket
 from . import confirm_dialog
 from .. import diagnostics, sysinfo
 from ..version import APP_VERSION
+from .mw_common import _WatchedLabel
 
 
 class SysinfoMixin:
@@ -74,63 +76,97 @@ class SysinfoMixin:
 
         self._sysinfo_labels: dict[str, QLabel] = {}
 
-        def add_row(key: str, label_key: str, tooltip: str | None = None, long: bool = False) -> None:
-            caption = QLabel(self._t(label_key))
-            caption.setObjectName("selectionScope")
-            value = QLabel(self._t("sysinfo_loading"))
+        # A row shows once it has a value: no wall of "Loading..." or "N/A".
+        waiting = QLabel(self._t("sysinfo_loading"))
+        waiting.setObjectName("selectionScope")
+        layout.addWidget(waiting)
+        no_value = ("", self._t("sysinfo_loading"), self._t("sysinfo_na"))
+        self._sysinfo_meters: dict[str, QProgressBar] = {}
+        groups: list[tuple[QLabel, list[tuple[QWidget, QLabel]]]] = []  # heading, its (row, value)s
+
+        def show_rows_with_a_value() -> None:
+            anything = False
+            for heading, rows in groups:
+                shown = [value.text() not in no_value for _, value in rows]
+                for (row, _), visible in zip(rows, shown):
+                    row.setVisible(visible)
+                heading.setVisible(any(shown))
+                anything = anything or any(shown)
+            waiting.setVisible(not anything)
+
+        def add_row(key: str, label_key: str, tooltip: str | None = None, name: bool = False, meter: bool = False) -> None:
+            value = _WatchedLabel(self._t("sysinfo_loading"))
             # These labels show text sourced from hardware/OS reports (GPU
             # name, VPN adapter name, disk health string, ...) - an
             # unprivileged local process can name a device or VPN profile
             # almost anything, so force plain text rather than letting Qt's
             # auto-detection ever render it as rich text.
             value.setTextFormat(Qt.TextFormat.PlainText)
-            if tooltip:
-                caption.setToolTip(tooltip)
-                value.setToolTip(tooltip)
+            value.setWordWrap(True)
             self._sysinfo_labels[key] = value
-            # "long" fields (full CPU/GPU model names, disk health list,
-            # VPN status) must stay on one line rather than wrap - the
-            # panel is wide enough for that now (400-600px), unlike the
-            # fixed 345px it used to be capped at.
-            value.setWordWrap(not long)
-            # Top-aligned: the disk row has one line per drive.
-            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            row.addWidget(caption, 0, Qt.AlignmentFlag.AlignTop)
-            row.addStretch(1)
-            row.addWidget(value)
-            layout.addLayout(row)
+            holder = QWidget()
+            column = QVBoxLayout(holder)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(3)
+            if name:
+                # The heading above already says whose name it is.
+                column.addWidget(value)
+            else:
+                caption = QLabel(self._t(label_key))
+                caption.setObjectName("selectionScope")
+                if tooltip:
+                    caption.setToolTip(tooltip)
+                    value.setToolTip(tooltip)
+                # Top-aligned: the disk row has one line per drive.
+                value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+                row = QHBoxLayout()
+                row.setSpacing(6)
+                row.addWidget(caption, 0, Qt.AlignmentFlag.AlignTop)
+                row.addWidget(value, 1)
+                column.addLayout(row)
+            if meter:
+                bar = QProgressBar()
+                bar.setObjectName("meter")
+                bar.setTextVisible(False)
+                bar.setAccessibleName(self._t(label_key))
+                column.addWidget(bar)
+                self._sysinfo_meters[key] = bar
+            groups[-1][1].append((holder, value))
+            layout.addWidget(holder)
 
         def add_group(label_key: str) -> None:
             # "Load" and "Clock" exist for the CPU and the GPU - a heading
             # says which, instead of repeating the word in every caption.
             heading = QLabel(self._t(label_key))
             heading.setObjectName("sysinfoGroup")
+            groups.append((heading, []))
             layout.addWidget(heading)
 
         add_group("sysinfo_group_system")
-        add_row("os", "sysinfo_os", long=True)
+        add_row("os", "sysinfo_os")
         add_row("uptime", "sysinfo_uptime")
-        add_row("ram", "sysinfo_ram")
+        add_row("ram", "sysinfo_ram", meter=True)
         add_row("ram_speed", "sysinfo_ram_speed")
         add_row("battery", "sysinfo_battery")
         add_group("sysinfo_cpu")
-        add_row("cpu_name", "sysinfo_cpu", long=True)
-        add_row("cpu_load", "sysinfo_cpu_load")
+        add_row("cpu_name", "sysinfo_cpu", name=True)
+        add_row("cpu_load", "sysinfo_cpu_load", meter=True)
         add_row("cpu_clock", "sysinfo_cpu_clock", tooltip=self._t("sysinfo_cpu_clock_hint"))
         add_group("sysinfo_gpu")
-        add_row("gpu_name", "sysinfo_gpu", long=True)
-        add_row("gpu_load", "sysinfo_gpu_load")
+        add_row("gpu_name", "sysinfo_gpu", name=True)
+        add_row("gpu_load", "sysinfo_gpu_load", meter=True)
         add_row("gpu_temp", "sysinfo_gpu_temp")
         add_row("gpu_clock", "sysinfo_gpu_clock")
         add_row("gpu_vram", "sysinfo_gpu_vram")
         add_group("sysinfo_group_storage")
-        add_row("disk_health", "sysinfo_disk_health", long=True)
+        add_row("disk_health", "sysinfo_disk_health")
         add_group("sysinfo_network")
         add_row("ip", "sysinfo_ip")
         add_row("ping", "sysinfo_ping")
-        add_row("vpn", "sysinfo_vpn", long=True)
+        add_row("vpn", "sysinfo_vpn")
+        for value in self._sysinfo_labels.values():
+            value.changed = show_rows_with_a_value
+        show_rows_with_a_value()
 
         # Shown only in quiet mode: the explicit replacements for what the
         # background timers and the start-up update check would do.
@@ -333,8 +369,10 @@ class SysinfoMixin:
             return
         cpu_load = self._cpu_load_sampler.sample()
         self._sysinfo_labels["cpu_load"].setText(f"{cpu_load:.0f}%" if cpu_load is not None else self._t("sysinfo_na"))
+        self._sysinfo_meters["cpu_load"].setValue(round(cpu_load or 0))
         used_gb, total_gb = sysinfo.get_ram_usage_gb()
         self._sysinfo_labels["ram"].setText(f"{used_gb} / {total_gb} GB")
+        self._sysinfo_meters["ram"].setValue(round(100 * used_gb / total_gb) if total_gb else 0)
         self._sysinfo_labels["uptime"].setText(self._format_uptime(sysinfo.get_uptime_seconds()))
         battery = sysinfo.get_battery_percent()
         self._sysinfo_labels["battery"].setText(f"{battery}%" if battery is not None else self._t("sysinfo_na"))
@@ -358,6 +396,7 @@ class SysinfoMixin:
         self._sysinfo_labels["gpu_load"].setText(
             f"{hw['gpu_load_percent']:.0f}%" if hw["gpu_load_percent"] is not None else self._t("sysinfo_na")
         )
+        self._sysinfo_meters["gpu_load"].setValue(round(hw["gpu_load_percent"] or 0))
         self._sysinfo_labels["gpu_temp"].setText(
             f"{hw['gpu_temp_c']:.0f}°C" if hw["gpu_temp_c"] is not None else self._t("sysinfo_na")
         )

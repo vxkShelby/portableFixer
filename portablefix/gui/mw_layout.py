@@ -92,16 +92,17 @@ class LayoutMixin:
 
     # --- small helpers -----------------------------------------------------
 
-    def _icon(self, name: str) -> QIcon:
-        """A chrome icon in the theme's soft text colour, painted once."""
+    def _icon(self, name: str, token: str = "text_soft", size: int = 16) -> QIcon:
+        """A chrome icon in one of the theme's colours, painted once."""
         if style.is_high_contrast():
             color = self.palette().buttonText().color().name()
         else:
-            color = style.PALETTES[style.active_theme()]["text_soft"]
+            color = style.PALETTES[style.active_theme()][token]
         cache = self.__dict__.setdefault("_icon_cache", {})
-        if (name, color) not in cache:
-            cache[(name, color)] = icons.icon(name, color)
-        return cache[(name, color)]
+        key = (name, color, size)
+        if key not in cache:
+            cache[key] = icons.icon(name, color, size)
+        return cache[key]
 
     def _make_icon_button(self, icon_name: str, fallback_text: str, tip: str) -> QToolButton:
         """Icon-only button; the text shows where Windows has no icon font."""
@@ -129,6 +130,7 @@ class LayoutMixin:
             icon = self._icon(CATEGORY_ICONS[category]) if category in CATEGORY_ICONS else QIcon()
             if not icon.isNull():
                 self.category_list.item(row).setIcon(icon)
+        self._refresh_health_tiles()
 
     def _category_label(self, category: ModuleCategory) -> str:
         return self._t(CATEGORY_I18N_KEYS[category])
@@ -555,21 +557,32 @@ class LayoutMixin:
     # --- page: header and catalog cards -----------------------------------------
 
     def _build_page_tools(self) -> QWidget:
-        """The header of the current page: title, counts, and on catalog
-        pages the risk filter and one Select menu."""
+        """The header of the current page: title, counts, one sentence on
+        what the page is for, and on catalog pages the risk filter and one
+        Select menu."""
         header = QWidget()
         row = QHBoxLayout(header)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        row.addLayout(texts, 1)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        texts.addLayout(title_row)
         self.page_title = QLabel()
         self.page_title.setObjectName("pageTitle")
-        row.addWidget(self.page_title)
+        title_row.addWidget(self.page_title)
         self.page_info = QLabel()
         self.page_info.setObjectName("selectionScope")
         self.page_info.setTextFormat(Qt.TextFormat.PlainText)  # repeats the search text
         # Never the reason the window cannot get narrower.
         self.page_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.page_info, 1)
+        title_row.addWidget(self.page_info, 1)
+        self.page_description = QLabel()
+        self.page_description.setObjectName("selectionScope")
+        self.page_description.setWordWrap(True)
+        texts.addWidget(self.page_description)
         if self.settings.home_mode:
             self.home_mode_notice = QLabel(self._t("shell_page_home_only"))
             self.home_mode_notice.setObjectName("selectionScope")
@@ -609,6 +622,28 @@ class LayoutMixin:
         self.page_select_button.setMenu(menu)
         row.addWidget(self.page_select_button)
         return header
+
+    def _build_preset_row(self) -> QWidget:
+        """The presets, on top of every page that lists actions. Built-in and
+        the technician's own share one row; the same list is in the run bar's
+        Selection menu. Saving/deleting rebuilds only what follows the
+        built-in buttons (_rebuild_custom_preset_buttons)."""
+        self._preset_row = QWidget()
+        self._preset_layout = FlowLayout()
+        self._preset_row.setLayout(self._preset_layout)
+        caption = QLabel(self._t("shell_presets_heading"))
+        caption.setObjectName("selectionScope")
+        self._preset_layout.addWidget(caption)
+        self._preset_buttons: dict[str, QPushButton] = {}
+        for key in ("quick_clean", "full_diagnostic", "privacy_debloat"):
+            self._preset_layout.addWidget(self._make_preset_button(self._preset_button_text(key), key))
+        self._builtin_preset_items = self._preset_layout.count()
+        self.save_preset_button = self._make_selection_button(self._t("preset_save_button"), self._on_save_preset_clicked)
+        self.save_preset_button.setToolTip("Ctrl+S")
+        self.save_preset_button.setEnabled(False)
+        self._preset_layout.addWidget(self.save_preset_button)
+        self._rebuild_custom_preset_buttons()
+        return self._preset_row
 
     def _build_search_empty_state(self) -> QWidget:
         box = QWidget()
@@ -827,6 +862,8 @@ class LayoutMixin:
         scroll_layout = QVBoxLayout(scroll_content)
         scroll_layout.setContentsMargins(0, 0, 6, 0)
         scroll_layout.setSpacing(8)
+        # Scrolls with the list: many saved presets must not take the page.
+        scroll_layout.addWidget(self._build_preset_row())
         scroll_layout.addWidget(self._build_search_empty_state())
 
         self._category_groups: dict[ModuleCategory, QWidget] = {}

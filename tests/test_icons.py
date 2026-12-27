@@ -6,6 +6,7 @@ from portablefix.gui import icons
 NAMES = {
     "Home", "Diagnostic", "Broom", "Repair", "Shield", "Bug", "Devices", "Package", "Delete", "TVMonitor",
     "Search", "Settings", "Info", "ChevronDown", "ChevronRight", "Cancel", "Undo", "Refresh", "Work", "Document",
+    "HardDrive", "Warning", "PowerButton", "Battery10", "Component", "Completed",
 }
 
 

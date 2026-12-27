@@ -65,7 +65,7 @@ from .mw_common import (
     plain_tooltip,
 )
 from .mw_console import ConsoleMixin
-from .mw_layout import LayoutMixin
+from .mw_layout import TOOL_CATEGORIES, LayoutMixin
 from .mw_settings import SettingsMixin
 from .mw_reports import ReportsMixin
 from .mw_winget import WingetPanelMixin
@@ -383,6 +383,9 @@ class MainWindow(
         # later "ok" replaces an earlier problem); the dashboard's health
         # areas and the recommended fixes come from these.
         self._findings: dict[str, dict] = {}
+        # Actions that ran for real and succeeded since a check last named
+        # them as a fix: the Overview then asks for a new analysis.
+        self._fixes_run: set[str] = set()
         self._summary_dialog: QDialog | None = None
         self._undo_dialog: QDialog | None = None
         self._closed = False
@@ -995,6 +998,8 @@ class MainWindow(
         self.page_title.setText(title)
         self.page_info.setText(info)
         self.page_info.setToolTip(info)
+        self.page_description.setText(self._t(f"page_desc_{category.value}"))
+        self._preset_row.setVisible(bool(ids) and category not in TOOL_CATEGORIES)
         # Tools for lists of actions show only where there is one (S1).
         self.risk_filter.setVisible(bool(ids) and self._risk_filter_useful)
         self.page_select_button.setVisible(bool(ids))
@@ -2959,6 +2964,9 @@ class MainWindow(
             # Newest last, so health.latest_findings-style order holds.
             self._findings.pop(finding["id"], None)
             self._findings[finding["id"]] = finding
+            self._fixes_run.difference_update(finding.get("fix") or [])
+        if exit_code == 0 and not self._batch_dry_run:
+            self._fixes_run.add(action_id)
         if not self._action_start_times:
             self._action_tick_timer.stop()
         self._action_durations[action_id] = elapsed

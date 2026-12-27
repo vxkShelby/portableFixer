@@ -1,6 +1,6 @@
 """WP-E (design review F10, improvement 15): every focusable widget on the
 Dashboard and in the batch review says what it acts on, so a screen-reader
-user tabbing through hears seven different "Select the fix" buttons, not one
+user tabbing through hears a different "Fix: ..." button at each problem, not one
 name seven times."""
 
 import json
@@ -64,12 +64,11 @@ def test_every_focusable_dashboard_widget_has_a_name_and_no_two_share_one(make_w
 
 def test_repeated_dashboard_buttons_name_their_subject(make_window, monkeypatch):
     window = _dashboard_window(make_window, monkeypatch)
-    fix_buttons = {area: tile[3] for area, tile in window._health_tiles.items()}
-    assert fix_buttons["disk"].isVisibleTo(window) and fix_buttons["updates"].isVisibleTo(window)
-    for area, button in fix_buttons.items():
-        assert i18n.translate(f"health_area_{area}", "en") in button.accessibleName()
-    # The tile frame never takes focus: the verdict rides on its button.
-    assert "Bad" in fix_buttons["disk"].accessibleDescription()
+    assert set(window._fix_buttons) == {"disk.x", "updates.x"}
+    for finding_id, button in window._fix_buttons.items():
+        assert button.isVisibleTo(window)
+        # The row and the tile take no focus: the problem rides on its button.
+        assert i18n.translate(f"health_area_{finding_id[:-2]}", "en") + ": Bad" in button.accessibleName()
 
     # "Open report - <run date> <PC>": the visible text first, then the run.
     page = reports_page(window)
