@@ -439,12 +439,14 @@ def admin_only(path: str) -> bool:
 # PSModulePath is replaced below instead.
 _CODE_LOADING_PREFIXES = (
     "COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_", "PYTHONNET_", "OPENSSL_",
+    # Qt has many ways to name a plugin or DLL: everything but _KEPT_NAMES.
+    "QT_", "QML", "QSG_",
 )
-# Qt's by name: its other variables (scaling, the platform) load nothing.
-_CODE_LOADING_NAMES = (
-    "__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH",
-    "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_QPA_GENERIC_PLUGINS", "QT_QPA_PLATFORMTHEME",
-    "QT_STYLE_OVERRIDE", "QT_IM_MODULE", "QML_IMPORT_PATH", "QML2_IMPORT_PATH",
+_CODE_LOADING_NAMES = ("__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH")
+# Qt's scaling and platform choice load nothing.
+_KEPT_NAMES = (
+    "QT_QPA_PLATFORM", "QT_SCALE_FACTOR", "QT_SCALE_FACTOR_ROUNDING_POLICY", "QT_SCREEN_SCALE_FACTORS",
+    "QT_AUTO_SCREEN_SCALE_FACTOR", "QT_ENABLE_HIGHDPI_SCALING", "QT_FONT_DPI",
 )
 
 
@@ -452,7 +454,11 @@ def loads_code(name: str) -> bool:
     # Any non-ASCII name too: Windows matches some to ASCII ones (U+0131 is an
     # I to it), and Python's upper() does not fold exactly as Windows does.
     upper = name.upper()
-    return not name.isascii() or upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
+    if not name.isascii():
+        return True
+    if upper in _KEPT_NAMES:
+        return False
+    return upper.startswith(_CODE_LOADING_PREFIXES) or upper in _CODE_LOADING_NAMES
 
 
 def drop_code_loading_variables() -> None:

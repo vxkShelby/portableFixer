@@ -564,7 +564,7 @@ def test_rust_and_python_drop_the_same_variables():
     body = source.split("fn dropped_variable(", 1)[1].split("\n}", 1)[0]
     # Python replaces PSModulePath instead of dropping it.
     assert set(re.findall(r'"([A-Z0-9_]+)"', body)) - {"PSMODULEPATH"} == {
-        *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES,
+        *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES, *paths._KEPT_NAMES,
     }
     assert "!name.is_ascii()" in body and paths.loads_code("COR_PROF\u0131LER")
     if os.name == "nt":
@@ -831,7 +831,8 @@ def test_a_redirected_temp_cleanup_names_the_old_state(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name", [
     "PYTHONNET_PYDLL", "pythonnet_runtime", "OPENSSL_CONF", "OPENSSL_MODULES",
-    "QT_QPA_PLATFORM_PLUGIN_PATH", "Qt_Plugin_Path", "QML2_IMPORT_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH", "Qt_Plugin_Path", "QML2_IMPORT_PATH", "QT_OPENGL_DLL",
+    "QT_WIDGETS_RHI_BACKEND", "QSG_RHI_BACKEND",
 ])
 def test_variables_that_load_code_into_the_app_itself_are_dropped(name):
     assert paths.loads_code(name)

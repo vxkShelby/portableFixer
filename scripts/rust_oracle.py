@@ -573,6 +573,7 @@ def elevated_catalog(tmp: Path) -> dict:
 def elevated_environment() -> dict:
     """What an elevated child gets, and which inherited names it must not."""
     names = [prefix + "x" for prefix in paths._CODE_LOADING_PREFIXES] + list(paths._CODE_LOADING_NAMES)
+    names += list(paths._KEPT_NAMES)
     names += [name.lower() for name in names] + ["COR", "CORE", "MY_COR_X", "TEMP", "COR_PROF\u0131LER", "P\u017fX", "\u010cAS"]
     return {
         "system32": paths._system32_dir(), "windows": paths._windows_dir(),
