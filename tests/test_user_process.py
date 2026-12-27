@@ -83,9 +83,8 @@ def test_nothing_is_started_when_it_cannot_be_done_safely(broken):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="real Windows process creation")
-def test_a_real_child_of_explorer_reports_its_exit_code():
-    # Skips where there is no ordinary Explorer (CI runners: UAC is off).
+def test_a_real_start_reports_the_exit_code_or_refuses():
+    # CI runners have UAC off: there start() must refuse (None), not raise.
     process = user_process.start([system_tool("cmd"), "/c", "exit", "7"])
-    if process is None:
-        pytest.skip("no Explorer with ordinary rights for this account")
-    assert process.wait(30) == 7
+    if process is not None:
+        assert process.wait(30) == 7
