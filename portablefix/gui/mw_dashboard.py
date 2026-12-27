@@ -34,7 +34,7 @@ _AREA_ICONS = {
     "boot": "PowerButton", "hardware": "Component",
 }
 # A longer "Fix: ..." is cut with "..."; its tooltip and name say it all.
-_FIX_BUTTON_WIDTH = 300
+_FIX_BUTTON_WIDTH = 330
 
 
 class _DashboardCard(QFrame):
@@ -160,17 +160,11 @@ class DashboardMixin:
             name_label.setWordWrap(True)
             state_label = QLabel()
             state_label.setObjectName("healthState")
-            reason_label = QLabel()
-            reason_label.setObjectName("selectionScope")
-            # Findings quote names from the PC (disks, devices, programs).
-            reason_label.setTextFormat(Qt.TextFormat.PlainText)
-            reason_label.setWordWrap(True)
             tile_layout.addWidget(icon_label, 0, 0, 2, 1)
-            for row, widget in enumerate((name_label, state_label, reason_label)):
-                tile_layout.addWidget(widget, row, 1)
+            tile_layout.addWidget(name_label, 0, 1)
+            tile_layout.addWidget(state_label, 1, 1)
             tile_layout.setColumnStretch(1, 1)
-            tile_layout.setRowStretch(3, 1)
-            self._health_tiles[area] = (tile, state_label, reason_label, icon_label)
+            self._health_tiles[area] = (tile, state_label, icon_label)
         page_layout.addLayout(self._health_grid)
         self._dashboard_columns = 3  # until the page's first resize says otherwise
         self._refresh_health_tiles()
@@ -355,6 +349,7 @@ class DashboardMixin:
             self._problems_layout.takeAt(0).widget().deleteLater()
         self._fix_buttons = {}
         problems = sorted(health.problems(self._findings), key=lambda f: _HEALTH_STATE_ORDER[f["severity"]])
+        tags = []
         for finding in problems:
             row = QFrame()
             row.setObjectName("actionRow")
@@ -364,7 +359,9 @@ class DashboardMixin:
             tag = QLabel(self._t(f"health_state_{finding['severity']}"))
             tag.setObjectName("healthTag")
             tag.setProperty("state", finding["severity"])
-            row_layout.addWidget(tag)
+            tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            row_layout.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
+            tags.append(tag)
             area = self._t(f"health_area_{finding.get('area')}")
             message = finding.get(message_key) or finding.get("msg_en", "")
             fixes = health.recommended_fixes({finding["id"]: finding}, known_ids=self._action_checkboxes)
@@ -388,6 +385,8 @@ class DashboardMixin:
                 name = ", ".join(self._action_label(action_id) for action_id in fixes)
                 text = self._t("dash_fix_dry" if self.settings.dry_run else "dash_fix_live").format(name=name)
                 button = self._make_selection_button("", lambda ids=fixes, n=name: self._fix_problem(ids, n))
+                button.setObjectName("jobBtn")  # the accent chip: this is what to click
+                button.setProperty("set", "true")
                 row_layout.addWidget(button)
                 button.ensurePolished()
                 button.setText(button.fontMetrics().elidedText(
@@ -395,6 +394,12 @@ class DashboardMixin:
                 button.setToolTip(plain_tooltip(text))
                 button.setAccessibleName(f"{text} - {area}: {message}")
                 self._fix_buttons[finding["id"]] = button
+        # One width, so the texts start at the same place in every row.
+        for tag in tags:
+            tag.ensurePolished()
+        width = max((tag.sizeHint().width() for tag in tags), default=0)
+        for tag in tags:
+            tag.setMinimumWidth(width)
         return len(problems)
 
     def _refresh_health_tiles(self) -> None:
@@ -426,7 +431,7 @@ class DashboardMixin:
             verdicts, key=lambda area: (_HEALTH_STATE_ORDER[verdicts[area]["state"]], list(verdicts).index(area))
         )
         self._layout_health_tiles()
-        for area, (tile, state_label, reason_label, icon_label) in self._health_tiles.items():
+        for area, (tile, state_label, icon_label) in self._health_tiles.items():
             verdict = verdicts[area]
             state = verdict["state"]
             icon_label.setPixmap(self._icon(_AREA_ICONS[area], _HEALTH_STATE_COLORS[state], 20).pixmap(20, 20))
@@ -438,13 +443,12 @@ class DashboardMixin:
             state_label.setProperty("state", state)
             state_label.style().unpolish(state_label)
             state_label.style().polish(state_label)
-            # The reasons, worst first - the evidence behind the verdict. The
-            # problems are listed above, so the tile itself only shows an "OK"'s.
-            reasons = [f.get(message_key) or f.get("msg_en", "") for f in verdict["findings"]]
-            reason_label.setText("\n".join(reasons) if reasons else self._t("health_unknown_reason"))
-            reason_label.setVisible(state == "ok")
-            tile.setToolTip(plain_tooltip(reason_label.text()))
-            tile.setAccessibleName(f"{self._t(f'health_area_{area}')}: {state_text}. {reason_label.text()}")
+            # The reasons, worst first - the evidence behind the verdict. On
+            # screen only as a tooltip: the problems are listed above.
+            reasons = "\n".join(f.get(message_key) or f.get("msg_en", "") for f in verdict["findings"])
+            reasons = reasons or self._t("health_unknown_reason")
+            tile.setToolTip(plain_tooltip(reasons))
+            tile.setAccessibleName(f"{self._t(f'health_area_{area}')}: {state_text}. {reasons}")
 
     def _refresh_dashboard(self) -> None:
         self._refresh_history()

@@ -1003,13 +1003,13 @@ QProgressBar#batchProgress::chunk {
 QProgressBar#meter {
     background-color: $control_hover;
     border: none;
-    border-radius: 2px;
-    min-height: 4px;
-    max-height: 4px;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
 }
 QProgressBar#meter::chunk {
     background-color: $accent;
-    border-radius: 2px;
+    border-radius: 3px;
 }
 
 /* ---- tabs ---- */

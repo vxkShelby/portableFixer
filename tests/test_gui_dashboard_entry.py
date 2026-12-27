@@ -112,8 +112,7 @@ def test_every_health_tile_says_not_checked_yet_until_a_check_reports(qtbot, tmp
     window = _plain_window(qtbot, tmp_path)
     window.show()
     tiles = window._health_tiles.values()
-    assert all(tile.isVisibleTo(window) and state.text() == "Not checked yet" for tile, state, _, _ in tiles)
-    assert all(not reason.isVisibleTo(window) for _, _, reason, _ in tiles)
+    assert all(tile.isVisibleTo(window) and state.text() == "Not checked yet" for tile, state, _ in tiles)
     assert window._health_empty_label.isVisibleTo(window)
 
     window._findings = {
@@ -121,8 +120,8 @@ def test_every_health_tile_says_not_checked_yet_until_a_check_reports(qtbot, tmp
                         "fix": []},
     }
     window._refresh_dashboard()
-    _, state, reason, _ = window._health_tiles["disk"]
-    assert state.text() == "OK" and reason.isVisibleTo(window)
+    tile, state, _ = window._health_tiles["disk"]
+    assert state.text() == "OK" and tile.toolTip() == "Healthy" and "Healthy" in tile.accessibleName()
     assert window._health_tiles["battery"][1].text() == "Not checked"
     assert not window._health_empty_label.isVisibleTo(window)
 
@@ -182,7 +181,7 @@ def test_fix_button_starts_only_its_fix_the_way_run_does(qtbot, tmp_path, monkey
 
     # Live: the batch review decides; declined, nothing starts.
     window.mode_live_button.click()
-    assert window._fix_buttons["disk.x"].text() == "Fix: Repair it"
+    assert window._fix_buttons["disk.x"].toolTip() == "Fix: Repair it"
     window._fix_buttons["disk.x"].click()
     assert reviewed == [["hello"]] and started == []
 
@@ -195,7 +194,7 @@ def test_fix_button_starts_only_its_fix_the_way_run_does(qtbot, tmp_path, monkey
 
     # Preview: the button says so and only a dry run starts.
     window.mode_preview_button.click()
-    assert window._fix_buttons["disk.x"].text() == "Preview the fix: Repair it"
+    assert window._fix_buttons["disk.x"].toolTip() == "Preview the fix: Repair it"
     try:
         window._fix_buttons["disk.x"].click()
         assert started == [(["hello"], True)] and len(reviewed) == 1

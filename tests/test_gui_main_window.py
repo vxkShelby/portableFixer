@@ -393,9 +393,9 @@ def test_diagnostic_action_with_matching_output_recommends_fix(qtbot, tmp_path):
     assert [f["id"] for f in diag["findings"]] == ["disk.test"]
     assert "PFJSON" not in diag["output"]
     window._refresh_dashboard()
-    _, state_label, reason_label, _ = window._health_tiles["disk"]
+    tile, state_label, _ = window._health_tiles["disk"]
     assert state_label.property("state") == "critical"
-    assert "Zle" in reason_label.text() or "Broken" in reason_label.text()
+    assert "Zle" in tile.toolTip() or "Broken" in tile.toolTip()
     assert set(window._fix_buttons) == {"disk.test"}
 
 
@@ -3196,9 +3196,9 @@ def test_dashboard_health_areas_are_unknown_until_findings_then_explained(qtbot,
                         "fix": []},
     }
     window._refresh_dashboard()
-    tile, state, reason, _ = window._health_tiles["security"]
+    tile, state, _ = window._health_tiles["security"]
     assert state.property("state") == "attention" and state.text() == "Attention · 1 problem"
-    assert reason.text() == "UAC prompts are weakened"
+    assert tile.toolTip() == "UAC prompts are weakened"
     assert "Security: Attention" in tile.accessibleName()
     assert window._health_tiles["disk"][1].property("state") == "ok" and set(window._fix_buttons) == {"security.uac"}
     assert window._health_tiles["battery"][1].property("state") == "unknown"
