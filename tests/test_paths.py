@@ -563,8 +563,8 @@ def test_rust_and_python_drop_the_same_variables():
     source = (Path(__file__).resolve().parent.parent / "rust/pfx-core/src/exec.rs").read_text(encoding="utf-8")
     body = source.split("fn dropped_variable(", 1)[1].split("\n}", 1)[0]
     # Python replaces PSModulePath instead of dropping it.
-    assert set(re.findall(r'"([A-Z_]+)"', body)) - {"PSMODULEPATH"} == {
-        *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES,
+    assert set(re.findall(r'"([A-Z0-9_]+)"', body)) - {"PSMODULEPATH"} == {
+        *paths._CODE_LOADING_PREFIXES, *paths._CODE_LOADING_NAMES, *paths._KEPT_NAMES,
     }
     assert "!name.is_ascii()" in body and paths.loads_code("COR_PROF\u0131LER")
     if os.name == "nt":
@@ -827,3 +827,17 @@ def test_a_redirected_temp_cleanup_names_the_old_state(tmp_path, monkeypatch):
     assert action_service.temp_protection(action, tmp_path / "app") == (None, "user_temp_blocked_old_state")
     app = tmp_path / "real" / "Stick"
     assert action_service.temp_protection(action, app) == (None, "user_temp_blocked_app_is_temp_root")
+
+
+@pytest.mark.parametrize("name", [
+    "PYTHONNET_PYDLL", "pythonnet_runtime", "OPENSSL_CONF", "OPENSSL_MODULES",
+    "QT_QPA_PLATFORM_PLUGIN_PATH", "Qt_Plugin_Path", "QML2_IMPORT_PATH", "QT_OPENGL_DLL",
+    "QT_WIDGETS_RHI_BACKEND", "QSG_RHI_BACKEND",
+])
+def test_variables_that_load_code_into_the_app_itself_are_dropped(name):
+    assert paths.loads_code(name)
+
+
+@pytest.mark.parametrize("name", ["QT_QPA_PLATFORM", "QT_SCALE_FACTOR", "QT_FONT_DPI", "PYTHONUTF8", "SSLKEY"])
+def test_harmless_neighbours_of_those_names_are_kept(name):
+    assert not paths.loads_code(name)
