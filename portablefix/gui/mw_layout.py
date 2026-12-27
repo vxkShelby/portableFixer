@@ -45,6 +45,7 @@ from .mw_common import (
     _RowPushButton,
     _UPDATE_PHASE_KEYS,
     _WatchedLabel,
+    copy_text,
     plain_tooltip,
 )
 
@@ -947,7 +948,7 @@ class LayoutMixin:
         toolbar.addWidget(title)
         toolbar.addStretch(1)
         self.console_copy_button = self._make_selection_button(
-            self._t("shell_output_copy"), lambda: QApplication.clipboard().setText(self.console.toPlainText()))
+            self._t("shell_output_copy"), lambda: copy_text(self.console_copy_button, self.console.toPlainText()))
         toolbar.addWidget(self.console_copy_button)
         self.console_fullscreen_button = self._make_selection_button(
             self._t("shell_output_full"), lambda: self._on_console_fullscreen_toggled())

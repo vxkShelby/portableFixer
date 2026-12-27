@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import style
-from .mw_common import fit_lines
+from .mw_common import copy_text, fit_lines
 from .. import i18n
 
 # A longer run of characters without a space cannot wrap in a label.
@@ -322,7 +322,7 @@ class NoticeDialog(DialogShell):
             self.output_view.setMaximumHeight(16777215)
             self.body.setStretchFactor(self.output_view, 1)
             self.copy_button = self.add_secondary(i18n.translate("notice_copy", language))
-            self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(output))
+            self.copy_button.clicked.connect(lambda: copy_text(self.copy_button, output))
         self.add_close(close_text)
 
 

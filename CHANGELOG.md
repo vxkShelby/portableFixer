@@ -21,6 +21,7 @@ this repository.
   small bar for memory, processor and graphics load.
 - Every page says in one sentence what it is for. Presets moved from the
   Dashboard to the pages that list actions.
+- Copy buttons show a check mark for a moment after the text is copied.
 
 ### Fixes
 
