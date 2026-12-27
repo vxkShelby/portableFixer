@@ -5539,6 +5539,33 @@ def test_closing_during_a_winget_update_waits_without_blocking(qtbot, tmp_path, 
     assert finished == [True]
 
 
+def test_session_end_request_does_not_stop_a_winget_run(qtbot, tmp_path, monkeypatch):
+    # An installer's Restart Manager asks the app to close mid-update.
+    from PySide6.QtWidgets import QApplication
+    from portablefix import winget_updates
+
+    release = threading.Event()
+
+    def fake_update(package, *a, **k):
+        release.wait(10)
+        return True, "", 0
+
+    monkeypatch.setattr(winget_updates, "update_package", fake_update, raising=False)
+    window = _update_window(qtbot, tmp_path, "run_session_end")
+    runner = winget_updates.WingetUpdateRunner([_fake_outdated_package()], parent=window)
+    window._winget_update_runner = runner
+    runner.start()
+    qtbot.waitUntil(lambda: runner.isRunning(), timeout=5000)
+    monkeypatch.setattr(QApplication, "isSavingSession", lambda *a: True)
+
+    assert not window.close()
+
+    assert window.isVisible()
+    assert not runner._stop_requested
+    release.set()
+    qtbot.waitUntil(lambda: not runner.isRunning(), timeout=10_000)
+
+
 def test_winget_update_says_why_it_does_nothing_while_the_app_update_starts(qtbot, tmp_path, monkeypatch):
     from portablefix import winget_updates
 

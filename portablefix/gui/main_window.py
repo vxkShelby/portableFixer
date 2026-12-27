@@ -637,6 +637,14 @@ class MainWindow(
         )
 
     def closeEvent(self, event) -> None:
+        app = QApplication.instance()
+        if app.isSavingSession() and (self._batch_active or any(map(_thread_running, (
+            self._winget_update_runner, self._uninstall_runner, self._pending_panel_restore_point_runner,
+        )))):
+            # Not the technician: Windows or an installer's Restart Manager
+            # asks. Closing would silently drop the rest of the run.
+            event.ignore()
+            return
         rp_runner = self._pending_restore_point_runner
         waiting_key = "closing_waiting_restore_point"
         if not _thread_running(rp_runner) and _thread_running(self._pending_panel_restore_point_runner):

@@ -8,6 +8,21 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+### Fixes
+
+- **A winget run is no longer cut short by an installer.** When an installer or
+  Windows asked PortableFix to close during updates, installs, uninstalls or a
+  batch, the app now refuses until the run ends. Before, it closed after the
+  current package and dropped the rest without a trace.
+- Packages not started because you closed the app are now listed in the report,
+  and the report is rewritten after a winget or uninstall run.
+- winget error 0x8A15007D (a per-user program updated as administrator) is now
+  explained.
+- "Restart failed devices" no longer claims it needs administrator rights when
+  it already has them. It shows pnputil's exit code.
+
 ## 1.26.1 - 2026-12-26
 
 ### Fixes

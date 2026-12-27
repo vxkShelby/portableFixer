@@ -770,6 +770,15 @@ class WingetPanelMixin:
                         [f"_winget/{package_id}" for package_id in waiting], [p.name for p in waiting.values()],
                         console.appendPlainText,
                     )
+                elif waiting:
+                    # Stopped because the window is closing: what never
+                    # started goes on record, not silently away.
+                    for package_id in waiting:
+                        self._log_system_event(
+                            "not_run_closing", None,
+                            "PortableFix was closing - winget package not started.",
+                            subject=f"_winget/{package_id}", decision="skip",
+                        )
                 cancel_btn.setVisible(False)
                 cancel_state["cancelled"] = False
                 set_controls_enabled(True)
@@ -787,7 +796,10 @@ class WingetPanelMixin:
                 self.statusBar().showMessage(summary)
                 # Stays in the page until the next check the technician starts.
                 page.set_result(summary)
-                start_scan()
+                # The report of an earlier batch would not show this run.
+                self._refresh_report()
+                if not self._close_after_restore_point:
+                    start_scan()
 
             runner.package_started.connect(_ignore_deleted(on_package_started))
             runner.package_finished.connect(_ignore_deleted(on_package_finished))

@@ -622,6 +622,7 @@ class UninstallerPanelMixin:
                 set_controls_enabled(True)
                 page.set_result(self._t("uninstaller_result").format(ok=counts["ok"], failed=counts["failed"]))
                 show_orphan_cleanup()
+                self._refresh_report()
 
             runner.program_finished.connect(_ignore_deleted(on_program_finished))
             runner.all_finished.connect(_ignore_deleted(on_all_finished))
