@@ -648,7 +648,8 @@ class MainWindow(
 
     def closeEvent(self, event) -> None:
         queued = sum(
-            runner.queued for runner in (self._winget_update_runner, self._uninstall_runner) if _thread_running(runner)
+            getattr(runner, "queued", 0) for runner in (self._winget_update_runner, self._uninstall_runner)
+            if _thread_running(runner)
         )
         if queued and not (self._close_after_restore_point or self._closing_for_update) and not confirm_dialog.ask(
             self, self._t("app_title"), self._t("confirm_close_skips_queued").format(count=queued),
