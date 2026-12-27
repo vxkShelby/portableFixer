@@ -8,7 +8,7 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
-## Unreleased
+## 1.26.2 - 2026-12-27
 
 ### Fixes
 
