@@ -8,10 +8,16 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
-## Unreleased
+## 1.26.4 - 2026-12-27
 
 ### Fixes
 
+- Clearing the font cache and the print queue no longer prints a
+  confirmation error when the folder holds a subfolder.
+- The lists of largest files and folders show the whole path and the size
+  again.
+- A component cleanup no longer fills the console and the report with
+  hundreds of progress bar lines.
 - A program whose installer reported success but left the old version
   installed no longer says winget cannot confirm the version. It says the
   version is still old and to update inside the program.

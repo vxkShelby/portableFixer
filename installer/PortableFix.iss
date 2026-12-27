@@ -6,7 +6,7 @@
 ; value as /DMyAppVersion (hence #ifndef: a command-line define wins).
 #define MyAppName "PortableFix"
 #ifndef MyAppVersion
-#define MyAppVersion "1.26.3"
+#define MyAppVersion "1.26.4"
 #endif
 #define MyAppPublisher "vxkShelby"
 #define MyAppURL "https://github.com/vxkShelby/portableFixer"
