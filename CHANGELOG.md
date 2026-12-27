@@ -10,6 +10,13 @@ this repository.
 
 ## Unreleased
 
+### Changes
+
+- **Install driver updates backs up first.** The current third-party driver of
+  each affected device is exported before installing, into a
+  `PreUpdateDriverBackup_*` folder; an update whose driver cannot be backed up
+  is not installed. "Restore driver backup" still uses only full backups.
+
 ### Fixes
 
 - **A winget run is no longer cut short by an installer.** When an installer
