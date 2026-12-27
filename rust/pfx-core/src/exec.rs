@@ -137,7 +137,15 @@ fn dropped_variable(name: &str) -> bool {
         "QT_FONT_DPI",
     ];
     let prefixes = [
-        "COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_", "PYTHONNET_", "OPENSSL_", "QT_", "QML",
+        "COR_",
+        "COMPLUS_",
+        "DOTNET_",
+        "CORECLR_",
+        "APPDOMAIN_MANAGER_",
+        "PYTHONNET_",
+        "OPENSSL_",
+        "QT_",
+        "QML",
         "QSG_",
     ];
     let names = ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"];
