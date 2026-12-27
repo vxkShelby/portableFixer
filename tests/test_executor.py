@@ -616,3 +616,18 @@ def test_run_ends_when_an_orphan_keeps_writing_to_the_pipe(tmp_path):
         if pid_file.exists():
             subprocess.run(["taskkill", "/F", "/PID", pid_file.read_text()], capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def test_dism_progress_bar_is_a_redraw_and_is_thinned_for_the_console():
+    bar = "[==                         4.9%                           ] "
+    full = "[==========================100.0%==========================] "
+    for text in (bar, full):
+        assert executor_module._PROGRESS_BAR.match(text)
+    for text in ("50 %", "[PortableFix] Skipped: 5.0%", "[== 5% ==]", "Image Version: 10.0.26200.10253"):
+        assert executor_module._PROGRESS_BAR.match(text) is None
+
+    seen = []
+    emit = executor_module._thin_progress(seen.append)
+    for line in (bar, bar.replace("4.9", "5.0"), "other", bar.replace("4.9", "62.2"), full, full):
+        emit(line)
+    assert seen == [bar, "other", bar.replace("4.9", "62.2"), full]
