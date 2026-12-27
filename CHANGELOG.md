@@ -16,6 +16,7 @@ this repository.
   Windows asked PortableFix to close during updates, installs, uninstalls or a
   batch, the app now refuses until the run ends. Before, it closed after the
   current package and dropped the rest without a trace.
+- Closing the window while more updates or uninstalls wait now asks first.
 - Packages not started because you closed the app are now listed in the report,
   and the report is rewritten after a winget or uninstall run.
 - winget error 0x8A15007D (a per-user program updated as administrator) is now

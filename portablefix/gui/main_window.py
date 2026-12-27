@@ -645,6 +645,16 @@ class MainWindow(
             # asks. Closing would silently drop the rest of the run.
             event.ignore()
             return
+        queued = sum(
+            runner.queued for runner in (self._winget_update_runner, self._uninstall_runner) if _thread_running(runner)
+        )
+        if queued and not (self._close_after_restore_point or self._closing_for_update) and not confirm_dialog.ask(
+            self, self._t("app_title"), self._t("confirm_close_skips_queued").format(count=queued),
+            self._t("confirm_close_verb"), cancel_text=self._t("confirm_close_keep_running"),
+            language=self.settings.language,
+        ):
+            event.ignore()
+            return
         rp_runner = self._pending_restore_point_runner
         waiting_key = "closing_waiting_restore_point"
         if not _thread_running(rp_runner) and _thread_running(self._pending_panel_restore_point_runner):

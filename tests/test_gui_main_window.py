@@ -1,6 +1,9 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -5541,6 +5544,8 @@ def test_closing_during_a_winget_update_waits_without_blocking(qtbot, tmp_path, 
 
 def test_session_end_request_does_not_stop_a_winget_run(qtbot, tmp_path, monkeypatch):
     # An installer's Restart Manager asks the app to close mid-update.
+    import threading
+
     from PySide6.QtWidgets import QApplication
     from portablefix import winget_updates
 
@@ -5564,6 +5569,85 @@ def test_session_end_request_does_not_stop_a_winget_run(qtbot, tmp_path, monkeyp
     assert not runner._stop_requested
     release.set()
     qtbot.waitUntil(lambda: not runner.isRunning(), timeout=10_000)
+
+
+def test_closing_mid_winget_run_asks_and_records_the_packages_it_skips(qtbot, tmp_path, monkeypatch):
+    import threading
+
+    from portablefix import winget_updates
+    from portablefix.gui.main_window import _thread_running
+
+    _stub_restore_point(monkeypatch)
+    first = _fake_outdated_package()
+    second = winget_updates.OutdatedPackage(
+        name="Fake Launcher", id="Fake.Launcher", installed_version="1.0", available_version="2.0", source="winget",
+    )
+    started, release = threading.Event(), threading.Event()
+
+    def fake_update(package, *a, **k):
+        started.set()
+        release.wait(20)
+        return True, "", 0
+
+    monkeypatch.setattr(winget_updates, "update_package", fake_update)
+    window, card, _row = _winget_window(qtbot, tmp_path, monkeypatch, "run_close_queue", False, first)
+    monkeypatch.setattr(winget_updates, "list_outdated_packages", lambda **_: [first, second])
+    _panel_button(card, window._t("winget_refresh_button")).click()
+
+    def rows():
+        return [cb for cb in _panel_rows(card) if cb.toolTip() in (first.id, second.id)]
+
+    qtbot.waitUntil(lambda: len(rows()) == 2, timeout=10000)
+    answers = [QMessageBox.Yes, QMessageBox.No, QMessageBox.Yes]  # update; keep running; close
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: answers.pop(0))
+    for checkbox in rows():
+        checkbox.setChecked(True)
+    _primary_button(card).click()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    runner = window._winget_update_runner
+
+    assert not window.close()
+    assert not runner._stop_requested
+    assert not window.close()
+    release.set()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=20000)
+
+    assert not _thread_running(runner) and not answers
+    entries = [
+        json.loads(line)
+        for line in audit_log_path(window.state_dir, "run_close_queue").read_text(encoding="utf-8").splitlines()
+    ]
+    skipped = [e for e in entries if e["action_id"] == "not_run_closing"]
+    assert len(skipped) == 1 and "Fake.Launcher" in json.dumps(skipped[0])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows session messages")
+def test_windows_session_end_query_reaches_close_event_as_saving_session():
+    # The guard in closeEvent rests on this Qt behaviour, which the offscreen
+    # platform cannot show: a real window gets WM_QUERYENDSESSION.
+    script = textwrap.dedent("""
+        import ctypes
+        from PySide6.QtWidgets import QApplication, QWidget
+
+        class Window(QWidget):
+            def closeEvent(self, event):
+                print("saving" if QApplication.instance().isSavingSession() else "closing", flush=True)
+                event.ignore()
+
+        app = QApplication([])
+        window = Window()
+        window.show()
+        send = ctypes.windll.user32.SendMessageW
+        send.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        send.restype = ctypes.c_ssize_t
+        # WM_QUERYENDSESSION, ENDSESSION_CLOSEAPP - what Restart Manager sends.
+        print("answer", send(int(window.winId()), 0x11, 0, 1), flush=True)
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
+        env={**os.environ, "QT_QPA_PLATFORM": "windows"},
+    )
+    assert result.stdout.split() == ["saving", "answer", "0"], result.stdout + result.stderr
 
 
 def test_winget_update_says_why_it_does_nothing_while_the_app_update_starts(qtbot, tmp_path, monkeypatch):

@@ -811,6 +811,8 @@ class WingetUpdateRunner(QThread):
         self._stop_requested = False
         self._cancel_requested = False
         self._canceller = ProcessCanceller()
+        # Packages waiting behind the current one - what closing would skip.
+        self.queued = max(0, len(packages) - 1)
         # A semaphore the panel releases once a finished package is on record;
         # the next one waits for it. None: no waiting.
         self.recorded = None
@@ -837,6 +839,7 @@ class WingetUpdateRunner(QThread):
             if self._stop_requested:
                 self._emit_cancelled(self._packages[index:])
                 break
+            self.queued = len(self._packages) - index - 1
             self.package_started.emit(package.id)
             try:
                 step = install_package if self._install else update_package
