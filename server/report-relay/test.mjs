@@ -17,7 +17,12 @@ assert.equal((await post(JSON.stringify({ version: "x", report: "r" }))).status,
 assert.equal((await post(JSON.stringify({ version: "1.2.3", report: "r".repeat(20000) }))).status, 413);
 assert.equal((await post("{}", { ...env, LIMIT: undefined })).status, 429);
 assert.equal((await post("{}", { ...env, TOTAL: undefined })).status, 429);
-assert.equal((await post("{}", { ...env, TOTAL: { limit: async () => ({ success: false }) } })).status, 429);
+const full = { ...env, TOTAL: { limit: async () => ({ success: false }) } };
+assert.equal((await post(JSON.stringify({ version: "1.2.3", report: "r" }), full)).status, 429);
+let counted = 0;
+const counting = { ...env, TOTAL: { limit: async () => (counted++, { success: true }) } };
+assert.equal((await post("not json", counting)).status, 400);
+assert.equal(counted, 0);
 assert.equal(limitKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), limitKey("2001:0db8:0001:0002::1"));
 assert.notEqual(limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:3::1"));
 assert.equal(limitKey("192.0.2.7"), "192.0.2.7");

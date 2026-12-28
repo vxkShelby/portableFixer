@@ -17,11 +17,8 @@ export default {
     if (request.method !== "POST") return new Response("POST only", { status: 405 });
     const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
     // No limiter bound = no anonymous writes: refuse rather than accept everything.
-    // The second one caps all clients together, whatever addresses they use.
     if (!env.LIMIT || !env.TOTAL) return new Response("try later", { status: 429 });
-    if (!(await env.LIMIT.limit({ key: limitKey(ip) })).success || !(await env.TOTAL.limit({ key: "all" })).success) {
-      return new Response("try later", { status: 429 });
-    }
+    if (!(await env.LIMIT.limit({ key: limitKey(ip) })).success) return new Response("try later", { status: 429 });
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BYTES) return new Response("too big", { status: 413 });
     const text = await request.text();
     if (text.length > MAX_BYTES) return new Response("too big", { status: 413 });
@@ -35,6 +32,9 @@ export default {
     if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version) || typeof report !== "string" || !report.trim()) {
       return new Response("bad request", { status: 400 });
     }
+    // Caps all clients together, whatever addresses they use. Counted only for
+    // a report about to be filed: junk must not use up everyone's quota.
+    if (!(await env.TOTAL.limit({ key: "all" })).success) return new Response("try later", { status: 429 });
     // In a code block, so a report cannot mention users or link anywhere.
     const body = "```\n" + report.replaceAll("```", "'''") + "\n```";
     const made = await fetch(`https://api.github.com/repos/${env.REPO}/issues`, {
