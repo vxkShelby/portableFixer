@@ -687,7 +687,7 @@ def test_stale_user_profiles_removes_only_the_picked_profiles_and_names_each(tmp
     result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
                              picked + action.command)
     out = result.stdout
-    assert result.returncode == 0, out + result.stderr
+    assert result.returncode == 1, out + result.stderr  # one picked profile is still there
     assert calls == ["remove C:\\Users\\old", "remove C:\\Users\\locked"]
     assert "Removed profile: C:\\Users\\old" in out
     assert "Failed to remove C:\\Users\\locked" in out
