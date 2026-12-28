@@ -362,6 +362,8 @@ def test_wake_disarm_lists_armed_devices_turns_off_only_the_picked_one_and_undo_
     undone, calls, _ = _run_fix(tmp_path / "undo", "$global:W[0].Enable = $false; " + undo)
     assert calls == [f"set {WAKE_ROWS[0][0]} True"], undone.stdout + undone.stderr
     assert "FAILED" not in undone.stdout
+    # The undo log must not carry the instance id either: it holds the serial number.
+    assert "Waking allowed again: HID-compliant mouse" in undone.stdout and WAKE_ROWS[0][0] not in undone.stdout
 
 
 def test_wake_disarm_ignores_an_id_that_is_not_listed(tmp_path):
