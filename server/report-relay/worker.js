@@ -2,12 +2,26 @@
 // repository. The GitHub token lives here, never in the app.
 const MAX_BYTES = 16 * 1024;
 
+// One IPv6 client holds a whole /64: limit by that, not by the address.
+export function limitKey(ip) {
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(8 - left.length - right.length, 0)).fill("0"), ...right];
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
+
 export default {
   async fetch(request, env) {
     if (request.method !== "POST") return new Response("POST only", { status: 405 });
     const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
     // No limiter bound = no anonymous writes: refuse rather than accept everything.
-    if (!env.LIMIT || !(await env.LIMIT.limit({ key: ip })).success) return new Response("try later", { status: 429 });
+    // The second one caps all clients together, whatever addresses they use.
+    if (!env.LIMIT || !env.TOTAL) return new Response("try later", { status: 429 });
+    if (!(await env.LIMIT.limit({ key: limitKey(ip) })).success || !(await env.TOTAL.limit({ key: "all" })).success) {
+      return new Response("try later", { status: 429 });
+    }
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BYTES) return new Response("too big", { status: 413 });
     const text = await request.text();
     if (text.length > MAX_BYTES) return new Response("too big", { status: 413 });

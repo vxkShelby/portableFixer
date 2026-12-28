@@ -22,4 +22,6 @@ Check: `node test.mjs` (no network). The deployed Worker has not been tried.
 
 Only what the user sees in the box's details before pressing the button: app
 and Windows version, source file names with line numbers and the masked error
-message. Anyone can post to the address; the rate limit is 5 per minute per IP.
+message. Anyone can post to the address. The limits are 5 per minute per IPv4 address or
+IPv6 /64 and 30 per minute in total; Cloudflare counts them per location, so they
+slow abuse down rather than stop it. Delete the token to switch the relay off.
