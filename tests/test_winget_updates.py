@@ -1215,6 +1215,16 @@ def test_without_an_unelevated_start_the_first_failure_stands():
     assert result == (False, "refused", 0x8A15007D)
 
 
+def test_as_user_retry_keeps_the_install_location():
+    with patch("portablefix.winget_updates.find_winget_executable", return_value="winget.exe"), \
+         patch("portablefix.winget_updates._find_install_location", return_value="D:\\Game"), \
+         patch("subprocess.Popen", side_effect=[_fake_process(0x8A15005F, "need location"),
+                                                _fake_process(0x8A15007D, "refused")]), \
+         patch("portablefix.user_process.start", return_value=_UserProcess(0)) as start:
+        ok, _, _ = update_package(_packages("A")[0])
+    assert ok and start.call_args.args[0][-2:] == ["--location", "D:\\Game"]
+
+
 def test_retry_timeout_ends_its_process_tree():
     process = _UserProcess(None)
     with patch("portablefix.paths.kill_process_tree") as kill:

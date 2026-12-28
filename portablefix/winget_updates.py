@@ -639,14 +639,14 @@ def update_package(package: OutdatedPackage, timeout_sec: int = _UPDATE_TIMEOUT_
     signed-in user's rights (ok and the code are then that run's)."""
     try:
         ok, output, code = _run_winget_upgrade(package.id, timeout_sec, canceller=canceller)
+        extra: list[str] = []
         if not ok and _needs_install_location(code):
             location = _find_install_location(package.name)
             if location:
-                ok, output, code = _run_winget_upgrade(
-                    package.id, timeout_sec, ["--location", location], canceller=canceller,
-                )
+                extra = ["--location", location]
+                ok, output, code = _run_winget_upgrade(package.id, timeout_sec, extra, canceller=canceller)
         if not ok and isinstance(code, int) and code & 0xFFFFFFFF == _ADMIN_CONTEXT_PROHIBITED:
-            user_code = _run_winget_as_user(_upgrade_args(package.id), timeout_sec, canceller)
+            user_code = _run_winget_as_user(_upgrade_args(package.id) + extra, timeout_sec, canceller)
             if user_code is not None:
                 ok, code = user_code == 0, user_code
                 output = f"{output}\n{user_note}".strip()
