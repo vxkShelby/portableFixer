@@ -24,6 +24,11 @@ this repository.
 - **Undo of "Temporarily pause background services" no longer fails on a
   service that is disabled.**
 - **Reliability history no longer says nothing failed when it has no data.**
+- **Failures no longer shown as success:** removing old user profiles when none
+  could be removed, the speed test without a connection, the winget lists on a PC
+  without winget, and "Safe Mode status" when the boot configuration is unreadable.
+- **Undoing "Stop chosen devices from waking the PC" no longer prints the device
+  instance id**, which holds the serial number of a USB device.
 
 ## 1.26.4 - 2026-12-27
 

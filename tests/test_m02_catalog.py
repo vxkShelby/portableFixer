@@ -698,6 +698,14 @@ def test_stale_user_profiles_removes_only_the_picked_profiles_and_names_each(tmp
     assert (tmp_path / "someone_else" / "precious.txt").exists()
 
 
+def test_stale_user_profiles_fails_when_nothing_could_be_removed(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, _calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                              "$__pfItems = [string[]]@('S-1-5-21-1-1002'); " + action.command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Removed profiles: 0, errors: 1" in result.stdout
+
+
 def test_gpu_driver_leftovers_count_a_folder_as_removed_only_when_it_is_gone():
     command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "gpu_driver_install_leftovers").command
     body = command[command.index("$paths = "):]

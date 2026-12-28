@@ -104,3 +104,12 @@ def test_proxy_reset_changes_nothing_when_the_winhttp_reset_fails(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "nothing changed" in result.stdout
     assert list((tmp_path / "ProgramData" / "PortableFix").glob("proxy_backup_*")) == []
+
+
+def test_speed_test_that_cannot_connect_is_a_failure(tmp_path):
+    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "online_speed_test").command
+    url = "https://speed.cloudflare.com/__down?bytes=25000000"
+    assert url in command
+    result = _run_proxy(tmp_path, command.replace(url, "http://127.0.0.1:9/"))  # nothing listens there
+    result = result[0] if isinstance(result, tuple) else result
+    assert result.returncode == 1 and "Speed test failed" in result.stdout, result.stdout + result.stderr
