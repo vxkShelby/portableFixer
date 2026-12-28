@@ -1,9 +1,11 @@
 import faulthandler
+import http.client
 import json
 import os
 import sys
 import time
 import traceback
+import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +15,8 @@ from .audit_log import audit_log_path
 from .paths import os_version_text
 
 BUG_REPORT_URL = "https://github.com/vxkShelby/portableFixer/issues/new"
+# The deployed server/report-relay Worker; "" hides "Send report".
+REPORT_RELAY_URL = ""
 
 
 def crash_log_path(base_dir: Path) -> Path:
@@ -152,6 +156,23 @@ def error_report(version: str, exc: BaseException) -> str:
     frames = traceback.extract_tb(exc.__traceback__)[-_REPORT_FRAMES:]
     where = "".join(f"  {Path(f.filename).name}:{f.lineno} in {f.name}\n" for f in frames)
     return f"PortableFix {version}\n{os_version_text()}\n{type(exc).__name__}: {message}\n{where}"
+
+
+def send_report(version: str, report: str) -> bool:
+    """Posts `report` to the relay, on the user's click only. False when it
+    did not arrive; https only."""
+    if not REPORT_RELAY_URL.startswith("https://"):
+        return False
+    request = urllib.request.Request(
+        REPORT_RELAY_URL,
+        data=json.dumps({"version": version, "report": report[:_URL_REPORT_LIMIT]}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "PortableFix"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - https checked above
+            return response.status == 201
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 def build_bug_report_url(version: str, report: str = "") -> str:

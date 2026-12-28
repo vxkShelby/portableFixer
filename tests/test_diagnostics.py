@@ -228,3 +228,33 @@ def test_error_report_names_the_source_line_without_folders_or_personal_data(mon
 
     body = parse_qs(urlparse(build_bug_report_url("1.2.3", report + "x" * 9000)).query)["body"][0]
     assert "TypeError" in body and len(body) < 4500
+
+
+def test_send_report_posts_only_to_a_configured_https_relay(monkeypatch):
+    from portablefix import diagnostics
+
+    posted = []
+
+    class Response:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(diagnostics.urllib.request, "urlopen", lambda request, timeout: posted.append(request) or Response())
+    for url in ("", "http://relay.example/"):
+        monkeypatch.setattr(diagnostics, "REPORT_RELAY_URL", url)
+        assert diagnostics.send_report("1.2.3", "boom") is False
+    assert posted == []
+    monkeypatch.setattr(diagnostics, "REPORT_RELAY_URL", "https://relay.example/")
+    assert diagnostics.send_report("1.2.3", "boom") is True
+    assert json.loads(posted[0].data) == {"version": "1.2.3", "report": "boom"}
+
+    def unreachable(request, timeout):
+        raise OSError("offline")
+
+    monkeypatch.setattr(diagnostics.urllib.request, "urlopen", unreachable)
+    assert diagnostics.send_report("1.2.3", "boom") is False
