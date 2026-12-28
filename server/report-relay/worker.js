@@ -15,6 +15,11 @@ export function limitKey(ip) {
 export default {
   async fetch(request, env) {
     if (request.method !== "POST") return new Response("POST only", { status: 405 });
+    // A web page cannot send this type here without a preflight, which fails: its
+    // visitors cannot be made to post reports.
+    if (!request.headers.get("content-type")?.startsWith("application/json")) {
+      return new Response("JSON only", { status: 415 });
+    }
     const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
     // No limiter bound = no anonymous writes: refuse rather than accept everything.
     if (!env.LIMIT || !env.TOTAL) return new Response("try later", { status: 429 });

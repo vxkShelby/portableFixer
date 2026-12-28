@@ -230,7 +230,6 @@ def test_error_report_names_the_source_line_without_folders_or_personal_data(mon
     assert "TypeError" in body and len(body) < 4500
 
 
-<<<<<<< HEAD
 def test_send_report_posts_only_to_a_configured_https_relay(monkeypatch):
     from portablefix import diagnostics
 
@@ -261,7 +260,8 @@ def test_send_report_posts_only_to_a_configured_https_relay(monkeypatch):
 
     monkeypatch.setattr(diagnostics.urllib.request, "urlopen", unreachable)
     assert diagnostics.send_report("1.2.3", "boom") is False
-=======
+
+
 def test_error_report_drops_folder_names_and_keeps_the_source_lines_of_a_long_message():
     from portablefix.diagnostics import error_report
 
@@ -275,4 +275,3 @@ def test_error_report_drops_folder_names_and_keeps_the_source_lines_of_a_long_me
     except ValueError as exc:
         report = error_report("1.2.3", exc)
     assert "test_diagnostics.py:" in report and len(report) < 2000
->>>>>>> feat/error-report

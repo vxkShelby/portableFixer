@@ -18,5 +18,5 @@ name = "TOTAL"
 namespace_id = "1002"
 
   [ratelimits.simple]
-  limit = 30
+  limit = 8
   period = 60

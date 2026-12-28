@@ -6,7 +6,8 @@ const sent = [];
 globalThis.fetch = async (url, init) => (sent.push({ url, init }), new Response("", { status: 201 }));
 const yes = { limit: async () => ({ success: true }) };
 const env = { REPO: "owner/private", GITHUB_TOKEN: "t", LIMIT: yes, TOTAL: yes };
-const post = (body, extra = env) => worker.fetch(new Request("https://x/", { method: "POST", body }), extra);
+const post = (body, extra = env, type = "application/json") =>
+  worker.fetch(new Request("https://x/", { method: "POST", body, headers: { "content-type": type } }), extra);
 
 assert.equal((await post(JSON.stringify({ version: "1.2.3", report: "boom ``` @someone" }))).status, 201);
 assert.equal(sent[0].url, "https://api.github.com/repos/owner/private/issues");
@@ -27,5 +28,6 @@ assert.equal(limitKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), limitKey("2001:0db8:0
 assert.notEqual(limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:3::1"));
 assert.equal(limitKey("192.0.2.7"), "192.0.2.7");
 assert.equal((await worker.fetch(new Request("https://x/"), env)).status, 405);
+assert.equal((await post("{}", env, "text/plain")).status, 415);
 assert.equal(sent.length, 1);
 console.log("ok");
