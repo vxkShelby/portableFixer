@@ -957,7 +957,10 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
         Icon, ButtonRole, StandardButton = real.Icon, real.ButtonRole, real.StandardButton
 
         def __init__(self, *args):
-            self.buttons = []
+            self.added = []
+
+        def buttons(self):
+            return []  # widths are checked on a real box, below
 
         def setStyleSheet(self, sheet):
             pass
@@ -966,11 +969,11 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
             self.details = text
 
         def addButton(self, *args):
-            self.buttons.append(Button(args[0]))
-            return self.buttons[-1]
+            self.added.append(Button(args[0]))
+            return self.added[-1]
 
         def exec(self):
-            self.clicked = self.buttons[next(clicks)]
+            self.clicked = self.added[next(clicks)]
 
         def clickedButton(self):
             return self.clicked
@@ -988,3 +991,21 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
     assert len(copied) == 1 and "TypeError: boom" in copied[0]
     assert len(opened) == 1 and "issues/new" in opened[0].toString()
     assert sent == copied
+
+
+def test_startup_failed_box_buttons_are_wide_enough_for_their_labels(qapp, monkeypatch):
+    import main as main_module
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    widths = []
+
+    def exec_(box):
+        box.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        box.show()
+        widths.extend((b.text(), b.width(), b.sizeHint().width()) for b in box.buttons())
+        box.hide()
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+    main_module._startup_failed_box("sk", RuntimeError("x"))
+    assert widths and [w for w in widths if w[1] < w[2]] == []
