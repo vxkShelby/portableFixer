@@ -16,7 +16,7 @@ is empty.
 4. `npx wrangler secret put GITHUB_TOKEN` and paste the token.
 5. Put the deployed `https://...workers.dev` address into `REPORT_RELAY_URL`.
 
-Check: `node test.mjs` (no network). The deployed Worker has not been tried.
+Check: `node test.mjs` (no network).
 
 ## What is stored
 

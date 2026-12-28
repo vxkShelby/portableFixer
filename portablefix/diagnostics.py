@@ -16,7 +16,7 @@ from .paths import os_version_text
 
 BUG_REPORT_URL = "https://github.com/vxkShelby/portableFixer/issues/new"
 # The deployed server/report-relay Worker; "" hides "Send report".
-REPORT_RELAY_URL = ""
+REPORT_RELAY_URL = "https://portablefix-report-relay.portablefix.workers.dev"
 
 
 def crash_log_path(base_dir: Path) -> Path:

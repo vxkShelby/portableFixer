@@ -940,8 +940,8 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
     import main as main_module
 
     real = main_module.QMessageBox
-    clicks = iter([0, 1, 2])  # copy, GitHub, Close
-    copied, opened = [], []
+    clicks = iter([0, 1, 2, 3])  # copy, GitHub, send, Close
+    copied, opened, sent = [], [], []
 
     class Button:
         def __init__(self, text):
@@ -949,6 +949,9 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
 
         def setText(self, text):
             self.text = text
+
+        def setEnabled(self, enabled):
+            self.enabled = enabled
 
     class FakeBox:
         Icon, ButtonRole, StandardButton = real.Icon, real.ButtonRole, real.StandardButton
@@ -979,6 +982,9 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
     monkeypatch.setattr(main_module, "QMessageBox", FakeBox)
     monkeypatch.setattr(main_module.QApplication, "clipboard", staticmethod(lambda: Clipboard()))
     monkeypatch.setattr(main_module.QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url)))
+    monkeypatch.setattr(main_module.diagnostics, "REPORT_RELAY_URL", "https://relay.example/")
+    monkeypatch.setattr(main_module.diagnostics, "send_report", lambda version, report: sent.append(report) or True)
     main_module._startup_failed_box("en", TypeError("boom"))
     assert len(copied) == 1 and "TypeError: boom" in copied[0]
     assert len(opened) == 1 and "issues/new" in opened[0].toString()
+    assert sent == copied
