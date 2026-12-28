@@ -28,6 +28,8 @@ a = Analysis(
     # its cffi bindings; named so the release does not depend on the
     # hooks-contrib nacl/cffi hooks pulling it in.
     hiddenimports=["_cffi_backend"],
+    # Cleans an elevated process's environment before any other hook or import.
+    runtime_hooks=[os.path.join(root, "scripts", "rth_harden.py")],
     # The app imports only QtCore, QtGui and QtWidgets. win32ui/pywin are
     # pywin32's MFC GUI (makepy's progress dialog); setuptools comes in only
     # through cffi's build-time helpers.

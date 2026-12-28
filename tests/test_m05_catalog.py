@@ -1097,6 +1097,17 @@ def test_policy_report_managed_pc_is_left_alone(tmp_path, entra, domain, extra):
     assert _wp1_verdict(result.stdout).startswith("VERDICT: MANAGED")
 
 
+def test_policy_built_in_enrollments_are_not_management(tmp_path):
+    built_in = {
+        f"HKLM:\\SOFTWARE\\Microsoft\\Enrollments\\{{6c4b2e4a-0000-4000-8000-00000000000{n}}}": {"ProviderID": name}
+        for n, name in enumerate(("Local Authority", "Cloud Authority", "Deploy Authority"), start=2)
+    }
+    result, _ = _run_policy("command", "wu_policy_leftovers_report", tmp_path, {**LEFTOVERS, **built_in})
+    assert _wp1_verdict(result.stdout).startswith("VERDICT: LEFTOVER POLICY ON A HOME PC")
+    result, _ = _run_policy("command", "wu_policy_leftovers_clear", tmp_path, {**LEFTOVERS, **built_in})
+    assert result.returncode == 0 and "Removed the Windows Update policy key" in result.stdout
+
+
 def test_policy_report_without_values_is_no_policy(tmp_path):
     result, _ = _run_policy("command", "wu_policy_leftovers_report", tmp_path, {})
     assert _wp1_verdict(result.stdout).startswith("VERDICT: NO POLICY")

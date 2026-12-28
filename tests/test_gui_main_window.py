@@ -4759,6 +4759,12 @@ def test_winget_update_confirmed_logs_each_package_result(qtbot, tmp_path, monke
     assert entry["output"] == "Successfully installed"
     undo_text = (tmp_path / "Backups" / "run_winget_yes" / "undo.ps1").read_text(encoding="utf-8-sig")
     assert "NOT reversible" in undo_text and "Fake.Editor" in undo_text
+    # Exit 0 but winget still reads the old version: the row must say so.
+    _wait_winget_scan_shown(qtbot, window, card)
+    qtbot.waitUntil(lambda: any(
+        cb.toolTip() == "Fake.Editor" and cb.text().endswith(window._t("winget_row_still_old"))
+        for cb in _panel_rows(card)
+    ), timeout=10000)
 
 
 def test_winget_update_run_survives_a_failed_package_and_says_how_it_ended(qtbot, tmp_path, monkeypatch):

@@ -19,6 +19,45 @@ this repository.
 
 ### Fixes
 
+- **A driver update that ends "succeeded with errors" is reported as failed.**
+  One of the picked drivers had not installed, yet the action showed success.
+- **The preview of "Restore Wi-Fi networks" skips linked backup folders**, like
+  the real run does.
+- **A home PC is no longer reported as managed by a company.** "Windows
+  Update policy leftovers" counted the Local, Cloud and Deploy Authority
+  entries that unmanaged PCs have, and refused to clear the policy.
+- **Clearing Defender exclusions can be undone when Group Policy keeps some.**
+  The action was marked failed, so the removed exclusions got no undo step.
+- **Undo of "Temporarily pause background services" no longer fails on a
+  service that is disabled.**
+- **Reliability history no longer says nothing failed when it has no data.**
+
+## 1.26.4 - 2026-12-27
+
+### Fixes
+
+- Clearing the font cache and the print queue no longer prints a
+  confirmation error when the folder holds a subfolder.
+- The lists of largest files and folders show the whole path and the size
+  again.
+- A component cleanup no longer fills the console and the report with
+  hundreds of progress bar lines.
+- A program whose installer reported success but left the old version
+  installed no longer says winget cannot confirm the version. It says the
+  version is still old and to update inside the program.
+
+## 1.26.3 - 2026-12-27
+
+### Fixes
+
+- **Security:** run as administrator, the app now ignores environment variables
+  that could make Qt, pythonnet or OpenSSL load a library chosen by a program
+  without administrator rights. Update as soon as you can.
+
+## 1.26.2 - 2026-12-27
+
+### Fixes
+
 - **A winget run is no longer cut short by an installer.** When an installer
   asked PortableFix to close (Windows Restart Manager) during updates,
   installs, uninstalls or a batch, the app now refuses until the run ends.

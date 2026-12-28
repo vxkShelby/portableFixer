@@ -1,3 +1,11 @@
+# ruff: noqa: E402 - the imports come after the environment is cleaned.
+if __name__ == "__main__":
+    # Before any other import: OpenSSL reads its config, and Qt and pythonnet
+    # their variables, as soon as something loads them.
+    from portablefix.elevation import harden_environment as _harden_first
+
+    _harden_first()
+
 import ctypes
 import os
 import socket

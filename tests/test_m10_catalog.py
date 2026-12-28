@@ -82,9 +82,9 @@ def test_m10_install_updates_lists_offered_next_to_installed_and_flags_older_off
     assert "OLDER than the installed driver" in wifi.detail and wifi.risk_hint == "DESTRUCTIVE"
 
 
-def _install(tmp_path, *ids, pnputil_exit=0, extra=""):
+def _install(tmp_path, *ids, pnputil_exit=0, extra="", base=WUA_STUBS):
     """drv_install_updates.command against the stubs; returns the result and the calls made."""
-    stubs = (WUA_STUBS + f"$env:ProgramData = '{tmp_path}'; "
+    stubs = (base + f"$env:ProgramData = '{tmp_path}'; "
              "function pnputil { $global:CALLS += ('export ' + $args[1]); "
              f"'Pristup odmietnuty.'; $global:LASTEXITCODE = {pnputil_exit} }}; " + extra)
     picked = ", ".join(f"'{i}'" for i in ids)
@@ -107,6 +107,14 @@ def test_m10_install_updates_backs_up_the_third_party_driver_then_installs_only_
     assert dest.name.startswith("PreUpdateDriverBackup_") and (dest / "oem3").is_dir()
     assert f"saved to: {dest}" in result.stdout and "Roll Back Driver" in result.stdout
     assert "A reboot is required" in result.stdout
+
+
+def test_m10_install_updates_succeeded_with_errors_is_a_failure(tmp_path):
+    stubs = WUA_STUBS.replace("ResultCode = 2; RebootRequired", "ResultCode = 3; RebootRequired")
+    assert stubs != WUA_STUBS
+    result, _calls = _install(tmp_path, GPU_ID, base=stubs)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Install result code: 3" in result.stdout
 
 
 def test_m10_install_updates_exports_nothing_for_an_inbox_driver(tmp_path):
