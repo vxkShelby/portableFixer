@@ -15,6 +15,11 @@ this repository.
 - **A home PC is no longer reported as managed by a company.** "Windows
   Update policy leftovers" counted the Local, Cloud and Deploy Authority
   entries that unmanaged PCs have, and refused to clear the policy.
+- **Clearing Defender exclusions can be undone when Group Policy keeps some.**
+  The action was marked failed, so the removed exclusions got no undo step.
+- **Undo of "Temporarily pause background services" no longer fails on a
+  service that is disabled.**
+- **Reliability history no longer says nothing failed when it has no data.**
 
 ## 1.26.4 - 2026-12-27
 
