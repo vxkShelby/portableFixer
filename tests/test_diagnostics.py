@@ -252,6 +252,8 @@ def test_send_report_posts_only_to_a_configured_https_relay(monkeypatch):
     monkeypatch.setattr(diagnostics, "REPORT_RELAY_URL", "https://relay.example/")
     assert diagnostics.send_report("1.2.3", "boom") is True
     assert json.loads(posted[0].data) == {"version": "1.2.3", "report": "boom"}
+    assert diagnostics.send_report("1.2.3", "\u017e" * 9000) is True
+    assert len(posted[-1].data) < 16 * 1024  # the relay's MAX_BYTES
 
     def unreachable(request, timeout):
         raise OSError("offline")

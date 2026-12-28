@@ -165,7 +165,8 @@ def send_report(version: str, report: str) -> bool:
         return False
     request = urllib.request.Request(
         REPORT_RELAY_URL,
-        data=json.dumps({"version": version, "report": report[:_URL_REPORT_LIMIT]}).encode("utf-8"),
+        # Not \\u-escaped: that could push a non-English message past the relay's size cap.
+        data=json.dumps({"version": version, "report": report[:_URL_REPORT_LIMIT]}, ensure_ascii=False).encode("utf-8", "replace"),
         headers={"Content-Type": "application/json", "User-Agent": "PortableFix"},
     )
     try:
