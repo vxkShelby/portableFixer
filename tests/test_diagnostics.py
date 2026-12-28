@@ -228,3 +228,18 @@ def test_error_report_names_the_source_line_without_folders_or_personal_data(mon
 
     body = parse_qs(urlparse(build_bug_report_url("1.2.3", report + "x" * 9000)).query)["body"][0]
     assert "TypeError" in body and len(body) < 4500
+
+
+def test_error_report_drops_folder_names_and_keeps_the_source_lines_of_a_long_message():
+    from portablefix.diagnostics import error_report
+
+    try:
+        raise PermissionError(13, "Permission denied", r"E:\Klienti\Firma Horvath sro\Data\settings.json")
+    except PermissionError as exc:
+        report = error_report("1.2.3", exc)
+    assert "Horvath" not in report and "Klienti" not in report and "settings.json" in report
+    try:
+        raise ValueError("\u017e" * 9000)
+    except ValueError as exc:
+        report = error_report("1.2.3", exc)
+    assert "test_diagnostics.py:" in report and len(report) < 2000
