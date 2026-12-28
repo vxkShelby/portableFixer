@@ -330,3 +330,17 @@ def test_leftover_uninstall_keys_report_reads_the_target_users_hive():
     assert "HKCU:\\SOFTWARE" not in command
     assert command.startswith("$uh = if ($__pfUserHive) { $__pfUserHive } else { 'HKCU:' }")
     assert "($uh + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')" in command
+
+
+def test_leftover_uninstall_keys_report_reads_a_quoted_install_location(tmp_path):
+    # Installers write InstallLocation in quotes; as written that path never exists.
+    from report_rig import ps_quote, run_ps
+
+    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "leftover_uninstall_keys_report").command
+    there = ps_quote(f'"{tmp_path}"')
+    gone = ps_quote(f'"{tmp_path / "gone"}"')
+    result = run_ps(command, ("function Get-ItemProperty { [CmdletBinding()] param($Path) if ($Path -like 'HKLM:\\SOFTWARE\\Microsoft*') { "
+                    f"[pscustomobject]@{{ DisplayName = 'Installed'; InstallLocation = {there}; PSChildName = 'a' }}; "
+                    f"[pscustomobject]@{{ DisplayName = 'Removed'; InstallLocation = {gone}; PSChildName = 'b' }} }} }}",))
+    assert "Removed" in result.stdout and "Installed" not in result.stdout, result.stdout + result.stderr
+    assert "Found 1 orphaned" in result.stdout
