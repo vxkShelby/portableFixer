@@ -642,6 +642,19 @@ def test_wifi_restore_without_any_export_does_nothing(tmp_path):
     assert not any(c.startswith("netsh") for c in calls)
 
 
+def test_wifi_restore_preview_skips_a_linked_reset_folder_like_the_run(tmp_path):
+    victim = tmp_path / "victim"
+    (victim / "WiFi").mkdir(parents=True)
+    base = tmp_path / "ProgramData" / "PortableFix"
+    base.mkdir(parents=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(base / "NetworkReset_20261231_100000"), str(victim)],
+                   check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    preview, _, _ = _wifi_restore(tmp_path, field="preview_command")
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "NetworkReset_20261220_100000" in preview.stdout
+    assert "2 network reset(s)" in preview.stdout
+
+
 def test_wifi_restore_never_follows_a_junction(tmp_path):
     import subprocess as sp
 

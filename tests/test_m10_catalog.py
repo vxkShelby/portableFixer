@@ -92,6 +92,14 @@ def test_m10_install_updates_installs_only_the_picked_update():
     assert "A reboot is required" in result.stdout
 
 
+def test_m10_install_updates_succeeded_with_errors_is_a_failure():
+    stubs = WUA_STUBS.replace("ResultCode = 2; RebootRequired", "ResultCode = 3; RebootRequired")
+    assert stubs != WUA_STUBS
+    result = _run(f"$__pfItems = @('{GPU_ID}'); " + _action("drv_install_updates").command, stubs, WUA_NAMES)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Install result code: 3" in result.stdout
+
+
 def test_m10_install_updates_refuses_when_no_picked_update_is_offered():
     result = _run("$__pfItems = @('99999999-0000-0000-0000-000000000000'); " + _action("drv_install_updates").command,
                   WUA_STUBS, WUA_NAMES)
