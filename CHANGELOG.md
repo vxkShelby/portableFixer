@@ -12,6 +12,10 @@ this repository.
 
 ### Fixes
 
+- **A driver update that ends "succeeded with errors" is reported as failed.**
+  One of the picked drivers had not installed, yet the action showed success.
+- **The preview of "Restore Wi-Fi networks" skips linked backup folders**, like
+  the real run does.
 - **A home PC is no longer reported as managed by a company.** "Windows
   Update policy leftovers" counted the Local, Cloud and Deploy Authority
   entries that unmanaged PCs have, and refused to clear the policy.
