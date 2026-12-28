@@ -2262,6 +2262,23 @@ def test_update_check_skipped_when_not_frozen(qtbot, tmp_path):
     assert window._update_check_runner is None
 
 
+def test_update_dialog_leaves_the_release_pages_checksum_block_out(qtbot, tmp_path, monkeypatch):
+    from portablefix.gui import confirm_dialog
+    from portablefix.updater import UpdateInfo
+
+    base_dir = _make_base_dir(tmp_path)
+    window = MainWindow(assets_dir=base_dir, state_dir=base_dir, settings=Settings(language="en"), is_admin=True, run_id="run_update_notes")
+    qtbot.addWidget(window)
+    shown = []
+    monkeypatch.setattr(confirm_dialog, "ask", lambda parent, title, text, *a, **k: shown.append(text) or False)
+    notes = "Fixed a thing.\n\n### SHA-256\n\n```\nabc123  PortableFix-Setup.exe\n```\n"
+    window._on_update_check_finished(UpdateInfo(version="9.9.9", package_url="https://x", sha256_url=None, notes=notes))
+
+    window._on_update_button_clicked()
+
+    assert shown[0].endswith("Fixed a thing.")
+
+
 def test_update_button_click_declined_confirm_does_not_start_download(qtbot, tmp_path, monkeypatch):
     from portablefix.updater import UpdateInfo
 

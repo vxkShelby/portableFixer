@@ -1067,9 +1067,9 @@ In this order - each step assumes the previous one passed:
    workflow (`App\pfx.exe` comes from it; the release build does not start
    without its green run). Never call an update fix done without the first
    two.
-5. Fill in the release notes (the version's section of `CHANGELOG.md`) above
-   the draft's SHA-256 block, which stays, and publish the draft
-   (`Publish release`). Do not change or replace the
+5. In the draft, replace the "Draft - test before publishing" line with the
+   release notes (the version's section of `CHANGELOG.md`), keep the SHA-256
+   block below them, and publish the draft (`Publish release`). Do not change or replace the
    assets - the workflow uploaded them under exactly the names auto-update
    and the installer look up (a fixed name, not the version), and the
    `.sha256` carries a signature that a manual edit would destroy:
