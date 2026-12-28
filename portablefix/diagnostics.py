@@ -134,7 +134,27 @@ def install_native_logging(base_dir: Path) -> None:
     qInstallMessageHandler(handler)
 
 
-def build_bug_report_url(version: str) -> str:
+_REPORT_FRAMES = 15
+_URL_REPORT_LIMIT = 4000  # a longer "new issue" URL is refused by GitHub or cut by the browser
+
+
+def error_report(version: str, exc: BaseException) -> str:
+    """What a user can paste or file about `exc`: the version, Windows, the
+    source lines it went through (file names only, no folders and no values)
+    and the message with personal data masked."""
+    from . import redaction
+
+    try:
+        mask = redaction.local_profile_names() + redaction.local_account_names()
+        message = redaction.redact_text(str(exc), (), mask, redaction.local_hostnames())
+    except Exception:  # noqa: BLE001 - reporting a crash must not crash
+        message = "(message left out: it could not be checked for personal data)"
+    frames = traceback.extract_tb(exc.__traceback__)[-_REPORT_FRAMES:]
+    where = "".join(f"  {Path(f.filename).name}:{f.lineno} in {f.name}\n" for f in frames)
+    return f"PortableFix {version}\n{os_version_text()}\n{type(exc).__name__}: {message}\n{where}"
+
+
+def build_bug_report_url(version: str, report: str = "") -> str:
     """GitHub issues are English-only by convention, so the pre-filled
     title/body stay untranslated regardless of the app's UI language."""
     title = f"Bug report (v{version})"
@@ -143,6 +163,8 @@ def build_bug_report_url(version: str) -> str:
         "this tracker is public and the zip may still hold machine details; "
         f"share it privately if asked.\n\nOS: {os_version_text()}"
     )
+    if report:
+        body += f"\n\nError report:\n```\n{report[:_URL_REPORT_LIMIT]}\n```"
     query = urlencode({"title": title, "body": body})
     return f"{BUG_REPORT_URL}?{query}"
 

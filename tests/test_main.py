@@ -102,6 +102,10 @@ def _fake_main_env(monkeypatch, base_dir, events):
         main_module, "_styled_box",
         lambda kind, title, text, *buttons: getattr(message_box, kind)(None, title, text, *buttons),
     )
+    monkeypatch.setattr(
+        main_module, "_startup_failed_box",
+        lambda language, exc: events.append(("critical", f"{main_module.i18n.translate('startup_failed', language)}:\n{exc}")),
+    )
     monkeypatch.setattr(main_module, "get_base_dir", lambda: base_dir)
     monkeypatch.setattr(main_module, "install_excepthook", lambda *a: None)
     monkeypatch.setattr(main_module, "install_native_logging", lambda *a: None)
@@ -301,7 +305,7 @@ def test_main_writes_a_crash_log_when_startup_fails(tmp_path, monkeypatch):
 
     assert main_module.main() == 1
     assert "ValueError: modules exploded" in crash_log_path(tmp_path).read_text(encoding="utf-8")
-    # G2-4: through _styled_box, which carries the sheet itself.
+    # G2-4: through a box of its own, which carries the sheet itself.
     # F16: in the settings' language (Slovak by default), no longer an English literal.
     assert ("critical", "Spustenie zlyhalo:\nmodules exploded") in events
 
@@ -930,3 +934,49 @@ def test_main_hardens_the_environment_before_anything_starts_a_process(tmp_path,
     assert events[0] == "hardened"
     # Where the catalog's scripts find the drive PortableFix runs from.
     assert os.environ["PORTABLEFIX_ROOT"] == str(main_module.get_base_dir())
+
+
+def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkeypatch):
+    real = main_module.QMessageBox
+    clicks = iter([0, 1, 2])  # copy, GitHub, Close
+    copied, opened = [], []
+
+    class Button:
+        def __init__(self, text):
+            self.text = text
+
+        def setText(self, text):
+            self.text = text
+
+    class FakeBox:
+        Icon, ButtonRole, StandardButton = real.Icon, real.ButtonRole, real.StandardButton
+
+        def __init__(self, *args):
+            self.buttons = []
+
+        def setStyleSheet(self, sheet):
+            pass
+
+        def setDetailedText(self, text):
+            self.details = text
+
+        def addButton(self, *args):
+            self.buttons.append(Button(args[0]))
+            return self.buttons[-1]
+
+        def exec(self):
+            self.clicked = self.buttons[next(clicks)]
+
+        def clickedButton(self):
+            return self.clicked
+
+    class Clipboard:
+        def setText(self, text):
+            copied.append(text)
+
+    monkeypatch.setattr(main_module, "QMessageBox", FakeBox)
+    monkeypatch.setattr(main_module.QApplication, "clipboard", staticmethod(lambda: Clipboard()))
+    monkeypatch.setattr(main_module.QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url)))
+    main_module._startup_failed_box("en", TypeError("boom"))
+    assert len(copied) == 1 and "TypeError: boom" in copied[0]
+    assert len(opened) == 1 and "issues/new" in opened[0].toString()

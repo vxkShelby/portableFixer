@@ -10,6 +10,11 @@ this repository.
 
 ## Unreleased
 
+### Changes
+
+- **"Startup failed" can be reported.** The box copies an error report or opens
+  a pre-filled GitHub issue; the report names source lines and masks personal data.
+
 ### Fixes
 
 - **Installed programs are no longer reported as uninstall leftovers** when their
