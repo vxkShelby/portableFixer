@@ -937,6 +937,8 @@ def test_main_hardens_the_environment_before_anything_starts_a_process(tmp_path,
 
 
 def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkeypatch):
+    import main as main_module
+
     real = main_module.QMessageBox
     clicks = iter([0, 1, 2])  # copy, GitHub, Close
     copied, opened = [], []
