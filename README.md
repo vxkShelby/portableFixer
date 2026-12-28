@@ -1051,8 +1051,8 @@ V tomto poradí - každý krok predpokladá, že predchádzajúci prešiel:
    `frozen-update-e2e` (appka zbalená PyInstallerom sa sama aktualizuje a
    znova spustí) aj workflow **Rust** (z neho je `App\pfx.exe`; bez jeho
    zeleného behu release build nezačne). Bez prvých dvoch nikdy netvrď, že je aktualizácia opravená.
-5. Doplň poznámky k vydaniu (časť verzie z `CHANGELOG.md`) a draft
-   zverejni (`Publish release`). Assety
+5. Doplň poznámky k vydaniu (časť verzie z `CHANGELOG.md`) nad blok SHA-256
+   v drafte (blok tam ostáva) a draft zverejni (`Publish release`). Assety
    nemeň a nenahrádzaj - workflow ich nahral presne s menami, ktoré
    auto-update aj inštalátor hľadajú (podľa fixného mena, nie verzie), a
    `.sha256` nesie podpis, ktorý by ručná úprava zničila:
