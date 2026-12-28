@@ -2,6 +2,7 @@ import faulthandler
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -139,6 +140,8 @@ def install_native_logging(base_dir: Path) -> None:
 
 
 _REPORT_FRAMES = 15
+_REPORT_MESSAGE_LIMIT = 1000  # a longer one pushed the source lines out of the report
+_FOLDERS = re.compile(r'(?:\b[A-Za-z]:|\\\\)[^"\n]*[\\/]')
 _URL_REPORT_LIMIT = 4000  # a longer "new issue" URL is refused by GitHub or cut by the browser
 
 
@@ -151,6 +154,8 @@ def error_report(version: str, exc: BaseException) -> str:
     try:
         mask = redaction.local_profile_names() + redaction.local_account_names()
         message = redaction.redact_text(str(exc), (), mask, redaction.local_hostnames())
+        # Folders outside C:\Users name clients and companies too; the file name stays.
+        message = _FOLDERS.sub(lambda m: "<path>\\", message)[:_REPORT_MESSAGE_LIMIT]
     except Exception:  # noqa: BLE001 - reporting a crash must not crash
         message = "(message left out: it could not be checked for personal data)"
     frames = traceback.extract_tb(exc.__traceback__)[-_REPORT_FRAMES:]
