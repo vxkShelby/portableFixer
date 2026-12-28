@@ -158,6 +158,11 @@ def _startup_failed_box(language: str, exc: BaseException) -> None:
     github = box.addButton(i18n.translate("startup_report_github", language), QMessageBox.ButtonRole.ActionRole)
     box.addButton(QMessageBox.StandardButton.Close)
     while True:  # an action button closes the box; it comes back until Close
+        # The stylesheet's min-width outranks a button's own size, and a message
+        # box sizes itself to the minimum: without this the labels are cut off.
+        for button in box.buttons():
+            button.ensurePolished()
+            button.setMinimumWidth(button.sizeHint().width())
         box.exec()
         if box.clickedButton() is copy:
             QApplication.clipboard().setText(report)
