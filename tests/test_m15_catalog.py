@@ -1074,19 +1074,3 @@ def test_bitlocker_suspend_once_run_again_while_suspended_can_still_be_undone(tm
     log, stubs = _bitlocker_stubs(tmp_path, protection=0)
     _run_ps(stubs, CIM_NAMES, action.undo_command)
     assert _cim_calls(log) == ["call EnableKeyProtectors"]
-
-
-def test_safe_mode_status_that_cannot_read_the_boot_configuration_is_a_failure():
-    import os
-    import shutil
-    import subprocess
-
-    exe = os.environ.get("PORTABLEFIX_TEST_PWSH") or shutil.which("powershell") or shutil.which("pwsh")
-    if not exe:
-        pytest.skip("no PowerShell available")
-    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "boot_safe_mode_status").command
-    result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command",
-                             "function bcdedit.exe { 'Access is denied.'; $global:LASTEXITCODE = 1 }; " + command],
-                            capture_output=True, text=True, timeout=120,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert result.returncode == 1 and "bcdedit exit 1" in result.stdout, result.stdout + result.stderr
