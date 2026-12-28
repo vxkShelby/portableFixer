@@ -12,6 +12,8 @@ this repository.
 
 ### Fixes
 
+- **Installed programs are no longer reported as uninstall leftovers** when their
+  installer wrote the install folder in quotes. A single leftover is counted as 1.
 - **A driver update that ends "succeeded with errors" is reported as failed.**
   One of the picked drivers had not installed, yet the action showed success.
 - **The preview of "Restore Wi-Fi networks" skips linked backup folders**, like
