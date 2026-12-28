@@ -706,6 +706,23 @@ def test_stale_user_profiles_fails_when_nothing_could_be_removed(tmp_path):
     assert "Removed profiles: 0, errors: 1" in result.stdout
 
 
+def test_stale_user_profiles_fails_when_a_picked_profile_is_skipped(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                             "$__pfItems = [string[]]@('S-1-5-21-1-1004'); " + action.command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert calls == [] and "Removed profiles: 0, errors: 0, skipped: 1" in result.stdout
+
+
+def test_stale_user_profiles_preview_says_a_junction_profile_is_skipped(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                             "$__pfItems = [string[]]@('S-1-5-21-1-1001', 'S-1-5-21-1-1004'); " + action.preview_command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [] and "Would remove: C:\\Users\\old" in result.stdout
+    assert "Would skip: " in result.stdout and result.stdout.count("Would remove: ") == 1
+
+
 def test_gpu_driver_leftovers_count_a_folder_as_removed_only_when_it_is_gone():
     command = next(a for a in load_module(CATALOG_PATH).actions if a.id == "gpu_driver_install_leftovers").command
     body = command[command.index("$paths = "):]
