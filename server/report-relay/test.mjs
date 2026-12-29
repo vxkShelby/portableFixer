@@ -54,14 +54,15 @@ globalThis.fetch = async (url, init) => {
   calls.push({ url, init });
   if (init.method) return new Response(JSON.stringify(graphql), { status: 200 });
   return new Response(JSON.stringify([
-    { node_id: "OLD", created_at: "2020-01-01T00:00:00Z" },
-    { node_id: "NEW", created_at: new Date().toISOString() },
+    { node_id: "OLD", created_at: "2020-01-01T00:00:00Z", title: "Error report (v1.2.3)" },
+    { node_id: "NOTE", created_at: "2020-01-01T00:00:00Z", title: "my own note" },
+    { node_id: "NEW", created_at: new Date().toISOString(), title: "Error report (v1.2.3)" },
   ]), { status: 200 });
 };
 await worker.scheduled({}, env);
 assert.equal(calls.length, 2);
 assert.match(JSON.parse(calls[1].init.body).query, /deleteIssue\(input: \{issueId: "OLD"\}\)/);
-assert.doesNotMatch(calls[1].init.body, /NEW/);
+assert.doesNotMatch(calls[1].init.body, /NEW|NOTE/);
 graphql = { errors: [{ message: "not authorized" }] };
 await assert.rejects(worker.scheduled({}, env), /delete failed/);
 console.log("ok");

@@ -21,14 +21,15 @@ export function limitKey(ip) {
 }
 
 export default {
-  // Once a day (wrangler.toml): delete the reports older than KEEP_DAYS. One
+  // Once a day (wrangler.toml): delete the reports older than KEEP_DAYS, never
+  // another issue. One
   // page of the oldest holds more than a day's cap, in two requests.
   async scheduled(event, env) {
     const headers = githubHeaders(env);
     const list = await fetch(`https://api.github.com/repos/${env.REPO}/issues?state=all&sort=created&direction=asc&per_page=100`, { headers });
     if (!list.ok) throw new Error(`list failed: ${list.status}`);
     const before = new Date(Date.now() - KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString();
-    const old = (await list.json()).filter((issue) => issue.created_at < before && !issue.pull_request);
+    const old = (await list.json()).filter((issue) => issue.created_at < before && !issue.pull_request && issue.title.startsWith("Error report (v"));
     if (!old.length) return;
     const deletes = old.map((issue, i) => `d${i}: deleteIssue(input: {issueId: ${JSON.stringify(issue.node_id)}}) { clientMutationId }`);
     const done = await fetch("https://api.github.com/graphql", {

@@ -59,9 +59,13 @@ Details, so the statement can be checked:
   `%TEMP%\PortableFix`). The one thing it can send is the error report of
   the "Startup failed" box, and only when the user presses "Send report to
   the author" there: the app version, the Windows version, the error message
-  with folder paths and personal data masked, and source file names with
-  line numbers. The box shows this text before it is sent. It goes to a
-  relay on Cloudflare Workers (`server/report-relay`), which files it as an
+  with folder paths and personal data masked as far as they are recognised,
+  and source file names with line numbers. The box's details hold this text.
+  "Report on GitHub" there is a different way: it opens github.com with the
+  same text in a pre-filled public issue, which GitHub receives when the page
+  opens and which the 90 days below do not cover.
+  "Send report to the author" goes to a relay on
+  Cloudflare Workers (`server/report-relay`), which files it as an
   issue in a private GitHub repository of the author; the relay uses the
   sender's IP address only to limit the request rate and keeps no request
   logs. Cloudflare and GitHub process the data in the USA among other places.
