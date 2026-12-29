@@ -77,5 +77,11 @@ Details, so the statement can be checked:
 ## System changes and uninstall
 
 Every changing action is listed with its risk level and runs in DRY-RUN
-mode first by default. The installer has a normal uninstaller (Apps &
+mode first by default. In the app window, when changes are switched on, any
+action above the SAFE level first opens a review or confirmation screen and
+runs only after confirmation; the review screen names its risk, the restore
+point and whether it can be undone. The command line shows no screen: a
+`--live` run refuses any action above SAFE unless `--accept-risk` on that
+command allows its level.
+The installer has a normal uninstaller (Apps &
 Features); the portable version is removed by deleting its folder.

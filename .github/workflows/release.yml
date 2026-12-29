@@ -418,6 +418,14 @@ jobs:
           head -n 1 PortableFix-Portable.zip.sha256 | tr -d '\r' | sha256sum -c -
           head -n 1 PortableFix-Setup.exe.sha256 | tr -d '\r' | sha256sum -c -
           [ "$(ls | wc -l)" -eq 4 ]
+          # The hashes on the release page itself, for people who verify a
+          # download by hand; whoever writes the notes keeps this block.
+          {
+            printf '%s\n\n' "Draft - test before publishing (README.md, Release proces)."
+            printf '### SHA-256\n\n```\n'
+            head -qn 1 PortableFix-Portable.zip.sha256 PortableFix-Setup.exe.sha256 | tr -d '\r'
+            printf '```\n'
+          } > ../notes.md
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" \
-            --notes "Draft - test before publishing (README.md, Release proces)." \
+            --notes-file ../notes.md \
             PortableFix-Portable.zip PortableFix-Portable.zip.sha256 PortableFix-Setup.exe PortableFix-Setup.exe.sha256
