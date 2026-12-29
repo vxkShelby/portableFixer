@@ -1,6 +1,7 @@
 import json
 import sys
 import zipfile
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -207,3 +208,38 @@ def test_native_logging_never_walks_the_stacks_of_running_threads(tmp_path):
     log = diagnostics.native_crash_log_path(tmp_path).read_text(encoding="utf-8")
     assert "0x8001010d" in log and "test_diagnostics.py" in log
     assert "threading.py" not in log
+
+
+def test_error_report_names_the_source_line_without_folders_or_personal_data(monkeypatch):
+    from portablefix import redaction
+    from portablefix.diagnostics import error_report
+
+    monkeypatch.setattr(redaction, "local_profile_names", lambda users_dir=None: ["Jozef"])
+    monkeypatch.setattr(redaction, "local_account_names", lambda: [])
+    monkeypatch.setattr(redaction, "local_hostnames", lambda: ["DESKTOP-ABC123"])
+    try:
+        raise TypeError(r"bad value in C:\Users\Jozef\x.json on DESKTOP-ABC123")
+    except TypeError as exc:
+        report = error_report("1.2.3", exc)
+    assert "PortableFix 1.2.3" in report and "TypeError: bad value in" in report
+    assert "test_diagnostics.py:" in report
+    assert "Jozef" not in report and "DESKTOP-ABC123" not in report
+    assert str(Path(__file__).parent) not in report
+
+    body = parse_qs(urlparse(build_bug_report_url("1.2.3", report + "x" * 9000)).query)["body"][0]
+    assert "TypeError" in body and len(body) < 4500
+
+
+def test_error_report_drops_folder_names_and_keeps_the_source_lines_of_a_long_message():
+    from portablefix.diagnostics import error_report
+
+    try:
+        raise PermissionError(13, "Permission denied", r"E:\Klienti\Firma Horvath sro\Data\settings.json")
+    except PermissionError as exc:
+        report = error_report("1.2.3", exc)
+    assert "Horvath" not in report and "Klienti" not in report and "settings.json" in report
+    try:
+        raise ValueError("\u017e" * 9000)
+    except ValueError as exc:
+        report = error_report("1.2.3", exc)
+    assert "test_diagnostics.py:" in report and len(report) < 2000

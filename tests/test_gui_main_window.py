@@ -77,7 +77,12 @@ def _system_events(log_path: Path, kind: str) -> list[dict]:
     return [e for e in _audit_entries(log_path) if e["module_id"] == "_system" and e["action_id"] == kind]
 
 
-def _wait_batch_idle(qtbot, window, timeout=15000):
+# A ceiling, not a duration: the wait ends as soon as the batch does. A real
+# PowerShell has taken more than 10 s to start on a busy CI runner.
+BATCH_TIMEOUT_MS = 60_000
+
+
+def _wait_batch_idle(qtbot, window, timeout=BATCH_TIMEOUT_MS):
     # Wait for the batch AND its (threaded) report to finish before the test
     # ends: otherwise qtbot's teardown closes a window mid-batch, closeEvent
     # asks "a batch is running, close anyway?", and headless that dialog
@@ -384,7 +389,7 @@ def test_diagnostic_action_with_matching_output_recommends_fix(qtbot, tmp_path):
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
     # Research G02: the finding (not a keyword in the text) recommends the
     # fix, lands in the audit log and turns the Disk area critical.
     assert window._recommended_ids() == ["fix_it"]
@@ -407,7 +412,7 @@ def test_diagnostic_action_with_no_matching_output_recommends_nothing(qtbot, tmp
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
     assert window._recommended_ids() == []
 
 
@@ -445,7 +450,7 @@ def test_user_temp_action_is_blocked_when_app_is_temp_root_or_temp_is_redirected
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=5000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
     assert len(warnings) == 1
     assert "user-temp-ran" not in window.console.toPlainText()
 
@@ -483,7 +488,7 @@ def test_batch_continues_past_disk_write_failure_instead_of_stalling(qtbot, tmp_
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
 
     assert "second-ran" in window.console.toPlainText()
     assert window.console.toPlainText().count("Disk write failed") == 2
@@ -515,7 +520,7 @@ def test_batch_stops_when_app_dir_disappears_mid_run(qtbot, tmp_path, monkeypatc
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
 
     assert "first-ran" in window.console.toPlainText()
     assert "second-ran" not in window.console.toPlainText()
@@ -545,7 +550,7 @@ def test_single_action_run_also_stops_when_app_dir_missing_before_dispatch(qtbot
 
     window.run_selected_actions()
 
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
 
     assert "first-ran" not in window.console.toPlainText()
     assert window._queue == []
@@ -3148,7 +3153,7 @@ def test_f5_shortcut_runs_selected_but_not_while_batch_already_active(qtbot, tmp
     window._batch_active = False
 
     window._on_run_shortcut()
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=10000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
     assert "hello-from-gui-test" in window.console.toPlainText()
 
 
@@ -5107,7 +5112,7 @@ def test_dashboard_analyze_is_ignored_and_disabled_mid_batch(qtbot, tmp_path, mo
     assert _checked_ids(window) == checked
 
     # Still locked after the batch while its report is being written...
-    qtbot.waitUntil(lambda: not window._batch_active, timeout=15000)
+    qtbot.waitUntil(lambda: not window._batch_active, timeout=BATCH_TIMEOUT_MS)
     assert window._report_runner is not None
     assert window.dashboard_analyze_button.isEnabled() is False
     release_report.set()

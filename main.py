@@ -16,13 +16,20 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QLibraryInfo, QThread, QTranslator
-from PySide6.QtGui import QFontDatabase, QIcon
+from PySide6.QtCore import QLibraryInfo, QThread, QTranslator, QUrl
+from PySide6.QtGui import QDesktopServices, QFontDatabase, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from portablefix import batch_resume, i18n, install_registry, update_swap, updater
 from portablefix.audit_log import append_entry, make_entry
-from portablefix.diagnostics import install_excepthook, install_native_logging, set_gui_notifier, write_crash_log
+from portablefix.diagnostics import (
+    build_bug_report_url,
+    error_report,
+    install_excepthook,
+    install_native_logging,
+    set_gui_notifier,
+    write_crash_log,
+)
 from portablefix.elevation import harden_environment, is_admin
 from portablefix.gui import first_run, style
 from portablefix.gui.main_window import _ORPHANED_RUNNERS, CLOSING_MUTEX_NAME, MainWindow
@@ -132,6 +139,38 @@ def _styled_box(kind: str, title: str, text: str, buttons=QMessageBox.StandardBu
     except Exception:
         pass  # "Startup failed" may come from the styling itself: a plain box still shows
     return box.exec()
+
+
+def _startup_failed_box(language: str, exc: BaseException) -> None:
+    """"Startup failed" with what it takes to report it: the app never got far
+    enough for the report buttons in Settings."""
+    report = error_report(APP_VERSION, exc)
+    box = QMessageBox(
+        QMessageBox.Icon.Critical, "PortableFix",
+        plain_tooltip(f"{i18n.translate('startup_failed', language)}:\n{exc}"),
+    )
+    try:
+        box.setStyleSheet(style.stylesheet())
+    except Exception:
+        pass  # the failure may come from the styling itself
+    box.setDetailedText(report)  # what would be sent, to read before sending
+    copy = box.addButton(i18n.translate("startup_copy_error", language), QMessageBox.ButtonRole.ActionRole)
+    github = box.addButton(i18n.translate("startup_report_github", language), QMessageBox.ButtonRole.ActionRole)
+    box.addButton(QMessageBox.StandardButton.Close)
+    while True:  # an action button closes the box; it comes back until Close
+        # The stylesheet's min-width outranks a button's own size, and a message
+        # box sizes itself to the minimum: without this the labels are cut off.
+        for button in box.buttons():
+            button.ensurePolished()
+            button.setMinimumWidth(button.sizeHint().width())
+        box.exec()
+        if box.clickedButton() is copy:
+            QApplication.clipboard().setText(report)
+            copy.setText(i18n.translate("startup_copied", language))
+        elif box.clickedButton() is github:
+            QDesktopServices.openUrl(QUrl(build_bug_report_url(APP_VERSION, report)))
+        else:
+            return
 
 
 def _offer_resume(base_dir: Path, language: str) -> "batch_resume.PendingBatch | None":
@@ -542,7 +581,7 @@ def main() -> int:
         if crash_log_dir is not None:
             write_crash_log(crash_log_dir, exc)
         language = settings.language if settings is not None else "en"
-        _styled_box("critical", "PortableFix", f"{i18n.translate('startup_failed', language)}:\n{exc}")
+        _startup_failed_box(language, exc)
         return 1
 
 
