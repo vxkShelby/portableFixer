@@ -169,6 +169,8 @@ def test_the_release_workflow_ships_the_setup_checksum_as_a_fourth_asset():
     assert "gh release create" in draft
     assert all(name in draft for name in ASSETS)
     assert draft.rstrip().endswith(" ".join(ASSETS))
+    # The hashes are on the release page too, not only in the asset files.
+    assert "--notes-file" in draft and "### SHA-256" in draft
 
 
 @pytest.mark.parametrize(
