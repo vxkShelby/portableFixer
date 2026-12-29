@@ -486,11 +486,17 @@ def find_button(root, *names, seconds=60):
     return b
 
 
-def dialog_texts(root, containing):
+def update_dialog(root):
     for h in windows(root):
         if not is_main(h):
             text = texts(h)
-            if any(containing in t for t in text):
+            if "Download update" in text:
+                for kind, _, c in controls(h):
+                    if kind in ("Edit", "Document"):
+                        try:
+                            text.append(c.get_value())
+                        except Exception:
+                            text.append(c.window_text())
                 return text
     return []
 
@@ -503,7 +509,7 @@ def open_update_details(root):
     press(find_button(root, "Details…", "Update PortableFix"))
     end = time.time() + 30
     while time.time() < end:
-        text = dialog_texts(root, "Download and prepare")
+        text = update_dialog(root)
         if text:
             shot(f"update_dialog_{time.strftime('%H%M%S')}")
             return main, text
@@ -520,6 +526,8 @@ def begin_update(root, lua):
     start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{Path(root) / "PortableFix.cmd"}""', lua=lua, cwd=r"C:\Windows")
     _, said = open_update_details(root)
     log(OLDV, "offers:", said)
+    if not any(VERSION in t for t in said):
+        raise RuntimeError(f"the dialog does not name {VERSION}: {said}")
     press(find_button(root, "Download update"))
     press(find_button(root, "Restart and update", seconds=300))
     return [said]
