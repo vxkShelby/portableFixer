@@ -323,18 +323,22 @@ class Win32Api:
         if not self._adv.OpenProcessToken(self._k32.GetCurrentProcess(), self.TOKEN_QUERY, ctypes.byref(token)):
             return None
         try:
-            needed = wt.DWORD(0)
-            # First call only reports the size TOKEN_USER (SID included) needs.
-            self._adv.GetTokenInformation(token, self.TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
-            if not needed.value:
-                return None
-            buf = ctypes.create_string_buffer(needed.value)
-            if not self._adv.GetTokenInformation(token, self.TOKEN_USER_CLASS, buf, needed, ctypes.byref(needed)):
-                return None
-            user = ctypes.cast(buf, ctypes.POINTER(self._SID_AND_ATTRIBUTES)).contents
-            return self._sid_to_string(user.Sid)
+            return self.token_sid(token)
         finally:
             self._k32.CloseHandle(token)
+
+    def token_sid(self, token) -> str | None:
+        ctypes, wt = self._ctypes, self._wt
+        needed = wt.DWORD(0)
+        # First call only reports the size TOKEN_USER (SID included) needs.
+        self._adv.GetTokenInformation(token, self.TOKEN_USER_CLASS, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            return None
+        buf = ctypes.create_string_buffer(needed.value)
+        if not self._adv.GetTokenInformation(token, self.TOKEN_USER_CLASS, buf, needed, ctypes.byref(needed)):
+            return None
+        user = ctypes.cast(buf, ctypes.POINTER(self._SID_AND_ATTRIBUTES)).contents
+        return self._sid_to_string(user.Sid)
 
     def admin_approval_type(self) -> int | None:
         import winreg

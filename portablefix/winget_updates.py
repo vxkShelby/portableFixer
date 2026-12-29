@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from . import elevation, paths
+from . import elevation, paths, user_process
 from .executor import ProcessCanceller
 
 _SCAN_TIMEOUT_SEC = 60
@@ -41,6 +41,11 @@ _INSTALL_LOCATION_REQUIRED = 0x8A15005F
 # has a per-user installer, so the install is retried without the scope.
 _NO_APPLICABLE_INSTALLER = 0x8A150010
 _PACKAGE_ALREADY_INSTALLED = 0x8A150061
+# winget will not upgrade a per-user package as administrator: update_package
+# runs it once more with the user's ordinary rights, through the user's own
+# alias (below the profile folder) - never a path we would start elevated.
+_ADMIN_CONTEXT_PROHIBITED = 0x8A15007D
+_USER_WINGET = r"AppData\Local\Microsoft\WindowsApps\winget.exe"
 _SOURCE_ERROR_CODES = {
     0x8A15000B,  # SOURCES_INVALID
     0x8A15000F,  # SOURCE_DATA_MISSING
@@ -62,7 +67,7 @@ _UPDATE_FAILURE_REASONS = {
     0x8A150049: "installer_failed",  # MSI_INSTALL_FAILED
     0x8A150115: "installer_failed",  # INSTALL_CUSTOM_ERROR
     0x8A150056: "no_elevation",  # INSTALLER_PROHIBITS_ELEVATION
-    0x8A15007D: "user_scope",  # ADMIN_CONTEXT_ACTION_PROHIBITED
+    _ADMIN_CONTEXT_PROHIBITED: "user_scope",
     0x8A150068: "pinned",  # PACKAGE_IS_PINNED
     0x8A150101: "in_use",  # INSTALL_PACKAGE_IN_USE
     0x8A150103: "in_use",  # INSTALL_FILE_IN_USE
@@ -554,17 +559,38 @@ class UpdateCancelled(Exception):
         self.output = output
 
 
-def _run_winget_upgrade(package_id: str, timeout_sec: int,
-                        extra_args: list[str] | None = None,
-                        canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
-    args = [
+def _upgrade_args(package_id: str) -> list[str]:
+    return [
         "upgrade", "--id", package_id, "--silent", "--include-unknown",
         "--accept-package-agreements", "--accept-source-agreements",
         "--disable-interactivity",
     ]
-    if extra_args:
-        args.extend(extra_args)
-    return _run_winget(args, timeout_sec, canceller)
+
+
+def _run_winget_upgrade(package_id: str, timeout_sec: int,
+                        extra_args: list[str] | None = None,
+                        canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
+    return _run_winget(_upgrade_args(package_id) + (extra_args or []), timeout_sec, canceller)
+
+
+def _run_winget_as_user(winget_args: list[str], timeout_sec: int,
+                        canceller: ProcessCanceller | None = None) -> int | None:
+    """winget's exit code from a run with the signed-in user's rights, or None
+    when it could not be started that way. Its output is not captured."""
+    process = user_process.start([_USER_WINGET, *winget_args])
+    if process is None:
+        return None
+    if canceller is not None:
+        canceller.attach(process)
+    try:
+        process.wait(timeout_sec)
+    except subprocess.TimeoutExpired:
+        paths.kill_process_tree(process)
+        raise
+    finally:
+        if canceller is not None:
+            canceller.detach()
+    return process.returncode
 
 
 def _run_winget(winget_args: list[str], timeout_sec: int,
@@ -605,17 +631,27 @@ def _needs_install_location(process_returncode) -> bool:
 
 
 def update_package(package: OutdatedPackage, timeout_sec: int = _UPDATE_TIMEOUT_SEC,
-                   canceller: ProcessCanceller | None = None) -> tuple[bool, str, int | None]:
+                   canceller: ProcessCanceller | None = None,
+                   user_note: str = "") -> tuple[bool, str, int | None]:
     """(ok, output, winget's exit code - None when it timed out or never ran).
-    Raises UpdateCancelled when `canceller` ended the winget process."""
+    Raises UpdateCancelled when `canceller` ended the winget process.
+    user_note is added to the output when the run was repeated with the
+    signed-in user's rights (ok and the code are then that run's)."""
     try:
         ok, output, code = _run_winget_upgrade(package.id, timeout_sec, canceller=canceller)
+        extra: list[str] = []
         if not ok and _needs_install_location(code):
             location = _find_install_location(package.name)
             if location:
-                ok, output, code = _run_winget_upgrade(
-                    package.id, timeout_sec, ["--location", location], canceller=canceller,
-                )
+                extra = ["--location", location]
+                ok, output, code = _run_winget_upgrade(package.id, timeout_sec, extra, canceller=canceller)
+        if not ok and isinstance(code, int) and code & 0xFFFFFFFF == _ADMIN_CONTEXT_PROHIBITED:
+            user_code = _run_winget_as_user(_upgrade_args(package.id) + extra, timeout_sec, canceller)
+            if user_code is not None:
+                ok, code = user_code == 0, user_code
+                output = f"{output}\n{user_note}".strip()
+                if not ok and canceller is not None and canceller.cancelled:
+                    raise UpdateCancelled(output)
         return ok, output, code
     except subprocess.TimeoutExpired:
         return False, "Update timed out.", None
@@ -803,9 +839,10 @@ class WingetUpdateRunner(QThread):
     package_cancelled = Signal(str, str, bool)
     all_finished = Signal()
 
-    def __init__(self, packages: list, parent=None, install: bool = False):
+    def __init__(self, packages: list, parent=None, install: bool = False, user_note: str = ""):
         super().__init__(parent)
         self._packages = packages
+        self._user_note = user_note
         # install=True: StandardApps through install_package (P-11).
         self._install = install
         self._stop_requested = False
@@ -842,8 +879,10 @@ class WingetUpdateRunner(QThread):
             self.queued = len(self._packages) - index - 1
             self.package_started.emit(package.id)
             try:
-                step = install_package if self._install else update_package
-                ok, output, code = step(package, canceller=self._canceller)
+                if self._install:
+                    ok, output, code = install_package(package, canceller=self._canceller)
+                else:
+                    ok, output, code = update_package(package, canceller=self._canceller, user_note=self._user_note)
             except UpdateCancelled as exc:
                 self.package_cancelled.emit(package.id, exc.output, True)
                 self._emit_cancelled(self._packages[index + 1:])

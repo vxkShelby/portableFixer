@@ -661,6 +661,7 @@ _STRINGS = {
         "winget_fail_in_use": "Program alebo jeho súbory sa práve používajú. Zatvorte ho a skúste to znova.",
         "winget_fail_reboot": "Inštalácia potrebuje reštart počítača.",
         "winget_fail_user_scope": "Program je nainštalovaný len pre používateľa a winget ho ako správca neaktualizuje. Aktualizujte ho z bežného (neelevovaného) účtu používateľa alebo priamo v ňom.",
+        "winget_user_retry_note": "winget tento balík ako správca odmietol, preto sa spustil ešte raz s bežnými právami prihláseného používateľa. Výpis z druhého pokusu sa nezachytáva, známy je len jeho návratový kód.",
         "report_not_run_closing": "Nespustené, aplikácia sa zatvárala",
         "winget_unknown_hidden": "Balíky s neznámou nainštalovanou verziou ({count}) boli aktualizované a zostanú skryté, kým sa neobjaví novšia verzia.",
         # Visits log export (research N7) - one self-contained block.
@@ -1845,6 +1846,7 @@ _STRINGS = {
         "winget_fail_in_use": "The program or its files are in use. Close it and try again.",
         "winget_fail_reboot": "The installation needs a restart of the PC.",
         "winget_fail_user_scope": "The program is installed for one user only and winget does not update it as administrator. Update it from that user's normal (not elevated) session or from inside it.",
+        "winget_user_retry_note": "winget refused this package as administrator, so it was run once more with the signed-in user's ordinary rights. The output of that second run is not captured, only its exit code.",
         "report_not_run_closing": "Not run, the app was closing",
         "winget_unknown_hidden": "{count} package(s) with an unknown installed version were updated and will be hidden until a newer version appears.",
         # Visits log export (research N7) - one self-contained block.

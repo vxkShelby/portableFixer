@@ -73,8 +73,10 @@ this repository.
 - Closing the window while more updates or uninstalls wait now asks first.
 - Packages not started because you closed the app are now listed in the report,
   and the report is rewritten after a winget or uninstall run.
-- winget error 0x8A15007D (a per-user program updated as administrator) is now
-  explained.
+- A program installed for one user only, which winget refuses to update as
+  administrator (error 0x8A15007D), is now updated once more with the signed-in
+  user's ordinary rights. Where that is not possible (UAC off, no Explorer, or
+  you elevated with a different account), the error is explained as before.
 - "Restart failed devices" no longer claims it needs administrator rights when
   it already has them. It shows pnputil's exit code.
 
