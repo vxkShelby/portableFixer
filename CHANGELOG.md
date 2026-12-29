@@ -24,7 +24,7 @@ this repository.
 - **The preview of "Restore Wi-Fi networks" skips linked backup folders**, like
   the real run does.
 - **"Restore driver backup" no longer says the old drivers are in place** when
-  Windows kept a newer one; it says how to roll that back.
+  Windows kept a better or newer one; it says how to roll that back.
 - **A home PC is no longer reported as managed by a company.** "Windows
   Update policy leftovers" counted the Local, Cloud and Deploy Authority
   entries that unmanaged PCs have, and refused to clear the policy.
