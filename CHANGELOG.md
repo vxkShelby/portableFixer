@@ -13,7 +13,8 @@ this repository.
 ### Changes
 
 - **"Startup failed" can be reported.** The box copies an error report or opens
-  a pre-filled GitHub issue; the report names source lines and masks personal data.
+  a pre-filled GitHub issue; the report names source lines and masks personal data,
+  folder names included, and the issue says that it will be public.
   "Send report to the author" sends the same text without a GitHub account, only
   when pressed.
 

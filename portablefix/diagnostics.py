@@ -141,8 +141,22 @@ def install_native_logging(base_dir: Path) -> None:
 
 _REPORT_FRAMES = 15
 _REPORT_MESSAGE_LIMIT = 1000  # a longer one pushed the source lines out of the report
-_FOLDERS = re.compile(r'(?:\b[A-Za-z]:|\\\\)[^"\n]*[\\/]')
+# From where a path starts to the end of the line. Where it ends cannot be told
+# apart from the text around it (spaces, apostrophes, a second path), so all goes.
+_PATHS = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w:/])//(?=[\w?.])|\bfile:/+)[^\n]*")
+# A file name that ends the line stays. One with a space may be a client's, and
+# a folder ("Firma s.r.o") has none of these endings.
+_LAST_FILE = re.compile(
+    r"""[\\/]([^\\/\s'"]+\.(?:bat|cmd|csv|dat|db|dll|exe|html|inf|ini|json|jsonl|log|md|msi|ps1|py|pyd|qss|reg|sys|tmp|txt|xml|yaml|yml|zip))['")\].,;:]*\s*$""",
+    re.I,
+)
 _URL_REPORT_LIMIT = 4000  # a longer "new issue" URL is refused by GitHub or cut by the browser
+
+
+def _mask_path(match: re.Match) -> str:
+    """Folders name clients and companies; only a file name stays."""
+    name = _LAST_FILE.search(match[0])
+    return "<path>\\" + name[1] if name else "<path>"
 
 
 def error_report(version: str, exc: BaseException) -> str:
@@ -154,8 +168,8 @@ def error_report(version: str, exc: BaseException) -> str:
     try:
         mask = redaction.local_profile_names() + redaction.local_account_names()
         message = redaction.redact_text(str(exc), (), mask, redaction.local_hostnames())
-        # Folders outside C:\Users name clients and companies too; the file name stays.
-        message = _FOLDERS.sub(lambda m: "<path>\\", message)[:_REPORT_MESSAGE_LIMIT]
+        # Folders outside C:\Users name clients and companies too.
+        message = _PATHS.sub(_mask_path, message)[:_REPORT_MESSAGE_LIMIT]
     except Exception:  # noqa: BLE001 - reporting a crash must not crash
         message = "(message left out: it could not be checked for personal data)"
     frames = traceback.extract_tb(exc.__traceback__)[-_REPORT_FRAMES:]
@@ -191,7 +205,10 @@ def build_bug_report_url(version: str, report: str = "") -> str:
         f"share it privately if asked.\n\nOS: {os_version_text()}"
     )
     if report:
-        body += f"\n\nError report:\n```\n{report[:_URL_REPORT_LIMIT]}\n```"
+        body += (
+            "\n\nThis issue is public: read the error report below and remove any names before you submit."
+            f"\n\nError report:\n```\n{report[:_URL_REPORT_LIMIT]}\n```"
+        )
     query = urlencode({"title": title, "body": body})
     return f"{BUG_REPORT_URL}?{query}"
 
