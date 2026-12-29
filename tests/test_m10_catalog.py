@@ -92,6 +92,14 @@ def test_m10_install_updates_installs_only_the_picked_update():
     assert "A reboot is required" in result.stdout
 
 
+def test_m10_install_updates_succeeded_with_errors_is_a_failure():
+    stubs = WUA_STUBS.replace("ResultCode = 2; RebootRequired", "ResultCode = 3; RebootRequired")
+    assert stubs != WUA_STUBS
+    result = _run(f"$__pfItems = @('{GPU_ID}'); " + _action("drv_install_updates").command, stubs, WUA_NAMES)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Install result code: 3" in result.stdout
+
+
 def test_m10_install_updates_refuses_when_no_picked_update_is_offered():
     result = _run("$__pfItems = @('99999999-0000-0000-0000-000000000000'); " + _action("drv_install_updates").command,
                   WUA_STUBS, WUA_NAMES)
@@ -110,7 +118,7 @@ def test_m10_install_updates_is_an_items_action_with_preview_and_long_timeout():
 
 
 @pytest.mark.parametrize("code, ok, text", [
-    (0, True, ""), (3010, True, "restart required"), (259, True, "nothing new was installed"), (1, False, "failed"),
+    (0, True, ""), (3010, True, "restart required"), (259, True, "No device was changed"), (1, False, "failed"),
 ])
 def test_m15_restore_backup_counts_pnputil_reboot_and_nothing_to_do_as_success(tmp_path, code, ok, text):
     (tmp_path / "PortableFix" / "DriverBackup_20260101_000000").mkdir(parents=True)
@@ -119,6 +127,9 @@ def test_m15_restore_backup_counts_pnputil_reboot_and_nothing_to_do_as_success(t
     result = _run(_action("drv_restore_backup").command, stubs, ("pnputil",))
     assert (result.returncode == 0) is ok, result.stdout + result.stderr
     assert text in result.stdout
+    # pnputil never forces a lower-ranked driver onto a device, so a success code
+    # does not mean a newer driver is gone.
+    assert ("Roll Back Driver" in result.stdout) is ok
 
 
 def test_m1_driver_backup_and_restore_declare_long_timeouts():

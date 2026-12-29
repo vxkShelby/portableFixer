@@ -275,3 +275,16 @@ def test_vcredist_check_and_report_name_a_missing_vcruntime140_1(tmp_path):
     verdict = next(line for line in result.stdout.splitlines() if line.startswith("VERDICT: "))
     assert verdict.startswith("VERDICT: MISSING") and "x64 vcruntime140_1.dll" in verdict
     assert "xinput1_3.dll" in result.stdout
+
+
+@pytest.mark.parametrize("action_id", ["winget_list_installed", "winget_source_list"])
+def test_a_missing_winget_is_a_failure(action_id):
+    exe = os.environ.get("PORTABLEFIX_TEST_PWSH") or shutil.which("powershell") or shutil.which("pwsh")
+    if not exe:
+        pytest.skip("no PowerShell available")
+    command = next(a for a in load_module(CATALOG_PATH).actions if a.id == action_id).command
+    result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command",
+                             "function Get-PfWinget { 'winget was not found.' }; " + command],
+                            capture_output=True, text=True, timeout=120,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert result.returncode == 1 and "winget was not found." in result.stdout, result.stdout + result.stderr

@@ -96,6 +96,16 @@ impl Decoder {
     }
 }
 
+/// `executor._PROGRESS_BAR`: DISM's bar, e.g. `[===  62.2%==  ]`.
+pub fn is_progress_bar(line: &str) -> bool {
+    let pad = |c: char| c == '=' || c == ' ';
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let inner = strip(line).strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+    let Some((before, after)) = inner.and_then(|s| s.split_once('%')) else { return false };
+    let Some((whole, tenth)) = before.trim_start_matches(pad).split_once(['.', ',']) else { return false };
+    whole.len() <= 3 && digits(whole) && tenth.len() == 1 && digits(tenth) && after.chars().all(pad)
+}
+
 /// `executor._iter_output_segments`, fed chunk by chunk: yields
 /// (text, is_real_line); a segment ended by a bare `\r` is a progress redraw.
 #[derive(Default)]
@@ -131,7 +141,9 @@ impl Segmenter {
                 self.scanned = start;
                 break;
             }
-            out.push((self.buf[..start].to_owned(), real));
+            let text = self.buf[..start].to_owned();
+            let real = real && !is_progress_bar(&text);
+            out.push((text, real));
             self.buf.drain(..end);
             self.scanned = 0;
         }

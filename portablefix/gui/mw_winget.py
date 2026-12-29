@@ -269,9 +269,14 @@ class WingetPanelMixin:
                 attempted_ok = last_results.get(package.id)
                 if attempted_ok is not None:
                     # Still offered after its installer reported success:
-                    # typically an "Unknown" installed version winget can
-                    # never compare, so it lists the package forever.
-                    state = t("winget_row_still_listed" if attempted_ok else "winget_row_failed")
+                    # either an "Unknown" installed version winget can never
+                    # compare, or the installer exited 0 and left the old one.
+                    if not attempted_ok:
+                        state = t("winget_row_failed")
+                    elif winget_updates.has_unknown_installed_version(package):
+                        state = t("winget_row_still_listed")
+                    else:
+                        state = t("winget_row_still_old")
                 add_row(package, [
                     package.name, package.installed_version, package.available_version,
                     getattr(package, "source", "") or "", state,
@@ -770,6 +775,15 @@ class WingetPanelMixin:
                         [f"_winget/{package_id}" for package_id in waiting], [p.name for p in waiting.values()],
                         console.appendPlainText,
                     )
+                elif waiting:
+                    # Stopped because the window is closing: what never
+                    # started goes on record, not silently away.
+                    for package_id in waiting:
+                        self._log_system_event(
+                            "not_run_closing", None,
+                            "PortableFix was closing - winget package not started.",
+                            subject=f"_winget/{package_id}", decision="skip",
+                        )
                 cancel_btn.setVisible(False)
                 cancel_state["cancelled"] = False
                 set_controls_enabled(True)
@@ -787,7 +801,10 @@ class WingetPanelMixin:
                 self.statusBar().showMessage(summary)
                 # Stays in the page until the next check the technician starts.
                 page.set_result(summary)
-                start_scan()
+                # The report of an earlier batch would not show this run.
+                self._refresh_report()
+                if not self._close_after_restore_point:
+                    start_scan()
 
             runner.package_started.connect(_ignore_deleted(on_package_started))
             runner.package_finished.connect(_ignore_deleted(on_package_finished))

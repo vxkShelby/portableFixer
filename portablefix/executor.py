@@ -108,6 +108,25 @@ def _clean_line(raw_line: str) -> str:
 
 # A run of \r before \n still ends a real line: sfc.exe writes "\r\r\n".
 _LINE_END = re.compile(r"\r*\n|\r+")
+# DISM's progress bar, e.g. "[===  62.2%==  ]": a redraw even when it ends in a newline.
+_PROGRESS_BAR = re.compile(r"^\s*\[[= ]*(\d{1,3})[.,]\d%[= ]*\]\s*$")
+
+
+def _thin_progress(emit):
+    """Passes a progress bar on only when it enters another 10 %."""
+    last = None
+
+    def thinned(line: str) -> None:
+        nonlocal last
+        bar = _PROGRESS_BAR.match(line)
+        if bar:
+            step = int(bar.group(1)) // 10
+            if step == last:
+                return
+            last = step
+        emit(line)
+
+    return thinned
 
 
 def _looks_utf16(chunk: bytes, utf16: bool = False) -> bool:
@@ -158,7 +177,8 @@ def _iter_output_segments(fd: int):
                 # half of a \r\n split across two read() chunks. Wait for
                 # more data instead of guessing wrong and losing the line.
                 break
-            yield buf[: match.start()], is_real_line
+            text = buf[: match.start()]
+            yield text, is_real_line and _PROGRESS_BAR.match(text) is None
             buf = buf[match.end() :]
     buf += decoder.decode(b"", final=True)
     if buf.rstrip("\r"):
@@ -499,5 +519,5 @@ class ActionRunner(QThread):
         self._core.cancel()
 
     def run(self) -> None:
-        self.finished_with_code.emit(self._core.run(self.output_line.emit))
+        self.finished_with_code.emit(self._core.run(_thin_progress(self.output_line.emit)))
 

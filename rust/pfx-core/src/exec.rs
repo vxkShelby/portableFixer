@@ -123,10 +123,34 @@ pub fn refusal(plan: &ExecutionPlan, elevated: bool) -> Option<String> {
 /// matches some to ASCII ones (U+0131 is an I to it).
 fn dropped_variable(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    !name.is_ascii()
-        || ["COR_", "COMPLUS_", "DOTNET_", "CORECLR_", "APPDOMAIN_MANAGER_"].iter().any(|p| upper.starts_with(p))
-        || ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"]
-            .contains(&upper.as_str())
+    if !name.is_ascii() {
+        return true;
+    }
+    // Qt's scaling and platform choice load nothing.
+    let kept = [
+        "QT_QPA_PLATFORM",
+        "QT_SCALE_FACTOR",
+        "QT_SCALE_FACTOR_ROUNDING_POLICY",
+        "QT_SCREEN_SCALE_FACTORS",
+        "QT_AUTO_SCREEN_SCALE_FACTOR",
+        "QT_ENABLE_HIGHDPI_SCALING",
+        "QT_FONT_DPI",
+    ];
+    let prefixes = [
+        "COR_",
+        "COMPLUS_",
+        "DOTNET_",
+        "CORECLR_",
+        "APPDOMAIN_MANAGER_",
+        "PYTHONNET_",
+        "OPENSSL_",
+        "QT_",
+        "QML",
+        "QSG_",
+    ];
+    let names = ["__COMPAT_LAYER", "PSEXECUTIONPOLICYPREFERENCE", "PSMODULEANALYSISCACHEPATH", "PSMODULEPATH"];
+    !kept.contains(&upper.as_str())
+        && (prefixes.iter().any(|p| upper.starts_with(p)) || names.contains(&upper.as_str()))
 }
 
 const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";

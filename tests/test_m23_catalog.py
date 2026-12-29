@@ -971,12 +971,12 @@ def test_cfa_report_stops_at_a_link_in_the_path(tmp_path):
     assert _called(calls, "Test-Path") == [] and _called(calls, "Get-AuthenticodeSignature") == []
 
 
-def _run_exclusions(tmp_path, script, exclusions):
+def _run_exclusions(tmp_path, script, exclusions, kept=()):
     """Get-MpPreference answers from `exclusions` until Remove-MpPreference ran."""
     values = "; ".join(f"Exclusion{k} = [string[]]@({', '.join(_ps_quote(v) for v in vs)})" for k, vs in exclusions.items())
     params = "$ExclusionPath, $ExclusionExtension, $ExclusionProcess, $ExclusionIpAddress"
     stubs = {
-        "Get-MpPreference": ("", f"if ($global:PfCleared) {{ [pscustomobject]@{{ ExclusionPath = $null }} }} else {{ [pscustomobject]@{{ {values} }} }}"),
+        "Get-MpPreference": ("", f"if ($global:PfCleared) {{ [pscustomobject]@{{ ExclusionPath = [string[]]@({', '.join(_ps_quote(v) for v in kept)}) }} }} else {{ [pscustomobject]@{{ {values} }} }}"),
         "Remove-MpPreference": (params, "$global:PfCleared = $true"),
         "Add-MpPreference": (params, ""),
     }
@@ -984,6 +984,14 @@ def _run_exclusions(tmp_path, script, exclusions):
         return _run_ps(tmp_path, stubs, script)
     except PermissionError:
         pytest.skip("the antivirus on this PC blocks a command line that names Defender exclusions")
+
+
+@pytest.mark.parametrize("kept, code", [(["P:\\Policy"], 0), (["P:\\Policy", "C:\\Backup"], 1)])
+def test_clear_exclusions_partly_removed_still_succeeds_so_undo_is_recorded(tmp_path, kept, code):
+    action = _action("hard_defender_clear_exclusions")
+    result, _ = _run_exclusions(tmp_path, action.command, {"Path": ["P:\\Policy", "C:\\Backup"]}, kept=kept)
+    assert result.returncode == code, result.stdout + result.stderr
+    assert "still in place" in result.stdout
 
 
 def test_clear_exclusions_run_again_keeps_the_first_list_and_adds_new_ones(tmp_path):

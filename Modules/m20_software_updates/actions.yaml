@@ -6,7 +6,7 @@ actions:
     label_en: "List installed software (winget)"
     risk: SAFE
     needs_internet: true
-    command: "$wg = Get-PfWinget; if ($wg -like '*.exe') { & $wg list --accept-source-agreements } else { Write-Output $wg }"
+    command: "$wg = Get-PfWinget; if ($wg -like '*.exe') { & $wg list --accept-source-agreements } else { Write-Output $wg; exit 1 }"
     description_sk: "Vypíše všetok softvér, ktorý pozná winget (nainštalovaný cez winget, MSI/EXE aj Microsoft Store). Nič nemení."
     description_en: "Lists all software winget can see (installed via winget, MSI/EXE, and Microsoft Store). Changes nothing."
 
@@ -24,7 +24,7 @@ actions:
     label_en: "List package sources (winget)"
     risk: SAFE
     needs_internet: true
-    command: "$wg = Get-PfWinget; if ($wg -like '*.exe') { & $wg source list } else { Write-Output $wg }"
+    command: "$wg = Get-PfWinget; if ($wg -like '*.exe') { & $wg source list } else { Write-Output $wg; exit 1 }"
     description_sk: "Vypíše nakonfigurované zdroje balíkov (msstore, komunitný repozitár winget a pod.). Nič nemení."
     description_en: "Lists configured package sources (msstore, the winget community repo, etc.). Changes nothing."
 

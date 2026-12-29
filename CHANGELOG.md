@@ -8,6 +8,83 @@ Versions up to 1.12.0: see the
 for most versions from 1.3.0 on, the `release_notes_<version>.md` files in
 this repository.
 
+## Unreleased
+
+## 1.27.0 - 2026-12-29
+
+### Changes
+
+- **"Startup failed" can be reported.** The box copies an error report or opens
+  a pre-filled GitHub issue; the report names source lines and masks personal data,
+  folder names included, and the issue says that it will be public.
+  "Send report to the author" sends the same text without a GitHub account, only
+  when pressed. The box says where it goes; reports are deleted after 90 days.
+
+### Fixes
+
+- **Installed programs are no longer reported as uninstall leftovers** when their
+  installer wrote the install folder in quotes. A single leftover is counted as 1.
+- **A driver update that ends "succeeded with errors" is reported as failed.**
+  One of the picked drivers had not installed, yet the action showed success.
+- **The preview of "Restore Wi-Fi networks" skips linked backup folders**, like
+  the real run does.
+- **"Restore driver backup" no longer says the old drivers are in place** when
+  Windows kept a better or newer one; it says how to roll that back.
+- **A home PC is no longer reported as managed by a company.** "Windows
+  Update policy leftovers" counted the Local, Cloud and Deploy Authority
+  entries that unmanaged PCs have, and refused to clear the policy.
+- **Clearing Defender exclusions can be undone when Group Policy keeps some.**
+  The action was marked failed, so the removed exclusions got no undo step.
+- **Undo of "Temporarily pause background services" no longer fails on a
+  service that is disabled.**
+- **Reliability history no longer says nothing failed when it has no data.**
+- **Failures no longer shown as success:** removing old user profiles when any of
+  the picked ones was skipped or could not be removed, the speed test without a connection, and the winget lists on
+  a PC without winget.
+- **Undoing "Stop chosen devices from waking the PC" no longer prints the device
+  instance id**, which holds the serial number of a USB device.
+
+## 1.26.4 - 2026-12-27
+
+### Fixes
+
+- Clearing the font cache and the print queue no longer prints a
+  confirmation error when the folder holds a subfolder.
+- The lists of largest files and folders show the whole path and the size
+  again.
+- A component cleanup no longer fills the console and the report with
+  hundreds of progress bar lines.
+- A program whose installer reported success but left the old version
+  installed no longer says winget cannot confirm the version. It says the
+  version is still old and to update inside the program.
+
+## 1.26.3 - 2026-12-27
+
+### Fixes
+
+- **Security:** run as administrator, the app now ignores environment variables
+  that could make Qt, pythonnet or OpenSSL load a library chosen by a program
+  without administrator rights. Update as soon as you can.
+
+## 1.26.2 - 2026-12-27
+
+### Fixes
+
+- **A winget run is no longer cut short by an installer.** When an installer
+  asked PortableFix to close (Windows Restart Manager) during updates,
+  installs, uninstalls or a batch, the app now refuses until the run ends.
+  Before, it closed after the current package and dropped the rest without a
+  trace. A real shutdown or sign-out is not held up.
+- A disabled device whose problem code Windows leaves empty (a VPN adapter) is
+  no longer reported as faulty or restarted.
+- Closing the window while more updates or uninstalls wait now asks first.
+- Packages not started because you closed the app are now listed in the report,
+  and the report is rewritten after a winget or uninstall run.
+- winget error 0x8A15007D (a per-user program updated as administrator) is now
+  explained.
+- "Restart failed devices" no longer claims it needs administrator rights when
+  it already has them. It shows pnputil's exit code.
+
 ## 1.26.1 - 2026-12-26
 
 ### Fixes

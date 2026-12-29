@@ -1,0 +1,30 @@
+name = "portablefix-report-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Deletes reports older than 90 days (worker.js, scheduled).
+[triggers]
+crons = ["17 3 * * *"]
+
+# No request logs: they would keep the sender's IP address.
+[observability]
+enabled = false
+
+[vars]
+REPO = "vxkShelby/portablefix-reports" # private
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+[[ratelimits]]
+name = "TOTAL"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 8
+  period = 60

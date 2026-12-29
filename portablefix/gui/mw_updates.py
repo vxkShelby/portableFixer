@@ -101,7 +101,8 @@ class UpdatesMixin:
         # Verbs on the buttons, and not red: nothing on the PC is at risk.
         text = self._t("update_confirm_download").format(version=info.version)
         # Plain text from the release page, cut to what fits a dialog.
-        notes = (info.notes or "").strip()
+        # The checksum block at the end is for the release page, not for here.
+        notes = (info.notes or "").split("### SHA-256")[0].strip()
         if notes:
             text += "\n\n" + self._t("update_notes_heading") + "\n" + notes[:1500]
         notices = [(confirm_dialog.INFO, self._t("update_steps"))]

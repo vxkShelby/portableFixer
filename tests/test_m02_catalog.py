@@ -687,7 +687,7 @@ def test_stale_user_profiles_removes_only_the_picked_profiles_and_names_each(tmp
     result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
                              picked + action.command)
     out = result.stdout
-    assert result.returncode == 0, out + result.stderr
+    assert result.returncode == 1, out + result.stderr  # one picked profile is still there
     assert calls == ["remove C:\\Users\\old", "remove C:\\Users\\locked"]
     assert "Removed profile: C:\\Users\\old" in out
     assert "Failed to remove C:\\Users\\locked" in out
@@ -696,6 +696,31 @@ def test_stale_user_profiles_removes_only_the_picked_profiles_and_names_each(tmp
     assert "Skipped S-1-5-21-1-9999: the profile no longer exists" in out
     assert "Removed profiles: 1, errors: 1" in out
     assert (tmp_path / "someone_else" / "precious.txt").exists()
+
+
+def test_stale_user_profiles_fails_when_nothing_could_be_removed(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, _calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                              "$__pfItems = [string[]]@('S-1-5-21-1-1002'); " + action.command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Removed profiles: 0, errors: 1" in result.stdout
+
+
+def test_stale_user_profiles_fails_when_a_picked_profile_is_skipped(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                             "$__pfItems = [string[]]@('S-1-5-21-1-1004'); " + action.command)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert calls == [] and "Removed profiles: 0, errors: 0, skipped: 1" in result.stdout
+
+
+def test_stale_user_profiles_preview_says_a_junction_profile_is_skipped(tmp_path):
+    action = next(a for a in load_module(CATALOG_PATH).actions if a.id == "stale_user_profiles")
+    result, calls = _run_m02(tmp_path, _profile_stubs(tmp_path), ["Get-CimInstance", "Remove-CimInstance"],
+                             "$__pfItems = [string[]]@('S-1-5-21-1-1001', 'S-1-5-21-1-1004'); " + action.preview_command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [] and "Would remove: C:\\Users\\old" in result.stdout
+    assert "Would skip: " in result.stdout and result.stdout.count("Would remove: ") == 1
 
 
 def test_gpu_driver_leftovers_count_a_folder_as_removed_only_when_it_is_gone():

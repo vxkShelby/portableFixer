@@ -61,6 +61,19 @@ def test_problem_devices_finding_counts_devices_in_error():
     assert any("Sieťový adaptér" in line for line in lines)
 
 
+def test_problem_devices_ignores_a_disabled_device_whose_devpkey_is_empty():
+    # Seen on a disabled VPN adapter: code 22 only in ConfigManagerErrorCode.
+    stubs = (
+        "function Get-PnpDevice { [CmdletBinding()] param([switch]$PresentOnly) "
+        "@([pscustomobject]@{ Status = 'Error'; Class = 'Net'; FriendlyName = 'TAP'; InstanceId = 'ROOT\\NET\\0000'; "
+        "ConfigManagerErrorCode = 22 }) }; "
+        "function Get-PnpDeviceProperty { [CmdletBinding()] param($InstanceId, $KeyName) [pscustomobject]@{ Data = $null } }"
+    )
+    code, _, findings = _run("drv_problem_devices", stubs)
+    assert code == 0
+    assert _one(findings, "hardware.problem_devices")["severity"] == "ok"
+
+
 def test_gpu_finding_recognises_the_basic_display_driver_by_its_inf_not_its_localized_name():
     stubs = (
         "function Get-CimInstance { [CmdletBinding()] param($ClassName) @([pscustomobject]@{ Name = 'Základný grafický adaptér spoločnosti Microsoft'; "
