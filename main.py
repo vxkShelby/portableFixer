@@ -20,7 +20,7 @@ from PySide6.QtCore import QLibraryInfo, QThread, QTranslator, QUrl
 from PySide6.QtGui import QDesktopServices, QFontDatabase, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from portablefix import batch_resume, i18n, install_registry, update_swap, updater
+from portablefix import batch_resume, diagnostics, i18n, install_registry, update_swap, updater
 from portablefix.audit_log import append_entry, make_entry
 from portablefix.diagnostics import (
     build_bug_report_url,
@@ -156,6 +156,9 @@ def _startup_failed_box(language: str, exc: BaseException) -> None:
     box.setDetailedText(report)  # what would be sent, to read before sending
     copy = box.addButton(i18n.translate("startup_copy_error", language), QMessageBox.ButtonRole.ActionRole)
     github = box.addButton(i18n.translate("startup_report_github", language), QMessageBox.ButtonRole.ActionRole)
+    send = None
+    if diagnostics.REPORT_RELAY_URL:
+        send = box.addButton(i18n.translate("startup_send_report", language), QMessageBox.ButtonRole.ActionRole)
     box.addButton(QMessageBox.StandardButton.Close)
     while True:  # an action button closes the box; it comes back until Close
         # The stylesheet's min-width outranks a button's own size, and a message
@@ -167,6 +170,10 @@ def _startup_failed_box(language: str, exc: BaseException) -> None:
         if box.clickedButton() is copy:
             QApplication.clipboard().setText(report)
             copy.setText(i18n.translate("startup_copied", language))
+        elif send is not None and box.clickedButton() is send:
+            sent = diagnostics.send_report(APP_VERSION, report)
+            send.setText(i18n.translate("startup_report_sent" if sent else "startup_report_not_sent", language))
+            send.setEnabled(not sent)
         elif box.clickedButton() is github:
             QDesktopServices.openUrl(QUrl(build_bug_report_url(APP_VERSION, report)))
         else:

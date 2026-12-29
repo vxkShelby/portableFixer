@@ -1,0 +1,22 @@
+name = "portablefix-report-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+REPO = "vxkShelby/portablefix-reports" # private
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+[[ratelimits]]
+name = "TOTAL"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 8
+  period = 60
