@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import worker, { limitKey } from "./worker.js";
 
 const sent = [];
-globalThis.fetch = async (url, init) => (sent.push({ url, init }), new Response("", { status: 201 }));
+let filed = [];
+let listStatus = 200;
+globalThis.fetch = async (url, init) => {
+  if (!init.method) return new Response(JSON.stringify(filed), { status: listStatus });
+  sent.push({ url, init });
+  return new Response("", { status: 201 });
+};
 const yes = { limit: async () => ({ success: true }) };
 const env = { REPO: "owner/private", GITHUB_TOKEN: "t", LIMIT: yes, TOTAL: yes };
 const post = (body, extra = env, type = "application/json") =>
@@ -30,4 +36,32 @@ assert.equal(limitKey("192.0.2.7"), "192.0.2.7");
 assert.equal((await worker.fetch(new Request("https://x/"), env)).status, 405);
 assert.equal((await post("{}", env, "text/plain")).status, 415);
 assert.equal(sent.length, 1);
+const good = JSON.stringify({ version: "1.2.3", report: "r" });
+const now = new Date().toISOString();
+const old = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+filed = Array(50).fill({ created_at: now });
+assert.equal((await post(good)).status, 429);
+// Old issues that were only updated today do not use up the day.
+filed = Array(50).fill({ created_at: old });
+assert.equal((await post(good)).status, 201);
+filed = [];
+listStatus = 500;
+assert.equal((await post(good)).status, 502);
+assert.equal(sent.length, 2);
+const calls = [];
+let graphql = {};
+globalThis.fetch = async (url, init) => {
+  calls.push({ url, init });
+  if (init.method) return new Response(JSON.stringify(graphql), { status: 200 });
+  return new Response(JSON.stringify([
+    { node_id: "OLD", created_at: "2020-01-01T00:00:00Z" },
+    { node_id: "NEW", created_at: new Date().toISOString() },
+  ]), { status: 200 });
+};
+await worker.scheduled({}, env);
+assert.equal(calls.length, 2);
+assert.match(JSON.parse(calls[1].init.body).query, /deleteIssue\(input: \{issueId: "OLD"\}\)/);
+assert.doesNotMatch(calls[1].init.body, /NEW/);
+graphql = { errors: [{ message: "not authorized" }] };
+await assert.rejects(worker.scheduled({}, env), /delete failed/);
 console.log("ok");
