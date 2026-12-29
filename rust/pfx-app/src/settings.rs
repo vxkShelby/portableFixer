@@ -225,7 +225,8 @@ pub fn load_settings(base_dir: &Path) -> Settings {
     let data = std::fs::read(settings_path(base_dir))
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| json::loads(&text).ok());
+        // An editor may add a byte order mark; Python skips it too.
+        .and_then(|text| json::loads(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok());
     Settings::from_value(&data.unwrap_or(Value::Null))
 }
 

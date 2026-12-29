@@ -219,7 +219,8 @@ def _valid_custom_presets(raw) -> dict[str, list[str]]:
 def save_settings(base_dir: Path, settings: Settings) -> None:
     path = settings_path(base_dir)
     if path in _leave_alone:
-        return
+        # The caller says so: a new preset must not vanish without a word.
+        raise OSError(f"{path.name} could not be read at start, so it is not written over")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Write-then-rename so a crash or a yanked USB stick mid-write leaves the
     # previous settings.json intact instead of a truncated file.

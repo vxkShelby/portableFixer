@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from portablefix.settings import Settings, load_settings, save_settings, settings_path
 
 
@@ -230,7 +232,8 @@ def test_a_settings_file_that_cannot_be_read_is_not_written_over(tmp_path, monke
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", held)
         settings = load_settings(tmp_path)
-    save_settings(tmp_path, settings)
+    with pytest.raises(OSError):
+        save_settings(tmp_path, settings)
     assert load_settings(tmp_path).technician_name == "Jana"
 
 
