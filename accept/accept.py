@@ -500,7 +500,7 @@ def open_update_details(root):
     main, said = wait_main(root)
     if not main or said:
         raise RuntimeError(f"no clean window: {main} {said}")
-    press(find_button(root, "Update PortableFix"))
+    press(find_button(root, "Details…", "Update PortableFix"))
     end = time.time() + 30
     while time.time() < end:
         text = dialog_texts(root, "Download and prepare")
@@ -1278,20 +1278,17 @@ def startup(tag):
     volume = disk("X", "ntfs", 400)
     root = unpack(ZIP_NEW, volume / "Firma Novak s.r.o", HOSTILE)
     ps("Set-Partition -DriveLetter X -IsReadOnly $true")
-    broken = WORK / "startup"
-    for folder in (broken / "t", broken / "home"):
-        folder.mkdir(parents=True)
-        (folder / "PortableFix").write_text("a file where the app wants its folder")
-    (broken / "file").write_text("x")
-    env = {"TEMP": str(broken / "t"), "TMP": str(broken / "t"), "TMPDIR": str(broken / "t"),
-           "LOCALAPPDATA": str(broken / "file"), "USERPROFILE": str(broken / "home")}
+    for base in (os.environ["LOCALAPPDATA"], os.environ["TEMP"], os.environ["USERPROFILE"]):
+        folder = Path(base) / "PortableFix"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.write_text("a file where the app wants its folder")
     labels = ("Copy error", "Report on GitHub", "Send report to the author", "Close")
 
     def box(tag, lua):
         GitHub.posts.clear()
         GitHub.requests.clear()
         ps("Set-Clipboard -Value 'empty'")
-        p = start([root / "App/PortableFix.exe"], lua=lua, env=env, cwd=str(root))
+        p = start([root / "App/PortableFix.exe"], lua=lua, cwd=str(root))
         h = None
         end = time.time() + 120
         while time.time() < end and not h:
@@ -1311,7 +1308,7 @@ def startup(tag):
         report = ps("Get-Clipboard -Raw")[1].replace("\r\n", "\n").strip()
         log(report)
         (OUT / f"report_{lua}.txt").write_text(report, encoding="utf-8")
-        private = [os.environ["USERNAME"], os.environ["COMPUTERNAME"], "Firma", "Novak", "Jano", "X:\\", "C:\\", "pfa"]
+        private = [os.environ["USERNAME"], os.environ["COMPUTERNAME"], "Firma", "Novak", "Jano", "X:\\", "C:\\", "pfa", "AppData"]
         found = [x for x in private if x.lower() in report.lower()]
         check(f"{tag}: Copy error copies a report with version, Windows, error and source lines",
               report.startswith(f"PortableFix {VERSION}\nWindows-") and "Error: " in report and re.search(r"main\.py:\d+ in main", report), report)
@@ -1363,6 +1360,12 @@ def startup(tag):
             time.sleep(1)
         check(f"{tag}: Close ends the app", not app_pids(root), app_pids(root))
 
+    os.startfile("https://github.com/pfa-control")
+    end = time.time() + 90
+    while time.time() < end and ("github.com", "/pfa-control") not in GitHub.requests:
+        time.sleep(1)
+    check("harness: a link opens in this runner's browser", ("github.com", "/pfa-control") in GitHub.requests, GitHub.requests)
+    subprocess.run(["taskkill", "/F", "/T", "/IM", "msedge.exe"], capture_output=True)
     for lua in (True, False):
         attempt(f"startup failed, {'not elevated' if lua else 'as administrator'}", box, lua)
 
