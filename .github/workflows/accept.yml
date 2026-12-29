@@ -1,10 +1,10 @@
 name: Acceptance of the draft release
-# Branch test/accept-1.26.0 only, never merged. Tests the draft's own files.
+# Branch test/accept-1.27.0 only, never merged. Tests the draft's own files.
 # A green run means nothing (no failure mails): the verdict is in the out-* artifacts' results.json,
 # and a missing one is "not tested".
 on:
   push:
-    branches: [test/accept-1.26.0]
+    branches: [test/accept-1.27.0]
 permissions:
   contents: read
 jobs:
@@ -22,13 +22,15 @@ jobs:
         run: |
           mkdir draft
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
-            --jq '.[] | select(.tag_name == "v1.26.1") | {id, draft, target_commitish, assets: [.assets[] | {id, name, digest}]}' > release.json
+            --jq '.[] | select(.tag_name == "v1.27.0") | {id, draft, target_commitish, body, assets: [.assets[] | {id, name, digest}]}' > release.json
           cat release.json
+          jq -e '.draft and .target_commitish == "cdc909989c92e496fe6b9baed3b7759cef1ab944" and (.assets | length == 4)' release.json
           jq -r '.assets[] | "\(.id) \(.name)"' release.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "draft/$name"
           done
           jq -r '.assets[] | "\(.digest | ltrimstr("sha256:"))  draft/\(.name)"' release.json | tee sums
           sha256sum -c sums
+          jq -r .body release.json > draft/body.md
           { echo '### Tested files'; echo '```'; jq -r .target_commitish release.json; cat sums; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -43,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: ["changes@1.26.0"]
+        scenario: ["portable-ntfs@1.26.4", "portable-fat32@1.26.4", "portable-exfat@1.26.4", "setup@1.26.4", "engine@1.26.4", "signatures@1.26.4", "refusals@1.26.4", "notes@1.26.4", "startup@1.26.4", "new127@1.26.4", "defender@1.26.4", "interrupted@1.26.4", "drives@1.26.4", "fips@1.26.4", "gui@1.26.4", "probe@1.26.4", "user_backup@1.26.4", "changes@1.26.4"]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60
@@ -54,7 +56,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12.10"
-      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9 pillow==11.2.1 PyYAML==6.0.2 PyNaCl==1.5.0
+      - run: pip install psutil==7.0.0 pywin32==310 pywinauto==0.6.9 pillow==11.2.1 PyYAML==6.0.2 PyNaCl==1.5.0 cryptography==44.0.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: draft

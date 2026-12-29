@@ -1,20 +1,25 @@
-"""Acceptance of a release's real files on a throwaway runner. Branch test/accept-1.26.0 only.
+"""Acceptance of a release's real files on a throwaway runner. Branch test/accept-1.27.0 only.
 
     python accept/accept.py <scenario> <new assets dir> <old assets dir> <out dir>
 """
 import ctypes
+import datetime
 import glob
 import hashlib
+import http.server
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
+import urllib.request
 import winreg
 import zipfile
 from pathlib import Path
@@ -35,7 +40,7 @@ WORK.mkdir(exist_ok=True)
 ZIP_NEW, ZIP_OLD = NEW / "PortableFix-Portable.zip", OLD / "PortableFix-Portable.zip"
 REPO = Path(__file__).resolve().parent.parent
 HOSTILE = "Jano’s PF [2024] ľščť"
-VERSION = "1.26.1"
+VERSION = "1.27.0"
 RESULTS = []
 NOT_TESTED = object()
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -51,6 +56,107 @@ def check(name, ok, detail=""):
     RESULTS.append({"name": name, "state": state, "detail": str(detail)[:1500]})
     log(f"[{state}] {name}", "" if ok else str(detail)[:6000])
     return ok is not NOT_TESTED and bool(ok)
+
+
+# --- GitHub and the report relay, on this PC ---------------------------------
+# The hosts file sends their names here, so the released app's own update check, download and
+# "Send report" run against the draft's files and nothing ever reaches the real ones.
+
+RELAY = "portablefix-report-relay.portablefix.workers.dev"
+HOSTS = Path(r"C:\Windows\System32\drivers\etc\hosts")
+
+
+class GitHub:
+    release, files, relay_status = None, {}, 201
+    requests, posts = [], []
+
+    @classmethod
+    def serve(cls, version, files=None, notes=None):
+        base = f"https://github.com/vxkShelby/portableFixer/releases/download/v{version}/"
+        cls.files = files or {n: NEW / n for n in ("PortableFix-Portable.zip", "PortableFix-Portable.zip.sha256")}
+        body = (NEW / "body.md").read_text(encoding="utf-8") if notes is None else notes
+        cls.release = {"tag_name": f"v{version}", "body": body,
+                       "assets": [{"name": n, "browser_download_url": base + n} for n in cls.files]}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data=b"", kind="application/octet-stream"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        host = self.headers.get("Host", "").split(":")[0]
+        GitHub.requests.append((host, self.path))
+        log("GET", host, self.path[:200])
+        name = self.path.rsplit("/", 1)[-1]
+        if host == "api.github.com" and self.path.endswith("/releases/latest") and GitHub.release:
+            self.reply(200, json.dumps(GitHub.release).encode(), "application/json")
+        elif host == "github.com" and "/releases/download/" in self.path and name in GitHub.files:
+            self.reply(200, Path(GitHub.files[name]).read_bytes())
+        else:
+            self.reply(404)
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        GitHub.posts.append((self.headers.get("Host"), dict(self.headers), data))
+        log("POST", self.headers.get("Host"), len(data), "->", GitHub.relay_status)
+        self.reply(GitHub.relay_status)
+
+
+def intercept():
+    """Returns what undoes it."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    names = ["api.github.com", "github.com", RELAY]
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def cert(subject, key, issuer, signer, extensions):
+        b = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+             .not_valid_after(now + datetime.timedelta(days=2))
+             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False))
+        for extension, critical in extensions:
+            b = b.add_extension(extension, critical)
+        return b.sign(signer, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PortableFix acceptance, throwaway runner")])
+    usage = dict.fromkeys(("content_commitment", "key_encipherment", "data_encipherment", "key_agreement", "encipher_only", "decipher_only"), False)
+    ca = cert(ca_name, ca_key, ca_name, ca_key, [(x509.BasicConstraints(True, None), True),
+              (x509.KeyUsage(digital_signature=True, key_cert_sign=True, crl_sign=True, **usage), True)])
+    leaf = cert(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "github.com")]), key, ca_name, ca_key,
+                [(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False),
+                 (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)])
+    (WORK / "ca.cer").write_bytes(ca)
+    (WORK / "leaf.pem").write_bytes(leaf + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                             serialization.NoEncryption()))
+    subprocess.run(["certutil", "-addstore", "-f", "Root", str(WORK / "ca.cer")], check=True, capture_output=True)
+    subprocess.run(["net", "stop", "W3SVC"], capture_output=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(WORK / "leaf.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    before = HOSTS.read_bytes()
+    HOSTS.write_bytes(before + b"".join(f"\r\n127.0.0.1 {n}".encode() for n in names) + b"\r\n")
+    subprocess.run(["ipconfig", "/flushdns"], capture_output=True)
+    got = {n: sorted({a[4][0] for a in socket.getaddrinfo(n, 443)}) for n in names}
+    if any(v != ["127.0.0.1"] for v in got.values()):
+        raise RuntimeError(f"not sent to this PC: {got}")
+    GitHub.serve("0.0.1", notes="")
+    with urllib.request.urlopen("https://api.github.com/repos/vxkShelby/portableFixer/releases/latest", timeout=10) as r:
+        assert json.load(r)["tag_name"] == "v0.0.1"
+    GitHub.release = None
+    GitHub.requests.clear()
+    return lambda: HOSTS.write_bytes(before)
 
 
 # --- processes -------------------------------------------------------------
@@ -370,31 +476,53 @@ def update_logs(tag):
             shutil.copytree(src, OUT / "updatelogs" / tag / src.name, dirs_exist_ok=True)
 
 
-def begin_update(root, lua):
-    """1.25.0 installs the draft's zip by its own developer switch; answers its question."""
-    package = WORK / "package.zip"
-    shutil.copyfile(ZIP_NEW, package)
-    launcher = Path(root) / "PortableFix.cmd"
-    start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{launcher}" --update-from-zip "{package}" --sha256 {sha(package)}"',
-          lua=lua, env={"PORTABLEFIX_DEV_UPDATE": "1"}, cwd=r"C:\Windows")
-    said, end = [], time.time() + 240
-    while time.time() < end:
-        first = [h for h in windows(root) if not is_main(h)]
-        time.sleep(3)  # not into a window that is still being built
-        for h in [h for h in windows(root) if h in first and not is_main(h)]:
+def find_button(root, *names, seconds=60):
+    _, b = button(root, *names, seconds=seconds)
+    if b is None:
+        shot(f"no_button_{time.strftime('%H%M%S')}")
+        for h in windows(root):
+            dump(h, f"no_button_{h}")
+        raise RuntimeError(f"no button {names}")
+    return b
+
+
+def dialog_texts(root, containing):
+    for h in windows(root):
+        if not is_main(h):
             text = texts(h)
-            if not text or text in said:
-                continue
-            said.append(text)
-            log(OLDV, "asks:", text)
-            for kind, name, c in controls(h):
-                if kind == "Button" and name.replace("&", "") in ("Yes", "Áno", "Restart and update"):
-                    press(c)
-                    return said
+            if any(containing in t for t in text):
+                return text
+    return []
+
+
+def open_update_details(root):
+    """The window as started, its own update check, "Update": the dialog's texts."""
+    main, said = wait_main(root)
+    if not main or said:
+        raise RuntimeError(f"no clean window: {main} {said}")
+    press(find_button(root, "Update PortableFix"))
+    end = time.time() + 30
+    while time.time() < end:
+        text = dialog_texts(root, "Download and prepare")
+        if text:
+            shot(f"update_dialog_{time.strftime('%H%M%S')}")
+            return main, text
         time.sleep(0.5)
-    shot("no_question")
-    main = [t for h in windows(root) for t in texts(h) if "pdate" in t]
-    raise RuntimeError(f"{OLDV} never asked to restart. Dialogs: {said}; window: {main[:20]}")
+    raise RuntimeError("no update dialog")
+
+
+def begin_update(root, lua):
+    """The old version updates itself as a user's does: its own check, download, signature
+    check, staging and question - GitHub's answers come from the draft's files."""
+    GitHub.serve(VERSION)
+    path = Path(root) / "Data" / "settings.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "quiet_mode": False}), encoding="utf-8")
+    start(f'C:\\Windows\\System32\\cmd.exe /d /c ""{Path(root) / "PortableFix.cmd"}""', lua=lua, cwd=r"C:\Windows")
+    _, said = open_update_details(root)
+    log(OLDV, "offers:", said)
+    press(find_button(root, "Download update"))
+    press(find_button(root, "Restart and update", seconds=300))
+    return [said]
 
 
 def use(tag, root, lua):
@@ -450,7 +578,7 @@ def update(tag, root, lua, before=None):
     lost = [k for k, v in state.items() if now.get(k) != v]
     check(f"{tag}: reports, logs and undo survive", not lost and any("undo.ps1" in k for k in state), f"changed or gone: {lost}")
     have = json.loads((root / "Data/settings.json").read_text(encoding="utf-8"))
-    changed = {k: have.get(k) for k, v in SETTINGS.items() if k != "dry_run" and have.get(k) != v}
+    changed = {k: have.get(k) for k, v in {**SETTINGS, "quiet_mode": False}.items() if k != "dry_run" and have.get(k) != v}
     preview = OLDV == "1.25.0"
     check(f"{tag}: settings and presets survive, {'first start in preview' if preview else 'the mode stays on the same PC'}",
           not changed and have.get("dry_run") is preview,
@@ -564,6 +692,37 @@ def new_setup(tag, all_users):
     check(f"{tag}: Setup installs the same files as the ZIP", code == 0 and not diff, f"{code} {diff[:10]}")
     settings(target)
     use(tag, target, lua)
+    uninstall(tag, target, lua)
+
+
+def over_setup(tag, all_users):
+    lua = not all_users
+    target = Path(os.environ["ProgramFiles"] if all_users else os.path.join(os.environ["LOCALAPPDATA"], "Programs")) / "PortableFix"
+    args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS" if all_users else "/CURRENTUSER"]
+    code, _ = run([OLD / "PortableFix-Setup.exe", *args], lua=lua)
+    if code != 0 or is_release(target, ZIP_OLD):
+        raise RuntimeError(f"Setup {OLDV}: {code} {is_release(target, ZIP_OLD)[:5]}")
+    state = fill_state(target, lua)
+    code, _ = run([NEW / "PortableFix-Setup.exe", *args, f"/LOG={OUT / f'setup-over-{all_users}.log'}"], lua=lua)
+    diff = is_release(target, ZIP_NEW)
+    check(f"{tag}: the files are the draft's", code == 0 and not diff, f"{code} {diff[:10]}")
+    now = tree(target, ["Backups", "Logs", "Reports"])
+    lost = [k for k, v in state.items() if now.get(k) != v]
+    check(f"{tag}: reports, logs and undo survive", not lost and any("undo.ps1" in k for k in state), lost)
+    have = json.loads((target / "Data/settings.json").read_text(encoding="utf-8"))
+    changed = {k: have.get(k) for k, v in SETTINGS.items() if have.get(k) != v and k != "dry_run"}
+    check(f"{tag}: settings and presets survive", not changed, changed)
+    hive = winreg.HKEY_LOCAL_MACHINE if all_users else winreg.HKEY_CURRENT_USER
+    key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B4E6C6A0-3F5D-4B7C-9E1A-2C8D6F0A1B3E}_is1"
+    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+        shown = winreg.QueryValueEx(k, "DisplayVersion")[0]
+    check(f"{tag}: Apps & Features shows {VERSION}", shown == VERSION, shown)
+    use(tag, target, lua)
+    start([target / "App/PortableFix.exe"], lua=lua, cwd=str(target))
+    main, said = wait_main(target)
+    shot(f"over_setup_{all_users}")
+    check(f"{tag}: the window opens without a warning", main and not said, said)
+    close(target)
     uninstall(tag, target, lua)
 
 
@@ -1050,6 +1209,248 @@ def signatures(tag):
     check(f"harness: the published {OLDV}'s pfx.exe refuses a broken signature", code != 0, out)
 
 
+def refusals(tag):
+    """The real window of the old and of the new version against releases it must not install."""
+    bad = WORK / "bad"
+    bad.mkdir()
+    zipped, sums = NEW / "PortableFix-Portable.zip", NEW / "PortableFix-Portable.zip.sha256"
+    tampered = bad / "PortableFix-Portable.zip"
+    tampered.write_bytes(zipped.read_bytes() + b"x")
+    rehashed = bad / "rehashed.sha256"
+    rehashed.write_bytes(sums.read_bytes().replace(sha(zipped).encode(), sha(tampered).encode()))
+    assert rehashed.read_bytes() != sums.read_bytes()
+    name, sign = zipped.name, sums.name
+    download, stage = "Downloading the update failed", "could not be prepared"
+    cases = [("a changed package", VERSION, {name: tampered, sign: sums}, download),
+             ("a changed package with its hash rewritten, signature no longer valid", VERSION, {name: tampered, sign: rehashed}, download),
+             ("a release without a signature file", VERSION, {name: zipped}, download),
+             ("a signed package under another version's tag", "9.9.9", {name: zipped, sign: sums}, stage),
+             ("an older signed release offered as newer", "9.9.9", {name: ZIP_OLD, sign: OLD / sign}, stage)]
+    for client, package in ((OLDV, ZIP_OLD), (VERSION, ZIP_NEW)):
+        for n, (what, version, files, expected) in enumerate(cases):
+            def one(tag):
+                root = unpack(package, WORK / f"no{client}{n}")
+                settings(root, quiet_mode=False, last_host=socket.gethostname())
+                # For a client of the new version the tag must be newer than it, or nothing is offered.
+                GitHub.serve("9.9.9" if client == VERSION else version, files)
+                start([root / "App/PortableFix.exe"], cwd=str(root))
+                open_update_details(root)
+                press(find_button(root, "Download update"))
+                said, end = [], time.time() + 240
+                while time.time() < end and not any(expected in t for t in said):
+                    said = [t for h in windows(root) for t in texts(h)]
+                    if any("Restart and update" in t for t in said):
+                        break
+                    time.sleep(1)
+                shot(f"refused_{client}_{n}")
+                offered = any("Restart and update" in t for t in said)
+                reason = [t for t in said if expected in t]
+                close(root)
+                diff = is_release(root, package)
+                check(f"{tag}: refused, nothing changed", reason and not offered and not diff and not (root / "_update_stage").exists(),
+                      f"offered {offered}, {reason or said[-30:]}, different {diff[:5]}")
+            attempt(f"{client} and {what}", one)
+
+
+def notes(tag):
+    """1.27.0: the update dialog leaves the release page's checksum block out."""
+    block = f"### SHA-256\n\n```\n{sha(ZIP_NEW)}  PortableFix-Portable.zip\n```\n"
+    for n, (what, body) in enumerate((("notes and a checksum block", "- A line of the notes\n\n" + block),
+                                      ("the draft's own release text", (NEW / "body.md").read_text(encoding="utf-8")))):
+        def one(tag):
+            root = unpack(ZIP_NEW, WORK / f"notes{n}")
+            settings(root, quiet_mode=False, last_host=socket.gethostname())
+            GitHub.serve("9.9.9", notes=body)
+            start([root / "App/PortableFix.exe"], cwd=str(root))
+            _, text = open_update_details(root)
+            log(text)
+            joined = "\n".join(text)
+            first = body.strip().splitlines()[0]
+            check(f"{tag}: the dialog shows the text and no checksum", first in joined and "SHA-256\n" not in joined
+                  and "###" not in joined and sha(ZIP_NEW) not in joined, joined)
+            press(find_button(root, "Not now"))
+            close(root)
+        attempt(f"update dialog, {what}", one)
+
+
+def startup(tag):
+    """1.27.0's "Startup failed" box: an app on a read-only drive with no usable folder elsewhere."""
+    volume = disk("X", "ntfs", 400)
+    root = unpack(ZIP_NEW, volume / "Firma Novak s.r.o", HOSTILE)
+    ps("Set-Partition -DriveLetter X -IsReadOnly $true")
+    broken = WORK / "startup"
+    for folder in (broken / "t", broken / "home"):
+        folder.mkdir(parents=True)
+        (folder / "PortableFix").write_text("a file where the app wants its folder")
+    (broken / "file").write_text("x")
+    env = {"TEMP": str(broken / "t"), "TMP": str(broken / "t"), "TMPDIR": str(broken / "t"),
+           "LOCALAPPDATA": str(broken / "file"), "USERPROFILE": str(broken / "home")}
+    labels = ("Copy error", "Report on GitHub", "Send report to the author", "Close")
+
+    def box(tag, lua):
+        GitHub.posts.clear()
+        GitHub.requests.clear()
+        ps("Set-Clipboard -Value 'empty'")
+        p = start([root / "App/PortableFix.exe"], lua=lua, env=env, cwd=str(root))
+        h = None
+        end = time.time() + 120
+        while time.time() < end and not h:
+            h = next((w for w in windows(root) if any("Startup failed" in t for t in texts(w))), None)
+            time.sleep(1)
+        shot(f"startup_{lua}")
+        if not check(f"{tag}: the box appears", h, f"exit {p.wait(1) if not app_pids(root) else 'running'}"):
+            return
+        said = texts(h)
+        dump(h, f"startup_{lua}")
+        names = [n for k, n, _ in controls(h) if k == "Button"]
+        check(f"{tag}: the four buttons and where a report goes", all(x in names for x in labels)
+              and any("Cloudflare" in t and "90 days" in t for t in said), f"{names} {said}")
+
+        press(find_button(root, "Copy error"))
+        find_button(root, "Copied")
+        report = ps("Get-Clipboard -Raw")[1].replace("\r\n", "\n").strip()
+        log(report)
+        (OUT / f"report_{lua}.txt").write_text(report, encoding="utf-8")
+        private = [os.environ["USERNAME"], os.environ["COMPUTERNAME"], "Firma", "Novak", "Jano", "X:\\", "C:\\", "pfa"]
+        found = [x for x in private if x.lower() in report.lower()]
+        check(f"{tag}: Copy error copies a report with version, Windows, error and source lines",
+              report.startswith(f"PortableFix {VERSION}\nWindows-") and "Error: " in report and re.search(r"main\.py:\d+ in main", report), report)
+        check(f"{tag}: the report names no account, PC, client folder or drive", report != "empty" and "<path>" in report and not found, f"{found} {report}")
+        check(f"{tag}: nothing is sent before a button asks for it", not GitHub.posts and not GitHub.requests, f"{GitHub.posts} {GitHub.requests}")
+
+        press(find_button(root, "Show Details..."))
+        time.sleep(1)
+        shot(f"startup_details_{lua}")
+
+        press(find_button(root, "Report on GitHub"))
+        url, end = "", time.time() + 90
+        while time.time() < end and not url:
+            url = next((path for host, path in GitHub.requests if host == "github.com" and "issues/new" in path), "")
+            if not url:
+                for proc in psutil.process_iter(["name"]):
+                    try:
+                        url = next((a for a in proc.cmdline() if "issues/new" in a), url)
+                    except psutil.Error:
+                        pass
+            time.sleep(0.5)
+        time.sleep(3)
+        shot(f"startup_github_{lua}")
+        body = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("body", [""])[0].replace("\r\n", "\n")
+        check(f"{tag}: Report on GitHub opens a new issue with the report, and says it is public",
+              report in body and "This issue is public" in body, f"{url[:600]} | {body[:600]}")
+        subprocess.run(["taskkill", "/F", "/T", "/IM", "msedge.exe"], capture_output=True)
+
+        GitHub.relay_status = 500
+        press(find_button(root, "Send report to the author"))
+        retry = find_button(root, "Not sent - try again")
+        check(f"{tag}: a relay that fails is said, and can be tried again", len(GitHub.posts) == 1 and retry.is_enabled(), len(GitHub.posts))
+        GitHub.relay_status = 201
+        press(retry)
+        sent, end = None, time.time() + 30
+        while time.time() < end and not sent:
+            sent = next((c for w in windows(root) for k, n, c in controls(w) if k == "Button" and n == "Sent"), None)
+            time.sleep(0.5)
+        shot(f"startup_sent_{lua}")
+        host, headers, data = GitHub.posts[-1] if GitHub.posts else ("", {}, b"{}")
+        got = json.loads(data)
+        check(f"{tag}: Send report posts exactly the shown report to the relay", len(GitHub.posts) == 2 and host == RELAY
+              and set(got) == {"version", "report"} and got["version"] == VERSION and got["report"].strip() == report
+              and headers.get("Content-Type") == "application/json", f"{len(GitHub.posts)} {host} {headers} {data[:600]}")
+        check(f"{tag}: the button says Sent and cannot send again", sent and not sent.is_enabled(), sent)
+        press(find_button(root, "Close"))
+        end = time.time() + 40
+        while time.time() < end and app_pids(root):
+            time.sleep(1)
+        check(f"{tag}: Close ends the app", not app_pids(root), app_pids(root))
+
+    for lua in (True, False):
+        attempt(f"startup failed, {'not elevated' if lua else 'as administrator'}", box, lua)
+
+
+def new_in_127(tag):
+    """The rest of 1.27.0's changes that a runner can show."""
+    root = unpack(ZIP_NEW, WORK / "new127", HOSTILE)
+    settings(root)
+
+    def act(action, **more):
+        e = Engine(root)
+        try:
+            run_id, r = e.end(e.send("run", action=action, **{"accept_risk": "DESTRUCTIVE", "restore_point": "declined_confirmed",
+                                                               "hive_backup": "declined_confirmed", **more}))
+        finally:
+            e.close()
+        text = "\n".join(r.get("output") or []) or str(r)
+        log(action, r.get("exit_code"), text[-1500:])
+        return run_id, r, text
+
+    def undo(run_id):
+        script = root / "Backups" / str(run_id) / "undo.ps1"
+        return run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]) if script.is_file() else ("none", "")
+
+    def drivers(tag):
+        _, r, text = act("drv_export_backup")
+        check(f"{tag}: the driver backup is made", r.get("exit_code") == 0, text[-1500:])
+        _, r, text = act("drv_restore_backup")
+        check(f"{tag}: the restore says Windows keeps a better or newer driver and how to go back",
+              r.get("exit_code") == 0 and "Windows keeps a driver it ranks better or newer" in text and "Roll Back Driver" in text, text[-1800:])
+    attempt("drivers", drivers)
+
+    def managed(tag):
+        base = r"HKLM:\SOFTWARE\Microsoft\Enrollments"
+        log(ps(f"Get-ChildItem {base} | ForEach-Object {{ $_.PSChildName + ' ' + (Get-ItemProperty -LiteralPath $_.PSPath).ProviderID }}")[1])
+        ps(f"Get-ChildItem {base} | Where-Object {{ (Get-ItemProperty -LiteralPath $_.PSPath -EA SilentlyContinue).ProviderID }} | Remove-ItemProperty -Name ProviderID")
+        ps("New-Item -Force 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' | New-ItemProperty -Name PfaMark -Value x -Force")
+        for n, provider in enumerate(("Local Authority", "Cloud Authority", "Deploy Authority")):
+            ps(f"New-Item -Force '{base}\\pfa{n}' | New-ItemProperty -Name ProviderID -Value '{provider}' -Force")
+        _, _, text = act("wu_policy_leftovers_report")
+        check(f"{tag}: a PC with only the Authority entries is not called managed", "LEFTOVER" in text, text[-1500:])
+        ps(f"New-Item -Force '{base}\\pfa9' | New-ItemProperty -Name ProviderID -Value 'MS DM Server' -Force")
+        _, _, text = act("wu_policy_leftovers_report")
+        check(f"{tag}: a real MDM enrollment still is", "MANAGED" in text and "LEFTOVER" not in text, text[-1500:])
+        ps(f"Remove-Item -Recurse '{base}\\pfa*', 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate'")
+    attempt("home PC and MDM", managed)
+
+    def paused(tag):
+        was = ps("(Get-Service SysMain).StartType")[1].strip()
+        ps("Set-Service SysMain -StartupType Manual; Start-Service SysMain")
+        run_id, r, text = act("tune_pause_background_services")
+        ps("Set-Service SysMain -StartupType Disabled")
+        code, out = undo(run_id)
+        check(f"{tag}: undo does not fail on a service disabled since", "Paused: " in text and "SysMain" in text and code == 0
+              and "Could not restart" not in out, f"{text[-600:]} {code} {out[-900:]}")
+        ps(f"Set-Service SysMain -StartupType {was or 'Manual'}")
+    attempt("paused services", paused)
+
+    def leftovers(tag):
+        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        for name, location in (("PfaQuotedThere", '"C:\\Windows\\System32"'), ("PfaQuotedGone", '"C:\\pfa\\not there"')):
+            with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, f"{base}\\{name}", 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as k:
+                winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, name)
+                winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, location)
+        _, _, text = act("leftover_uninstall_keys_report")
+        check(f"{tag}: a quoted folder that exists is no leftover, a missing one is", "PfaQuotedThere" not in text and "PfaQuotedGone" in text, text[-1500:])
+    attempt("uninstall leftovers", leftovers)
+
+    def exclusions(tag):
+        key = r"HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions"
+        read = "(Get-MpPreference).ExclusionPath -join ';'"
+        ps(f"New-Item -Force '{key}\\Paths' | New-ItemProperty -Name 'C:\\pfa\\by_policy' -Value '0' -Force; New-ItemProperty '{key}' -Name Exclusions_Paths -PropertyType DWord -Value 1 -Force")
+        ps("Add-MpPreference -ExclusionPath C:\\pfa\\by_hand")
+        time.sleep(10)
+        was = ps(read)[1]
+        if "by_policy" not in was or "by_hand" not in was:
+            check(f"{tag}: undo after Group Policy kept some", NOT_TESTED, f"Defender did not take the exclusions: {was}")
+        else:
+            run_id, r, text = act("hard_defender_clear_exclusions")
+            now = ps(read)[1]
+            code, out = undo(run_id)
+            after = ps(read)[1]
+            check(f"{tag}: undo after Group Policy kept some", r.get("exit_code") == 0 and "by_policy" in now and "by_hand" not in now
+                  and "by_hand" in after and code == 0, f"{was} | {now} | {after} | {text[-900:]} {code} {out[-600:]}")
+        ps(f"Remove-Item -Recurse '{key}'; Remove-MpPreference -ExclusionPath C:\\pfa\\by_hand")
+    attempt("Defender exclusions", exclusions)
+
+
 def user_backup(tag):
     """m18 from another drive than C:, through the engine the window uses, and the command line."""
     docs = Path(os.environ["USERPROFILE"]) / "Documents"
@@ -1141,7 +1542,8 @@ def user_backup(tag):
         _, r = e.end(e.send("run", action="backup_verify_external"))
         e.close()
         check(f"harness: {OLDV} shows the regression on the same drive", "VERDICT: OK" not in out(r), out(r)[-600:])
-    attempt("m18, the old release", control)
+    if OLDV == "1.25.0":
+        attempt("m18, the old release", control)
 
     def system_drive(tag):
         app = unpack(ZIP_NEW, WORK / "m18c")
@@ -1624,17 +2026,22 @@ def main():
     # The first PowerShell of a runner scans its modules for a long time; a PC has that cache.
     ps("Get-Module -ListAvailable | Out-Null; Get-Command -Name Get-Volume, Get-NetAdapter | Out-Null; Start-Sleep 15")
     token_facts()
+    restore = intercept()
     if SCENARIO.startswith("portable-"):
         portable(SCENARIO.split("-")[1])
     elif SCENARIO == "setup":
         attempt(f"Setup {OLDV} per user, not elevated", setup_install, False, True, True)
         attempt(f"Setup {OLDV} in Program Files, as administrator", setup_install, True, False, False)
         if OLDV != "1.25.0":
+            attempt(f"Setup {VERSION} over {OLDV}, per user", over_setup, False)
+            attempt(f"Setup {VERSION} over {OLDV}, Program Files", over_setup, True)
             attempt(f"Setup {VERSION} per user", new_setup, False)
             attempt(f"Setup {VERSION} in Program Files", new_setup, True)
     else:
         attempt(SCENARIO, {"engine": engine, "defender": defender, "interrupted": interrupted, "drives": drives, "fips": fips, "gui": gui, "probe": probe,
-                           "signatures": signatures, "user_backup": user_backup, "changes": changes}[SCENARIO])
+                           "signatures": signatures, "user_backup": user_backup, "changes": changes,
+                           "refusals": refusals, "notes": notes, "startup": startup, "new127": new_in_127}[SCENARIO])
+    restore()
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=1, ensure_ascii=False), encoding="utf-8")
     with open(os.environ.get("GITHUB_STEP_SUMMARY", OUT / "summary.md"), "a", encoding="utf-8") as f:
         f.write(f"### {SCENARIO} (from {OLDV})\n\n| check | result |\n|---|---|\n")
