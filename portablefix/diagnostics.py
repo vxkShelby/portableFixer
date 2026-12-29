@@ -141,17 +141,22 @@ def install_native_logging(base_dir: Path) -> None:
 
 _REPORT_FRAMES = 15
 _REPORT_MESSAGE_LIMIT = 1000  # a longer one pushed the source lines out of the report
-# A whole path: drive or UNC up to a quote, a colon or the end of the line.
-_PATHS = re.compile(r"""(?:\b[A-Za-z]:(?=[\\/])|\\\\|(?<![:\w/])//(?=\w))(?:[^"'\n:|*?]|'(?=\w))*""")
-# What the last part of a path must end in to be shown. A folder ("Firma s.r.o") has none of these.
-_FILE_NAME = re.compile(r"\.(?:bat|cmd|csv|dat|db|dll|exe|html|inf|ini|json|jsonl|log|md|msi|ps1|py|pyd|qss|reg|sys|tmp|txt|xml|yaml|yml|zip)(?![\w.])", re.I)
+# From where a path starts to the end of the line. Where it ends cannot be told
+# apart from the text around it (spaces, apostrophes, a second path), so all goes.
+_PATHS = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w:/])//(?=[\w?.])|\bfile:/+)[^\n]*")
+# A file name that ends the line stays. One with a space may be a client's, and
+# a folder ("Firma s.r.o") has none of these endings.
+_LAST_FILE = re.compile(
+    r"""[\\/]([^\\/\s'"]+\.(?:bat|cmd|csv|dat|db|dll|exe|html|inf|ini|json|jsonl|log|md|msi|ps1|py|pyd|qss|reg|sys|tmp|txt|xml|yaml|yml|zip))['")\].,;:]*\s*$""",
+    re.I,
+)
 _URL_REPORT_LIMIT = 4000  # a longer "new issue" URL is refused by GitHub or cut by the browser
 
 
 def _mask_path(match: re.Match) -> str:
     """Folders name clients and companies; only a file name stays."""
-    last = re.split(r"[\\/]", match[0])[-1]
-    return "<path>\\" + last if _FILE_NAME.search(last) else "<path>"
+    name = _LAST_FILE.search(match[0])
+    return "<path>\\" + name[1] if name else "<path>"
 
 
 def error_report(version: str, exc: BaseException) -> str:
