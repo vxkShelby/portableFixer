@@ -953,6 +953,8 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
         def setEnabled(self, enabled):
             self.enabled = enabled
 
+    notes = []
+
     class FakeBox:
         Icon, ButtonRole, StandardButton = real.Icon, real.ButtonRole, real.StandardButton
 
@@ -967,6 +969,9 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
 
         def setDetailedText(self, text):
             self.details = text
+
+        def setInformativeText(self, text):
+            notes.append(text)
 
         def addButton(self, *args):
             self.added.append(Button(args[0]))
@@ -991,6 +996,8 @@ def test_startup_failed_box_copies_the_report_and_opens_a_prefilled_issue(monkey
     assert len(copied) == 1 and "TypeError: boom" in copied[0]
     assert len(opened) == 1 and "issues/new" in opened[0].toString()
     assert sent == copied
+    # Where a sent report goes is said before the button is pressed.
+    assert len(notes) == 1 and "90" in notes[0]
 
 
 def test_startup_failed_box_buttons_are_wide_enough_for_their_labels(qapp, monkeypatch):

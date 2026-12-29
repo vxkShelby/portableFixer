@@ -159,6 +159,7 @@ def _startup_failed_box(language: str, exc: BaseException) -> None:
     send = None
     if diagnostics.REPORT_RELAY_URL:
         send = box.addButton(i18n.translate("startup_send_report", language), QMessageBox.ButtonRole.ActionRole)
+        box.setInformativeText(i18n.translate("startup_send_note", language))
     box.addButton(QMessageBox.StandardButton.Close)
     while True:  # an action button closes the box; it comes back until Close
         # The stylesheet's min-width outranks a button's own size, and a message
