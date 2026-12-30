@@ -120,16 +120,34 @@ def settings_path(base_dir: Path) -> Path:
     return base_dir / "Data" / "settings.json"
 
 
+# Files that are there but could not be read: never written over in this run.
+_leave_alone: set[Path] = set()
+
+
+def _set_aside(path: Path) -> None:
+    """A damaged file is kept under another name before anything is saved."""
+    try:
+        os.replace(path, path.with_name(path.name + ".bad"))
+    except OSError:
+        _leave_alone.add(path)
+
+
 def load_settings(base_dir: Path) -> Settings:
     path = settings_path(base_dir)
+    _leave_alone.discard(path)
     if not path.exists():
         return Settings()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))  # an editor may add a BOM
+    except OSError:  # held by a scanner, a bad sector: the file may be fine
+        _leave_alone.add(path)
+        return Settings()
     # ValueError: not JSON, not UTF-8, or a number of thousands of digits.
-    except (ValueError, OSError, RecursionError):
+    except (ValueError, RecursionError):
+        _set_aside(path)
         return Settings()
     if not isinstance(data, dict):
+        _set_aside(path)
         return Settings()
     # Validate every field by type instead of trusting the file: a hand-edited
     # "dry_run": "false" is a truthy string, and a non-bool here must never
@@ -200,6 +218,9 @@ def _valid_custom_presets(raw) -> dict[str, list[str]]:
 
 def save_settings(base_dir: Path, settings: Settings) -> None:
     path = settings_path(base_dir)
+    if path in _leave_alone:
+        # The caller says so: a new preset must not vanish without a word.
+        raise OSError(f"{path.name} could not be read at start, so it is not written over")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Write-then-rename so a crash or a yanked USB stick mid-write leaves the
     # previous settings.json intact instead of a truncated file.
@@ -207,5 +228,8 @@ def save_settings(base_dir: Path, settings: Settings) -> None:
     data = asdict(settings)
     if settings.rust_engine:
         del data["rust_engine"]  # only the user's "off" is saved, so a release can still change the default
-    tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2))
+        f.flush()
+        os.fsync(f.fileno())  # a yanked stick must not leave an empty file behind the rename
     os.replace(tmp_path, path)

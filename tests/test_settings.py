@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+
+import pytest
 
 from portablefix.settings import Settings, load_settings, save_settings, settings_path
 
@@ -209,3 +212,33 @@ def test_winget_updated_unknown_tolerates_wrong_types(tmp_path):
     for bad in (["A.B"], "A.B", 7, None):
         path.write_text(json.dumps({"winget_updated_unknown": bad}), encoding="utf-8")
         assert load_settings(tmp_path).winget_updated_unknown == {}
+
+
+def test_a_damaged_settings_file_is_kept_aside_not_written_over(tmp_path):
+    path = settings_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"technician_name": "Ja', encoding="utf-8")
+    save_settings(tmp_path, load_settings(tmp_path))
+    assert path.with_name("settings.json.bad").read_text(encoding="utf-8") == '{"technician_name": "Ja'
+    assert load_settings(tmp_path) == Settings()
+
+
+def test_a_settings_file_that_cannot_be_read_is_not_written_over(tmp_path, monkeypatch):
+    save_settings(tmp_path, Settings(technician_name="Jana"))
+
+    def held(self, *args, **kwargs):
+        raise PermissionError(13, "held by a scanner")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", held)
+        settings = load_settings(tmp_path)
+    with pytest.raises(OSError):
+        save_settings(tmp_path, settings)
+    assert load_settings(tmp_path).technician_name == "Jana"
+
+
+def test_a_settings_file_with_a_byte_order_mark_is_read(tmp_path):
+    path = settings_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"technician_name": "Jana"}', encoding="utf-8-sig")
+    assert load_settings(tmp_path).technician_name == "Jana"

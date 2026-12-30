@@ -57,7 +57,8 @@ SETTINGS_FILES = {
     "edited_lone_surrogate": _changed(technician_name="J\ud800n"),
     "edited_duplicate_key": FULL,  # the last one wins
     **{f"damaged_{name}": DEFAULTS for name in (
-        "empty", "cut_short", "nul_bytes", "utf8_bom", "utf16", "cp1250", "trailing_comma", "list", "null")},
+        "empty", "cut_short", "nul_bytes", "utf16", "cp1250", "trailing_comma", "list", "null")},
+    "damaged_utf8_bom": FULL,  # not damage: an editor's byte order mark is skipped
 }
 
 

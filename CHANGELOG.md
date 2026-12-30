@@ -10,6 +10,16 @@ this repository.
 
 ## Unreleased
 
+## 1.27.1 - 2026-12-30
+
+### Fixes
+
+- **"Restore latest backup" no longer puts another account's files on the signed-in
+  user's Desktop.** A backup now records whose it is; one made by an older version
+  does not say and has to be copied by hand.
+- **A damaged or unreadable settings file is no longer replaced by defaults.** A
+  damaged one is kept as `settings.json.bad`.
+
 ## 1.27.0 - 2026-12-29
 
 ### Changes
