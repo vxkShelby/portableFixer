@@ -60,8 +60,8 @@ WUA_STUBS = (
     "$s = [pscustomobject]@{ Q = $q; D = $dl; I = $in }; $s | Add-Member ScriptMethod CreateUpdateSearcher { $this.Q }; "
     "$s | Add-Member ScriptMethod CreateUpdateDownloader { $this.D }; $s | Add-Member ScriptMethod CreateUpdateInstaller { $this.I }; $s }; "
     "function Get-CimInstance { [CmdletBinding()] param([string] $ClassName) "
-    "if ($ClassName -eq 'Win32_PnPSignedDriver') { @([pscustomobject]@{ DeviceID = 'DEV1'; DriverVersion = '30.0.1'; DriverDate = '20250101000000.000000-000'; DeviceName = 'Intel Graphics' }, "
-    "[pscustomobject]@{ DeviceID = 'DEV2'; DriverVersion = '23.5.0'; DriverDate = '20250601000000.000000-000'; DeviceName = 'Intel Wi-Fi' }) } "
+    "if ($ClassName -eq 'Win32_PnPSignedDriver') { @([pscustomobject]@{ DeviceID = 'DEV1'; DriverVersion = '30.0.1'; DriverDate = '20250101000000.000000-000'; InfName = 'oem3.inf'; DeviceName = 'Intel Graphics' }, "
+    "[pscustomobject]@{ DeviceID = 'DEV2'; DriverVersion = '23.5.0'; DriverDate = '20250601000000.000000-000'; InfName = 'netwtw08.inf'; DeviceName = 'Intel Wi-Fi' }) } "
     "else { @([pscustomobject]@{ DeviceID = 'DEV1'; HardwareID = @('PCI\\VEN_8086&DEV_46A6&SUBSYS_1'); CompatibleID = @('PCI\\VEN_8086&DEV_46A6') }, "
     "[pscustomobject]@{ DeviceID = 'DEV2'; HardwareID = @('PCI\\VEN_8086&DEV_51F0'); CompatibleID = @() }) } }; "
 )
@@ -82,29 +82,83 @@ def test_m10_install_updates_lists_offered_next_to_installed_and_flags_older_off
     assert "OLDER than the installed driver" in wifi.detail and wifi.risk_hint == "DESTRUCTIVE"
 
 
-def test_m10_install_updates_installs_only_the_picked_update():
-    script = f"$__pfItems = @('{GPU_ID}'); " + _action("drv_install_updates").command
-    result = _run(script + "; Write-Output ('CALLS=' + ($global:CALLS -join ';'))", WUA_STUBS, WUA_NAMES)
+def _install(tmp_path, *ids, pnputil_exit=0, extra="", base=WUA_STUBS):
+    """drv_install_updates.command against the stubs; returns the result and the calls made."""
+    stubs = (base + f"$env:ProgramData = '{tmp_path}'; "
+             "function pnputil { $global:CALLS += ('export ' + $args[1]); "
+             f"'Pristup odmietnuty.'; $global:LASTEXITCODE = {pnputil_exit} }}; " + extra)
+    picked = ", ".join(f"'{i}'" for i in ids)
+    # A trap-like finally: the CALLS line must be printed also when the command exits 1.
+    script = f"$__pfItems = @({picked}); try {{ " + _action("drv_install_updates").command + \
+             " } finally { Write-Output ('CALLS=' + ($global:CALLS -join ';')) }"
+    result = _run(script, stubs, WUA_NAMES + ("pnputil",))
+    calls = result.stdout.split("CALLS=")[1].strip()
+    return result, calls.split(";") if calls else []
+
+
+def test_m10_install_updates_backs_up_the_third_party_driver_then_installs_only_the_pick(tmp_path):
+    result, calls = _install(tmp_path, GPU_ID)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Picked: Contoso - Display - 31.0.1" in result.stdout and "Net" not in result.stdout.split("CALLS=")[0]
-    calls = result.stdout.split("CALLS=")[1].strip().split(";")
-    assert calls == ["eula Contoso - Display - 31.0.1", "download 1", "install Contoso - Display - 31.0.1"]
+    assert "Picked: Contoso - Display - 31.0.1" in result.stdout and "Contoso - Net" not in result.stdout
+    assert calls == ["export oem3.inf", "eula Contoso - Display - 31.0.1", "download 1",
+                     "install Contoso - Display - 31.0.1"]
+    (dest,) = (tmp_path / "PortableFix").iterdir()
+    # Never DriverBackup_*: drv_restore_backup takes the newest of those, and this one is partial.
+    assert dest.name.startswith("PreUpdateDriverBackup_") and (dest / "oem3").is_dir()
+    assert f"saved to: {dest}" in result.stdout and "Roll Back Driver" in result.stdout
     assert "A reboot is required" in result.stdout
 
 
-def test_m10_install_updates_succeeded_with_errors_is_a_failure():
+def test_m10_install_updates_succeeded_with_errors_is_a_failure(tmp_path):
     stubs = WUA_STUBS.replace("ResultCode = 2; RebootRequired", "ResultCode = 3; RebootRequired")
     assert stubs != WUA_STUBS
-    result = _run(f"$__pfItems = @('{GPU_ID}'); " + _action("drv_install_updates").command, stubs, WUA_NAMES)
+    result, _calls = _install(tmp_path, GPU_ID, base=stubs)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Install result code: 3" in result.stdout
 
 
-def test_m10_install_updates_refuses_when_no_picked_update_is_offered():
-    result = _run("$__pfItems = @('99999999-0000-0000-0000-000000000000'); " + _action("drv_install_updates").command,
-                  WUA_STUBS, WUA_NAMES)
+def test_m10_install_updates_exports_nothing_for_an_inbox_driver(tmp_path):
+    result, calls = _install(tmp_path, WIFI_ID)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not [c for c in calls if c.startswith("export")]
+    assert not (tmp_path / "PortableFix").exists()
+    assert "No third-party driver to back up" in result.stdout
+
+
+def test_m10_install_updates_skips_the_update_whose_export_failed(tmp_path):
+    result, calls = _install(tmp_path, GPU_ID, WIFI_ID, pnputil_exit=5)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "nothing was installed" in result.stdout
+    assert "NOT installed: Contoso - Display - 31.0.1" in result.stdout
+    assert calls == ["export oem3.inf", "eula Contoso - Net - 22.1.0", "download 1", "install Contoso - Net - 22.1.0"]
+    assert "saved to:" not in result.stdout
+
+
+@pytest.mark.parametrize("extra", [
+    "$global:UPD[0].DriverHardwareID = 'PCI\\VEN_FFFF'; ",  # no such device
+    "function Get-CimInstance { [CmdletBinding()] param($ClassName) throw 'CIM' }; ",
+])
+def test_m10_install_updates_installs_nothing_when_the_current_driver_is_unknown(tmp_path, extra):
+    result, calls = _install(tmp_path, GPU_ID, extra=extra)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert calls == []
+
+
+def test_m10_install_updates_backs_up_every_device_of_every_driver_entry(tmp_path):
+    # One update, two hardware ids (WindowsDriverUpdateEntries): both current drivers are exported.
+    extra = ("$global:UPD[0] | Add-Member NoteProperty WindowsDriverUpdateEntries "
+             "@([pscustomobject]@{ DriverHardwareID = 'pci\\ven_8086&dev_51f0' }); "
+             "$global:OLDCIM = ${function:Get-CimInstance}; "
+             "function Get-CimInstance { [CmdletBinding()] param($ClassName) & $global:OLDCIM $ClassName | "
+             "ForEach-Object { if ($_.DeviceID -eq 'DEV2' -and $_.InfName) { $_.InfName = 'oem7.inf' }; $_ } }; ")
+    result, calls = _install(tmp_path, GPU_ID, extra=extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls[:2] == ["export oem3.inf", "export oem7.inf"]
+
+
+def test_m10_install_updates_refuses_when_no_picked_update_is_offered(tmp_path):
+    result, calls = _install(tmp_path, "99999999-0000-0000-0000-000000000000")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "nothing was installed" in result.stdout and calls == []
 
 
 def test_m10_install_updates_is_an_items_action_with_preview_and_long_timeout():
