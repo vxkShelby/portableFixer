@@ -431,7 +431,7 @@ def build_report_data(
         # needless reboot. Ids, not copies of the actions (output included).
         "requires_restart": list(dict.fromkeys(
             a["action_id"] for a in actions
-            if a["risk"] == "REQUIRES_REBOOT" and a["exit_code"] == 0 and not a["dry_run"]
+            if a["risk"] == "REQUIRES_REBOOT" and a["exit_code"] == 0 and not a["dry_run"] and not a["already_applied"]
         )),
         "previous_comparison": _build_comparison(previous, actions, snapshot_after),
         "module_summary": _build_module_summary(actions),

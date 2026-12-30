@@ -1096,7 +1096,10 @@ pub fn build_report_data(input: &ReportInput) -> std::io::Result<Value> {
     let previous = previous_report(&reports_dir, hostname, run_id);
     // Only a real run that succeeded left a change that a restart applies.
     let mut requires_restart: Vec<Value> = Vec::new();
-    for action in actions.iter().filter(|a| succeeded(a) && truthy(a, "dry_run").is_none()) {
+    for action in actions
+        .iter()
+        .filter(|a| succeeded(a) && truthy(a, "dry_run").is_none() && truthy(a, "already_applied").is_none())
+    {
         let id = get_or(action, "action_id", Value::Null);
         if action.get("risk") == Some(&string("REQUIRES_REBOOT")) && !requires_restart.iter().any(|r| same(r, &id)) {
             requires_restart.push(id);
