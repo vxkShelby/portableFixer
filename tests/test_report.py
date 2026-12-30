@@ -2105,3 +2105,12 @@ def test_printing_opens_the_folded_record_also_in_a_report_without_actions():
     from portablefix.report import _JS
 
     assert _JS.index("'beforeprint'") < _JS.index("'afterprint'") < _JS.index("if (!bar) return;")
+
+
+def test_requires_restart_leaves_out_an_action_that_was_already_applied(tmp_path):
+    # The "already applied?" check skipped it: nothing ran, nothing to restart for.
+    run_id = "run_skip"
+    append_entry(tmp_path, run_id, make_entry(
+        "m02_cleanup", "user_temp", "cmd", 0, "", False, run_id, risk="REQUIRES_REBOOT", decision="already_applied"))
+    data = build_report_data(tmp_path, run_id, _fixture_modules(), "en", {}, {})
+    assert data["requires_restart"] == []

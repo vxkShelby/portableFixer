@@ -14,6 +14,8 @@ this repository.
 
 - **The in-place repair check no longer says "no unrepaired corruption" when it
   could not read the Windows servicing logs.**
+- **The report no longer asks for a restart because of an action that was skipped
+  as already applied.**
 - **Undo of "remove offline printers" restores shared network printers.** It tried
   to recreate them as local printers, which failed.
 
