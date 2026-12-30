@@ -82,7 +82,8 @@ z USB kľúča. Python 3.12 + PySide6 GUI, akcie vykonáva cez PowerShell.
 - **Prehľad (dashboard):** namiesto číselného skóre **stav po oblastiach**
   (Disk, Pády, Bezpečnosť, Aktualizácie, Batéria, Štart systému, Hardvér a
   ovládače): OK / Pozor / Kritické / Nezistené, pod tým dôvody (čo presne
-  diagnostika našla) a tlačidlo **Vybrať opravu**. Verdikty skladajú
+  diagnostika našla) a pri každom probléme tlačidlo **Opraviť: …** (v náhľade
+  **Náhľad opravy: …**), ktoré ide cez rovnakú kontrolu ako Vykonať. Verdikty skladajú
   štruktúrované nálezy (`PFJSON:{"findings": [...]}` vo výstupe akcie),
   rozhodnuté podľa hodnôt nezávislých od jazyka Windows (názvy enumov,
   `display.inf`, exit kód bcdedit), nie podľa hľadania textu. Ďalej počty

@@ -45,7 +45,7 @@ def _generated_keys():
     from portablefix import branding, intake, panel_safety, pfjson, preflight, uninstall_plan, updater, winget_updates
     from portablefix.gui import style
     from portablefix.gui.mw_dashboard import _HEALTH_STATE_ORDER
-    from portablefix.models import RiskLevel
+    from portablefix.models import ModuleCategory, RiskLevel
 
     def consts(module, prefix):
         return [v for k, v in vars(module).items() if k.startswith(prefix) and isinstance(v, str)]
@@ -73,8 +73,9 @@ def _generated_keys():
         "update_reason_": consts(updater, "REASON_"),
         "winget_fail_": set(winget_updates._UPDATE_FAILURE_REASONS.values()),
         "risk_label_": [r.value for r in RiskLevel],
+        "page_desc_": [c.value for c in ModuleCategory],
         "first_run_point_": ("mode", "risk", "undo"),
-        "noun_": [f"{n}_{f}" for n in ("action", "fix", "package", "core") for f in ("one", "few", "many")],
+        "noun_": [f"{n}_{f}" for n in ("action", "fix", "package", "core", "problem") for f in ("one", "few", "many")],
     }
     for prefix, values in families.items():
         assert values, prefix  # an empty family would make the check vacuous

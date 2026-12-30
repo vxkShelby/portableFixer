@@ -37,7 +37,7 @@ from .. import handoff, i18n, intake, preflight, report, retention, snapshot, un
 from ..models import RiskLevel
 from .batch_review import build_review, live_run_lines
 from .confirm_dialog import LARGE, MEDIUM, WARNING, DialogShell
-from .mw_common import _elapsed_text, _thread_running, fit_lines
+from .mw_common import _elapsed_text, _thread_running, copy_text, fit_lines
 from .mw_common import plain_tooltip
 
 
@@ -478,9 +478,9 @@ class ReportsMixin:
             command.setReadOnly(True)
             command.setAccessibleName(command_label.text())
             command_row.addWidget(command, 1)
-            command_row.addWidget(self._make_selection_button(
-                t("undo_dialog_copy"), lambda: QApplication.clipboard().setText(command.text())
-            ))
+            copy_button = self._make_selection_button(
+                t("undo_dialog_copy"), lambda: copy_text(copy_button, command.text()))
+            command_row.addWidget(copy_button)
             dialog.body.addLayout(command_row)
             dialog.add_text("3. " + t("undo_view_step_read"))
         dialog.add_secondary(t("open_report_folder")).clicked.connect(

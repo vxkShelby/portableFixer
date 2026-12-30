@@ -10,6 +10,19 @@ this repository.
 
 ## Unreleased
 
+### Changes
+
+- **The Dashboard reads at a glance.** It opens with how many problems wait,
+  lists each one with a "Fix: ..." button beside it ("Preview the fix: ..." in
+  preview mode), and shows every area as OK, a number of problems, or not
+  checked. The button starts only that fix, with the same review and preview
+  as "Apply selected".
+- "This PC" shows only the readings it has, instead of rows of "N/A", with a
+  small bar for memory, processor and graphics load.
+- Every page says in one sentence what it is for. Presets moved from the
+  Dashboard to the pages that list actions.
+- Copy buttons show a check mark for a moment after the text is copied.
+
 ### Fixes
 
 - **"Restore latest backup" no longer puts another account's files on the signed-in

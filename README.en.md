@@ -83,7 +83,8 @@ PowerShell.
 - **Dashboard:** instead of a numeric score, **health per area** (Disk,
   Crashes, Security, Updates, Battery, Startup, Hardware and drivers): OK /
   Attention / Critical / Unknown, the reasons below it (what the diagnostic
-  actually found) and a **Select the fix** button. Verdicts come from
+  actually found) and, at each problem, a **Fix: ...** button (**Preview the
+  fix: ...** in preview mode) that goes through the same review as Apply. Verdicts come from
   structured findings (`PFJSON:{"findings": [...]}` in an action's output),
   decided on values that do not depend on the Windows language (enum names,
   `display.inf`, bcdedit's exit code), not on text matching. Also

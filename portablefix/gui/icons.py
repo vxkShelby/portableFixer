@@ -33,6 +33,12 @@ GLYPHS = {
     "Refresh": 0xE72C,
     "Work": 0xE821,
     "Document": 0xE8A5,
+    "HardDrive": 0xEDA2,
+    "Warning": 0xE7BA,
+    "PowerButton": 0xE7E8,
+    "Battery10": 0xE83F,
+    "Component": 0xE950,
+    "Completed": 0xE930,
 }
 FAMILIES = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 

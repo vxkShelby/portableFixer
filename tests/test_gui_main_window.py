@@ -398,10 +398,10 @@ def test_diagnostic_action_with_matching_output_recommends_fix(qtbot, tmp_path):
     assert [f["id"] for f in diag["findings"]] == ["disk.test"]
     assert "PFJSON" not in diag["output"]
     window._refresh_dashboard()
-    _, state_label, reason_label, fix_button = window._health_tiles["disk"]
+    tile, state_label, _ = window._health_tiles["disk"]
     assert state_label.property("state") == "critical"
-    assert "Zle" in reason_label.text() or "Broken" in reason_label.text()
-    assert not fix_button.isHidden()
+    assert "Zle" in tile.toolTip() or "Broken" in tile.toolTip()
+    assert set(window._fix_buttons) == {"disk.test"}
 
 
 def test_diagnostic_action_with_no_matching_output_recommends_nothing(qtbot, tmp_path):
@@ -3218,14 +3218,15 @@ def test_dashboard_health_areas_are_unknown_until_findings_then_explained(qtbot,
                         "fix": []},
     }
     window._refresh_dashboard()
-    tile, state, reason, fix = window._health_tiles["security"]
-    assert state.property("state") == "attention" and state.text() == "Attention"
-    assert reason.text() == "UAC prompts are weakened" and not fix.isHidden()
+    tile, state, _ = window._health_tiles["security"]
+    assert state.property("state") == "attention" and state.text() == "Attention · 1 problem"
+    assert tile.toolTip() == "UAC prompts are weakened"
     assert "Security: Attention" in tile.accessibleName()
-    assert window._health_tiles["disk"][1].property("state") == "ok" and window._health_tiles["disk"][3].isHidden()
+    assert window._health_tiles["disk"][1].property("state") == "ok" and set(window._fix_buttons) == {"security.uac"}
     assert window._health_tiles["battery"][1].property("state") == "unknown"
-    fix.click()
-    assert window._action_checkboxes["hello"].isChecked()
+    window._fix_buttons["security.uac"].click()
+    assert window._queue_total == 1 and window._batch_dry_run
+    qtbot.waitUntil(lambda: not window._batch_start_blocked(), timeout=15000)
 
 
 def _two_action_base_dir(tmp_path):

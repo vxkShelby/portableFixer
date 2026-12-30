@@ -5,7 +5,7 @@ Re-exported from main_window, which is where tests import them from."""
 import html
 import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -239,6 +239,22 @@ def _thread_running(runner) -> bool:
         return bool(runner.isRunning())
     except (RuntimeError, AttributeError):
         return False
+
+
+def copy_text(button: QPushButton, text: str) -> None:
+    """Copies `text`; the button shows a check mark for a moment (a swap of
+    its text, no motion) and keeps its size and its accessible name."""
+    QApplication.clipboard().setText(text)
+    if button.text() == "✓":
+        return
+    label = button.text()
+    button.setAccessibleName(button.accessibleName() or label)
+    button.setMinimumWidth(button.width())
+    button.setText("✓")
+    timer = QTimer(button)  # a child: gone with the button
+    timer.setSingleShot(True)
+    timer.timeout.connect(lambda: (button.setText(label), timer.deleteLater()))
+    timer.start(1500)
 
 
 def fit_lines(box: QPlainTextEdit, lines: int) -> None:

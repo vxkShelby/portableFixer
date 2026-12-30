@@ -1,6 +1,6 @@
 """The Dashboard as the landing page (review B6, B13, B14): a plain "what is
 not working?" box with one-click complaints, a dismissible first-run hint,
-"not checked yet" instead of seven identical Unknown tiles, and one
+what state each health area is in, and one
 settings menu that forwards to the existing handlers."""
 
 from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QToolButton
@@ -108,12 +108,11 @@ def test_first_run_flag_round_trips_and_a_junk_value_means_not_seen(tmp_path):
     assert load_settings(tmp_path).first_run_seen is False
 
 
-def test_unchecked_health_tiles_say_so_once_instead_of_repeating_unknown(qtbot, tmp_path):
+def test_every_health_tile_says_not_checked_yet_until_a_check_reports(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path)
     window.show()
     tiles = window._health_tiles.values()
-    assert all(state.text() == "Not checked yet" for _, state, _, _ in tiles)
-    assert all(not reason.isVisibleTo(window) for _, _, reason, _ in tiles)
+    assert all(tile.isVisibleTo(window) and state.text() == "Not checked yet" for tile, state, _ in tiles)
     assert window._health_empty_label.isVisibleTo(window)
 
     window._findings = {
@@ -121,20 +120,21 @@ def test_unchecked_health_tiles_say_so_once_instead_of_repeating_unknown(qtbot, 
                         "fix": []},
     }
     window._refresh_dashboard()
-    _, state, reason, _ = window._health_tiles["disk"]
-    assert state.text() == "OK" and reason.isVisibleTo(window)
+    tile, state, _ = window._health_tiles["disk"]
+    assert state.text() == "OK" and tile.toolTip() == "Healthy" and "Healthy" in tile.accessibleName()
     assert window._health_tiles["battery"][1].text() == "Not checked"
     assert not window._health_empty_label.isVisibleTo(window)
 
 
-def test_first_run_dashboard_is_one_hero_and_tiles_appear_worst_first_after_analysis(qtbot, tmp_path):
+def test_dashboard_verdict_counts_the_problems_and_tiles_go_worst_first(qtbot, tmp_path):
     window = _plain_window(qtbot, tmp_path)
     window.show()
-    # Before the first analysis: the Analyze button and one sentence, no tiles.
+    # Before the first analysis: the Analyze button and one sentence, no problems.
     assert window.dashboard_analyze_button.text() == "Analyze this PC"
     assert window._health_empty_label.isVisibleTo(window)
     assert "nothing is changed" in window._health_empty_label.text()
-    assert all(not tile.isVisibleTo(window) for tile, _, _, _ in window._health_tiles.values())
+    assert window._health_headline.text() == "This PC has not been analyzed yet"
+    assert not window._problems_card.isVisibleTo(window)
 
     window._findings = {
         "disk.health": {"id": "disk.health", "severity": "ok", "area": "disk", "msg_sk": "s", "msg_en": "Healthy",
@@ -143,12 +143,95 @@ def test_first_run_dashboard_is_one_hero_and_tiles_appear_worst_first_after_anal
                          "msg_en": "Worn out", "fix": []},
     }
     window._refresh_dashboard()
-    assert all(tile.isVisibleTo(window) for tile, _, _, _ in window._health_tiles.values())
+    assert window._health_headline.text() == "Needs attention: 1 problem"
+    assert window._problems_card.isVisibleTo(window) and window._fix_buttons == {}  # no fix in the catalog
+    assert window._health_tiles["battery"][1].text() == "Critical · 1 problem"
+    assert window._health_tiles["disk"][1].text() == "OK"
     assert not window._health_empty_label.isVisibleTo(window)
     # Critical first, then the unchecked areas, the healthy one last.
     assert window._health_order[0] == "battery" and window._health_order[-1] == "disk"
     first_cell = window._health_grid.itemAtPosition(0, 0).widget()
     assert first_cell is window._health_tiles["battery"][0]
+
+    # The next analysis finds the battery replaced.
+    window._findings["battery.wear"]["severity"] = "ok"
+    window._refresh_dashboard()
+    assert window._health_headline.text() == "No problems in the areas that were checked"
+    assert not window._problems_card.isVisibleTo(window)
+
+
+def _bad_disk(**changes):
+    return {"disk.x": {"id": "disk.x", "severity": "attention", "area": "disk", "msg_sk": "s", "msg_en": "Bad disk",
+                       "fix": ["hello"], **changes}}
+
+
+def test_fix_button_starts_only_its_fix_the_way_run_does(qtbot, tmp_path, monkeypatch):
+    window = _window_with(
+        qtbot, tmp_path,
+        "module_id: m01_diagnostics\nactions:\n"
+        "  - {id: hello, label_sk: Oprava, label_en: Repair it, risk: MODERATE, command: \"Write-Output 1\"}\n"
+        "  - {id: other, label_sk: Iné, label_en: Other, risk: SAFE, command: \"Write-Output 2\"}\n",
+    )
+    window._findings = _bad_disk()
+    window._refresh_dashboard()
+    reviewed, started = [], []
+    monkeypatch.setattr(window, "_review_batch", lambda queue, resuming=None: reviewed.append(queue))  # declined
+    monkeypatch.setattr(window, "_run_next", lambda: started.append((window._queue, window._batch_dry_run)))
+    monkeypatch.setattr(window, "_take_snapshot", lambda: {})
+
+    # Live: the batch review decides; declined, nothing starts.
+    window.mode_live_button.click()
+    assert window._fix_buttons["disk.x"].text() == "Fix: Repair it"
+    window._fix_buttons["disk.x"].click()
+    assert reviewed == [["hello"]] and started == []
+
+    # Ticks made by hand are lost only after a question.
+    window._action_checkboxes["other"].setChecked(True)
+    answers = [False, True]
+    monkeypatch.setattr("portablefix.gui.confirm_dialog.ask", lambda *a, **k: answers.pop(0))
+    window._fix_buttons["disk.x"].click()
+    assert window._action_checkboxes["other"].isChecked() and len(reviewed) == 1
+
+    # Preview: the button says so and only a dry run starts.
+    window.mode_preview_button.click()
+    assert window._fix_buttons["disk.x"].text() == "Preview the fix: Repair it"
+    try:
+        window._fix_buttons["disk.x"].click()
+        assert started == [(["hello"], True)] and len(reviewed) == 1
+        # Running: a second click changes nothing.
+        window._action_checkboxes["other"].setChecked(True)
+        window._fix_buttons["disk.x"].click()
+        assert window._action_checkboxes["other"].isChecked() and len(started) == 1
+    finally:
+        window._batch_active = False
+        window._keep_awake.release()
+
+
+def test_a_problem_asks_for_a_new_analysis_once_its_fix_ran(qtbot, tmp_path):
+    window = _plain_window(qtbot, tmp_path)
+    window._findings = _bad_disk()
+
+    def texts():
+        window._refresh_dashboard()
+        return " ".join(label.text() for label in window._problems_layout.itemAt(0).widget().findChildren(QLabel))
+
+    assert "analyze again" not in texts()
+    window._fixes_run.add("hello")
+    assert "analyze again" in texts() and "disk.x" in window._fix_buttons
+
+
+def test_presets_show_where_actions_are_listed_and_every_page_says_what_it_is_for(qtbot, tmp_path):
+    from portablefix.models import ModuleCategory
+
+    window = _plain_window(qtbot, tmp_path)
+    window.show()
+    for category in window._categories_order:
+        if category is None:
+            continue
+        window._goto(category)
+        listed = category in (ModuleCategory.ALL, ModuleCategory.DIAGNOSTICS)
+        assert window._preset_row.isVisibleTo(window) is listed, category
+        assert window.page_description.text() == i18n.translate(f"page_desc_{category.value}", "en")
 
 
 def test_dashboard_tile_columns_follow_the_card_width(qtbot, tmp_path):
@@ -256,6 +339,7 @@ def test_presets_and_my_presets_share_one_row_and_the_selection_menu(qtbot, tmp_
     window = _plain_window(qtbot, tmp_path, custom_presets={"Mine": ["hello"]})
     window.resize(2400, 1000)  # the row wraps when it does not fit; letters are wide without real fonts
     window.show()
+    window.category_list.setCurrentRow(2)  # All actions
     built_in = window._preset_buttons["quick_clean"]
     custom = window._preset_buttons["custom:Mine"]
 
@@ -302,6 +386,19 @@ def test_system_panel_groups_its_rows_under_headings_with_one_line_per_disk(qtbo
         disk_health_summary="Disk A: Healthy\nDisk B: Warning",
     ))
     assert window._sysinfo_labels["disk_health"].text().splitlines() == ["Disk A: Healthy", "Disk B: Warning"]
+
+
+def test_system_panel_shows_only_what_has_a_value(qtbot, tmp_path):
+    window = _plain_window(qtbot, tmp_path, sysinfo_collapsed=False)
+    window.show()
+    labels = window._sysinfo_labels
+    headings = {label.text(): label for label in window.findChildren(QLabel) if label.objectName() == "sysinfoGroup"}
+    labels["gpu_load"].setText("12%")
+    assert labels["gpu_load"].isVisibleTo(window) and headings["GPU"].isVisibleTo(window)
+    for key in ("gpu_name", "gpu_load", "gpu_temp", "gpu_clock", "gpu_vram"):
+        labels[key].setText("N/A")
+        assert not labels[key].isVisibleTo(window)
+    assert not headings["GPU"].isVisibleTo(window)
 
 
 def test_text_size_setting_scales_every_font_size_in_the_stylesheet():

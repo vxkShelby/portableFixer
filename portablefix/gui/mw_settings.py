@@ -529,6 +529,7 @@ class SettingsMixin:
         self.live_mode_banner.setVisible(not dry_run)
         if self._console_window is not None:
             self._console_window.setWindowTitle(self._console_window_title())
+        self._refresh_health_tiles()  # the fix buttons name the mode
 
     def _apply_run_button_dry_run_tint(self) -> None:
         """The Run button's look and label: amber while it would change the

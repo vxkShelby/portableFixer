@@ -194,6 +194,10 @@ def test_a_notice_decides_nothing_and_shows_its_output_whole(qtbot):
     assert dialog.rect().contains(dialog.cancel_button.mapTo(dialog, dialog.cancel_button.rect().bottomRight()))
     dialog.copy_button.click()
     assert QApplication.clipboard().text() == output and dialog.isVisible()
+    # A check mark for a moment; a screen reader keeps hearing what the button does.
+    label = i18n.translate("notice_copy", "en")
+    assert dialog.copy_button.text() == "✓" and dialog.copy_button.accessibleName() == label
+    qtbot.waitUntil(lambda: dialog.copy_button.text() == label, timeout=5000)
     # Enter and accept() close nothing as "yes": there is no yes.
     dialog.accept()
     assert dialog.isVisible()
