@@ -10,6 +10,11 @@ this repository.
 
 ## Unreleased
 
+### Fixes
+
+- **Undo of "remove offline printers" restores shared network printers.** It tried
+  to recreate them as local printers, which failed.
+
 ## 1.27.1 - 2026-12-30
 
 ### Fixes

@@ -838,8 +838,8 @@ def test_remove_offline_printers_is_opt_in_and_counts_real_removals(tmp_path):
     assert "Removed 1 of 2 offline/error printer(s), failed: Zaseknuta; backup saved to" in result.stdout
     backup = json.loads((program_data / "PortableFix" / "printers_removed_backup.json").read_text(encoding="utf-8-sig"))
     assert backup == [
-        {"Name": "Stara Kyocera", "DriverName": "Kyocera TASKalfa 2553ci KX", "PortName": "WSD-1234"},
-        {"Name": "Zaseknuta", "DriverName": "Microsoft IPP Class Driver", "PortName": "IP_192.168.1.30"},
+        {"Name": "Stara Kyocera", "DriverName": "Kyocera TASKalfa 2553ci KX", "PortName": "WSD-1234", "Type": ""},
+        {"Name": "Zaseknuta", "DriverName": "Microsoft IPP Class Driver", "PortName": "IP_192.168.1.30", "Type": ""},
     ]
     undo, calls = _run_ps(tmp_path, _offline_stubs(add_fails=("Zaseknuta",)), OFFLINE_NAMES, action.undo_command,
                           extra_env={"ProgramData": str(program_data)})
@@ -1114,3 +1114,22 @@ def test_restore_virtual_printers_adds_a_missing_queue_and_repairs_a_missing_dri
     again = run_ps(action.command, [both_present, *stubs[1:]], names)
     assert again.returncode == 0 and not log.exists()
     assert again.stdout.count("present - nothing changed.") == 2
+
+
+def test_m14_offline_network_printer_is_restored_as_a_connection(tmp_path):
+    # A shared printer goes "offline" away from the office. Add-Printer -Name/-PortName cannot recreate it.
+    action = _action("print_remove_offline_printers")
+    env = {"ProgramData": str(tmp_path)}
+    names = ["Get-Printer", "Remove-Printer", "Add-Printer"]
+    stubs = [
+        "function Get-Printer { [CmdletBinding()] param() [pscustomobject]@{ Name = '\\\\srv\\HP'; DriverName = 'HP'; "
+        "PortName = 'srv'; Type = 'Connection'; PrinterStatus = 'Offline' } }",
+        "function Remove-Printer { [CmdletBinding()] param([string] $Name) }",
+        "function Add-Printer { [CmdletBinding()] param([string] $Name, [string] $DriverName, [string] $PortName, "
+        "[string] $ConnectionName) Add-Content -Path $global:PfLog -Value ('add name=' + $Name + ' conn=' + $ConnectionName) }",
+    ]
+    removed, _ = _run_ps(tmp_path, stubs, names, action.command, env)
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    restored, calls = _run_ps(tmp_path, stubs, names, action.undo_command, env)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert calls == ["add name= conn=\\\\srv\\HP"]
