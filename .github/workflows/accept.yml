@@ -1,10 +1,10 @@
 name: Acceptance of the draft release
-# Branch test/accept-1.27.0 only, never merged. Tests the draft's own files.
+# Branch test/accept-1.27.1 only, never merged. Tests the draft's own files.
 # A green run means nothing (no failure mails): the verdict is in the out-* artifacts' results.json,
 # and a missing one is "not tested".
 on:
   push:
-    branches: [test/accept-1.27.0]
+    branches: [test/accept-1.27.1]
 permissions:
   contents: read
 jobs:
@@ -22,7 +22,7 @@ jobs:
         run: |
           mkdir draft
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
-            --jq '.[] | select(.tag_name == "v1.27.0") | {id, draft, target_commitish, body, assets: [.assets[] | {id, name, digest}]}' > release.json
+            --jq '.[] | select(.tag_name == "v1.27.1") | {id, draft, target_commitish, body, assets: [.assets[] | {id, name, digest}]}' > release.json
           cat release.json
           jq -e '.draft and .target_commitish == "cdc909989c92e496fe6b9baed3b7759cef1ab944" and (.assets | length == 4)' release.json
           jq -r '.assets[] | "\(.id) \(.name)"' release.json | while read -r id name; do
@@ -45,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scenario: ["portable-ntfs@1.26.4", "portable-fat32@1.26.4", "portable-exfat@1.26.4", "setup@1.26.4", "refusals@1.26.4", "notes@1.26.4", "fips@1.26.4", "interrupted@1.26.4"]
+        scenario: ["portable-ntfs@1.27.0", "portable-fat32@1.27.0", "portable-exfat@1.27.0", "setup@1.27.0", "engine@1.27.0", "signatures@1.27.0", "refusals@1.27.0", "notes@1.27.0", "startup@1.27.0", "new127@1.27.0", "defender@1.27.0", "interrupted@1.27.0", "drives@1.27.0", "fips@1.27.0", "gui@1.27.0", "probe@1.27.0", "user_backup@1.27.0", "changes@1.27.0"]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 60

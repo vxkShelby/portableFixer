@@ -1,4 +1,4 @@
-"""Acceptance of a release's real files on a throwaway runner. Branch test/accept-1.27.0 only.
+"""Acceptance of a release's real files on a throwaway runner. Branch test/accept-1.27.1 only.
 
     python accept/accept.py <scenario> <new assets dir> <old assets dir> <out dir>
 """
@@ -40,7 +40,7 @@ WORK.mkdir(exist_ok=True)
 ZIP_NEW, ZIP_OLD = NEW / "PortableFix-Portable.zip", OLD / "PortableFix-Portable.zip"
 REPO = Path(__file__).resolve().parent.parent
 HOSTILE = "Jano’s PF [2024] ľščť"
-VERSION = "1.27.0"
+VERSION = "1.27.1"
 RESULTS = []
 NOT_TESTED = object()
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"

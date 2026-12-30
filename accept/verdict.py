@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCENARIOS = [n + "@1.26.4" for n in "portable-ntfs portable-fat32 portable-exfat setup engine signatures refusals notes startup new127 defender interrupted drives fips gui probe user_backup changes".split()]
+SCENARIOS = [n + "@1.27.0" for n in "portable-ntfs portable-fat32 portable-exfat setup engine signatures refusals notes startup new127 defender interrupted drives fips gui probe user_backup changes".split()]
 sys.stdout.reconfigure(encoding="utf-8")
 folder = Path(tempfile.mkdtemp())
 for run in sys.argv[1:]:
