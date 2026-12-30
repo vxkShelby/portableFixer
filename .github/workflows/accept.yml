@@ -24,7 +24,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
             --jq '.[] | select(.tag_name == "v1.27.1") | {id, draft, target_commitish, body, assets: [.assets[] | {id, name, digest}]}' > release.json
           cat release.json
-          jq -e '.draft and .target_commitish == "cdc909989c92e496fe6b9baed3b7759cef1ab944" and (.assets | length == 4)' release.json
+          jq -e '.draft and .target_commitish == "5e2ce927fbbc82c7db76c8248918c5eca9a2f926" and (.assets | length == 4)' release.json
           jq -r '.assets[] | "\(.id) \(.name)"' release.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "draft/$name"
           done
