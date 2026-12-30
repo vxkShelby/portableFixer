@@ -731,3 +731,12 @@ def test_onedrive_reset_flags_and_preview(tmp_path):
     result, calls, exe = _onedrive(tmp_path, field="preview_command")
     assert result.returncode == 0, result.stdout + result.stderr
     assert f'Would run: "{exe}" /reset' in result.stdout and not calls
+
+
+def test_readiness_does_not_call_unreadable_logs_clean(tmp_path):
+    # A folder where the log should be: it exists and cannot be read.
+    (tmp_path / "win" / "Logs" / "CBS" / "CBS.log").mkdir(parents=True)
+    result, _ = _readiness(tmp_path)
+    assert "could not be read (needs administrator)" in result.stdout
+    assert "no unrepaired corruption" not in result.stdout
+    assert "a log could not be read" in result.stdout
