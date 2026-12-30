@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -757,7 +758,9 @@ def test_f5_quick_backup_follows_a_redirected_folder_and_reports_every_folder(tm
     assert f"Desktop = {box.profile / 'Desktop'} : 1 file(s) found, 1 copied" in out
     assert f"Pictures = {box.profile / 'Pictures'} : MISSING, skipped (0 files)" in out
     assert "Favorites = " in out and "WARN" not in out
-    [backup] = list((tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup").iterdir())
+    root = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup"
+    [backup] = [p for p in root.iterdir() if p.is_dir()]
+    assert (root / (backup.name + ".owner")).read_text(encoding="ascii").strip() == CLIENT_SID
     assert (backup / "Documents" / "faktúry" / "2026.pdf").read_bytes() == b"%PDF"
     assert not (backup / "Documents" / "stale.txt").exists()
     assert f"Backup complete: {backup}" in out
@@ -863,6 +866,7 @@ def test_c1_restore_goes_to_the_clients_desktop(tmp_path, field):
     box = Box(tmp_path)
     backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000"
     _write(backup / "Documents" / "a.txt", b"a")
+    _owned(backup)
     (box.profile / "Plocha").mkdir()
     script = (_action("backup_restore_latest").command if field == "restore"
               else _action("backup_user_folders").undo_command)
@@ -880,6 +884,10 @@ def test_c1_restore_goes_to_the_clients_desktop(tmp_path, field):
     assert "/XJ" in box.calls("robocopy ")[0].split("|")
 
 
+def _owned(backup: Path, sid: str = CLIENT_SID) -> None:
+    backup.with_name(backup.name + ".owner").write_text(sid + "\n", encoding="ascii")
+
+
 def _junction(link: Path, target: Path) -> None:
     import _winapi
 
@@ -893,7 +901,9 @@ def test_c1_restore_refuses_a_desktop_the_client_pointed_elsewhere(tmp_path, whe
     # The client controls their User Shell Folders; the restore writes with
     # the admin token, so the destination must stay inside their profile.
     box = Box(tmp_path)
-    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000" / "a.txt", b"a")
+    backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000"
+    _write(backup / "a.txt", b"a")
+    _owned(backup)
     victim = tmp_path / "Windows" / "System32"
     if where == "outside":
         desktop = str(victim)
@@ -1882,7 +1892,9 @@ def _fs_calls(box: Box) -> list[str]:
 def test_hive_paths_off_a_local_drive_are_skipped_before_any_filesystem_call(tmp_path, aid, field, skipped):
     box = Box(tmp_path)
     _quick_setup(box)
-    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000" / "Desktop" / "a.txt", b"x")
+    backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000"
+    _write(backup / "Desktop" / "a.txt", b"x")
+    _owned(backup)
     result = box.run(getattr(_action(aid), field), usf=_NET_USF, extra_stubs=_fs_log_stubs(box),
                      extra_names=["Test-Path", "Get-ChildItem"])
     out = result.stdout
@@ -1912,7 +1924,9 @@ def test_restore_from_other_pc_skips_hive_paths_off_a_local_drive(tmp_path):
 def test_hive_path_below_a_junction_is_skipped_without_looking_through_it(tmp_path, aid, field):
     box = Box(tmp_path)
     _quick_setup(box)
-    _write(tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000" / "Desktop" / "a.txt", b"x")
+    backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_000000"
+    _write(backup / "Desktop" / "a.txt", b"x")
+    _owned(backup)
     elsewhere = tmp_path / "elsewhere"
     _write(elsewhere / "Docs" / "secret.txt", b"not the client's")
     _junction(box.profile / "J", elsewhere)
@@ -1949,3 +1963,37 @@ def test_onedrive_blockers_skips_a_root_whose_parent_is_a_junction(tmp_path):
     out = _blockers(tmp_path, link / "Users" / "jan" / "OneDrive")
     assert f"Skipped a OneDrive folder behind a junction or link: {link}" in out
     assert "OneDrive folder not found" not in out and "_vti_" not in out
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs PowerShell")
+@pytest.mark.parametrize("sid, expected", [("S-1-5-21-1", "20260101_000000"), ("S-1-5-21-2", "20260202_000000"),
+                                           ("S-1-5-21-3", ""), ("", "")])
+def test_m18_restore_picks_only_the_signed_in_users_backup(tmp_path, sid, expected):
+    root = tmp_path / "PortableFix" / "UserFileBackup"
+    for name, owner in (("20260101_000000", "S-1-5-21-1"), ("20260202_000000", "S-1-5-21-2"), ("20260303_000000", None)):
+        (root / name).mkdir(parents=True)
+        if owner:
+            (root / (name + ".owner")).write_bytes(owner.encode("ascii") + b"\r\n")
+    by_id = {a.id: a for a in load_module(CATALOG_PATH).actions}
+    for script in (by_id["backup_restore_latest"].command, by_id["backup_user_folders"].undo_command):
+        pick = script[script.index("$all = @("):script.index("if ($latest)")]
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"$env:ProgramData = '{tmp_path}'; $__pfUserSid = '{sid}'; {pick} Write-Output \"picked=$($latest.Name)\""],
+            capture_output=True, text=True, timeout=120)
+        assert result.stdout.strip() == f"picked={expected}", result.stderr
+
+
+@pytest.mark.parametrize("field", ["restore", "undo"])
+def test_m18_restore_refuses_another_accounts_backup(tmp_path, field):
+    box = Box(tmp_path)
+    backup = tmp_path / "ProgramData" / "PortableFix" / "UserFileBackup" / "20260101_120000"
+    _write(backup / "Documents" / "a.txt", b"a")
+    _owned(backup, "S-1-5-21-4444-5555-6666-1009")
+    (box.profile / "Desktop").mkdir(exist_ok=True)
+    script = (_action("backup_restore_latest").command if field == "restore"
+              else _action("backup_user_folders").undo_command)
+    result = box.run(script)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "belong to another account" in result.stdout and "nothing was restored" in result.stdout
+    assert box.calls("robocopy") == []
